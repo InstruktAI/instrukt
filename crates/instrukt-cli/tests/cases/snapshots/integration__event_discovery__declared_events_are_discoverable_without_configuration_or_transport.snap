@@ -1,9 +1,14 @@
 ---
 source: crates/instrukt-cli/tests/cases/event-discovery.rs
+assertion_line: 11
 expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
+instrukt.installation.release_held v1 — A breaking stable release was held on this computer pending upgrade. (subject: install, delivery: state)
+  instrukt events schema instrukt.installation.release_held
 instrukt.system.event.dead_lettered v1 — A persistently failing stream entry was parked in a dead letter destination. (subject: stream_entry, delivery: occurrence)
   instrukt events schema instrukt.system.event.dead_lettered
+instrukt.system.event.lost v1 — A reader could no longer read stream messages discarded before it reached them. (subject: stream_entry, delivery: occurrence)
+  instrukt events schema instrukt.system.event.lost
 runner.attention.attempts_failing v1 — A role's attempt on a todo failed where an earlier attempt of that role on that todo already failed. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.attempts_failing
 runner.attention.execution_stalled v1 — The session holding a todo's execution claim stopped, failed or is gone and its recovery did not move the work, or no session could be started from the model order available. (subject: todo, delivery: occurrence)
@@ -18,15 +23,27 @@ runner.attention.input_waiting v1 — The session holding a todo's execution cla
   instrukt events schema runner.attention.input_waiting
 runner.attention.raised v1 — An agent raised a condition about active todos of the project it works in. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.raised
+runner.candidate_held v1 — The active integration candidate adds commits no review or exemption covers, and every session they name is answered: whose decisions it waits for. (subject: repository_ref, delivery: occurrence)
+  instrukt events schema runner.candidate_held
 runner.ci_completed v1 — The integrate candidate CI completed, including a no-CI observation. (subject: commit, delivery: state)
   instrukt events schema runner.ci_completed
 runner.dependency_failing v1 — A check run on a current dependency-update head failed. (subject: commit, delivery: occurrence)
   instrukt events schema runner.dependency_failing
 runner.main_failing v1 — Remote canonical main head completed CI red. (subject: repository_ref, delivery: state)
   instrukt events schema runner.main_failing
+runner.proposal_approved v1 — An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch. (subject: pull_request, delivery: state)
+  instrukt events schema runner.proposal_approved
+runner.review_decision_needed v1 — A held integration candidate has an uncovered commit whose authoring session can decide whether it owes review. (subject: commit, delivery: occurrence)
+  instrukt events schema runner.review_decision_needed
 runner.review_needed v1 — A commit is owed an independent review: the current head of an eligible pull request, or an integration candidate. (subject: any reference, delivery: state)
   instrukt events schema runner.review_needed
+runner.review_recorded v1 — Work recorded a head verdict version in the state database. (subject: commit, delivery: occurrence)
+  instrukt events schema runner.review_recorded
+runner.review_requested v1 — An authoring session asked for an independent review of an exact committed worktree head. (subject: any reference, delivery: occurrence)
+  instrukt events schema runner.review_requested
 runner.upstream_changed v1 — A watched upstream ref changed. (subject: repository_ref, delivery: state)
   instrukt events schema runner.upstream_changed
+runner.worktree_submitted v1 — A clean, non-canonical ad-hoc linked worktree head was submitted for integration. (subject: repository_ref, delivery: state)
+  instrukt events schema runner.worktree_submitted
 workflow.finalized v1 — A finalize-ready todo was handed off to integration. (subject: todo, delivery: occurrence)
   instrukt events schema workflow.finalized

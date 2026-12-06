@@ -228,7 +228,7 @@ pub fn run_hook(
         .get("GIT_INDEX_FILE")
         .map(|file| cwd.join(file));
     if hook == Hook::PreCommit {
-        let outcome = pre_commit(&root, index.as_deref());
+        let outcome = pre_commit(home, &root, index.as_deref());
         let staging = match &outcome {
             Ok((files, findings)) if files.is_empty() => StagingOutcome::Unchanged {
                 findings: findings.clone(),
@@ -257,6 +257,14 @@ pub fn run_hook(
         && let Err(error) = settle_committed_index(&root, index.as_deref())
     {
         tracing::warn!(event = "committed_index_not_settled", error = %error);
+    }
+    // Knowledge proposals live on branches, so the recording comes before
+    // the early return for a checkout away from main. It decides everything
+    // and never fails the commit.
+    if hook == Hook::PostCommit
+        && let Some(recording) = &wiring.proposal_recording
+    {
+        recording.record(home, &root, invocation.env, &mut std::io::stderr());
     }
     if hook == Hook::PostCheckout && !is_primary(&root)? {
         tracing::debug!(event = "hook_checkout_in_linked_worktree", root = %root.display());
@@ -349,11 +357,12 @@ pub fn run_hook(
 /// run settles. Returns the files staged and the rendering's findings, each
 /// of which left its file as it was in the commit.
 fn pre_commit(
+    home: &Home,
     root: &Path,
     index: Option<&Path>,
 ) -> Result<(Vec<String>, Vec<String>), RepositoryError> {
     let mut handoff = String::new();
-    let mut staged = stage_committed_forms(root, index, &mut handoff)?;
+    let mut staged = stage_committed_forms(home, root, index, &mut handoff)?;
     let (rendered, findings) = stage_entrypoints(root, index, &mut handoff)?;
     staged.extend(rendered);
     record_replaced(root, &handoff)?;
@@ -363,14 +372,15 @@ fn pre_commit(
 /// Brings each file the commit being made carries into its committed form
 /// and stages that form in the index `index` names: a project layer at an
 /// older schema version is converted, and a file an editor schema describes
-/// gets its modeline at the top. A root document that is no project layer —
-/// a company's, or one that cannot be read — is not converted. A file the
+/// gets its modeline at the top. A root document that cannot be read is not
+/// converted. A file the
 /// checkout holds with the staged bytes is rewritten too, so the commit
 /// leaves no change behind; an unstaged edit is left as it is. Appends a
 /// handoff line per file it staged and returns the files staged, relative
 /// to the repository root (`docs/project/spec/feature/configuration/owned-files.md`,
 /// `docs/project/spec/feature/publication/editor-schemas.md`).
 fn stage_committed_forms(
+    home: &Home,
     root: &Path,
     index: Option<&Path>,
     handoff: &mut String,
@@ -408,7 +418,7 @@ fn stage_committed_forms(
         {
             continue;
         }
-        let Some(next) = committed_form(root, &rel, &bytes)? else {
+        let Some(next) = committed_form(home, root, &rel, &bytes)? else {
             continue;
         };
         let written = stage_blob(root, index, &mode, &rel, &next)?;
@@ -655,12 +665,13 @@ fn has_committed_form(rel: &str) -> bool {
 /// `bytes`, the content of `rel` being committed, in its committed form;
 /// `None` when it already is.
 fn committed_form(
+    home: &Home,
     root: &Path,
     rel: &str,
     bytes: &[u8],
 ) -> Result<Option<Vec<u8>>, RepositoryError> {
     let converted = if rel == config::CONFIG_FILE_NAME {
-        config::converted_project_layer(root, bytes)?
+        config::converted_project_layer(home, root, bytes)?
     } else {
         None
     };

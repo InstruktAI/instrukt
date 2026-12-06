@@ -51,7 +51,7 @@ fn tick(env: &TestEnv, cwd: &std::path::Path) {
 fn an_upstream_change_starts_then_wakes_the_subscribed_standing_agent() {
     let env = TestEnv::new();
     let rt = FakeRuntime::new(&env, "rt", false);
-    global_layer(&env, "events: true", &[&rt]);
+    global_layer(&env, "", &[&rt]);
     let (bare, upstream_work) = upstream(&env);
     let fork = project(
         &env,
@@ -122,7 +122,7 @@ fn an_upstream_change_starts_then_wakes_the_subscribed_standing_agent() {
 fn a_runner_killed_after_creation_recovers_the_same_standing_agent() {
     let env = TestEnv::new();
     let rt = FakeRuntime::new(&env, "rt", false);
-    global_layer(&env, "events: true", &[&rt]);
+    global_layer(&env, "", &[&rt]);
     let (bare, upstream_work) = upstream(&env);
     let fork = project(
         &env,
@@ -169,4 +169,59 @@ fn a_runner_killed_after_creation_recovers_the_same_standing_agent() {
     tick(&env, &cwd);
     assert_eq!(rt.started_count(), 1);
     assert_eq!(rt.sent_count("s1"), 0);
+}
+
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA3
+#[test]
+fn runner_runtime_activates_standing_procedures_with_todos_off_and_keeps_blueprint_off() {
+    let env = TestEnv::new();
+    let rt = FakeRuntime::new(&env, "rt", false);
+    global_layer(&env, "", &[&rt]);
+    let (bare, upstream_work) = upstream(&env);
+    let todos_off_layer = format!(
+        "schema_version: {}\nproject: fork\nmodules: {{todos: false}}\nevents:\n  watch:\n    - {{remote: upstream, ref: refs/heads/main}}\n",
+        instrukt_core::config::PROJECT_SCHEMA_VERSION
+    );
+    let fork = project(
+        &env,
+        "fork",
+        &[
+            ("instrukt.yaml", todos_off_layer),
+            (
+                "docs/domain/fork/procedure/upstream-watch.md",
+                snippet(
+                    "procedure",
+                    "Upstream Watch",
+                    "Report upstream changes without enabling todos or blueprint.",
+                    "role: upstream-watcher\nsubscription_home: project\nsubscriptions:\n  - runner.upstream_changed\n",
+                    &[],
+                    "Report the upstream change.\n",
+                ),
+            ),
+        ],
+    );
+    fork.git(["remote", "add", "upstream", bare.to_str().unwrap()]);
+    sync(&env, &fork);
+    let cwd = env.path("");
+
+    // Blueprint follows `modules.todos` and stays off when `modules.todos: false`.
+    let bp = env.run(fork.path(), ["blueprint", "status"]).failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&bp.get_output().stderr),
+        @"instrukt: blueprint is off (enabled whenever `modules.todos` is active for an adopted project; remove `modules.todos: false` or set `modules.todos: true` in instrukt.yaml)"
+    );
+
+    // Event activation is governed by `runner.runtime` + `nats`, not `modules.todos`
+    // and with no `modules.events` key anywhere.
+    tick(&env, &cwd);
+    assert!(rt.thread_calls().is_empty(), "{:?}", rt.calls());
+
+    push_upstream_change(&upstream_work, "one.md");
+    tick(&env, &cwd);
+    assert_eq!(
+        rt.started_count() + rt.sent_count("s1"),
+        1,
+        "{:?}",
+        rt.calls()
+    );
 }

@@ -16,7 +16,6 @@ roles:
   - task-preparer
   - task-runner
   - builder
-  - fixer
   - build-reviewer
   - verifier
   - deferrer
@@ -27,4 +26,3 @@ roles:
   - bug-hunter
   - project-analyst
   - config-assessor
-  - third-party-researcher

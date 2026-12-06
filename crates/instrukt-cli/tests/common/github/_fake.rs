@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::super::TestEnv;
 use super::_apps::configure_apps;
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
-use super::_model::{Canned, PausedRequest, Pull, Repo, State, Status};
+use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
 
 /// One request the fake received, with the status it answered.
 #[derive(Debug, Clone)]
@@ -71,6 +71,24 @@ pub struct IssueSeed {
     pub closed: bool,
     /// The author's login; the fake's own login when `None`.
     pub login: Option<String>,
+}
+
+/// One release asset served by [`FakeGitHub`].
+#[derive(Debug, Clone)]
+pub struct ReleaseAssetSeed {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub content_type: &'static str,
+    pub updated_at: Option<String>,
+}
+
+/// One GitHub release seeded on [`FakeGitHub`].
+#[derive(Debug, Clone)]
+pub struct ReleaseSeed {
+    pub tag_name: String,
+    pub draft: bool,
+    pub prerelease: bool,
+    pub assets: Vec<ReleaseAssetSeed>,
 }
 
 /// How a pull request is seeded.
@@ -216,7 +234,11 @@ impl FakeGitHub {
         let path = env.instrukt_home().join("instrukt.yaml");
         let mut layer: serde_yaml_ng::Value = match std::fs::read_to_string(&path) {
             Ok(text) => serde_yaml_ng::from_str(&text).unwrap(),
-            Err(_) => serde_yaml_ng::from_str("schema_version: 1").unwrap(),
+            Err(_) => serde_yaml_ng::from_str(&format!(
+                "schema_version: {}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ))
+            .unwrap(),
         };
         let root = layer.as_mapping_mut().unwrap();
         let github = root
@@ -510,6 +532,165 @@ impl FakeGitHub {
         comment.updated_at = now;
     }
 
+    /// Changes a comment's body out of band and records `editor` (`None` for a
+    /// deleted/null editor) in GraphQL `userContentEdits`.
+    pub fn edit_comment_as(&self, repo: &str, id: u64, editor: Option<&str>, body: &str) {
+        let mut state = self.lock();
+        let now = state.now();
+        let r = state.repo(repo);
+        let comment = r.comments.get_mut(&id).unwrap();
+        comment.body = body.to_owned();
+        comment.updated_at = now;
+        r.comment_edits
+            .entry(format!("IC_{id}"))
+            .or_default()
+            .push(editor.map(str::to_owned));
+    }
+
+    /// Deletes an issue or PR conversation comment out of band.
+    pub fn delete_comment(&self, repo: &str, id: u64) {
+        self.lock().repo(repo).comments.remove(&id);
+    }
+
+    /// Sets explicit repository permission (`admin`, `write`, `read`, `none`)
+    /// returned by `GET /collaborators/{login}/permission`.
+    pub fn set_collaborator_permission(&self, repo: &str, login: &str, permission: &str) -> &Self {
+        self.lock()
+            .repo(repo)
+            .permissions
+            .insert(login.to_owned(), permission.to_owned());
+        self
+    }
+
+    /// Seeds a pull-request inline review comment (top-level or reply) and
+    /// returns its id.
+    pub fn seed_pull_comment(
+        &self,
+        repo: &str,
+        pr: u64,
+        login: &str,
+        association: &str,
+        body: &str,
+        in_reply_to_id: Option<u64>,
+    ) -> u64 {
+        self.lock()
+            .create_pull_comment(repo, pr, login, association, body, in_reply_to_id)
+            .unwrap()
+    }
+
+    /// Edits a pull-request inline review comment and records `editor` in
+    /// GraphQL `userContentEdits`.
+    pub fn edit_pull_comment(&self, repo: &str, id: u64, editor: Option<&str>, body: &str) {
+        let mut state = self.lock();
+        let now = state.now();
+        let r = state.repo(repo);
+        let comment = r.pull_comments.get_mut(&id).unwrap();
+        comment.body = body.to_owned();
+        comment.updated_at = now;
+        r.comment_edits
+            .entry(format!("PRRC_{id}"))
+            .or_default()
+            .push(editor.map(str::to_owned));
+    }
+
+    /// Seeds a native pull-request review out of band and returns its id.
+    pub fn seed_review(
+        &self,
+        repo: &str,
+        pr: u64,
+        login: &str,
+        review_state: &str,
+        body: &str,
+    ) -> u64 {
+        let mut state = self.lock();
+        let id = state.next_id();
+        let now = state.now();
+        let base = state.base.clone();
+        let mut user = super::_model::actor(login);
+        if let Some(kind) = state.accounts.get(login) {
+            user["type"] = kind.as_str().into();
+        }
+        let review = json!({
+            "id": id,
+            "node_id": format!("PRR_{id}"),
+            "user": user,
+            "body": body,
+            "state": review_state,
+            "submitted_at": now,
+            "html_url": format!("https://github.test/{repo}/pull/{pr}#pullrequestreview-{id}"),
+            "pull_request_url": format!("{base}/repos/{repo}/pulls/{pr}"),
+        });
+        state
+            .repo(repo)
+            .issues
+            .get_mut(&pr)
+            .unwrap()
+            .pull
+            .as_mut()
+            .unwrap()
+            .reviews
+            .push(review);
+        id
+    }
+
+    /// Edits a native pull-request review body, advances GraphQL
+    /// `PullRequestReview.updatedAt`, and records `editor` in GraphQL
+    /// `userContentEdits` without advancing REST `submitted_at` (matching GitHub).
+    pub fn edit_review(
+        &self,
+        repo: &str,
+        pr: u64,
+        review_id: u64,
+        editor: Option<&str>,
+        body: &str,
+    ) {
+        let mut state = self.lock();
+        let now = state.now();
+        let r = state.repo(repo);
+        let review = r
+            .issues
+            .get_mut(&pr)
+            .unwrap()
+            .pull
+            .as_mut()
+            .unwrap()
+            .reviews
+            .iter_mut()
+            .find(|rev| rev["id"].as_u64() == Some(review_id))
+            .unwrap();
+        review["body"] = body.into();
+        r.review_updated_at.insert(review_id, now);
+        r.comment_edits
+            .entry(format!("PRR_{review_id}"))
+            .or_default()
+            .push(editor.map(str::to_owned));
+    }
+
+    /// Replaces the GraphQL `userContentEdits` history for `node_id`.
+    pub fn set_comment_edits(&self, repo: &str, node_id: &str, editors: Vec<Option<String>>) {
+        self.lock()
+            .repo(repo)
+            .comment_edits
+            .insert(node_id.to_owned(), editors);
+    }
+
+    /// Sets the page size used for GraphQL `userContentEdits` pagination.
+    pub fn set_comment_edits_page_size(&self, repo: &str, size: Option<usize>) {
+        self.lock().repo(repo).comment_edits_page_size = size;
+    }
+
+    /// Inline review comments on pull request `pr`, oldest first.
+    pub fn pull_comments(&self, repo: &str, pr: u64) -> Vec<Value> {
+        let mut state = self.lock();
+        let base = state.base.clone();
+        let r = state.repo(repo);
+        r.pull_comments
+            .values()
+            .filter(|c| c.pull == pr)
+            .map(|c| c.json(&base, repo))
+            .collect()
+    }
+
     /// Serves the branches of `repo` from the bare repository at `source`:
     /// what is pushed there is on GitHub.
     pub fn serve_branches_from(&self, repo: &str, source: &std::path::Path) -> &Self {
@@ -668,6 +849,19 @@ impl FakeGitHub {
             .collect()
     }
 
+    /// Every pull request of `repo` as `GET /pulls/{n}` shows it, oldest
+    /// first.
+    pub fn pulls(&self, repo: &str) -> Vec<Value> {
+        let mut state = self.lock();
+        let base = state.base.clone();
+        let r = state.repo(repo);
+        let numbers: Vec<u64> = r.issues.keys().copied().collect();
+        numbers
+            .into_iter()
+            .filter_map(|n| r.pull_json(&base, repo, n))
+            .collect()
+    }
+
     /// An issue's comments, oldest first.
     pub fn comments(&self, repo: &str, number: u64) -> Vec<Value> {
         let mut state = self.lock();
@@ -704,6 +898,48 @@ impl FakeGitHub {
             .unwrap()
             .reviews
             .clone()
+    }
+
+    /// Seeds or replaces a release under `repo` (creating `repo` if absent).
+    pub fn set_release(&self, repo: &str, seed: ReleaseSeed) {
+        let mut state = self.lock();
+        if !state.repos.contains_key(repo) {
+            let id = state.next_id();
+            let (owner, name) = repo.split_once('/').unwrap();
+            state
+                .repos
+                .insert(repo.to_owned(), Repo::new(id, owner, name));
+        }
+        let default_ts = state.now();
+        let html_url = format!("https://github.com/{repo}/releases/tag/{}", seed.tag_name);
+        let assets = seed
+            .assets
+            .into_iter()
+            .map(|asset| ReleaseAssetData {
+                name: asset.name,
+                bytes: asset.bytes,
+                content_type: asset.content_type,
+                updated_at: asset.updated_at.unwrap_or_else(|| default_ts.clone()),
+            })
+            .collect();
+        state.repo(repo).releases.insert(
+            seed.tag_name.clone(),
+            Release {
+                tag_name: seed.tag_name,
+                draft: seed.draft,
+                prerelease: seed.prerelease,
+                html_url,
+                assets,
+            },
+        );
+    }
+
+    /// Removes all seeded releases for `repo`.
+    pub fn clear_releases(&self, repo: &str) {
+        let mut state = self.lock();
+        if let Some(repo) = state.repos.get_mut(repo) {
+            repo.releases.clear();
+        }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, State> {

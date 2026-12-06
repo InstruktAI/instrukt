@@ -73,7 +73,7 @@ If the receiving agent does not recognize or follow the proposed protocol, it re
 
 Durable artifacts are always prose. Requirements, reports, plans, commit messages, and doc snippets must remain readable without access to the working exchange.
 
-A compressed unit is no authored artifact of its own: it is a derived rendering form of one prose source, committed beside the documentation and written in the compressed-unit notation below. Its source stays prose and stays the authority; every rendering that holds a unit names its source, whose full prose one read returns.
+A compressed unit is no authored artifact of its own: it is a derived rendering form of one prose source, committed beside the documentation and written in the compressed-unit notation below. Its source stays prose and stays the authority; every rendering that holds a unit names its source, whose full prose one read returns. Instruction-file renderings and local domain-baseline reads use this same notation; direct snippet and closure reads retain the prose authority.
 
 ### Compressed-unit notation
 
@@ -104,9 +104,7 @@ The following are invalid output:
 - echoing what the other side just said
 - narration that announces work without delivering findings
 
-Linked-output wrappers do not make a message actionable. The wrapped payload is what determines whether the output is valid.
-
-When no valid form applies, the turn still has to close. It closes with the no-output sentinel under `general/policy/no-output-turn`; writing the silence out in prose produces one of the invalid forms above.
+When no valid form applies, do not pad the turn with acknowledgment-only or narration filler.
 
 ## Allowed values
 

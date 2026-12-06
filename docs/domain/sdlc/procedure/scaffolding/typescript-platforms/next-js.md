@@ -30,7 +30,7 @@ when app requirements (auth, payments, per-user rendering) amortize it.
    for the project's needs.
 4. Delivery is a container on itsUP: add the Dockerfile (standalone output)
    and wire the repo to the itsUP reconcile workflow
-   (`Morriz/itsUP` `reconcile.yml`, `secrets: inherit`, `APP_NAME` set).
+   (`InstruktAI/itsUP` `reconcile.yml`, `secrets: inherit`, `APP_NAME` set).
 5. Wire the frontend baseline's applicable branches (SEO, forms, gates,
    buttons) and CI before feature work.
 

@@ -1,5 +1,5 @@
 ---
-description: 'Policy for referencing documentation snippets in AI agent prompts.'
+description: 'Cite snippets by id within their reference boundary; local references run upward, while skill bodies stand alone.'
 visibility: 'public'
 ---
 
@@ -19,17 +19,44 @@ visibility: 'public'
 - A required read names only what the snippet needs beyond the closure of its
   other required reads. A read another read already implies is a validation
   finding that names the read implying it.
+- For local retrieval, references run upward only, from a specific body toward
+  the generic one. In
+  Required reads, a bare domain read included, and in See Also, a `general`
+  snippet names only `general`; a domain snippet names only its own domain
+  and `general`, never another domain; a project snippet names its own
+  project, `general` and any domain, never another project. An `index.yaml`
+  names only its own position's snippets
+  (`general/spec/snippet-authoring-schema`).
 - A published snippet never references project material, neither as a Required
   read nor as a citation. It states the general contract. How one project realizes
   that contract lives in the project's own snippets, which agents working
   there load themselves.
-- A project snippet references its own project's snippets or published ones,
-  never another project's snippets.
 - A placeholder pattern that names the reader's own project — `project/<slug>/…`
   where `<slug>` is the reader's project — is a pattern, not a reference, and may
   appear in any snippet.
-- Third-party sources must appear under **See also** only (soft references).
-  They must not appear in Required reads.
+
+### Skill bodies
+
+- A documentation body selected for skill publication is self-contained:
+  its instructions, selected documents and transitive prerequisites belong to
+  that body and are carried in its own skill. Its documentation references name
+  only material within that skill. Its reader needs no originating computer,
+  separately installed documentation body or platform baseline to carry out its
+  work.
+- Skill publication adds this boundary to the local reference-direction rules.
+  A body excluded from skill publication keeps its local reference contract.
+- A company skill's authored body is the explicitly declared composition of
+  its shared company base and company-owned project knowledge. Its owning
+  publication contract fixes these two source layers; references do not add
+  layers. Selected documents and their transitive prerequisites stay within
+  that declared composition and are carried in the company skill. This
+  company-only composition does not widen an ordinary domain skill beyond
+  its own domain.
+- Skill publication carries its authored body's own specialised knowledge.
+  Importing or bundling documents and prerequisite closures from outside that
+  declared authored body does not satisfy the boundary.
+- Removing or leaving an unresolved reference does not supply the knowledge
+  that reference delegates.
 
 ### Inline citations
 
@@ -52,6 +79,9 @@ visibility: 'public'
   owner's own terms — never the owner's internal structure (a list, a section,
   a heading). A gist that names structure breaks silently when the owner is
   reorganised.
+- Citation and anti-duplication rules operate within the body's permitted
+  reference boundary; they confer no permission to reference or import another
+  body into a published skill.
 
 ## Rationale
 
@@ -69,7 +99,16 @@ visibility: 'public'
   own. A citation into project material is a dead end for every other reader, and
   it ties the general contract to one project's implementation. The dependency runs
   from the specific toward the general, never the reverse.
-- Soft references prevent third-party docs from being auto-included in agent context.
+- Local domains share the mandatory `general` baseline, and a
+  domain is published as one unit by one owner and adopted independently of
+  its siblings: a reference from `general` into a domain, or from one domain
+  into another, either pulls that domain's doctrine into readers that never
+  chose it or dead-ends where it is not adopted. Copying `general` into a
+  domain instead would be duplication, so a domain points up at `general`.
+- A skill reaches readers outside the local installation. A single imported
+  prerequisite can bring its own transitive prerequisites and local assumptions;
+  keeping the prerequisite boundary within the authored body makes package
+  completeness inspectable before export.
 - A rule stated in two snippets is two rules to a reader: each wording is read
   as possibly distinct, and the copies drift until they contradict. The gist
   keeps the emphasis a repetition was reaching for; the id keeps one owner.
@@ -85,10 +124,14 @@ visibility: 'public'
 ## Enforcement
 
 - Static Required reads must appear in a `Required reads` section immediately after the H1 title.
-- Validation reports a Required read that is not a known id or domain, and a read another read's closure already implies.
+- Validation reports a Required read that is not a known id or domain, a read another read's closure already implies, and a Required read or See Also entry against the reference direction.
 - Soft references must appear in a `See also` section at the bottom.
-- Reviewers treat a restated rule whose owner is another snippet as a finding and
-  replace it with a citation.
+- Reviewers judge a skill body's completeness and prerequisites against its
+  reference boundary. Structural reference checks establish declared links;
+  intelligence judges whether the prose still delegates necessary knowledge
+  outside the body. A clean rendering alone establishes no such completeness.
+- Reviewers replace a restated rule with its owner's citation only where the
+  body's reference boundary permits that citation.
 - A change to a snippet extends reference review to the whole of that snippet:
   its author checks every citation in it before committing, and the reviewer
   checks them again, touched or not. Fixes are limited to the citations

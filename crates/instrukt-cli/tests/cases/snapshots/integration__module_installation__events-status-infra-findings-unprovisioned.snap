@@ -1,0 +1,20 @@
+---
+source: crates/instrukt-cli/tests/cases/module-installation.rs
+expression: "redact_machine(&unprovisioned[\"infrastructure\"][\"findings\"])"
+---
+[
+  "nats: the local endpoint lacks the stream INSTRUKT_LOCAL; run instrukt install",
+  "nats: the local endpoint lacks the stream INSTRUKT_LOCAL_DLQ; run instrukt install",
+  "nats: the local endpoint lacks the stream INSTRUKT_ADVISORIES; run instrukt install",
+  "nats: the local endpoint lacks the reader park-procedure-activation-<MACHINE_ID>; run instrukt install",
+  "nats: the local endpoint lacks the reader procedure-activation-<MACHINE_ID>; run instrukt install",
+  "nats: the cluster endpoint lacks the stream INSTRUKT_EVENTS; run instrukt install",
+  "nats: the cluster endpoint lacks the stream INSTRUKT_DLQ; run instrukt install",
+  "nats: the cluster endpoint lacks the stream INSTRUKT_ADVISORIES; run instrukt install",
+  "nats: the cluster endpoint lacks the reader park-procedure-activation-<MACHINE_ID>; run instrukt install",
+  "nats: the cluster endpoint lacks the reader procedure-activation-<MACHINE_ID>; run instrukt install",
+  "nats: the local endpoint lacks the reader park-review-delivery-<MACHINE_ID>; run instrukt install",
+  "nats: the local endpoint lacks the reader review-delivery-<MACHINE_ID>; run instrukt install",
+  "runtime project [TMP]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
+  "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
+]

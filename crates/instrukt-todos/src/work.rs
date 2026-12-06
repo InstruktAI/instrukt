@@ -26,16 +26,23 @@ mod _envelope;
 mod _error;
 mod _fleet;
 mod _github;
+mod _github_mentions;
+mod _github_stamp;
+mod _github_surfaces;
 mod _graph;
 pub(crate) mod _grounding;
-mod _inbound;
+mod _mentions;
+mod _mentions_db;
 mod _model;
 mod _ops;
 pub(crate) mod _ports;
 mod _positions;
+mod _proposals;
 mod _publication;
 mod _reclamation;
 mod _reflect;
+mod _reflection_inbound;
+mod _reflection_session;
 mod _session;
 mod _stamps;
 mod _store;
@@ -59,6 +66,12 @@ pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;
 pub use _github::{GitHubError, OperationAppError};
+pub use _github_stamp::{GitHubCommentStampRequest, GitHubDecisionKind, GitHubReplyOutcome};
+pub use _github_surfaces::{
+    CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, RepoPermission,
+    ThreadRef,
+};
+pub use _mentions_db::MentionCursor;
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,
     TodoId, TodoRecord, TodoRef, Version,
@@ -69,7 +82,7 @@ pub use _ops::{
 };
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
-pub use _session::{GitHubRead, PendingReason, ReflectionStatus, describe};
+pub use _session::{PendingReason, ReflectionStatus, describe};
 pub use _stamps::StampRequest;
 
 /// The clock work reads, injected by the composition root.
@@ -78,21 +91,36 @@ pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 /// The work record of this computer.
 pub struct Work {
     github: Arc<GitHubAccess>,
+    pub(crate) screening_gate: instrukt_outside::Gate,
     home: Home,
     env: Env,
     clock: Clock,
+    runtimes: instrukt_runtime::RuntimeRegistry,
 }
 
 impl Work {
     /// Work over `home`, reading credentials and the caller's session from
-    /// `env` and time from `clock`.
-    pub fn new(home: Home, env: Env, clock: Clock) -> Self {
+    /// `env`, time from `clock`, and runtime adapters from `runtimes`.
+    pub fn new(
+        home: Home,
+        env: Env,
+        clock: Clock,
+        runtimes: instrukt_runtime::RuntimeRegistry,
+    ) -> Self {
         let github = Arc::new(GitHubAccess::new(home.clone()));
+        let gate_clock = Arc::clone(&clock);
+        let screening_gate = instrukt_outside::Gate::new(
+            gate_clock,
+            Arc::new(std::time::Instant::now),
+            instrukt_outside::Report::log(),
+        );
         Self {
             home,
             env,
             clock,
             github,
+            screening_gate,
+            runtimes,
         }
     }
 
@@ -116,6 +144,10 @@ impl Work {
 
     pub(crate) fn env(&self) -> &Env {
         &self.env
+    }
+
+    pub(crate) fn runtimes(&self) -> &instrukt_runtime::RuntimeRegistry {
+        &self.runtimes
     }
 
     pub(crate) fn now(&self) -> Timestamp {

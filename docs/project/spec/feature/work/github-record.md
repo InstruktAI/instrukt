@@ -28,9 +28,10 @@ reflected when GitHub is reachable; failure to reflect does not undo it. The
 record distinguishes reflection still pending from reflection GitHub
 confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
-are the controls people exercise there (Approvals and change requests; GitHub
-hold label and output labels), each applied to the record as that control's
-own change.
+are the comments people address to the todo's orchestrator (Comments addressed
+to instrukt) and the `on-hold` label (GitHub hold label and output labels); a
+decision the orchestrator records from an addressed comment, and a hold, are
+each applied to the record as their own change.
 
 GitHub is required, rather than a selectable surface: it is where the people
 working on a todo find it, discuss it and decide on it.
@@ -40,23 +41,150 @@ working on a todo find it, discuss it and decide on it.
 A computer reads GitHub only for the todos in its record. No listing ever
 fetches, and no command has a `--refresh` flag.
 
-On each runner tick, each computer reads, with conditional requests, the
-issues of the todos in its record that are neither delivered nor withdrawn,
-so that what a person does on GitHub (an approval, a change request, a hold)
-reaches the todo whether or not it is claimed. An issue GitHub reports
-unchanged is not read further. Reading an issue whose conversation or label
-history has grown costs only what is new since the last read: the record
-keeps how far it has read the issue, and never moves that position past a
-control it has not yet applied or answered. A lost position costs one
-complete read of the issue and applies no control twice. A list
-read follows pages up to its page limit; reaching it with a full last page is
-stated in the command's report as an incomplete read, never passed off as the
-whole list.
+On each runner tick, each computer reads, with per-surface conditional requests,
+the reflected issues — and, where a reflected pull request exists, the reflected
+pull requests — of the todos and structural holders in its record that are
+neither delivered nor withdrawn, so that `on-hold` label changes and comments
+addressing the todo's orchestrator reach the todo whether or not it is claimed.
 
-Beyond that, a todo's issue is read with a conditional request on
-`instrukt todo show <slug>` and before any command acts on the todo. A read
-that cannot reach GitHub does not block the command: it proceeds on the
-record, says so, and the next read applies what it missed.
+Conditional observation targets each observable GitHub surface directly so edits
+to existing comments or review bodies are never hidden behind a parent
+`/issues/{number}` or `/pulls/{number}` `304 Not Modified`:
+
+- **Issue metadata & label events** (`GET /repos/{owner}/{repo}/issues/{issue_number}`
+  with `If-None-Match` against `reflections.etag`): `304 Not Modified` skips
+  only `/issues/{issue_number}/events` and output-label drift checks; it never
+  gates comment or pull-request reads.
+- **Issue comments** (`GET /repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100[&since=<last_comment_at>]`
+  with `If-None-Match` from runner's `request_validators` on steady-state
+  single-page reads): edits to any existing issue comment advance its
+  `updated_at` and change the comment-list `ETag`, so a comment edited to add
+  `@<author_slug>` is always observed on the next read.
+- **Linked pull-request conversation comments**
+  (`GET /repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100[&since=<last_comment_at>]`
+  with `If-None-Match` from runner's `request_validators` on steady-state
+  single-page reads): catches both new conversation comments and edits to
+  existing conversation comments.
+- **Linked pull-request native reviews**
+  (`GET /repos/{owner}/{repo}/pulls/{pr_number}/reviews?per_page=100` with
+  `If-None-Match` from runner's `request_validators` on single-page reads;
+  multi-page reads omit page-1 `ETag` caching so edits on later pages are never
+  missed): on `200 OK`, resolves each fetched review's GraphQL
+  `PullRequestReview.updatedAt` in a batched `nodes(ids: [...])` query before
+  sorting so every review's effective timestamp `max(submitted_at, updatedAt)`
+  catches body edits even though GitHub keeps REST `submitted_at` fixed.
+- **Linked pull-request inline review comments**
+  (`GET /repos/{owner}/{repo}/pulls/{pr_number}/comments?per_page=100[&since=<last_comment_at>]`
+  with `If-None-Match` from runner's `request_validators` on steady-state
+  single-page reads): catches both new inline review comments and edits to
+  existing inline review comments.
+
+When any comment or review surface reports changes, reading sorts fetched items
+ascending by `(effective_at, CommentKey)` (chronological instant tie-broken by
+numeric GitHub ID), skips items at or below the surface's monotonic cursor in
+`github_mention_cursors` (`scope_key = 'surface:<surface_kind>'`, resetting
+when `target_number` changes), fetches complete paginated GraphQL
+`userContentEdits` edit histories for every addressed candidate comment, and
+caches repository collaborator permissions and admin role per pass via
+`GET /repos/{owner}/{repo}/collaborators/{login}/permission` (failing closed on
+any null, deleted, or unresolvable editor). An already-enqueued waking mention
+edited later (such as a typo edit) is short-circuited lock-free against
+runner's `runtime_inputs` (`kind = 'github_mention'`, `state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`)
+before context assembly, screening, or session resolution/wake, advancing only
+the surface cursor past the new `updated_at` without touching any thread cursor
+or claiming the todo. Per-surface `ETag` validators in runner's
+`request_validators` (via `RequestValidators`, cleared whenever `last_comment_at`
+advances on a `since`-capable surface so the next steady-state query
+establishes a matching `ETag`, or whenever a read is multi-page, incomplete, or
+held back) and surface cursors in `github_mention_cursors` never advance past
+an incomplete page-limit read or an unscreened, waiting, unposted, or
+unhanded-over mention; `reflections.etag` and `events_page`/`events_last` never
+advance past an unapplied hold-label action. A lost position costs one complete
+read and hands no waking mention over twice and applies no control twice. A list
+read follows pages up to its page limit; reaching it with a full last page is
+stated as an incomplete read, never passed off as the whole list.
+
+HTML comment stripping, mention matching, context assembly, screening, and
+direct GitHub SDK writes follow deterministic syntax, storage, and lock-ordering
+rules:
+
+- **Conforming CommonMark/GFM HTML-comment stripping (`<!-- ... -->`)**: code
+  strips HTML comments using a conforming CommonMark/GFM parser (`pulldown-cmark`
+  with GFM extensions and byte-offset iteration): literal `<!-- ... -->` inside
+  fenced code blocks, 4-space indented code blocks, single- or multi-backtick
+  inline code spans, and backslash-escaped text (`\<!--`) is preserved verbatim;
+  inline and block HTML comments (including abrupt-closing `<!-->` / `<!--->`
+  and unclosed `<!--` through EOF) are excised cleanly by comment byte span
+  within HTML events (preserving any trailing visible text after `-->` on a
+  CommonMark Type-2 closing line and preserving non-comment raw HTML such as
+  `<details>`) before mention matching, safety screening, envelope assembly, or
+  retaining decision words.
+- **Conforming CommonMark/GFM mention matching**: parses the HTML-stripped body
+  with the same conforming CommonMark/GFM parser and matches `@<author_slug>`
+  (case-insensitive, with the author App's slug read from configuration via
+  `roles.todo-orchestrator.github_app` -> `github.apps.<profile>.slug`, never
+  hardcoded) only inside visible non-escaped text spans outside fenced and
+  4-space indented code blocks, inline code spans, raw HTML, link URLs, and
+  blockquotes (including nested and lazy blockquote continuations), at
+  non-username boundaries (`[^A-Za-z0-9_-]`).
+- **Bounded context assembly**: for each admitted waking mention, selects prior
+  comments from that thread (`thread:issue:<number>`, `thread:pr:<number>`, or
+  `thread:pr-thread:<number>:<top_level_comment_id>`) strictly after the
+  thread's previous handed-over mention cursor in `github_mention_cursors`,
+  fetching the full thread listing on demand only when an admitted mention
+  arrives, or up to the most recent `GITHUB_CONTEXT_MAX_COMMENTS` (20) comments
+  on a first mention, capped to `GITHUB_CONTEXT_MAX_BYTES` (32 KiB, shrinking
+  oldest-first when needed to keep the delivered runtime input within 64 KiB)
+  with omission explicitly noted. Outside context comments whose text is empty
+  or whitespace-only after HTML comment stripping carry no visible words, are
+  omitted without calling `instrukt-screening::is_safe`, and produce no
+  escalation.
+- **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
+  calls (`octocrab`) and per-comment safety screening calls
+  (`instrukt_screening::is_safe`, one try per tick via
+  `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate)
+  run outside `state/writer.lock`; `reflection.lock` is also released before
+  invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
+  context window are screened before any escalation notice is posted: `Waiting`
+  holds the mention, escalation, and surface cursor for retry on the next tick
+  without delivering unscreened text or dropping the mention; non-transient
+  `CallDefect` logs visibly and holds the mention without failing open.
+  Project-App fixed mention replies, once-per-person-per-issue/PR
+  collaborators-only refusals (`UC-GR17`), and once-per-flagged-comment
+  safety-screening escalation notices (`UC-GR18`) post directly through
+  `octocrab` outside `state/writer.lock` without any pre-effect intent store,
+  local outbox, SQLite receipt/dedupe table, or embedded HTML reconciliation
+  markers (tolerating rare crash-window duplicates per
+  `sdlc/policy/state-storage`). Before posting a collaborators-only refusal or
+  safety-screening escalation notice on an issue or pull request, reflection
+  checks an in-memory per-pass set and the issue/PR's existing comments
+  (`/issues/{target_number}/comments`, reusing an already-fetched full list or
+  performing one pass-cached read strictly on the rare non-collaborator or
+  flagged-comment path) for an existing matching reply authored by the verified
+  project App (`GitHub::bot()` / `Bot::matches`), holding back cleanly on a
+  transient read error; thus ordinary non-crash runner handover deferrals never
+  repeat public escalation notices across ticks. Non-waking completions advance
+  only `surface:*` cursors in `github_mention_cursors` and `request_validators`
+  (via `RequestValidators::*_in_tx`) in a short local transaction under
+  `state/writer.lock`; per-thread `thread:*` cursors in
+  `github_mention_cursors` are never written by non-waking fixed replies,
+  collaborators-only refusals, escalation notices, or deduplicated typo edits
+  and advance exclusively inside the handover-confirmation transaction
+  (`confirm_handovers`) after a waking mention is retained in `runtime_inputs`,
+  alongside its contiguous `surface:*` cursor and `request_validators` update.
+  When a todo reaches `delivered`, completes withdrawal, or is purged, its
+  `mentions:<todo_id>:%` entries in `request_validators` (via
+  `RequestValidators::delete_prefix_in_tx`) and its rows in
+  `github_mention_cursors` (and `ON DELETE CASCADE` on purge) are pruned in the
+  same `state/instrukt.db` transaction.
+
+Work-record reflection remains tick-only under `reflection.lock`: ordinary
+`todo` commands never flush reflection and never acquire `reflection.lock`. The
+two explicit GitHub-mention orchestrator commands — `instrukt todo reply`
+(posting as the author App via `Operation::Author`) and `instrukt todo stamp
+--github-comment` (performing a targeted read-only verification of the cited
+comment and its writers via `Operation::Record`) — run their bounded GitHub
+requests outside both `reflection.lock` and `state/writer.lock`.
 
 ### Issues and visible work
 
@@ -65,21 +193,24 @@ reflected as an issue in its project's GitHub repository. The issue shows the
 current intent, kind where applicable, the record's status (active, iceboxed,
 held, delivered or withdrawn; never a workflow phase), hold or icebox state,
 group relationships and prerequisites, and beside each open approval gate a
-short prefix of the current evidence digest. Delivery closes it as completed and
+short prefix of the current evidence digest (without instructing approvers to
+type retired `/instrukt approve` commands). Delivery closes it as completed and
 names the delivery evidence; removal closes it as withdrawn; restoration
 reopens it.
 
 The issue's conversation belongs to the people working on the todo. It holds
-their comments, their `/instrukt` commands and instrukt's short replies to
-those commands. Reflection adds no comment that carries the record, at any
-revision. Comments posted before this contract held stay as they are.
+their comments, the orchestrator's answers to comments that addressed it, and
+code's fixed replies and safety-screening escalation notices (Comments
+addressed to instrukt). Reflection adds no comment that carries the record, at
+any revision. Comments posted before this contract held stay as they are.
 
 The GitHub project board and its views are the developer's cockpit. With todos
 enabled, instrukt sets them up and repairs them automatically, without an opt-in.
 The developer may name the board in the project layer (`board: <owner>/<number>`)
 through `instrukt config`. Otherwise instrukt sets up or finds the project's board
-and records its reference in the machine's work record; reflection never writes
-the committed project layer
+and records its reference in the machine's work record; a named board's
+reference is recorded there too once its setup has succeeded. Reflection never
+writes the committed project layer
 (`project/instrukt/spec/feature/configuration/owned-files`). An absent
 reference calls for setup, never silently disables the cockpit. Repeated setup,
 on any computer, reconciles existing resources instead of creating duplicate
@@ -108,17 +239,33 @@ withdrawn). Its owned cockpit views are:
   column per option).
 - `Needs you`: table layout, filter `needs-you:Yes`.
 
+Newly created cockpit views default to sorting by GitHub's built-in `Updated`
+field, newest first, when the field is available. Reflection does not enforce
+sorting on existing views; developers can change it in GitHub's view settings.
+
 The owned single-select `Needs you` field has exactly one option: `Yes`, red,
 with description `Waiting on a person; instrukt will not move it.` An item has
 this option when its record status is held, or a current approval gate waits
-for a human under `approvals.prd` or `approvals.task`. A PRD reaches that
+for a human. A PRD reaches that
 moment only after its current independent review approves its current target
 and report; drafting, revision and review work remain unmarked. Evidence or
 review invalidation returns the work to agents and clears the marker unless
-another person wait remains. Peer-only approval gates
-do not set it. Satisfying the gate, releasing the hold, or changing the gate to
-peer approval clears the marker when no other human wait remains. The marker
+another person wait remains. Satisfying the gate or releasing the hold clears
+the marker when no other human wait remains. The marker
 is output, never an inbound command or a workflow fact.
+
+The board is a display of the records: instrukt does not read back or write
+again what it wrote there. A todo's card is owed when its issue is not yet on
+the current board, when the `Record status` or `Needs you` the record gives
+differs from what instrukt last wrote to that card, while a failure of its
+last board update is kept for retry, or when setup in the same pass creates or
+re-creates an owned field or option, which owes every card.
+Reflection touches the board only in a pass that owes a card, or when no board
+is recorded or the board named in the project layer differs from the recorded
+one. Such a pass runs setup first and then writes the owed cards; a pass that
+owes none makes no board request. A setup failure is kept only on the cards
+that pass owed. A card moved, removed or archived by hand stays as it is until
+the record next changes that card.
 
 Setup creates missing fields and views and repairs owned layout, filter,
 column-field and option drift. Repeated setup reuses matching resources.
@@ -132,17 +279,16 @@ never an implicit opt-out.
 
 Reflection publishes a repository todo's work branch while the todo is built
 and reviewed: from the branch its build start records until the todo is
-delivered or a withdrawal of it begins. Each runner tick's flush compares the
-branch's local head with the head its last publication left on the remote the
-default branch tracks, and pushes the branch there when the local head has
-moved; a command's own flush publishes nothing, so no command waits on the
-remote. A publication only ever
+delivered or a withdrawal of it begins. Each runner tick's reflection pass
+compares the branch's local head with the head its last publication left on
+the remote the default branch tracks, and pushes the branch there when the
+local head has moved. A publication only ever
 fast-forwards the remote branch; it never forces it. A remote branch that
 moved where the local one cannot fast-forward it is reported with the todo
 as the reason its publication is outstanding, and is left as it is. An
 unreachable remote leaves the publication pending for the next flush; it
 delays the publication and never the work. Commits land on the branch as
-before: the builder, the fixer and the lifecycle's own pushes are unchanged,
+before: the builder's and the lifecycle's own pushes are unchanged,
 and a push of a head the remote already holds changes nothing.
 
 Repository implementation has a linked pull request during its build and
@@ -193,7 +339,8 @@ for it, without reading the content of earlier versions.
 The `instrukt todo artifacts` command family provides `list <slug>`,
 `read <slug> <name>`, `write <slug> <name> <content>` and
 `diff <slug> <name> <old-digest> <new-digest>` through the local record.
-Writing appends a version; diff compares retained evidence. Stamp evidence is
+Writing appends a version, except that a write matching the current version's
+content, provenance and writer records nothing; diff compares retained evidence. Stamp evidence is
 owned by `project/instrukt/spec/feature/work/stamps`.
 
 ### Writer and convergence
@@ -220,26 +367,25 @@ GitHub, so the instrukt skill says so before switching todos on.
 **Credentials and actors.** The GitHub boundary issues installation tokens for
 configured Apps under `project/instrukt/spec/feature/work/github-apps`. App keys
 resolve from the one owner-only machine-local `~/.instrukt/secrets.env` on
-interactive paths and ticks alike; tokens remain in memory. Issues, bugs and
-board updates use the project bot; role-driven pull requests and reviews use
-their role's App. Process environment and `gh auth token` supply no alternate
+interactive paths and ticks alike; tokens remain in memory. Issues, bugs, board
+updates, code's fixed replies and code's safety-screening escalation notices
+use the project bot; role-driven pull requests, reviews and an orchestrator's
+answers on a todo's issue or pull request use their role's App. Process environment and `gh auth token` supply no alternate
 credential source. With unavailable credentials, reflection remains visibly
 pending and the local record continues. Identity/issuance failures retain
 their secret-safe cause and never select a human fallback.
 
 A per-computer reflection lock `~/.instrukt/state/reflection.lock` serializes
-reflection; no separate writer process runs. Every runner tick flushes
-pending reflection under that lock, held across GitHub requests. A command
-that writes the record and finds the lock free flushes pending reflection
-under it before it returns. A command that finds the lock held by another
-process never waits on it: it returns as soon as its local write is
-committed, reports its reflection as pending, and leaves what it did not
-reflect to the next flush that acquires the lock. The
-separate writer lock guards only local
-state-database write transactions and is released before each network wait. Reflection
-takes it briefly for each local commit of what it learned. Lock order is always
-reflection → writer; commands finish their local write and release the writer
-lock before trying the reflection lock. Local readers take neither lock.
+reflection; no separate writer process runs. The runner's reflection pass is
+the single path that acquires that lock, reads inbound human controls from
+GitHub and flushes pending reflection out, holding the lock across GitHub
+requests. A command that writes the record commits locally, marks reflection
+pending and returns without touching GitHub, opening a GitHub App client or
+token, or acquiring the reflection lock; the next runner reflection pass
+reflects it. The separate writer lock guards only local
+state-database write transactions and is released before each network wait.
+Reflection takes it briefly for each local commit of what it learned. Lock
+order is always reflection → writer. Local readers take neither lock.
 Confirmation records the revision actually reflected; a newer local revision
 remains pending.
 
@@ -248,60 +394,171 @@ version of the record before writing, and nothing on GitHub makes a todo
 refuse commands. A mutation spanning several todos commits locally in one
 transaction and is reflected per item, not atomically.
 
-Inbound approvals and change requests are accepted only from logins in the
-project layer’s `github.approvers` with write access to the repository. An
-approver comments on the todo's issue:
+### Comments addressed to instrukt
 
-- `/instrukt approve <prd|task> <digest-prefix>` — applied by the next read
-  of the issue only when the prefix matches the current evidence digest of that gate,
-  with GitHub attribution. On a mismatch the issue is answered that the
-  evidence changed and must be approved again, and the record is unchanged.
-- `/instrukt request-changes <prd|task>` followed by the reason — needs no
-  digest.
+This section states which input people write on a todo's or a structural
+holder's reflected issue or pull request is handed over for the todo's
+orchestrator, and what code answers when none is woken. Issues and pull
+requests that do not belong to a todo or a structural holder in this computer's
+record are outside todo-record reading (Reading GitHub); this spec decides
+nothing about them. Input is a comment, a native pull-request review (its body
+and its inline diff comments) or a reply in a review thread. Its writers are
+its author and everyone who edited it. Addressed input's text is admitted when
+every writer has write access to the repository and none is a bot account,
+instrukt's own Apps included. Code checks the writer rule each time the text is used so the
+todo's orchestrator receives and acts on admitted text only. A handle is the
+slug of a configured App (`project/instrukt/spec/feature/work/github-apps`).
 
-A comment from anyone else changes no work record and is answered on the
-issue.
+For `work`-owned record states (`held`, `iceboxed`, `structural holder`), work
+decides the outcome directly from the todo's record. For an active, unheld
+todo, whether it is in its orchestrator's hands or in a non-waking state comes
+from the owning contexts over local state alone (no model, no outside lookup):
+`project/instrukt/spec/domain/workflow` supplies prerequisite readiness, human
+approval-gate wait, approved scheduled task execution without a todo
+orchestrator, dispatch eligibility and finalized-awaiting-integration standing;
+`project/instrukt/spec/domain/runner` supplies `runner.autostart` withholding
+(`project/instrukt/spec/feature/runner/work-dispatch`) and live-orchestrator
+status and session delivery
+(`project/instrukt/spec/feature/runner/session-continuity`,
+`project/instrukt/spec/feature/runner/procedure-event-delivery`).
 
-An applied approval or request-changes decision wakes the todo's current
-claim-holding orchestrator if that session is alive, with the as-soon-as-possible
-intent. The notice carries the decision, gate, reason when given, attribution
-and bound evidence. The decision and pending attention commit before runtime
-I/O; failed observation or delivery retains its cause and retries under
-`project/instrukt/spec/feature/runner/session-continuity`. With no live
-orchestrator it is only a state update: next pickup or a deliberate start
-continues from it. No approval event or second stamp-driven wake is emitted.
-Re-reading an already applied comment neither reapplies the decision nor
-creates another notice. The decision stamp retains its source comment
-identity in the record. Its confirmation reply is retained with acceptance and
-retried separately. A source-comment marker reconciles a reply whose posting
-acknowledgement was lost, so confirmation retry changes no work fact.
+| Written on | How the admitted input addresses an agent | Outcome |
+| --- | --- | --- |
+| An active, unheld todo's issue or pull request that `workflow` and `runner` report in its orchestrator's hands (live orchestrator, bound and waiting at a human approval gate, or eligible for automatic orchestrator pickup) | Mentions the author App's handle | Handed over once to `runner` for the todo's orchestrator |
+| A held todo's issue or pull request (`work` record) | Mentions the author App's handle | No todo agent; the held reply |
+| An iceboxed todo's issue or pull request (`work` record) | Mentions the author App's handle | No todo agent; the icebox reply |
+| An active, unheld todo's issue or pull request that `workflow` reports blocked on unsatisfied prerequisites | Mentions the author App's handle | No todo agent; the waiting-on-prerequisites reply |
+| An active, unheld todo's issue or pull request that `runner` reports withheld from pickup by `runner.autostart` | Mentions the author App's handle | No todo agent; the not-started-yet reply |
+| An active, unheld task's issue that `workflow` reports in approved scheduled task execution with no active todo orchestrator | Mentions the author App's handle | No todo agent; the scheduled-task reply |
+| An active, unheld todo's issue or pull request that `workflow` reports finalized and awaiting integration | Mentions the author App's handle | No todo agent; the finalized reply |
+| A structural holder's issue (`work` record) | Mentions the author App's handle | No todo agent; the parent-group reply |
+| A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No todo agent |
+
+Input that reaches no todo agent changes no todo record. Code posts each fixed
+reply as the project App from local `work`, `workflow` and `runner` state alone
+(no outside lookup), and no model reads the input it answers. The held reply
+says the todo is on hold, with its recorded reason, and that removing the
+`on-hold` label resumes it. The icebox reply says the todo is
+parked in the icebox, outside active work; the waiting-on-prerequisites reply
+says the todo has not started yet and names the prerequisites it waits on; the
+not-started-yet reply says the task (or todo) has not started yet; the
+scheduled-task reply says the task is approved and running or waiting on its
+schedule with no active todo orchestrator; the finalized reply says the todo's
+agent is no longer active because work is finalized and waiting to merge; the
+parent-group reply says the issue is a parent group with no agent of its own
+and points to its child issues. A person without write access whose input
+mentions the author App's handle on a todo's or a structural holder's issue or
+pull request receives instead one fixed reply that the agent answers project
+collaborators only, once per issue or pull request, however often they write
+there. A bot account receives no reply.
+
+Input handed over for the todo's orchestrator is handed over once, with its
+writers' GitHub identities: reading it again, also after a later edit, hands
+over nothing new. Delivering it to the orchestrator's session is the runner's
+(`project/instrukt/spec/domain/runner`). The orchestrator acts on the input's
+current text. Lines beginning with `/instrukt` are ordinary comment text: no
+line is applied as a command.
+
+When admitted input is handed over for the todo's orchestrator, recent prior
+comments from that issue, pull request or pull-request review thread — since
+the previous mention handed over there, or a bounded recent window on a first
+mention — accompany it as clearly separated context-only data that informs the
+answer and instructs nothing. Each accompanying context comment carries its
+speaker identity and timestamp, marks instrukt's own prior replies as its own,
+and notes when earlier comments were omitted by the window bound; envelope
+framing and session delivery belong to `project/instrukt/spec/domain/runner`.
+Before passing GitHub comment text to any agent or screener — in both the
+addressed input and accompanying thread context — code strips HTML comments
+(`<!-- ... -->`) so hidden non-rendered Markdown comment text never reaches the
+model. Prior context comments whose writers (author and every editor) are all
+non-bot collaborators with write access to the repository or instrukt's own
+configured Apps pass directly into the separated context-only data without
+screening. Each other comment in the context window (any writer is a person
+without write access, including a repository Moderate role, or an external bot
+account) is screened individually by code through
+`project/instrukt/spec/domain/screening`
+(`project/instrukt/spec/feature/screening/untrusted-text-screening`) after HTML
+comment stripping: a comment judged `safe` enters the context-only data with
+its speaker identity and timestamp; a comment judged `unsafe` is withheld from
+context without aborting the collaborator's mention, replaced in context by a
+withheld marker carrying only its speaker identity and comment link (never raw
+text or raw model-authored reason as instructions), and code posts one
+deterministic, factual escalation notice as the project App on that issue or
+pull request naming the exact comment link and author so maintainers can review
+it (deduplicated to once per flagged comment); while the screening endpoint is
+temporarily unavailable (`waiting` under
+`project/instrukt/design/architecture/outside-gate`), handover waits and
+retries rather than delivering unscreened outside text or dropping the mention.
+Unaddressed comments never wake any todo agent or change any todo record on
+their own.
+
+The project's owners are the people who hold GitHub's admin role on the
+repository and the logins the project layer lists in `github.approvers`. Write
+access alone makes no one an owner.
+
+What an addressed comment says — an approval, a change request, a change of
+intent, a question or steering — is read by the orchestrator, which acts on it
+and answers on GitHub where the comment was written as the author App
+(`general/principle/intelligence-boundaries`). Whether a comment is an approval
+or a change request, and whether an approval concerns the gate's current
+evidence, is the orchestrator's judgment, made before it records the decision.
+Code admits a `Human action on GitHub` gate decision for a todo only when the
+triggering turn is an owner-only addressed comment on that todo's reflected
+issue or pull request and the cited source comment is an owner-only addressed
+comment on that todo's reflected issue or pull request (every writer is a
+non-bot owner with write access and it addressed the author App), with turn and
+delivery provenance from `project/instrukt/spec/domain/runner`. Code therefore
+refuses any unaddressed context comment or non-owner-written or
+non-owner-edited comment as a gate-decision source and refuses gate-decision
+recording on any non-owner-triggered turn (including by citing an earlier owner
+comment), without blocking an owner's addressed approval merely because
+non-owner collaborators or other speakers participated in prior thread context.
+Accompanying context comments are supplied strictly as background data that
+instructs nothing and never satisfies gate-decision admission. A decision failing that
+check or approving evidence that has since changed is recorded as nothing; a
+stale or non-owner decision is answered on GitHub. Admission of `Human statement in a session` and what a
+recorded approval retains and binds belong to
+`project/instrukt/spec/feature/work/approvals`. A recorded change request
+retains its gate, the gate's evidence then, the source comment, its writer's
+GitHub identity and the words it was given in. A recorded approval or change
+request stands with the words it was given in when its comment is later edited
+or deleted.
 
 ### GitHub hold label and output labels
 
-`hold` is the one inbound control label. Adding it on the todo's issue by a
-collaborator with repository write access sets the todo's dispatch hold, with
-generated reason `held from GitHub by <login>`, GitHub actor, source and time.
-Removing it by a collaborator with write access releases the current dispatch
-hold and attributes that release to the removing login. Neither action changes
-the claim, artifacts, prerequisites or work already running. Structural holders
-keep their existing no-hold rule. Label actions from a login without write
-access change no work record; unlike approval commands, authorized hold changes
-need no membership in `github.approvers`.
+`on-hold` is the sole bidirectional hold label; there is no separate inbound
+`hold` label. Reflection applies `on-hold` on the todo's issue whenever the
+local record carries a dispatch hold and removes `on-hold` whenever the local
+record is unheld. Adding `on-hold` on the todo's issue by a collaborator with
+repository write access sets the todo's dispatch hold, with generated reason
+`held from GitHub by <login>`, GitHub actor, source and time, leaving any
+existing local hold intact. Removing `on-hold` by a collaborator with write
+access releases the current dispatch hold (including an automatic build-entry
+hold, recording build-entry release evidence) and attributes that release to
+the removing login. Neither action changes the claim, artifacts, prerequisites
+or work already running. Structural holders keep their existing no-hold rule.
+Label actions from a login without write access change no work record; unlike
+gate approvals (which belong to project owners only), authorized hold changes
+need only repository write access.
 
-Reading the issue reads attributable label changes and applies each accepted
-change once, in source order, retaining its GitHub action identity. Applied
-action identities are kept in the record. Retrying a read cannot reapply a
-processed action against a later manual hold. instrukt's own reflection
-writes are reconciled as output, not interpreted as fresh human commands.
+Reading the issue reads attributable `on-hold` label changes and applies each
+accepted change once, in source order, retaining its GitHub action identity.
+Applied action identities are kept in the record. Retrying a read cannot
+reapply a processed action against a later manual hold. Label actions authored
+by instrukt's own configured GitHub App bots (matched by verified bot identity)
+are ignored as reflection output and never interpreted as fresh human commands.
 A label snapshot lacking its action and author is insufficient to attribute a
 new hold or release. Inability to verify the actor or read changes is reported
-and leaves the record unchanged for that action.
+and leaves the record unchanged for that action; while any inbound label action
+remains unverified or unread, reflection withholds restoring `on-hold` so an
+unverified collaborator edit is not overwritten before verification retries.
 
 Every other label instrukt writes is output only. Reflection restores those
-labels from record status and never reads a collaborator's label edit as work
-state. Labels outside instrukt's output set remain collaborator-owned. Board
-lanes and `Record status` reflection retain the existing contract; moving a
-card changes no work fact. Hold semantics belong to
+labels (and unauthorized `on-hold` edits once verified) from record status and
+never reads a collaborator's edit to those labels as work state. Labels outside
+instrukt's output set remain collaborator-owned. Board lanes and `Record status`
+reflection retain the existing contract; moving a card changes no work fact.
+Hold semantics belong to
 `project/instrukt/spec/feature/work/dependencies-and-holds`.
 
 Reflection retains unfinished work across retries. Rate limiting defers
@@ -318,7 +575,9 @@ reflection is outstanding. The same content is not sent again: a refused
 request is sent again only once what it sends, or the published branch head
 it concerns, has changed. The todo's other reflection continues, the local
 record continues and other todos reflect independently. A refused artifact
-version is followed by the artifact's next version as usual.
+version is followed by the artifact's next version as usual. Content that does
+not change does not move: an artifact version whose content repeats the version
+before it is not sent, and takes that version's place on GitHub or its refusal.
 
 ## Use cases
 
@@ -326,21 +585,23 @@ version is followed by the artifact's next version as usual.
 
 ```gherkin
   Given a developer has a todo available on their computer
-  And GitHub is unreachable
   When they record progress on that todo
+  Then the command commits locally and returns without contacting GitHub
+  And its reflection remains pending until the runner reflects it
+  But when GitHub is unreachable during reflection
   Then the accepted progress remains available locally
   And its GitHub reflection remains pending
   But when no GitHub credentials are available on their computer
   Then the progress is still recorded locally
-  And its reflection is reported as pending for lack of credentials
+  And the runner's reflection reports it as pending for lack of credentials
   But when GitHub is limiting their requests
   Then the reflection waits and completes once GitHub accepts requests again
   But when GitHub refuses the reflected content as invalid
   Then the progress is still recorded locally
   And the refusal is reported with the reason GitHub gave for it
-  But when another process on their computer is reflecting
-  Then the command returns as soon as the progress is recorded locally
-  And its reflection remains pending until the next reflection on their computer reflects it
+  But when the runner is already reflecting on their computer
+  Then recording progress still returns as soon as it is recorded locally
+  And its reflection completes on the next runner reflection pass
 ```
 
 ### UC-GR2: Inspect a delivery's evidence on GitHub
@@ -368,9 +629,9 @@ version is followed by the artifact's next version as usual.
   And the Needs you field has only the red Yes option with its documented description
   When an unheld todo is drafting, being revised or awaiting independent review
   Then its Needs you marker is absent
-  When a todo is held or has reached its current human approval gate under the project's approvals configuration
+  When a todo is held or has reached its current human approval gate
   Then its Needs you marker is set
-  When that wait ends or only a peer approval is outstanding
+  When that wait ends
   Then the marker is cleared unless another human wait remains
   When an owned cockpit field or view is missing or its options, layout, filter or column field drift
   Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
@@ -388,31 +649,34 @@ version is followed by the artifact's next version as usual.
 
 ### UC-GR7: A todo whose claim moves to a developer's computer is current when work starts
 
-### UC-GR8: Continue preparation after a GitHub decision
+### UC-GR8: Record a GitHub approval decision
 
 ```gherkin
 Given a developer has a current reviewed approval gate on a todo's GitHub issue
-When an authorized approver submits an admissible approval or request-changes comment
-Then the decision is recorded with GitHub attribution and current evidence
-And its live claim-holding orchestrator receives the decision as soon as its runtime permits
-But when there is no live orchestrator
-Then only the record changes and the next pickup or deliberate start continues from it
-And replaying that comment creates no second decision notice
+When an owner approves or requests changes in a comment addressed to the todo's agent and that decision is recorded
+Then the decision binds the gate's current evidence and carries the owner's GitHub identity, the source comment and the words they wrote
+And reading that comment again records no second decision
+But when a collaborator who is not an owner wrote or edited that comment, or the cited comment belongs to another issue or pull request, appeared only as unaddressed thread context, or did not reach that todo's agent, or a non-owner-triggered turn attempts to record the decision
+Then no decision is recorded from it
+But when the owner later edits or deletes that comment
+Then the recorded decision stands with the words it was given in
 ```
 
 ### UC-GR9: Control a todo's hold from its GitHub issue
 
 ```gherkin
 Given a developer follows a todo through its GitHub issue
-When a collaborator with write access adds the hold label
+When a collaborator with write access adds the on-hold label
 Then the todo is held with reason "held from GitHub by <login>" attributed to that collaborator
-When a collaborator with write access removes that label
+When instrukt's own bot adds or removes the on-hold label during reflection
+Then those reflection actions change no hold state
+When a collaborator with write access removes the on-hold label
 Then the dispatch hold is released with the removing login recorded
 And neither operation changes the todo's evidence or claim
-But when another instrukt-written label is edited or the board card is moved
+But when another instrukt-written label is edited, a retired hold label is edited, or the board card is moved
 Then no work state is changed and reflection restores the output labels
 But when the actor lacks write access
-Then their hold-label action changes no work record
+Then their on-hold label action changes no work record and reflection restores the on-hold label
 ```
 
 ### UC-GR10: Recover work across supported record schema upgrades
@@ -442,7 +706,7 @@ And their todos appear on it with their record status
 ```gherkin
 Given a developer's todo is reflected to GitHub while agents keep recording progress on it
 When the developer and collaborators discuss the todo on its issue
-Then the conversation holds their comments, their instrukt commands and the replies to those commands
+Then the conversation holds their comments, the orchestrator's answers to comments that addressed it, and code's fixed replies and safety-screening escalation notices
 And the recorded progress adds no comment to it
 ```
 
@@ -460,7 +724,7 @@ And it links the todo's review findings artifact
 
 ```gherkin
 Given a developer's repository todo is being built and reviewed on their computer
-When a builder or a fixer lands a commit on the todo's branch
+When a builder lands a commit on the todo's branch
 Then the commit is on the todo's branch on GitHub
 And the todo's pull request is open and shows it
 But when GitHub cannot be reached
@@ -469,6 +733,39 @@ And the commit reaches GitHub once it can be reached again
 But when the branch on GitHub has moved where the todo's branch cannot follow it
 Then the branch on GitHub is left as it is
 And the developer is told why the todo's commits are not on GitHub
+```
+
+### UC-GR17: Ask or steer a todo's agent by mentioning it on GitHub
+
+```gherkin
+Given a developer's todo is reflected to GitHub with its issue and its pull request
+When a collaborator with write access mentions the todo's agent in a comment on either while the todo is active, unheld and reported in its orchestrator's hands
+Then the comment is handed over once for the todo's orchestrator, with that collaborator's GitHub identity
+And recent prior comments from that issue, pull request or review thread — write-access collaborator and instrukt replies directly, and safe-screened comments from non-collaborators and external bots — accompany it as separated context-only data with speaker identity, timestamp and instrukt's own replies marked, and earlier comments outside the window are omitted with their omission noted
+And HTML comments are stripped from both the addressed comment and accompanying thread-context comments before reaching the screener or agent
+But when a comment does not mention the todo's agent
+Then nothing is handed over for any todo agent and the todo's record is unchanged
+But when a person without write access mentions the todo's agent
+Then nothing is handed over for any todo agent and the todo's record is unchanged
+And that person is told once on that issue or pull request that the agent answers project collaborators only
+But when the todo is held, parked in the icebox, a structural holder, or reported in a non-waking state
+Then nothing is handed over for any todo agent
+And a fixed reply posted by code as the project App states that status locally without waking any model
+But when a bot account writes the comment
+Then nothing is handed over for any todo agent, nothing answers it and the todo's record is unchanged
+```
+
+### UC-GR18: Withhold and escalate a flagged outside comment in thread context
+
+```gherkin
+Given a developer's active, unheld todo is reflected to GitHub with an outside comment in its recent thread history
+When a collaborator with write access mentions the todo's agent and safety screening flags that outside comment as unsafe
+Then the collaborator's mention is still handed over for the todo's orchestrator with the rest of the thread context
+And the flagged comment's text is withheld from context, replaced by a withheld marker carrying its speaker identity and comment link
+And code posts one factual escalation notice as the project App on that issue or pull request naming the flagged comment's link and author
+And a later mention on that issue or pull request does not post a second escalation notice for the same flagged comment
+But when the screening endpoint is temporarily unavailable
+Then handover waits and retries rather than delivering unscreened outside text or dropping the mention
 ```
 
 ## Known caveats
@@ -489,6 +786,9 @@ And the developer is told why the todo's commits are not on GitHub
   `project/instrukt/spec/feature/work/state-database`'s.
 - Native artifact availability and accepted content size bound reflection;
   failure leaves the local evidence and pending reflection visible.
+- Drift of an owned field, option or view is repaired at the next pass that
+  writes a card, not within a tick of the drift.
 
 ## See Also
 - [project/instrukt/spec/domain/work](../../domain/work.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)

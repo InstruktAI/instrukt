@@ -41,24 +41,14 @@ credential of the project identity scoped to it
 (`project/instrukt/spec/feature/work/github-apps`, Readiness for automatic
 review), issued only for an opted-in project.
 
-### Observation store
+### Observation validators
 
-The pages kept for this source are a derived copy of GitHub's answers and live
-in a store of their own.
-
-| Store | Holds | Written by | Write-isolation unit |
-| --- | --- | --- | --- |
-| `state/review-observation.db` | The pages of the current pull-request listing, each with its conditional validator. | The tick's review observation only. | `state/review-observation.lock` |
-
-No command a caller waits on writes this store, and no write to it takes the
-state database's writer lock, so a pass that reads many pages delays no
-command (`sdlc/policy/state-storage`, Write isolation follows contention). It
-has the shape of the history store
-(`project/instrukt/spec/feature/runner/history`, History store): one writer,
-its own lock, readers without a lock. A page beyond the current listing is
-removed in the same pass. The store holds nothing else, so removing it loses no
-fact: rebuilding costs one unconditional request per page. The poll deferral is the one the other
-GitHub sources already keep.
+The conditional ETag validators and cached page bodies for pull-request listing
+pages live in `state/instrukt.db`'s shared `request_validators` table
+(`review:pulls:page:<page>`), updated in one short WAL transaction after all
+HTTP page reads finish (never holding `state/writer.lock` across HTTP I/O).
+Pages beyond the current listing are pruned in the same transaction. No
+dedicated observation database or lock file exists.
 
 ### Which heads are reviewed
 
@@ -176,43 +166,24 @@ commit, also when another pull request, or the same one again, makes the commit
 owed in the meantime. Its verdict reaches every eligible pull request that has
 the commit as its head when the verdict is published.
 
-While a commit is owed and has no live request, the runner emits the next
-request for it under the next number, addressed to the lowest-numbered eligible
-pull request that has it as its head at that moment. Each further request for
-one commit waits longer than the one before, up to a bound, so a reviewer that
-cannot finish is not started in a loop and the commit is never given up.
+When a commit is owed and has no logged `runner.review_needed` request yet, the
+runner emits one `runner.review_needed` event (`request: 1`) addressed to the
+lowest-numbered eligible pull request that has it as its head. Delivery retry,
+redelivery and dead-letter parking belong to NATS JetStream and the shared
+event consumers (`project/instrukt/spec/feature/runner/event-consumers`); no
+separate per-commit exponential re-emit schedule runs in the review pass.
 
-Work reads two answers from the runner when it admits a verdict: the first
-always, the second only where the first shows that a request of the commit
-reached the session that offers a revision
-(`project/instrukt/spec/feature/work/github-apps`, Admission of review
-evidence).
+Work reads one answer from the runner when it admits a verdict: the commit's
+requests from delivery's own records (`project/instrukt/spec/feature/work/github-apps`,
+Admission of review evidence).
 
 | Asked | Answered from |
 | --- | --- |
 | A commit's requests: each one's number, its standing, the session it was handed over to, an ended request's disposition, whether an ended request that delivery selected is still to be handed over, and its pinned base | Delivery's own records. |
-| Which input opened the turn a named session has in progress, with regard to that commit's requests handed over to that session | One read of the runtime for the turn the session has in progress and the input that opened it, compared with the frozen content of those handovers. |
-
-The second answer is one of four: a request of that commit opened the turn,
-something else opened it, the session has no turn in progress, or the runtime
-cannot say. It costs one bounded read of the runtime and one keyed read of
-delivery's records, however long the session's history is. It is asked while
-the command that offers the revision runs and is about the turn in progress
-then. A runtime that is unavailable, or that keeps no record of the session's
-turn, cannot say.
-
-The answer is exact where a handover opens the turn it enters: a session
-started with the request,
-only-at-entry delivery, and as-soon-as-possible delivery on a runtime that
-queues a handover for the next turn
-(`project/instrukt/spec/feature/runner/procedure-event-delivery`, Intent,
-capability and bounded batches). A handover that a runtime steers into a
-running turn is not that turn's opening input and is not seen by this answer.
 
 A request's records are kept while it is live, while its commit is still owed,
-while a session it was selected for can still take it up, and while a turn it
-opened is in progress. A session of which no kept record says a request of the
-commit reached it is therefore in no turn that such a request opened.
+and while a session it was selected for can still take it up. Request standing
+and live runtime activity do not control verdict admission.
 
 ### Placement and consumer
 
@@ -237,6 +208,117 @@ the candidate commit and the request number. When a candidate owes a review is
 workflow's decision
 (`project/instrukt/spec/feature/workflow/integration-gate`); its requests take
 the standings and dispositions above and repeat as above.
+
+### Asking a held candidate's authors
+
+When a commit the active candidate adds is not covered, what follows — which
+authors are asked, that the integrator is told, and whether the candidate owes
+its own review — is workflow's decision
+(`project/instrukt/spec/feature/workflow/integration-gate`, Review coverage of
+a candidate). The runner supplies one fact to that decision and carries out
+the acts it calls for.
+
+**The fact: whether the runtime holds a named session.** For each session an
+uncovered commit names, as work reads the commit's authoring sessions
+(`project/instrukt/spec/feature/work/github-apps`, Admission of review
+evidence), the runner answers from one bounded read of the selected runtime
+per distinct session and derivation
+(`project/instrukt/spec/feature/runtime/adapter`, Universal live spine).
+
+| Named session | The runner's answer |
+| --- | --- |
+| Held | The selected runtime reports the session present, busy or waiting on a person included, and it is a thread instrukt sends input to. |
+| Not held | The value is no session reference; or it names another runtime than the selected one; or the selected runtime reports it gone, archived, or deleted; or it is an instrukt-owned thread, of any binding kind, whose native project is not its checkout's, which instrukt sends nothing (`project/instrukt/spec/feature/runner/session-continuity`, Keyed dispatch and generation succession). |
+| Cannot say | The runtime cannot be reached or its answer is an observation error; or delivery holds an instrukt-owned thread's input until its changed or unverified native project is restored. |
+
+Nothing is asked of a session the runtime cannot say about, and no review of
+the candidate is asked for while any uncovered commit's session is unanswered;
+the next tick derives again, and the sessions left unanswered are reported to
+the operator through `instrukt events status`
+(`project/instrukt/design/architecture/outside-gate`).
+
+**Asking an author.** For each `(commit, session)` workflow names to be asked,
+the runner appends `runner.review_decision_needed` to `state/instrukt.db`'s
+event log with occurrence identity `(runner.review_decision_needed, project,
+commit, session)`, so each authoring session is asked once per commit without a
+separate attempt table. The runner's retained NATS `review-delivery` consumer
+delivers the event envelope to `session` through `runtime_inputs` (`kind:
+event`) with fixed guidance naming `general/policy/commits`,
+`instrukt review exempt --commit <commit> --basis <basis>`, and
+`instrukt review start`. No `review_asks` table or `review_ask` input kind
+exists.
+
+**Telling the integrator.** For a held candidate the runner emits
+`runner.candidate_held` (`project/instrukt/spec/domain/runner`) once every
+uncovered commit's sessions are answered: the project, the candidate, and each
+uncovered commit with the sessions it names and whether each was asked or no
+author of ours can decide for it. Its occurrence identity is the project and
+the candidate, so the event log appends it once, however often the candidate
+is found held.
+
+**Candidate requests.** While the gate calls for no review of the candidate,
+its queued requests end (One review per commit); when it calls for one, the
+request is emitted as under Candidate requests.
+
+### Knowledge proposals in a company home
+
+In a company home admitted for automatic review, instrukt carries the
+company's knowledge proposals to review and integration. The observation's
+fetch of the home prunes remote-tracking branches the remote no longer holds,
+and instrukt considers only the heads of the home's remote-tracking branches,
+never a branch that exists only on the computer. Whether a head is an
+admitted proposal is the company context's answer
+(`project/instrukt/spec/domain/company`, Knowledge proposal).
+
+- **Opening.** For each such head that company admits as a recorded local
+  proposal (`project/instrukt/spec/domain/company`), is not contained in the
+  remote-tracking canonical branch, and that no pull request, open or closed,
+  has as its head, instrukt opens a pull request for its branch as the
+  identity the `company-agent` role selects
+  (`project/instrukt/spec/feature/work/github-apps`, Company repositories).
+  The pull request is then reviewed as every eligible pull request is.
+- **Handoff.** For each open eligible pull request (non-draft, in-repository,
+  not owned by a todo), the runner classifies its author under the trusted
+  author rules above as either a configured App bot (mapped to company's
+  recorded local proposal source) or a trusted human GitHub author
+  (repository owner, organization member, or collaborator; never a bot;
+  mapped to company's trusted human pull-request source) and asks company
+  whether the current head is an admitted proposal for that source
+  (`project/instrukt/spec/domain/company`). When company admits the head and
+  work answers that it holds a current approving verdict covering the
+  canonical branch, instrukt emits `runner.proposal_approved`, waking the
+  company's standing integrator to integrate that exact head. No person merges
+  it: the integrator is the one writer of the company's default branch
+  (`general/policy/commits`).
+- **Reports.** `instrukt events status` lists, with their doors, the
+  unestablished entries the company context names and a proposal store whose
+  condition is not usable, derived through the company context's lookups each
+  time it runs, and raises each as an anomaly
+  (`project/instrukt/spec/feature/runner/anomaly-notification`).
+
+Opening proposal pull requests, and nothing else, needs the proposal
+pull-request credential, whose readiness work answers: met, unmet with a
+finding, or GitHub cannot be asked
+(`project/instrukt/spec/feature/work/github-apps`, Company repositories). It is
+checked where it enters (`sdlc/principle/design-fundamentals`, Fail Fast):
+
+- **At entry.** `instrukt install` and `instrukt install --check` ask it for
+  each company home admitted for automatic review, beside automatic review's
+  readiness, and report an unmet answer or one GitHub cannot give as a
+  finding with its repair door.
+- **On each pass.** The review observation of a company home asks it once.
+  Met opens pull requests as above. Unmet withholds only the opening of
+  proposal pull requests, with a warning naming the finding and its door.
+  GitHub cannot be asked withholds only the opening for that pass; the
+  source's cause is recorded and a warning is logged, as for automatic
+  review's readiness, and the next tick asks again.
+
+Automatic review of the home's other pull requests, the handoff of heads
+already approved and CI observation never wait on this credential. An opening
+GitHub or the runtime cannot answer is warned and tried again on the next tick
+(Availability). An opening GitHub refuses while the credential is met is a
+defect of the part: a warning
+carries GitHub's answer. Neither writes any state.
 
 ### Enablement
 
@@ -263,7 +345,7 @@ publishes the status and does not change branch protection.
 
 When GitHub or the runtime is unavailable, observation, activation and
 publication retry until the service returns, and the unavailable service is
-reported to the operator (`project/instrukt/policy/checks-and-guards`).
+reported to the operator (`project/instrukt/design/architecture/outside-gate`).
 
 ## Use cases
 
@@ -297,6 +379,18 @@ When a pull request arrives from a fork, from an author outside the project's tr
 Then no review is started for it
 ```
 
+### UC-RV4: A trusted company author's approved knowledge pull request reaches the standing integrator
+
+```gherkin
+Given a company repository has opted in to automatic pull-request review
+When a trusted human GitHub author opens a ready pull request in the repository that changes only company knowledge and its exact head receives an approving review covering the canonical branch
+Then the company's standing integrator is woken to integrate that exact head without requiring local chat-turn proposal records
+But when a trusted human GitHub author's pull request also changes a file outside company knowledge
+Then approving its head does not wake the integrator and the pull request waits for a person
+And when a configured App bot opens a pull request whose commits are not recorded local administrator proposals
+Then approving its head does not wake the integrator and the pull request waits for a person
+```
+
 ## Known caveats
 
 - An automatically activated reviewer has no authoring session to ask for
@@ -311,9 +405,9 @@ Then no review is started for it
   whether one session answers a pull request's later heads, follows the
   answering procedure's declared identity
   (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
-- A reviewer that keeps ending its turn without a verdict is asked again at
-  growing intervals for as long as the head stays current. The head carries no
-  review status meanwhile and, where the status is required, cannot merge.
+- `runner.review_needed` is emitted once per owed commit; delivery retries and
+  dead-letter parking are handled by NATS JetStream and surface in
+  `instrukt events status` rather than a per-commit re-emit timer.
 - A commit that becomes a head again while its earlier request is selected or
   handed over waits for that review, however long that turn runs, and starts
   no other.
@@ -348,6 +442,6 @@ Then no review is started for it
 ## See Also
 
 - [project/instrukt/spec/feature/runner/event-activation](event-activation.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/work/github-apps](../work/github-apps.md)
 - [project/instrukt/spec/feature/workflow/integration-gate](../workflow/integration-gate.md)
-- [project/instrukt/policy/checks-and-guards](../../../policy/checks-and-guards.md)

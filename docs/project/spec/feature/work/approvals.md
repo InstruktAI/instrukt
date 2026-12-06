@@ -1,29 +1,35 @@
 ---
-description: Evidence-bound human or peer approval and a position-based check of recorded intent.
+description: Evidence-bound human approval and intent checks bound to a version and observed conversation.
 visibility: public
 ---
 # Approvals — Spec
 
 ## What it is
 
-A developer retains control of approval moments while allowing a trusted peer
-to judge eligible work on their behalf. Recorded intent is independently
-checked at its first handoff and then travels unchanged until the intent
-itself changes.
+The work record stores approval decisions and intent checks with their
+attribution and target digests.
 
 ## Canonical fields
 
 ### Approval records
 
-Work records approval stamps and their evidence; gate requirements, escalation,
-task-authorization checks and preparation routing belong to
+Work records approval stamps and their evidence. The gates they satisfy are
+specified in
 `project/instrukt/spec/feature/workflow/preparation`.
 
 | Approval source | Attribution retained |
 | --- | --- |
-| Human action on GitHub | The identity GitHub reports for that action and the approved evidence. |
+| Human action on GitHub | The identity GitHub reports for that action, the source comment, the words it was given in and the approved evidence. |
 | Human statement in a session | The session (runtime and id), recorded by that session’s agent, and the approved evidence; no guessed GitHub identity. |
-| Peer approval | The peer session, reasoning and approved evidence, explicitly marked as peer approval. |
+| Peer approval recorded earlier | The peer session, reasoning and approved evidence, marked as peer approval. It stays as history and satisfies no gate. |
+
+GitHub-mention input cannot satisfy a human gate approval as a `Human statement
+in a session`: a human approval arising from GitHub enters only as a `Human
+action on GitHub` admitted under
+`project/instrukt/spec/feature/work/github-record` (with turn and delivery
+provenance from `project/instrukt/spec/domain/runner`). Local human statements
+in a session outside GitHub-mention handling use `Human statement in a session`
+as above.
 
 Approval binds the current artifact; changing it leaves the old approval stale.
 The evidence and provenance envelope belongs to
@@ -32,45 +38,22 @@ The evidence and provenance envelope belongs to
 Every recorded approval is eligible for carry only on a current independent
 reviewer's conclusion, under
 `project/instrukt/spec/feature/workflow/preparation`. Carry retains the
-earlier source, identity and evidence and binds the current target. A carried
-peer approval remains a peer approval. A carry is recorded with
+earlier source, identity and evidence and binds the current target. Only a
+human's approval is carried; carrying a peer approval recorded earlier is
+refused. A carry is recorded with
 `instrukt todo stamp <slug> --prd-approved --carry-from <stamp-id>` (or
 `--task-approved`), accepted only when a current review verdict `approve` binds
 the new digest; the new stamp records `carried_from`, so the original approver
 stays attributed. Without that verdict the carry is refused, naming the missing
 verdict.
 
-### Intent check by position
+### Intent check
 
-The intent record of every kind is its `input` artifact: the outcome the
-agent in the conversation recorded. It identifies its current version, author
-and the conversation in which that version was authored. The first recipient who is not that
-author reads that conversation and checks the record against it. They confirm
-it, clarify its expression without changing its meaning, or return a mistaken
-interpretation to the person for the missing intent. The check binds to the
-`input` version it checked; a new `input` version invalidates it, and
-rewriting a derived artifact (requirements, plans) does not.
-
-The confirming recipient leaves an intent-checked stamp naming who checked,
-which conversation and which intent version. Later recipients accept a current
-stamp and carry that intent unchanged. A rewrite invalidates the prior check;
-the next non-author checks the replacement version. The checker's position,
-rather than a fixed workflow role, determines who performs the check. For work
-committed directly from a conversation, commit review is the first recipient.
-
-The check runs on the computer where the originating conversation is readable.
-The responsible orchestrator there dispatches the checker through an
-configured native delegation instruction, reserving its role attempt and
-binding the native child id through work commands. Its runtime delivers the
-result to that parent. The work record carries the checked record and
-stamp; the conversation remains in its runtime.
-
-An intent check establishes fidelity of the record. An approval authorizes a
-particular reviewed outcome. One never substitutes for the other.
-
-If the originating conversation is permanently unavailable, the checker
-returns the intent to the human. A new `input` version recorded from that
-conversation becomes the checkable basis.
+`instrukt todo stamp <slug> --intent-checked [--conversation <runtime:id>]`
+binds the current `input` digest to the checking actor and the supplied
+conversation, if any. The command stores the supplied session reference
+without reading the conversation. An omitted conversation stays absent.
+Changing `input` changes the digest that a current check must identify.
 
 ### Command boundary
 
@@ -78,17 +61,56 @@ Approvals and intent checks are recorded through `instrukt todo stamp` and
 are visible through `instrukt todo show`. They are stamps of the work record:
 rows of the state database's `stamps` table with `fact` `approval` or
 `intent_checked`
-(`project/instrukt/spec/feature/work/state-database`). Approval stamps distinguish human decisions from peer judgments and retain
+(`project/instrukt/spec/feature/work/state-database`). An approval stamp records a human's decision and retains
 the source attribution above even when an agent records the decision.
 
-Approval commands are `instrukt todo stamp <slug> --prd-approved --by human|peer
-[--session <runtime:id>]` and `instrukt todo stamp <slug> --task-approved
---by human|peer [--session <runtime:id>]`. A peer approval states its reason
-with `--reason <text>`, the CLI's one justification flag; it requires the peer
-session and is refused without either. Session statements retain the
-observed source session; GitHub approvals arrive by pull with GitHub attribution.
-Carry retains the earlier attribution and evidence under the current independent
-reviewer's conclusion, recorded with `--carry-from <stamp-id>` as above.
+Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
+--by human [--session <runtime:id>]` and `instrukt todo stamp <slug>
+--task-approved --by human [--session <runtime:id>]`. GitHub-attributed gate
+decisions are recorded by the todo's orchestrator through
+`instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <prd|task> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
+instead of by the runner's reflection pass. No command records a peer approval,
+and an approval states no reason (a GitHub approval retains the owner's
+HTML-comment-stripped comment words from GitHub, never agent-authored text).
+
+Code enforces two turn-origin boundaries at `instrukt todo stamp`:
+
+- **Blocking `Human statement in a session` and `--carry-from` on GitHub-mention
+  turns:** when the caller runs in a session (or a child binding of a todo whose
+  bound `todo-orchestrator`) currently executing a `github_mention` delivery
+  turn observed via `runner`'s active-turn provenance query (`read_state_within`
+  + `active_turn.input_id` against `runtime_inputs`, failing closed if
+  provenance is unobservable while any `github_mention` entry for that session
+  is `selected` (waiting), `accepted`, or `entered` with `watch_run = 1`),
+  `--by human` and `--carry-from` are refused. Local-session human statements
+  outside GitHub-mention turns remain unaffected.
+- **Two-part owner-only admission for `--github-comment <comment-key>`:** code
+  requires (1) the caller's active turn to be a `github_mention` turn for this
+  todo observed via `runtime_inputs` (`kind = 'github_mention'`,
+  `dispatch_command_id == active_turn.input_id`,
+  `input_id == "github-mention:<todo_id>:<trigger_comment_key>"`) whose
+  triggering comment is live-verified on GitHub as owner-only addressed, AND (2)
+  the cited `<comment-key>` to belong to this todo's reflected issue or pull
+  request, to be either that triggering comment or a previously handed-over
+  mention (`runner`'s lock-free `is_mention_handed_over` query over
+  `runtime_inputs` where `kind = 'github_mention'`,
+  `input_id = "github-mention:<todo_id>:<comment_key>"`, and
+  `state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`),
+  not to have already recorded a decision on this todo (`stamps.source_comment_key`),
+  and to be live-verified on GitHub right now (outside `state/writer.lock` and
+  `reflection.lock`) as existing, still
+  addressing the configured author App handle after conforming CommonMark/GFM
+  HTML comment stripping, and having only non-bot project owners (repository
+  admins or listed `github.approvers`, each with write access) among its author
+  and every GraphQL `userContentEdits` editor. When the triggering or cited
+  comment was edited after delivery (or a cited earlier comment was not
+  delivered in this turn's context), code refuses without committing unless
+  `--comment-digest <prefix>` matches the current live admitted text (or
+  combined triggering + cited texts when citing an earlier comment), printing
+  the current admitted text(s) and expected `--comment-digest` so the
+  orchestrator re-reads the current words before recording. The stamp records
+  `Actor::GitHub { login }`, `source_comment_key`, `source_comment_url`, all
+  `writers`, and the HTML-comment-stripped words read directly from GitHub.
 
 ## Use cases
 
@@ -100,15 +122,16 @@ reviewer's conclusion, recorded with `--carry-from <stamp-id>` as above.
   When the developer approves the current outcome
   Then the record attributes that approval to its observed source
   And binds the approval to the evidence they approved
+  But when a gate decision arises from GitHub-mention input
+  Then it is not recorded as a human statement in a session
 ```
 
-### UC-AP2: Hand off intent without repeating the request
+### UC-AP2: Inspect the evidence of an intent check
 
 ```gherkin
-  Given a developer's request has been recorded by its author
-  When another agent first receives that version and checks it against the originating conversation
-  Then the record identifies that version as independently checked
-  And subsequent recipients can accept it without asking the developer to repeat it
+Given a todo has a current input version
+When a caller records an intent check with an explicit originating conversation
+Then the record identifies the checked digest, the checking actor and the supplied conversation
 ```
 
 ### UC-AP3: An earlier approval carries to a revised outcome only under a current review
@@ -122,17 +145,7 @@ reviewer's conclusion, recorded with `--carry-from <stamp-id>` as above.
   Then the carry is refused and names the missing review
 ```
 
-### UC-AP4: A peer approves where the project allows it, with its reason on record
-
-```gherkin
-  Given a developer's project lets a peer approve a gate
-  When an agent in a peer session approves that gate and states its reason
-  Then the approval is recorded as the peer's, with that session and reason
-  But when the approval comes from no peer session or states no reason
-  Then it is refused
-  And when the project requires the developer for that gate
-  Then a peer's approval does not satisfy it
-```
+### UC-AP4
 
 ## Known caveats
 

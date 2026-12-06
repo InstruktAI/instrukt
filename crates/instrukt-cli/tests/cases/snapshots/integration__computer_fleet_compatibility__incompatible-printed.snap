@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/computer-fleet-compatibility.rs
+assertion_line: 342
+expression: printed
+---
+no recorded work: there is nothing to compare yet
+limitation: Computer bbbbbbbbbbbbbbbb: the query was refused as wire-incompatible: this computer is outdated (fleet protocol 1, the computer's 2); last seen 2030-01-15 08:00 UTC.
+limitation: Computer cccccccccccccccc: the query was refused as wire-incompatible: this computer is outdated (fleet protocol 1, the computer's 2); last seen 2030-01-15 08:00 UTC.
+limitation: Computer dddddddddddddddd: the query was refused as wire-incompatible: its compatibility metadata cannot be read; last seen 2030-01-15 08:00 UTC.
+limitation: Computer eeeeeeeeeeeeeeee: its work record could not be read
+report: [TMP]/elsewhere/report.html

@@ -13,8 +13,9 @@ publication's operation) and the hook sections, and it reports what the
 repository's first sync will claim on the computer. It owns instrukt's
 marked section in each git hook it uses, living beside whatever else the
 project and its tools put there, and routes each hook to the context that
-acts on it — publication after main changes, the blueprint on a push to main
-or a pull advancing main, when blueprint is enabled.
+acts on it — publication after main changes, and blueprint on a push to main
+or a pull advancing main whenever `modules.todos` is enabled (which enables
+blueprint automatically).
 It composes attributed commits (`instrukt repo commit`): the acting agent as
 author, using the selected App's bot noreply identity for a recorded bot role;
 the session it ran in; the caller's declaration of human involvement; and the
@@ -118,7 +119,10 @@ there and has publication sync the home.
   last run outcome and refused syncs; which hooks instrukt uses
   and what each hook run starts; composition of attributed commits: author,
   trailers, refusal of caller-written trailers, canonical-branch commit refusal
-  and the paths committed.
+  when `modules.todos` is enabled in an adopted project (staging stays with
+  git), and the review-routing choice the commit command
+  takes from the author and hands, when it is a no-review choice, to work as
+  the commit's exemption.
 - **Does not own** — what a sync publishes and the ownership it records
   (publication, `project/instrukt/spec/domain/publication`); the
   editor schemas and modelines init asks publication to write (publication,
@@ -127,7 +131,11 @@ there and has publication sync the home.
   remote-main revision (blueprint, `project/instrukt/spec/domain/blueprint`);
   the project layer's schema, the runtime choice and the agents' git authors
   (configuration, `project/instrukt/spec/domain/configuration`); a work
-  item's existence (work, `project/instrukt/spec/domain/work`); the
+  item's existence (work, `project/instrukt/spec/domain/work`); the admission
+  and keeping of the exemption a no-review choice records, and what the
+  integration gate makes of it (work,
+  `project/instrukt/spec/feature/work/github-apps`; workflow,
+  `project/instrukt/spec/feature/workflow/integration-gate`); the
   project's lint, test and other hooks and actions (the project). Recorded
   assignment scope and grants are supplied by the shared admission interface;
   verified App/bot author facts come through the GitHub boundary's interface
@@ -142,7 +150,9 @@ there and has publication sync the home.
   published `sdlc` `schema.yaml` init copies, and the editor-schema
   operation init invokes, as customer); publication and
   blueprint (started by hook runs, as customer); work (todo existence through
-  the core-declared interface wired by the CLI only when todos is enabled).
+  the core-declared interface wired by the CLI only when todos is enabled, and
+  recording a commit's exemption through a core-declared interface the CLI
+  wires in an adopted project).
 - **Implementation roots** — `crates/instrukt-core/` (repository);
   `crates/instrukt-cli/` (command surface).
 
@@ -170,9 +180,21 @@ Company home adoption extends this boundary:
   an interface core declares and the CLI wires, as for the verified bot
   author).
 
+The `post-commit` hook run also invokes the company context's proposal
+recording, through an interface core declares and the CLI wires, in the
+session and the repository the commit was made in, and waits for it. The run
+decides nothing about it and never fails the commit; what the commit waits
+for is the recording's (`project/instrukt/spec/domain/company`).
+
 `instrukt repo reclaim` shares the `repo` namespace and is not this context's:
 it reclaims the regenerable output of a todo's worktree and belongs to runner
 (`project/instrukt/spec/domain/runner`).
+
+`instrukt repo submit` likewise shares the `repo` namespace and is not this
+context's: it records a submitted ad-hoc linked worktree for integration and
+post-merge reclamation and emits `runner.worktree_submitted`, belonging to
+runner (`project/instrukt/spec/domain/runner`,
+`project/instrukt/spec/feature/runner/worktree-submission`).
 
 ## Canonical fields
 
@@ -219,10 +241,10 @@ it reclaims the regenerable output of a todo's worktree and belongs to runner
     publication keeps at the top of the files it describes.
   - Adoption publishes and claims nothing; its claims report only reads.
   - Running it again on an adopted repository changes nothing.
-  - In a company repository
-    (`project/instrukt/spec/domain/configuration`), adoption writes no
-    `docs/project/`, no project index and no schema copy: the repository's
-    documentation is the company's knowledge.
+- Company sources use the ordinary project model. New-home
+    generation receives the prepared company overview from configuration's
+    read-only company-home source contract. Existing adoption seeds no starter
+    over company facts and performs no semantic source conversion.
 - **Identifier:** the repository.
 - **Lifecycle:** created by `instrukt init`; completed by a later run when a
   part is missing.
@@ -297,20 +319,42 @@ it reclaims the regenerable output of a todo's worktree and belongs to runner
 #### Attributed commit (aggregate)
 
 - **Root:** the commit.
-- **Contains:** the caller's message, the author, the trailers, the paths.
+- **Contains:** the caller's message, the author, the trailers.
 - **Invariants:**
   - The caller's message holds no line with a trailer key instrukt owns.
   - A `Session:` trailer and an agent author appear only when the
     environment resolves them; never a guess.
   - `Human-Involved:` is always present and records the caller's declaration.
+  - In an adopted project every commit is made with its author's review-routing
+    choice, review or no review with a basis; without one nothing is committed.
+    A no-review choice is recorded as the commit's exemption, through work, once
+    the commit exists; the routing choice is never a trailer.
 - **Identifier:** the commit SHA.
 - **Lifecycle:** created once; git owns it from then on.
 
 Independent review binds the complete worktree head before integration. Work
 records preparation and build review evidence; repository owns no per-commit
-notes ref or direct-main review exemption. Only the integrator advances main
-through the verified candidate gate.
+notes ref or direct-main review exemption. In an adopted project where
+`modules.todos` is enabled, only the integrator advances main through the
+verified candidate gate; when `modules.todos` is `false` (or outside an adopted
+project), no integrator restriction blocks canonical-branch commits.
 
+### Company generation consumer
+
+Creation writes the ordinary company project skeleton supplied by the company
+source contract and invokes publication's entrypoint-only operation on the
+company-owned project selection. Shared company-base instructions enter only
+CI skill delivery, not the new home's root entrypoint or local unit inventory.
+No copy of that base is seeded. Creation renders no skill or catalog. Root
+commit composition, creation intent, generation lock, identity and resumption
+retain this context's
+adoption contract.
+
+Existing adoption preserves authored sources and converts no company prose
+into taxonomy. An unready target's
+source findings preserve prior instructions and publication. Preparing those
+sources is its repository's reviewed operational change
+(`project/instrukt/spec/feature/configuration/company-homes`).
 ### Domain events emitted
 
 None. Hook runs start other contexts' commands directly.
@@ -339,22 +383,33 @@ This context emits no events.
 
 - **configuration** — Customer / Supplier. Configuration supplies the project
   slug, runtime choice, role/App references, non-bot agent git authors and the
-  blueprint switch. Bot author resolution follows
-  `project/instrukt/spec/feature/work/github-apps`, consumed through CLI wiring.
+  project-only `modules.todos` switch (which implicitly governs blueprint). Bot
+  author resolution follows `project/instrukt/spec/feature/work/github-apps`,
+  consumed through CLI wiring.
+- **docs** — Customer / Supplier. `instrukt repo commit` invokes docs
+  validation over the staged index whenever staged changes touch `docs/` in an
+  adopted project (`project/instrukt/spec/feature/repository/attributed-commit`).
 - **publication** — Customer / Supplier. Post-hook runs start
   `instrukt sync`; publication decides what it does. Publication supplies the
-  ownership record and published `sdlc` schema that `init` reads, and the
-  editor-schema operation `init` invokes.
+  ownership record and published `sdlc` schema that `init` reads, the
+  editor-schema operation `init` invokes, and the staged compressed-unit
+  inspection and runtime entrypoint budget checks `instrukt repo commit` runs
+  when staged changes touch `docs/`.
 - **blueprint** — Customer / Supplier. With blueprint enabled, hook runs hand
   a push to main or a pull advancing main to blueprint
   (`project/instrukt/spec/feature/blueprint/graph-generation`).
 - **work** — Customer / Supplier. Recorded and planned associations are named
   in `Todo:` and `Planned-Todo:` trailers; work owns whether the item exists.
+  A no-review routing choice is handed to work's exemption admission once the
+  commit exists, through a core-declared interface the CLI wires.
+- **company** — Customer / Supplier. The `post-commit` hook run invokes the
+  company context's proposal recording, declared by core and wired by the CLI.
 
 - **workflow** — Customer / Supplier. Repository supplies candidate integration
   branches and exact-commit main advancement.
 - Core declares the optional todo-existence and graph-generation interfaces;
-  the CLI wires work and blueprint implementations when their modules are on.
+  the CLI wires work and blueprint implementations whenever project-only
+  `modules.todos` is on.
 - **work's GitHub boundary** — Customer / Supplier. Company home adoption has
   the company's repository created, its administrator made and its default
   branch set through an interface core declares and the CLI wires

@@ -9,8 +9,8 @@
 #   scripts/ci-changes.sh --classify    the outputs for the paths read from standard input, one per line
 # The outputs, each true or false:
 #   shell     shellcheck
-#   rust      on Linux fmt, clippy, the doctests and the test suite sharded
-#             across runners; on macOS clippy and the macOS tests
+#   rust      fmt, clippy, the doctests and the test suite sharded across
+#             runners (Linux)
 #   docs      document, entrypoint, use-case coverage and configuration checks (Linux)
 #   deps      the dependency audit
 #   graphify  the pinned Graphify contract
@@ -21,8 +21,8 @@
 #             check runs in that job):
 #             with validate true and rust false it validates and no test runs;
 #             with both false neither the Linux build job, the archive job
-#             nor the shard job starts, while the required platform jobs
-#             still start and report
+#             nor the shard job starts, while the required jobs still start
+#             and report
 # and precommit_skip, the commit checks (.pre-commit-config.yaml hook ids) this
 # classification leaves out: the Rust ones unless rust, shellcheck unless
 # shell, the Python ones unless python, the ratchet unless a file it reads
@@ -52,7 +52,7 @@ classify() {
     # named here.
     .github/workflows/ci.yml | scripts/ci-changes.sh | scripts/test-tools.env | \
         scripts/ci-ubuntu-build.sh | scripts/ci-ubuntu-shard.sh | \
-        scripts/ci-verify-jobs.sh | scripts/ci-macos.sh)
+        scripts/ci-verify-jobs.sh | scripts/install-nats-server.sh)
         everything; return 0 ;;
     esac
     known=false
@@ -95,25 +95,33 @@ classify() {
     case $1 in
     # What the Graphify contract test runs: the CLI and its harness, the
     # engine and its pin (instrukt-blueprint), module installation and the
-    # generation the runner drives, and the crates those build on.
-    crates/instrukt-cli/* | crates/instrukt-blueprint/* | crates/instrukt-runner/* | crates/instrukt-core/* | crates/instrukt-connector/*)
+    # generation the runner drives, the runtime facade and T3 adapter, and the
+    # crates those build on.
+    crates/instrukt-cli/* | crates/instrukt-blueprint/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/*)
         graphify=true ;;
     esac
     case $1 in
-    # What the T3 contract test runs: the CLI and its harness, the T3 adapter
-    # and its pin (instrukt-runner), the crates it builds on (instrukt-blueprint
-    # among them), and dispatch.
-    crates/instrukt-cli/* | crates/instrukt-runner/* | crates/instrukt-blueprint/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-todos/*)
+    # What the T3 contract test runs: the CLI and its harness, the runtime
+    # facade and T3 adapter with its pin (instrukt-runtime-t3), the crates it
+    # builds on (instrukt-blueprint among them), and dispatch.
+    crates/instrukt-cli/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-blueprint/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/* | crates/instrukt-todos/*)
         t3=true ;;
     esac
     case $1 in
+    # Release-authored sources compiled by instrukt-core, with optional assets
+    # admitted by the same compiler inventory, and the authored reading
+    # guidance it embeds.
+    docs/domain/company-base/* | docs/_compressed/domain/company-base/* | docs/_assets/company-home/company.md | docs/_assets/publication/knowledge-reading.md)
+        known=true rust=true docs=true ;;
     # Shipped documents the workspace tests read: the instrukt-todos unit
     # tests run against the workflow flavor (docs/domain/sdlc/workflow/), the
     # CLI's integration tests read every Markdown document under
     # docs/domain/sdlc/ and docs/general/, and the instrukt-company unit tests
-    # compile two docs/general/procedure/ documents in. In a case pattern `*`
+    # compile docs/domain/company/procedure/assistance.md and
+    # docs/general/procedure/technical-coordinator.md in. In a case pattern `*`
     # also matches `/`, so the Markdown patterns reach every depth.
-    docs/domain/sdlc/workflow/* | docs/domain/sdlc/*.md | docs/general/*.md)
+    docs/domain/sdlc/workflow/* | docs/domain/sdlc/*.md | docs/general/*.md | \
+        docs/domain/company/procedure/assistance.md)
         known=true rust=true docs=true ;;
     # Documents no test reads (the index and schema files of those trees
     # among them), the rendered instruction file and skills, the

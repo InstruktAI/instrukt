@@ -203,11 +203,14 @@ impl TodoRecord {
         self.artifacts.iter().find(|a| a.name.as_str() == name)
     }
 
+    /// The current version of the artifact `name`.
+    pub fn current_version(&self, name: &str) -> Option<&Version> {
+        self.artifact(name).and_then(|a| a.versions.last())
+    }
+
     /// The current version's digest of the artifact `name`.
     pub fn current_digest(&self, name: &str) -> Option<&ContentDigest> {
-        self.artifact(name)
-            .and_then(|a| a.versions.last())
-            .map(|v| &v.digest)
+        self.current_version(name).map(|v| &v.digest)
     }
 
     /// Whether the todo is addressable by its slug: active, iceboxed or a
@@ -219,8 +222,7 @@ impl TodoRecord {
         )
     }
 
-    /// Whether implementation has started (a build/review/verification/
-    /// finalize stamp or builder/fixer/finalizer binding exists).
+    /// Whether the record contains implementation evidence.
     pub fn implementation_started(&self) -> bool {
         self.stamps.iter().any(|s| {
             matches!(
@@ -231,10 +233,7 @@ impl TodoRecord {
                     | StampFact::VerificationDisposition { .. }
                     | StampFact::FinalizeReady { .. }
             )
-        }) || self
-            .bindings
-            .iter()
-            .any(|b| matches!(b.role.as_str(), "builder" | "fixer" | "finalizer"))
+        })
     }
 
     /// The next record-order number, for an artifact version or stamp
@@ -242,44 +241,6 @@ impl TodoRecord {
     pub(crate) fn next_sequence(&mut self) -> u64 {
         self.sequence += 1;
         self.sequence
-    }
-
-    /// Gives record-order numbers to versions and stamps written before
-    /// the record kept them: in time order, ties in stored order (versions
-    /// of earlier-stored artifacts first, then stamps). Numbered records are
-    /// left as they are.
-    pub(crate) fn number_unsequenced(&mut self) {
-        let unnumbered = self
-            .artifacts
-            .iter()
-            .flat_map(|a| &a.versions)
-            .any(|v| v.sequence == 0)
-            || self.stamps.iter().any(|s| s.sequence == 0);
-        if !unnumbered {
-            return;
-        }
-        // (time, stored position, artifact index or stamp marker, index)
-        let mut order: Vec<(Timestamp, usize, Option<usize>, usize)> = Vec::new();
-        let mut position = 0;
-        for (a, artifact) in self.artifacts.iter().enumerate() {
-            for (v, version) in artifact.versions.iter().enumerate() {
-                order.push((version.created, position, Some(a), v));
-                position += 1;
-            }
-        }
-        for (s, stamp) in self.stamps.iter().enumerate() {
-            order.push((stamp.at, position, None, s));
-            position += 1;
-        }
-        order.sort_by_key(|(at, position, _, _)| (*at, *position));
-        for (number, (_, _, artifact, index)) in order.into_iter().enumerate() {
-            let sequence = number as u64 + 1;
-            match artifact {
-                Some(a) => self.artifacts[a].versions[index].sequence = sequence,
-                None => self.stamps[index].sequence = sequence,
-            }
-        }
-        self.sequence = position as u64;
     }
 
     /// The record as the GitHub envelope carries it: artifact contents are
@@ -372,6 +333,30 @@ pub struct Version {
     pub content: Option<String>,
 }
 
+impl Version {
+    /// Whether `other` changes nothing about this version: the same content,
+    /// provenance and writer, whenever it was written.
+    pub fn repeats(&self, other: &Version) -> bool {
+        let Self {
+            digest,
+            writer,
+            derived_from,
+            grounding,
+            created: _,
+            sequence: _,
+            remote: _,
+            content: _,
+        } = self;
+        (digest, derived_from, grounding, writer)
+            == (
+                &other.digest,
+                &other.derived_from,
+                &other.grounding,
+                &other.writer,
+            )
+    }
+}
+
 /// The item-level execution claim: held by a computer, through a session
 /// when one claimed it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,7 +398,7 @@ impl Binding {
 /// Immutable assignment facts and retained completion/failure evidence.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
-    pub runtime: Option<instrukt_core::config::Runtime>,
+    pub runtime: Option<instrukt_core::ids::RuntimeName>,
     pub native_placement: Option<super::DriverPlacement>,
     pub assignment: instrukt_runner::interfaces::AssignmentKind,
     pub occurrence: Option<Timestamp>,
@@ -470,51 +455,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_written_before_sequencing_are_numbered_in_time_then_stored_order() {
-        let at = |s: i64| Timestamp::from_second(s).unwrap();
-        let version = |created: Timestamp| Version {
-            digest: digest_of("x"),
-            writer: Actor::Person { name: "dev".into() },
-            created,
+    fn a_version_repeats_another_only_with_the_same_content_provenance_and_writer() {
+        let version = |content: &str, writer: &str| Version {
+            digest: digest_of(content),
+            writer: Actor::Person {
+                name: writer.into(),
+            },
+            created: Timestamp::from_second(1).unwrap(),
             derived_from: Vec::new(),
-            sequence: 0,
+            sequence: 1,
             grounding: Grounding::default(),
             remote: None,
+            content: Some(content.into()),
+        };
+        let current = version("x", "dev");
+        let later = Version {
+            created: Timestamp::from_second(9).unwrap(),
+            sequence: 4,
+            remote: Some(2),
             content: None,
+            ..version("x", "dev")
         };
-        let stamp = |when: Timestamp| StampRecord {
-            source_comment: None,
-            fact: StampFact::ArchitectureSkipped { reason: "r".into() },
-            at: when,
-            actor: Actor::Person { name: "dev".into() },
-            model: None,
-            eval_fingerprint: None,
-            role: None,
-            human_involved: None,
-            sequence: 0,
-            model_provenance: Default::default(),
+        assert!(current.repeats(&later));
+        assert!(!current.repeats(&version("y", "dev")));
+        assert!(!current.repeats(&version("x", "other")));
+        let rederived = Version {
+            derived_from: vec![Upstream {
+                artifact: ArtifactName::new("prd"),
+                digest: Some(digest_of("prd-v1")),
+            }],
+            ..version("x", "dev")
         };
-        let mut record: TodoRecord = serde_json::from_value(serde_json::json!({
-            "schema": 1, "id": "ab".repeat(16), "project": "demo", "slug": "depth",
-            "kind": "change", "status": "active", "created": "2026-01-01T00:00:00Z",
-            "created_by": {"person": {"name": "dev"}}, "revision": 1,
-        }))
-        .unwrap();
-        record.artifacts.push(Artifact {
-            name: ArtifactName::new("prd"),
-            address: None,
-            versions: vec![version(at(5)), version(at(9))],
-        });
-        record.stamps = vec![stamp(at(5)), stamp(at(1))];
-        record.number_unsequenced();
-        let versions: Vec<u64> = record.artifacts[0]
-            .versions
-            .iter()
-            .map(|v| v.sequence)
-            .collect();
-        let stamps: Vec<u64> = record.stamps.iter().map(|s| s.sequence).collect();
-        assert_eq!((versions, stamps), (vec![2, 4], vec![3, 1]));
-        assert_eq!(record.next_sequence(), 5);
+        assert!(!current.repeats(&rederived));
+        let regrounded = Version {
+            grounding: Grounding {
+                referenced_paths: vec!["src".into()],
+                ..Grounding::default()
+            },
+            ..version("x", "dev")
+        };
+        assert!(!current.repeats(&regrounded));
     }
 
     /// An active, claimed todo `depth` at `revision` with one reflected

@@ -5,17 +5,19 @@
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{InterfaceError, TodoExistence};
 use instrukt_runner::interfaces::{
-    AutomaticHolds, ClaimOutcome, Claimant, Claims, Firing, FleetRecord, GitHubReach, HoldCause,
-    OpenWorkSessions, Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionReport,
-    RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings, TaskOutcome,
-    TaskTiming, TodoKind, WorkInterfaceError,
+    ActiveTodoSummary, AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover,
+    Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions, PendingGitHubMention,
+    Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass, ReflectionReport,
+    RefreshedMention, RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings,
+    TaskOutcome, TaskTiming, TodoKind, WorkInterfaceError,
 };
 use jiff::Timestamp;
 
 use super::_envelope::ShownStatus;
 use super::_error::WorkError;
 use super::_model::{Binding, Claim, TodoId, TodoRecord};
-use super::_session::{self, GitHubRead, LockWait, PendingReason, ReflectionStatus, Session};
+use super::_reflection_session::ReflectionSession;
+use super::_session::{self, Session};
 use super::_store;
 use super::Work;
 use crate::evidence::{
@@ -33,7 +35,7 @@ impl Pickup for Work {
         project: &ProjectRef,
         kinds: &[TodoKind],
     ) -> Result<Vec<PickupCandidate>, WorkInterfaceError> {
-        let s = Session::open(self, project)?;
+        let s = Session::open_read(self, project)?;
         let machine = s.machine()?;
         // The runner's own claims on this computer that no session took up
         // yet are offered again, and dispatched rather than stranded.
@@ -79,6 +81,32 @@ impl Pickup for Work {
             })
             .collect())
     }
+
+    fn active_unheld_todos(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError> {
+        let s = Session::open_read(self, project)?;
+        let mut out = Vec::new();
+        for item in &s.items {
+            let record = &item.record;
+            if record.status != TodoStatus::Active || record.hold.is_some() {
+                continue;
+            }
+            if s.store.withdrawal_intent(&record.id)?.is_some() {
+                continue;
+            }
+            out.push(ActiveTodoSummary {
+                id: record.id.as_str().to_owned(),
+                slug: record.slug.clone(),
+                kind: record.kind,
+                agent: record.agent.clone(),
+                claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
+                has_claim: record.claim.is_some(),
+            });
+        }
+        Ok(out)
+    }
 }
 
 impl Claims for Work {
@@ -119,7 +147,12 @@ impl Claims for Work {
             // as `record_dispatch` assigns it to a started session.
             if let Some(session) = &session
                 && claim.session.is_none()
-                && super::_attempts::live_driver(record, session).is_some()
+                && record.bindings.iter().any(|binding| {
+                    binding.session.as_ref() == Some(session)
+                        && binding.attempt.assignment
+                            == instrukt_runner::interfaces::AssignmentKind::Driver
+                        && binding.attempt.released_at.is_none()
+                })
             {
                 s.commit("claim taken up by its orchestrator", |s| {
                     let claim = s.items[index].record.claim.as_mut().ok_or_else(|| {
@@ -128,9 +161,6 @@ impl Claims for Work {
                     claim.session = Some(session.clone());
                     Ok(())
                 })?;
-                // The claim takes effect in the record; its reflection is
-                // GitHub's to answer whenever it can (`github-record`).
-                s.flush(LockWait::No)?;
                 return Ok(ClaimOutcome::Claimed);
             }
             return Ok(ClaimOutcome::AlreadyHeld);
@@ -156,9 +186,6 @@ impl Claims for Work {
             });
             Ok(())
         })?;
-        // The claim takes effect in the record; its reflection is GitHub's
-        // to answer whenever it can (`github-record`).
-        s.flush(LockWait::No)?;
         Ok(ClaimOutcome::Claimed)
     }
 
@@ -199,30 +226,8 @@ impl Claims for Work {
             s.items[index].record.claim = None;
             Ok(())
         })?;
-        s.flush(LockWait::No)?;
         Ok(())
     }
-}
-
-/// The tick's read of people's controls (`github-record`, Reading
-/// GitHub): the issue of every todo this computer's record holds that is
-/// neither delivered nor removed, each with a conditional request, so what
-/// a person does on GitHub reaches the todo whether or not it is claimed.
-fn poll_interest(s: &mut Session<'_>) -> Result<(), WorkError> {
-    let live: Vec<usize> = (0..s.items.len())
-        .filter(|&index| {
-            let item = &s.items[index];
-            item.reflection.issue.is_some()
-                && !matches!(
-                    item.record.status,
-                    TodoStatus::Delivered | TodoStatus::Removed
-                )
-        })
-        .collect();
-    for index in live {
-        s.pull_through(index)?;
-    }
-    Ok(())
 }
 
 fn checked_replacement(
@@ -281,13 +286,12 @@ fn checked_replacement(
     Ok(index)
 }
 
-/// Whether item `index`, as the state database holds it after this
-/// command's flush, admits a native start or follow-up on this computer:
-/// still active, unheld and claimed by `machine` with no session, and
-/// holding the assignment `holds` accepts, whatever its reflection. The
-/// session's own copy is never the evidence: another command can have
-/// replaced the row between the commit and the flush. Why it does not,
-/// otherwise.
+/// Whether item `index`, as the state database holds it now, admits a native
+/// start or follow-up on this computer: still active, unheld and claimed by
+/// `machine` with no session, and holding the assignment `holds` accepts,
+/// whatever its reflection. The session's own copy is never the evidence:
+/// another command can have replaced the row since the commit. Why it does
+/// not, otherwise.
 fn admitted(
     s: &Session<'_>,
     index: usize,
@@ -396,7 +400,6 @@ impl SessionBindings for Work {
                 Some("No eligible configured model; runtime creation was not attempted.".into());
             Ok(())
         })?;
-        s.flush(LockWait::No)?;
         Ok(())
     }
 
@@ -443,8 +446,11 @@ impl SessionBindings for Work {
                 })
                 .cloned()
         {
-            if retained.attempt.runtime != Some(s.config.runner_runtime().map_err(WorkError::from)?)
-            {
+            let selected_runtime = instrukt_core::ids::RuntimeName::parse(
+                s.config.runner_runtime().map_err(WorkError::from)?.name(),
+            )
+            .map_err(|e| WorkError::refused(e.to_string()))?;
+            if retained.attempt.runtime.as_ref() != Some(&selected_runtime) {
                 return Err(WorkError::refused("retained phase belongs to another runtime").into());
             }
             if retained.attempt.released_at.is_some() {
@@ -458,7 +464,6 @@ impl SessionBindings for Work {
                     binding.attempt.released_at = None;
                     Ok(())
                 })?;
-                s.flush(LockWait::No)?;
                 let key = &retained.attempt.semantic_key;
                 admitted(&s, index, &machine, |b| {
                     &b.attempt.semantic_key == key
@@ -535,13 +540,17 @@ impl SessionBindings for Work {
                 from,
             }))
         })()?;
-        let selected_runtime = s.config.runner_runtime().map_err(WorkError::from)?;
+        let selected_runtime = instrukt_core::ids::RuntimeName::parse(
+            s.config.runner_runtime().map_err(WorkError::from)?.name(),
+        )
+        .map_err(|e| WorkError::refused(e.to_string()))?;
         if record.bindings.iter().any(|b| {
             b.role == *role
                 && b.attempt.released_at.is_none()
                 && b.attempt
                     .runtime
-                    .is_some_and(|runtime| runtime != selected_runtime)
+                    .as_ref()
+                    .is_some_and(|runtime| runtime != &selected_runtime)
         }) {
             return Err(WorkError::refused("retained dispatch belongs to another runtime; reconcile that assignment before retrying").into());
         }
@@ -652,7 +661,6 @@ impl SessionBindings for Work {
             record.bindings.push(binding);
             Ok(())
         })?;
-        s.flush(LockWait::No)?;
         admitted(&s, index, &machine, |b| {
             b.attempt.semantic_key == key && b.attempt.released_at.is_none() && b.session.is_none()
         })
@@ -729,7 +737,7 @@ impl SessionBindings for Work {
         key: &str,
         stopped: &SessionRef,
     ) -> Result<(), WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
+        let mut s = Session::open_read(self, project)?;
         let machine = s.machine()?;
         let todo = replacement_todo(&s, key)?;
         let index = s.enter(&todo)?;
@@ -790,23 +798,6 @@ impl SessionBindings for Work {
         Ok(())
     }
 
-    fn reflect_dispatch_replacement(
-        &self,
-        project: &ProjectRef,
-        key: &str,
-    ) -> Result<(), WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
-        let todo = replacement_todo(&s, key)?;
-        let index = s.enter(&todo)?;
-        s.flush(LockWait::Bounded)?;
-        match s.status(index) {
-            ReflectionStatus::Reflected => Ok(()),
-            ReflectionStatus::Pending(reason) => {
-                Err(WorkError::refused(super::_session::describe(&reason)).into())
-            }
-        }
-    }
-
     fn record_dispatch(
         &self,
         project: &ProjectRef,
@@ -829,7 +820,7 @@ impl SessionBindings for Work {
                 .iter_mut()
                 .find(|b| b.attempt.semantic_key == dispatch.key)
                 .ok_or_else(|| WorkError::refused("the runtime result has no reserved assignment"))?;
-            if binding.attempt.runtime.is_some_and(|runtime|runtime.name()!=dispatch.binding.session.runtime.as_str()) || !matches_driver_role(&binding.role, &dispatch.role)
+            if binding.attempt.runtime.as_ref().is_some_and(|runtime| runtime != &dispatch.binding.session.runtime) || !matches_driver_role(&binding.role, &dispatch.role)
                 || binding.attempt.occurrence != dispatch.occurrence
                 || binding.attempt.released_at.is_some()
                 || binding.session.as_ref().is_some_and(|id| id != &dispatch.binding.session)
@@ -854,7 +845,7 @@ impl SessionBindings for Work {
             {
                 let sequence = record.next_sequence();
                 record.stamps.push(StampRecord {
-            source_comment:None,
+            source_comment_key: None,
                     fact: StampFact::TaskFiringStarted { occurrence },
                     at: now,
                     actor,
@@ -868,40 +859,53 @@ impl SessionBindings for Work {
             }
             Ok(())
         })?;
-        s.flush(LockWait::No)?;
         Ok(())
     }
 }
 
+impl ReflectionPass for ReflectionSession<'_> {
+    fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError> {
+        Ok(ReflectionSession::pull_inbound(self, standing)?)
+    }
+
+    fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError> {
+        ReflectionSession::confirm_mention_handovers(self, confirmed)?;
+        Ok(())
+    }
+
+    fn sync_reflection(self: Box<Self>) -> Result<ReflectionReport, WorkInterfaceError> {
+        Ok((*self).finish()?)
+    }
+}
+
 impl Reflection for Work {
-    fn sync_reflection(
+    fn begin_pass<'a>(
+        &'a self,
+        project: &ProjectRef,
+    ) -> Result<Box<dyn ReflectionPass + 'a>, WorkInterfaceError> {
+        Ok(Box::new(ReflectionSession::begin(self, project)?))
+    }
+
+    fn refresh_mention(
         &self,
         project: &ProjectRef,
-    ) -> Result<ReflectionReport, WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
-        // Publication first, holding no reflection lock: no command's flush
-        // waits behind a push.
-        s.publish()?;
-        poll_interest(&mut s)?;
-        s.flush(LockWait::Bounded)?;
-        if let Some(cause) = &s.board_setup_failure {
-            return Err(WorkError::refused(format!("cockpit setup pending: {cause}")).into());
-        }
-        let reach = match s.github_read() {
-            GitHubRead::Read => GitHubReach::Reachable,
-            GitHubRead::NotRead(PendingReason::RateLimited { until }) => {
-                GitHubReach::RateLimited { until }
-            }
-            GitHubRead::NotRead(_) => GitHubReach::Unreachable,
-        };
-        let pending = s
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| matches!(s.status(*index), ReflectionStatus::Pending(_)))
-            .map(|(_, item)| item.record.slug.clone())
-            .collect();
-        Ok(ReflectionReport { reach, pending })
+        todo_id: &str,
+        comment_key: &str,
+        now: Timestamp,
+    ) -> Result<RefreshedMention, WorkInterfaceError> {
+        Ok(Work::refresh_mention(
+            self,
+            project,
+            todo_id,
+            comment_key,
+            now,
+        )?)
     }
 }
 
@@ -933,7 +937,7 @@ impl TaskFirings for Work {
                 .map(|b| b.role.clone());
             let sequence = record.next_sequence();
             record.stamps.push(StampRecord {
-                source_comment: None,
+                source_comment_key: None,
                 fact: StampFact::TaskFiringStarted { occurrence },
                 at: now,
                 actor,
@@ -946,7 +950,6 @@ impl TaskFirings for Work {
             });
             Ok(())
         })?;
-        s.flush(LockWait::No)?;
         Ok(())
     }
 }
@@ -1029,7 +1032,6 @@ impl AutomaticHolds for Work {
                 Ok(())
             },
         )?;
-        s.flush(LockWait::No)?;
         Ok(())
     }
 }
@@ -1048,7 +1050,11 @@ impl OpenWorkSessions for Work {
     ) -> Result<Vec<SessionRef>, WorkInterfaceError> {
         // The local record alone: no provider is asked and nothing is written,
         // so a project whose code is not on GitHub is answered too.
-        Ok(_store::Store::new(self.home(), &project.slug).open_work_sessions()?)
+        Ok(_store::Store::new(
+            &self.home().opened(instrukt_core::home::Opening::Quiet),
+            &project.slug,
+        )
+        .open_work_sessions()?)
     }
 }
 
@@ -1058,11 +1064,10 @@ impl WorkEvidence for Work {
         project: &ProjectRef,
         todo: &TodoSlug,
     ) -> Result<Option<TodoEvidence>, WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
+        let s = Session::open_read(self, project)?;
         let Some(index) = s.find(todo, true) else {
             return Ok(None);
         };
-        s.pull_through(index)?;
         let record = s.items[index].record.clone();
         let prerequisites = expand(&s, &record);
         Ok(Some(to_evidence(record, prerequisites)))
@@ -1073,11 +1078,10 @@ impl WorkEvidence for Work {
         project: &ProjectRef,
         id: &TodoId,
     ) -> Result<Option<TodoEvidence>, WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
+        let s = Session::open_read(self, project)?;
         let Some(index) = s.find_id(id) else {
             return Ok(None);
         };
-        s.pull_through(index)?;
         let record = s.items[index].record.clone();
         let prerequisites = expand(&s, &record);
         Ok(Some(to_evidence(record, prerequisites)))
@@ -1284,7 +1288,6 @@ fn timing(record: &TodoRecord) -> Option<TaskTiming> {
 mod tests {
     use std::convert::Infallible;
 
-    use instrukt_core::config::Approver;
     use instrukt_runner::interfaces::TodoKind;
 
     use super::{ShownStatus, waits_on_person};
@@ -1294,10 +1297,10 @@ mod tests {
     use crate::workflow::_testing::{digest, todo};
     use crate::workflow::waiting_for_human_approval;
 
-    fn waits(evidence: &TodoEvidence, approver: Approver) -> bool {
+    fn waits(evidence: &TodoEvidence) -> bool {
         let shown = ShownStatus::of(evidence.status, evidence.hold.is_some());
         let Ok(waits) = waits_on_person(shown, || {
-            Ok::<_, Infallible>(waiting_for_human_approval(evidence, approver, approver))
+            Ok::<_, Infallible>(waiting_for_human_approval(evidence))
         });
         waits
     }
@@ -1305,15 +1308,13 @@ mod tests {
     #[test]
     fn a_hold_waits_on_a_person_while_the_todo_shows_as_held() {
         let held = todo(TodoKind::Change).held().build();
-        assert!(waits(&held, Approver::Human));
-        assert!(waits(&held, Approver::Peer));
+        assert!(waits(&held));
 
         let delivered = todo(TodoKind::Change)
             .held()
             .status(TodoStatus::Delivered)
             .build();
-        assert!(!waits(&delivered, Approver::Human));
-        assert!(!waits(&delivered, Approver::Peer));
+        assert!(!waits(&delivered));
     }
 
     #[test]
@@ -1323,7 +1324,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unapproved_reviewed_prd_waits_on_a_person_only_under_a_human_approver() {
+    fn an_unapproved_reviewed_prd_waits_on_a_person() {
         let reviewed = todo(TodoKind::Feature)
             .artifact(artifact_names::PRD, "prd-v1")
             .artifact(artifact_names::PRD_REVIEW_FINDINGS, "ok")
@@ -1334,8 +1335,7 @@ mod tests {
                 report: digest("ok"),
             })
             .build();
-        assert!(waits(&reviewed, Approver::Human));
-        assert!(!waits(&reviewed, Approver::Peer));
-        assert!(!waits(&todo(TodoKind::Feature).build(), Approver::Human));
+        assert!(waits(&reviewed));
+        assert!(!waits(&todo(TodoKind::Feature).build()));
     }
 }

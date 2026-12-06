@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{
     AttentionHoldSource, CiResult, DataField, DataValueKind, DeadLettered, EmissionContext,
     EnvelopeError, Event, EventCatalog, EventDeclaration, EventEnvelope, EventHome, EventHomeOwner,
-    EventRef, HomeKind, LifecycleState, ProducerEvent, ReferenceKind, StalledCause,
+    EventRef, HomeKind, LifecycleState, ProducerEvent, ReferenceKind, ReleaseHeld, StalledCause,
     StateDeclaration, StateStanding, occurrence_id,
 };
 
@@ -95,7 +95,6 @@ fn a_todo_subject_is_distinct_from_its_project_origin() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn declared_project_ownership_survives_the_wire() {
     let mut ctx = context();
@@ -109,7 +108,6 @@ fn declared_project_ownership_survives_the_wire() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn ownerless_is_not_an_unresolved_lookup() {
     let mut ctx = context();
@@ -123,7 +121,6 @@ fn ownerless_is_not_an_unresolved_lookup() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn missing_project_owner_metadata_never_fabricates_ownerlessness() {
     let mut ctx = context();
@@ -552,6 +549,42 @@ fn main_failing_state_subjects_name_the_canonical_ref() {
 }
 
 #[test]
+fn a_held_candidate_names_the_integration_branch_and_is_one_occurrence_per_candidate() {
+    let project = ProjectSlug::parse("demo").unwrap();
+    let candidate = CommitSha::parse(&"c".repeat(40)).unwrap();
+    let held = |decision| Event::CandidateHeld {
+        project: project.clone(),
+        candidate: candidate.clone(),
+        commits: vec![super::HeldCommitFact {
+            commit: CommitSha::parse(&"d".repeat(40)).unwrap(),
+            sessions: vec![super::HeldSessionFact {
+                session: "t3:author".into(),
+                decision,
+            }],
+        }],
+    };
+    let event = held(super::HeldDecision::Asked);
+    assert_eq!(
+        event.envelope(&context()).unwrap().subject,
+        EventRef::new(
+            ReferenceKind::RepositoryRef,
+            &format!("{project}/origin/integrate")
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        event.occurrence_id(),
+        held(super::HeldDecision::NotHeld).occurrence_id()
+    );
+    let other = Event::CandidateHeld {
+        project: project.clone(),
+        candidate: CommitSha::parse(&"e".repeat(40)).unwrap(),
+        commits: Vec::new(),
+    };
+    assert_ne!(event.occurrence_id(), other.occurrence_id());
+}
+
+#[test]
 fn ci_results_are_distinct_source_occurrences() {
     let project = ProjectSlug::parse("demo").unwrap();
     let candidate = CommitSha::parse(&"c".repeat(40)).unwrap();
@@ -764,6 +797,43 @@ fn a_github_hold_is_carried_with_its_source_and_placement_time() {
 }
 
 #[test]
+fn release_held_is_registered_in_builtin_catalog_with_platform_home_and_deterministic_id() {
+    let catalog = EventCatalog::builtin().unwrap();
+    let decl = catalog.get(ReleaseHeld::EVENT_TYPE).unwrap();
+    assert_eq!(
+        decl.delivery_kind,
+        instrukt_core::event_type::DeliveryKind::State
+    );
+    assert_eq!(decl.version, 1);
+    assert_eq!(decl.subject_kind, Some(ReferenceKind::Install));
+    assert!(decl.home_kinds.is_empty());
+    assert_eq!(decl.related_kinds, vec![ReferenceKind::Release]);
+
+    let fact = ReleaseHeld {
+        channel: "stable".into(),
+        active_release: "0.4.2".into(),
+        held_release: "0.5.0".into(),
+        held_tag: "v0.5.0".into(),
+        repository: "InstruktAI/instrukt".into(),
+        release_url: Some("https://github.com/InstruktAI/instrukt/releases/tag/v0.5.0".into()),
+    };
+    let ctx = context();
+    let first = fact.envelope(&ctx).unwrap();
+    let second = fact.envelope(&ctx).unwrap();
+    decl.validate_producer(&first).unwrap();
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.home, EventHome::None);
+    assert_eq!(
+        first.subject,
+        EventRef::new(ReferenceKind::Install, &format!("{}/instrukt", ctx.source)).unwrap()
+    );
+    assert_eq!(
+        first.related,
+        vec![EventRef::new(ReferenceKind::Release, "InstruktAI/instrukt/v0.5.0").unwrap()]
+    );
+}
+
+#[test]
 fn a_raise_relates_its_other_todos_and_its_raising_session() {
     let event = Event::AttentionRaised {
         project: demo(),
@@ -868,4 +938,37 @@ fn a_repeated_failure_is_one_occurrence_per_role_attempt_whatever_its_reason() {
     assert_eq!(first, failing("builder", 2, "other").occurrence_id());
     assert_ne!(first, failing("builder", 3, "crash").occurrence_id());
     assert_ne!(first, failing("reviewer", 2, "crash").occurrence_id());
+}
+
+#[test]
+fn worktree_submitted_uses_submission_id_for_occurrence_and_populates_subject_and_session() {
+    let head = CommitSha::parse(&"c".repeat(40)).unwrap();
+    let submitted = |submission_id: &str, session: Option<SessionRef>| Event::WorktreeSubmitted {
+        project: demo(),
+        branch: "fix/ad-hoc".into(),
+        head: head.clone(),
+        worktree: "/tmp/wt/fix-ad-hoc".into(),
+        session,
+        submission_id: submission_id.into(),
+    };
+    let first = submitted("sub-1", Some(session("author-1")));
+    let same = submitted("sub-1", Some(session("author-1")));
+    let second = submitted("sub-2", None);
+
+    assert_eq!(first.occurrence_id(), same.occurrence_id());
+    assert_ne!(first.occurrence_id(), second.occurrence_id());
+
+    let first_env = first.envelope(&context()).unwrap();
+    assert_eq!(first_env.event_type, "runner.worktree_submitted");
+    assert_eq!(
+        first_env.subject,
+        EventRef::new(ReferenceKind::RepositoryRef, "demo/refs/heads/fix/ad-hoc").unwrap()
+    );
+    assert_eq!(
+        first_env.related,
+        vec![EventRef::new(ReferenceKind::Session, "t3:author-1").unwrap()]
+    );
+
+    let second_env = second.envelope(&context()).unwrap();
+    assert!(second_env.related.is_empty());
 }

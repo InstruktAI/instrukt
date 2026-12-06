@@ -92,6 +92,10 @@ impl Event {
             Self::MainFailing { project, .. } => {
                 EventRef::new(ReferenceKind::RepositoryRef, &format!("{project}/main"))?
             }
+            Self::CandidateHeld { project, .. } => EventRef::new(
+                ReferenceKind::RepositoryRef,
+                &format!("{project}/origin/integrate"),
+            )?,
             Self::WorkflowFinalized { todo, .. }
             | Self::AttentionExecutionStalled { todo, .. }
             | Self::AttentionInputWaiting { todo, .. }
@@ -107,6 +111,35 @@ impl Event {
                 pull_request,
                 ..
             } => review_subject(project, *pull_request)?,
+            Self::ReviewRequested {
+                project,
+                branch,
+                routing_subject,
+                ..
+            } => match routing_subject {
+                Some(subject) => EventRef::parse(subject)?,
+                None => EventRef::new(
+                    ReferenceKind::RepositoryRef,
+                    &format!("{project}/refs/heads/{branch}"),
+                )?,
+            },
+            Self::ReviewRecorded { project, head, .. } => {
+                EventRef::new(ReferenceKind::Commit, &format!("{project}/{head}"))?
+            }
+            Self::ReviewDecisionNeeded {
+                project, commit, ..
+            } => EventRef::new(ReferenceKind::Commit, &format!("{project}/{commit}"))?,
+            Self::ProposalApproved {
+                project,
+                pull_request,
+                ..
+            } => review_subject(project, Some(*pull_request))?,
+            Self::WorktreeSubmitted {
+                project, branch, ..
+            } => EventRef::new(
+                ReferenceKind::RepositoryRef,
+                &format!("{project}/refs/heads/{branch}"),
+            )?,
         };
         let Value::Object(mut data) = serde_json::to_value(self)? else {
             return Err(EnvelopeError::Declaration(
@@ -126,6 +159,28 @@ impl Event {
                     .related
                     .push(EventRef::new(ReferenceKind::Todo, todo.as_str())?);
             }
+        }
+        if let Self::WorktreeSubmitted {
+            session: Some(session),
+            ..
+        }
+        | Self::ReviewRequested {
+            asker: Some(session),
+            ..
+        } = self
+        {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
+        }
+        if let Self::ReviewRecorded {
+            reviewer: session, ..
+        }
+        | Self::ReviewDecisionNeeded { session, .. } = self
+        {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
         }
         producer.id = Some(self.occurrence_id());
         producer.emit(context, || self.occurrence_id())
@@ -148,27 +203,42 @@ fn review_subject(
     }
 }
 
-// The data fields and their declaration are generated from the same typed
-// producer, including the intentionally string-valued attempt count.
-macro_rules! dead_letter {
-    ($($field:ident),+ $(,)?) => {
+// Each event-platform fact's data fields and its declaration are generated
+// from the same typed producer: every field is a string, the attempt count
+// intentionally included.
+macro_rules! platform_fact {
+    ($(#[$doc:meta])* $name:ident, $event:literal, $description:literal, [$($related:ident),*], $($field:ident),+ $(,)?) => {
+        $(#[$doc])*
         #[derive(Debug, Clone, Serialize, Deserialize)]
-        pub struct DeadLettered { $(pub $field: String),+ }
+        pub struct $name { $(pub $field: String),+ }
 
-        impl DeadLettered {
+        impl $name {
             pub fn declaration() -> EventDeclaration {
                 EventDeclaration {
-                    name: "instrukt.system.event.dead_lettered".into(), delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence, version: 1,
-                    description: "A persistently failing stream entry was parked in a dead letter destination.".into(),
+                    name: $event.into(), delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence, version: 1,
+                    description: $description.into(),
                     subject_kind: Some(ReferenceKind::StreamEntry), home_kinds: Vec::new(),
                     data_fields: vec![$(DataField::of::<String>(stringify!($field))),+],
-                    related_kinds: vec![ReferenceKind::Session], state: None,
+                    related_kinds: vec![$(ReferenceKind::$related),*], state: None,
                 }
             }
         }
     };
 }
-dead_letter! { attempt_count, consumer, consumer_id, dlq_destination, failing_stage, original_entry_id, original_stream }
+platform_fact! {
+    DeadLettered, "instrukt.system.event.dead_lettered",
+    "A persistently failing stream entry was parked in a dead letter destination.",
+    [Session],
+    attempt_count, consumer, consumer_id, dlq_destination, failing_stage, original_entry_id, original_stream
+}
+platform_fact! {
+    /// A stream range a reader could no longer read: the stream discarded
+    /// those messages before the reader reached them.
+    EventLost, "instrukt.system.event.lost",
+    "A reader could no longer read stream messages discarded before it reached them.",
+    [],
+    consumer, stream, first_lost, last_lost
+}
 
 impl DeadLettered {
     pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
@@ -193,6 +263,38 @@ impl DeadLettered {
     }
 }
 
+impl EventLost {
+    /// The fact for the range `source`'s stream lost, recorded once per
+    /// reader and first lost message.
+    pub fn envelope(
+        &self,
+        source: &str,
+        context: &EmissionContext,
+    ) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "lost-event facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::StreamEntry,
+            &format!(
+                "{source}/{}/{}-{}",
+                self.stream, self.first_lost, self.last_lost
+            ),
+        )?;
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
+        producer.id = Some(occurrence_id(&[
+            &producer.declaration.name,
+            source,
+            &self.stream,
+            &self.consumer,
+            &self.first_lost,
+        ]));
+        producer.emit(context, String::new)
+    }
+}
+
 impl super::CiResult {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -200,5 +302,67 @@ impl super::CiResult {
             Self::Failure => "failure",
             Self::NoCi => "no_ci",
         }
+    }
+}
+
+/// A breaking `stable` release held on this computer pending upgrade by the
+/// standing `installation-inspector` agent or an operator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseHeld {
+    pub channel: String,
+    pub active_release: String,
+    pub held_release: String,
+    pub held_tag: String,
+    pub repository: String,
+    pub release_url: Option<String>,
+}
+
+impl ReleaseHeld {
+    pub const EVENT_TYPE: &'static str = "instrukt.installation.release_held";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::State,
+            version: 1,
+            description: "A breaking stable release was held on this computer pending upgrade."
+                .into(),
+            subject_kind: Some(ReferenceKind::Install),
+            home_kinds: Vec::new(),
+            data_fields: vec![
+                DataField::of::<String>("channel"),
+                DataField::of::<String>("active_release"),
+                DataField::of::<String>("held_release"),
+                DataField::of::<String>("held_tag"),
+                DataField::of::<String>("repository"),
+                DataField::of::<Option<String>>("release_url"),
+            ],
+            related_kinds: vec![ReferenceKind::Release],
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "release_held facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::Install,
+            &format!("{}/instrukt", context.source),
+        )?;
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
+        producer.related.push(EventRef::new(
+            ReferenceKind::Release,
+            &format!("{}/{}", self.repository, self.held_tag),
+        )?);
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            &context.source,
+            &self.active_release,
+            &self.held_release,
+        ]));
+        producer.emit(context, String::new)
     }
 }

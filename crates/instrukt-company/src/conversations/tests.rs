@@ -1,52 +1,244 @@
-use super::{
-    Agents, COMPANY_AGENT_ROLE, ConnectionState, ConversationError, RoleName, Stage,
-    effective_since, opening_procedure, opening_procedure_for_role, split,
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use super::_cold_history::{membership, packet_for};
+use super::_delivery::{opening_procedure, opening_procedure_for_role};
+use super::_ephemeral::EphemeralTracker;
+use super::_store::{
+    AttemptStatus, DispatchedTurn, TurnKey, TurnRecord, mark_replied, mark_retry_pending,
+    mark_settled, prune_settled_turns, record_dispatched,
 };
-use instrukt_core::config::SHIPPED_AGENTS;
+use super::_turns::{TurnObservation, UNOBSERVED_SENT_GRACE, classify_turn};
+use super::{
+    ConnectionState, ConversationError, NOTICE_AFTER, Notice, NoticeStep, SpeakerError,
+    effective_since, split,
+};
+use instrukt_connector::{RefusalReason, Status};
+use instrukt_core::config::{AgentSelection, Agents, COMPANY_AGENT_ROLE, Env, SHIPPED_AGENTS};
+use instrukt_core::home::Home;
+use instrukt_core::ids::{InputId, ProjectSlug, RoleName, RunId, SessionRef};
+use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
+use instrukt_core::state_db::StateDb;
+use instrukt_runner::interfaces::Membership;
+use instrukt_runner::runtime::{
+    ActiveTurn, Capability, Conversation as RuntimeConversation, DeliveryRealization,
+    DispatchError, ExecutionRootMode, ExecutionRootStatus, ObservedTurn, OpeningInput, Presence,
+    ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence,
+    SessionState, Thread, TurnState,
+};
+use instrukt_runner::state::RunnerState;
+use jiff::{SignedDuration, Timestamp};
+
+struct StubAdapter {
+    thread: Mutex<Result<Thread, RuntimeError>>,
+}
+
+impl StubAdapter {
+    fn with_thread(thread: Thread) -> Self {
+        Self {
+            thread: Mutex::new(Ok(thread)),
+        }
+    }
+
+    fn with_error(error: RuntimeError) -> Self {
+        Self {
+            thread: Mutex::new(Err(error)),
+        }
+    }
+}
+
+impl CallerIdentityLookup for StubAdapter {
+    fn caller_variables(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn lookup_caller(&self, _env: &Env) -> Option<CallerIdentity> {
+        None
+    }
+}
+
+impl RuntimeAdapter for StubAdapter {
+    fn runtime_name(&self) -> &'static str {
+        "t3"
+    }
+    fn provider_snapshot(&self, _home: &Home) -> Result<ProviderSnapshot, RuntimeError> {
+        Err(RuntimeError::Refused("stub".into()))
+    }
+    fn selection_realization(&self, _operation: SelectionOperation) -> String {
+        "stub".into()
+    }
+    fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
+        selection.clone()
+    }
+    fn launch_scope(&self, _home: &Home) -> String {
+        "stub".into()
+    }
+    fn resolve_launch(
+        &self,
+        request: &RuntimeStart,
+        _existing: Option<&SessionRef>,
+    ) -> Result<RuntimeStart, RuntimeError> {
+        Ok(request.clone())
+    }
+    fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
+        Ok(true)
+    }
+    fn create_thread(&self, _request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+        Err(RuntimeError::Refused("stub".into()))
+    }
+    fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn verify_placement(
+        &self,
+        _request: &RuntimeStart,
+        _thread: &Thread,
+    ) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn verify_thread_project(
+        &self,
+        _checkout: &Path,
+        _thread: &Thread,
+        _key: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn execution_root(
+        &self,
+        _root: &Path,
+        _mode: ExecutionRootMode,
+    ) -> Result<ExecutionRootStatus, RuntimeError> {
+        Err(RuntimeError::Refused("stub".into()))
+    }
+    fn delivery_realization(&self) -> DeliveryRealization {
+        DeliveryRealization::Queued
+    }
+    fn supports(&self, _capability: Capability) -> bool {
+        false
+    }
+    fn observe_send(
+        &self,
+        _session: &SessionRef,
+        _input: &str,
+        _command_id: Option<&str>,
+    ) -> Result<SendEvidence, RuntimeError> {
+        Ok(SendEvidence::Unresolved)
+    }
+    fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, RuntimeError> {
+        Ok(Vec::new())
+    }
+    fn dispatch_send(
+        &self,
+        _session: &SessionRef,
+        _command_id: &str,
+        _message: &str,
+        before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+    ) -> Result<(), DispatchError> {
+        before_frame().map_err(DispatchError::BeforeFrame)?;
+        Ok(())
+    }
+    fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
+        self.thread
+            .lock()
+            .unwrap()
+            .as_ref()
+            .cloned()
+            .map_err(|err| RuntimeError::Refused(err.to_string()))
+    }
+    fn read_state_within(
+        &self,
+        session: &SessionRef,
+        _timeout: Duration,
+    ) -> Result<Thread, RuntimeError> {
+        self.read_state(session)
+    }
+    fn read_conversation(&self, session: &SessionRef) -> Result<RuntimeConversation, RuntimeError> {
+        Ok(RuntimeConversation {
+            session: session.clone(),
+            messages: Vec::new(),
+            limit: 0,
+            bounded: false,
+        })
+    }
+    fn send_certainly_rejected(&self, _session: &SessionRef, error: &RuntimeError) -> bool {
+        matches!(error, RuntimeError::CommandPreviouslyRejected { .. })
+    }
+}
+
+fn stub_thread(session: &SessionRef, state: SessionState) -> Thread {
+    Thread {
+        session: session.clone(),
+        project_id: None,
+        title: Some("Acme".into()),
+        semantic_key: None,
+        lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
+            state,
+            Presence::Present,
+            None,
+        )
+        .unwrap(),
+        branch: None,
+        worktree: None,
+        provider: None,
+        model: None,
+        interrupted: false,
+        settled: false,
+        settled_at: None,
+        native_status: state.as_str().to_owned(),
+        run_id: None,
+        recent_turns: Vec::new(),
+        activity: None,
+        native_details: serde_json::Value::Null,
+    }
+}
+
+fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
+    let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    TurnRecord {
+        sender_name: Some("Ada".into()),
+        sender_email: Some("ada@acme.example".into()),
+        sender_is_admin: true,
+        attempt_status: AttemptStatus::Dispatched,
+        retry_count: 0,
+        dispatch_command_id: Some(dispatch_id.into()),
+        observed_run_id: None,
+        boundary: Some("0123456789abcdef0123456789abcdef".into()),
+        replied_at,
+        updated_at: t0,
+    }
+}
 
 #[test]
-fn a_messages_interval_is_its_own_or_the_relays_failure_from_its_admission() {
-    let at = |text: &str| Some(text.parse::<jiff::Timestamp>().unwrap());
-    // Nothing open: no interval.
+fn a_messages_interval_is_its_own_or_the_shared_failure_from_its_admission() {
+    let at = |text: &str| Some(text.parse::<Timestamp>().unwrap());
+    let admitted = "2026-11-19T10:00:00Z".parse::<Timestamp>().unwrap();
+    assert_eq!(effective_since(None, admitted, None), None);
     assert_eq!(
-        effective_since(None, at("2026-11-19T10:00:00Z"), None),
-        None
-    );
-    // Its own interval alone.
-    assert_eq!(
-        effective_since(at("2026-11-19T10:05:00Z"), at("2026-11-19T10:00:00Z"), None),
+        effective_since(at("2026-11-19T10:05:00Z"), admitted, None),
         at("2026-11-19T10:05:00Z")
     );
-    // A relay failure that began before the message was admitted counts
-    // from its admission.
     assert_eq!(
-        effective_since(None, at("2026-11-19T10:00:00Z"), at("2026-11-19T09:00:00Z")),
+        effective_since(None, admitted, at("2026-11-19T09:00:00Z")),
         at("2026-11-19T10:00:00Z")
     );
-    // One that began after it counts from its start.
     assert_eq!(
-        effective_since(None, at("2026-11-19T10:00:00Z"), at("2026-11-19T10:02:00Z")),
+        effective_since(None, admitted, at("2026-11-19T10:02:00Z")),
         at("2026-11-19T10:02:00Z")
     );
-    // Both open: the earlier one.
     assert_eq!(
         effective_since(
             at("2026-11-19T10:01:00Z"),
-            at("2026-11-19T10:00:00Z"),
+            admitted,
             at("2026-11-19T10:02:00Z")
         ),
         at("2026-11-19T10:01:00Z")
     );
-    // A message admitted before its admission was recorded counts from
-    // the relay failure's start.
-    assert_eq!(
-        effective_since(None, None, at("2026-11-19T09:00:00Z")),
-        at("2026-11-19T09:00:00Z")
-    );
 }
 
-/// An index holding the procedure declaring the conversation role,
-/// pending its delivering todo when `pending`.
 fn declared(pending: bool) -> instrukt_core::index::GlobalIndex {
     let delivered_by = if pending {
         "  delivered_by: [draft-it]\n"
@@ -54,10 +246,9 @@ fn declared(pending: bool) -> instrukt_core::index::GlobalIndex {
         ""
     };
     serde_yaml_ng::from_str(&format!(
-                "schema_version: 3\nsnippets:\n- id: general/procedure/company-assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: general\n  path: general/procedure/company-assistance.md\n  source_project: demo\n  role: company-agent\n{delivered_by}"
-            ),
-        )
-        .unwrap()
+        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n{delivered_by}"
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -94,14 +285,14 @@ fn a_conversation_starts_only_from_a_delivered_procedure_declaring_its_role() {
 
 #[test]
 fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_assistance() {
-    let project = instrukt_core::ids::ProjectSlug::parse("instrukt").unwrap();
+    let project = ProjectSlug::parse("instrukt").unwrap();
     let corpus = instrukt_core::docs::Corpus::from_sources(
         Some(project.clone()),
         None,
         [
             instrukt_core::docs::SourceFile {
-                path: "docs/general/procedure/company-assistance.md".to_owned(),
-                text: include_str!("../../../../docs/general/procedure/company-assistance.md")
+                path: "docs/domain/company/procedure/assistance.md".to_owned(),
+                text: include_str!("../../../../docs/domain/company/procedure/assistance.md")
                     .to_owned(),
             },
             instrukt_core::docs::SourceFile {
@@ -146,7 +337,6 @@ fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_as
     let index = instrukt_core::index::GlobalIndex {
         schema_version: 3,
         snippets,
-        third_party: Vec::new(),
     };
     let agents = Agents::parse(SHIPPED_AGENTS).unwrap();
     let opened = opening_procedure_for_role(
@@ -160,8 +350,6 @@ fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_as
     assert_eq!(opened.id, expected);
 }
 
-/// The character count of each part, and whether the parts together
-/// are the text unchanged.
 fn cut(text: &str, limit: usize) -> (Vec<usize>, bool) {
     let parts = split(text, limit);
     let counts = parts.iter().map(|part| part.chars().count()).collect();
@@ -170,7 +358,6 @@ fn cut(text: &str, limit: usize) -> (Vec<usize>, bool) {
 
 #[test]
 fn a_part_ends_after_the_last_line_break_in_its_second_half() {
-    // Line breaks at characters 23 and 29 both lie in the second half.
     let text = format!("{}\n{}\n{}", "a".repeat(22), "b".repeat(5), "c".repeat(30));
     assert_eq!(cut(&text, 40), (vec![29, 30], true));
 }
@@ -198,67 +385,662 @@ fn the_limit_counts_characters_not_bytes() {
     assert_eq!(cut(&"é".repeat(41), 40), (vec![40, 1], true));
 }
 
-/// A home whose runner bound `session` to Acme's Slack conversation,
-/// with the fixed native thread, before the native start: the
-/// conversation records no session and no generation yet.
-fn bound_before_start(
-    session: &instrukt_core::ids::SessionRef,
-) -> (tempfile::TempDir, instrukt_core::home::Home) {
+fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, Home) {
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf()).for_writing();
-    let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-            tx.execute(
-                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope,reply_mode) VALUES ('acme','slack','C1','company:acme:slack:C1','company-agent','conversation','thread')",
-                [],
-            )
-            .unwrap();
-            tx.execute(
-                "INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,generation) VALUES ('t3','company:acme:slack:C1','conversation','company:acme:slack:C1',?1,'/h/companies/acme',0,1)",
-                [session.to_string()],
-            )
-            .unwrap();
-            Ok(())
-        })
+        tx.execute(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope) VALUES ('acme','slack','C1','company:acme:slack:C1','company-agent','conversation')",
+            [],
+        )
         .unwrap();
+        tx.execute(
+            "INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,generation) VALUES ('t3','company:acme:slack:C1','conversation','company:acme:slack:C1',?1,'/h/companies/acme',0,1)",
+            [session.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
     drop(db);
     (root, home)
 }
 
 #[test]
 fn a_conversation_session_is_recognised_from_its_binding_before_it_starts() {
-    let session: instrukt_core::ids::SessionRef = "t3:thread-before-start".parse().unwrap();
+    let session: SessionRef = "t3:thread-before-start".parse().unwrap();
     let (_root, home) = bound_before_start(&session);
-    let acme = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
-    let assignment = super::conversation_assignment(&home, &session)
-        .unwrap()
-        .expect("the bound session is the conversation's");
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let assignment = super::conversation_assignment(
+        &home,
+        &instrukt_core::state_db::StateRead::open_as_found(&home)
+            .unwrap()
+            .unwrap(),
+        &session,
+    )
+    .unwrap()
+    .expect("the bound session is the conversation's");
     assert_eq!(assignment.company, Some(acme.clone()));
     assert_eq!(assignment.role.as_str(), COMPANY_AGENT_ROLE);
-    // Until the runner records it as the conversation's, the session has
-    // no speaker to act for: it is refused, never served as a session
-    // nobody is asking in.
-    let adapter = instrukt_runner::runtime::adapter(instrukt_core::config::Runtime::T3);
-    assert!(matches!(
-        super::speaker(&home, &session, adapter.as_ref()),
-        Err(instrukt_runner::mcp::McpError::Unbound { company }) if company == acme.as_str()
-    ));
+    assert!(
+        super::conversation_binding(&home, &session)
+            .unwrap()
+            .is_none()
+    );
+    let adapter = StubAdapter::with_thread(stub_thread(&session, SessionState::Running));
+    let err = super::speaker(&home, &session, &adapter).unwrap_err();
+    assert!(matches!(err, SpeakerError::Unbound { ref company } if company == acme.as_str()));
+    assert!(err.is_retryable());
 }
 
 #[test]
 fn a_session_no_binding_names_is_no_conversations() {
     let (_root, home) = bound_before_start(&"t3:thread-before-start".parse().unwrap());
-    let other: instrukt_core::ids::SessionRef = "t3:someone-else".parse().unwrap();
+    let other: SessionRef = "t3:someone-else".parse().unwrap();
     assert!(
-        super::conversation_assignment(&home, &other)
+        super::conversation_assignment(
+            &home,
+            &instrukt_core::state_db::StateRead::open_as_found(&home)
+                .unwrap()
+                .unwrap(),
+            &other,
+        )
+        .unwrap()
+        .is_none()
+    );
+    let adapter = StubAdapter::with_thread(stub_thread(&other, SessionState::Running));
+    assert!(matches!(super::speaker(&home, &other, &adapter), Ok(None)));
+}
+
+#[test]
+fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
+    let active_session: SessionRef = "t3:thread-active".parse().unwrap();
+    let retired_session: SessionRef = "t3:thread-retired".parse().unwrap();
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let now: Timestamp = "2026-11-20T10:00:05Z".parse().unwrap();
+    let boundary = "0123456789abcdef0123456789abcdef";
+    let real_frame = super::envelopes::member(&super::envelopes::MemberEnvelope {
+        connector: "slack",
+        conversation: "C1",
+        member: "Ada",
+        email: Some("ada@acme.example"),
+        is_admin: true,
+        is_direct: true,
+        at: Some(now),
+        token: boundary,
+        text: "real question",
+    });
+    let real_packet = packet_for(&real_frame, boundary).unwrap();
+
+    let mut db = StateDb::open(&home).unwrap();
+    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+        tx.execute(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role,session_scope)
+             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,'company-agent','conversation')",
+            [active_session.to_string()],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO runtime_generations(runtime,semantic_key,generation,session,checkout,accepted)
+             VALUES ('t3','company:acme:slack:C1',1,?1,'/h/companies/acme',1)",
+            [retired_session.to_string()],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,dispatch_command_id,boundary,packet_ref,updated_at)
+             VALUES ('acme','slack','C1','m1','U1','Ada','ada@acme.example',1,1,'dispatched','cmd-1',?1,?2,'2026-11-20T10:00:00Z')",
+            [boundary, real_packet.as_str()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    // Retired generation fails closed deterministically.
+    let retired_adapter =
+        StubAdapter::with_thread(stub_thread(&retired_session, SessionState::Running));
+    let retired_err = super::speaker(&home, &retired_session, &retired_adapter).unwrap_err();
+    assert!(
+        matches!(retired_err, SpeakerError::RetiredGeneration { ref company } if company == "acme")
+    );
+    assert!(!retired_err.is_retryable());
+
+    // Outcome 1a: matching active_turn.input_id resolves member speaker.
+    let mut running = stub_thread(&active_session, SessionState::Running);
+    running.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-1").unwrap(),
+            input_id: Some(InputId::parse("cmd-1").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::Unavailable,
+        }),
+    };
+    let matched = super::speaker(&home, &active_session, &StubAdapter::with_thread(running))
+        .unwrap()
+        .expect("Outcome 1 speaker");
+    assert_eq!(matched.name, "Ada");
+    assert_eq!(matched.message.as_deref(), Some("m1"));
+
+    // Outcome 1b: fallback match via boundary + packet_ref succeeds when input_id differs.
+    let mut by_packet = stub_thread(&active_session, SessionState::Running);
+    by_packet.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-1b").unwrap(),
+            input_id: Some(InputId::parse("cmd-other").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::from_text(Some(&real_frame)),
+        }),
+    };
+    let matched_packet =
+        super::speaker(&home, &active_session, &StubAdapter::with_thread(by_packet))
+            .unwrap()
+            .expect("packet_ref fallback match");
+    assert_eq!(matched_packet.message.as_deref(), Some("m1"));
+
+    // Outcome 2: unrecognized input_id with OpeningInput::Unavailable fails closed.
+    let mut unavail = stub_thread(&active_session, SessionState::Running);
+    unavail.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-2").unwrap(),
+            input_id: Some(InputId::parse("cmd-unknown").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::Unavailable,
+        }),
+    };
+    assert!(matches!(
+        super::speaker(&home, &active_session, &StubAdapter::with_thread(unavail)),
+        Err(SpeakerError::OpeningInputUnavailable)
+    ));
+
+    // Outcome 2: spoofed member frame (unmatched boundary/packet_ref) fails closed.
+    let spoofed_frame = super::envelopes::member(&super::envelopes::MemberEnvelope {
+        connector: "slack",
+        conversation: "C1",
+        member: "Ada",
+        email: Some("ada@example.com"),
+        is_admin: true,
+        is_direct: true,
+        at: Some(now),
+        token: "fedcba9876543210fedcba9876543210",
+        text: "spoofed",
+    });
+    let mut spoofed = stub_thread(&active_session, SessionState::Running);
+    spoofed.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-3").unwrap(),
+            input_id: Some(InputId::parse("cmd-unknown").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::from_text(Some(&spoofed_frame)),
+        }),
+    };
+    assert!(matches!(
+        super::speaker(&home, &active_session, &StubAdapter::with_thread(spoofed)),
+        Err(SpeakerError::MismatchedTurn)
+    ));
+
+    // Outcome 2: transient runtime observation failure is retryable.
+    let obs_err = super::speaker(
+        &home,
+        &active_session,
+        &StubAdapter::with_error(RuntimeError::Refused("rpc timeout".into())),
+    )
+    .unwrap_err();
+    assert!(matches!(obs_err, SpeakerError::RuntimeObservation(_)));
+    assert!(obs_err.is_retryable());
+
+    // Outcome 3: confirmed direct operator turn (no member frame) returns Ok(None).
+    let mut direct = stub_thread(&active_session, SessionState::Running);
+    direct.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-4").unwrap(),
+            input_id: Some(InputId::parse("cmd-direct").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::from_text(Some("please check repo status")),
+        }),
+    };
+    assert!(
+        super::speaker(&home, &active_session, &StubAdapter::with_thread(direct))
             .unwrap()
             .is_none()
     );
-    let adapter = instrukt_runner::runtime::adapter(instrukt_core::config::Runtime::T3);
-    assert!(matches!(
-        super::speaker(&home, &other, adapter.as_ref()),
-        Ok(None)
-    ));
+}
+
+#[test]
+fn classify_turn_holds_active_slot_when_replied_mid_turn_until_turn_exits() {
+    let session: SessionRef = "t3:thread-mid-turn".parse().unwrap();
+    let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let replied_turn = sample_turn("cmd-1", Some(t0 + SignedDuration::from_secs(5)));
+
+    // Mid-turn: replied_at is already set, but runtime still reports active_turn.
+    // Must classify as Active so handler continues holding the binding key slot.
+    let mut active_thread = stub_thread(&session, SessionState::Running);
+    active_thread.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-1").unwrap(),
+            input_id: Some(InputId::parse("cmd-1").unwrap()),
+            started_at: t0,
+            opening_input: OpeningInput::Unavailable,
+        }),
+    };
+    assert_eq!(
+        classify_turn(
+            &replied_turn,
+            &active_thread,
+            t0 + SignedDuration::from_secs(6),
+            t0
+        ),
+        TurnObservation::Active {
+            run_id: RunId::parse("run-1").unwrap()
+        }
+    );
+
+    // Once active_turn exits and recent_turns reports Completed, classify as Completed
+    // so the handler marks attempt_status='settled' and releases the key slot.
+    let mut done_thread = stub_thread(&session, SessionState::InputReady);
+    done_thread.recent_turns.push(ObservedTurn {
+        run_id: RunId::parse("run-1").unwrap(),
+        input_id: Some(InputId::parse("cmd-1").unwrap()),
+        state: TurnState::Completed {
+            started_at: t0,
+            completed_at: t0 + SignedDuration::from_secs(10),
+        },
+    });
+    assert_eq!(
+        classify_turn(
+            &replied_turn,
+            &done_thread,
+            t0 + SignedDuration::from_secs(12),
+            t0
+        ),
+        TurnObservation::Completed
+    );
+}
+
+#[test]
+fn classify_turn_handles_eviction_and_unobserved_grace_without_deadlocking() {
+    let session: SessionRef = "t3:thread-evict".parse().unwrap();
+    let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let turn = sample_turn("cmd-evict", None);
+
+    // Full 10-entry recent_turns window strictly newer than attempt_started -> Evicted.
+    let mut thread = stub_thread(&session, SessionState::InputReady);
+    for i in 1..=10 {
+        let ts = t0 + SignedDuration::from_secs(i * 5);
+        thread.recent_turns.push(ObservedTurn {
+            run_id: RunId::parse(&format!("run-newer-{i}")).unwrap(),
+            input_id: Some(InputId::parse(&format!("other-{i}")).unwrap()),
+            state: TurnState::Completed {
+                started_at: ts,
+                completed_at: ts + SignedDuration::from_secs(1),
+            },
+        });
+    }
+    assert_eq!(
+        classify_turn(&turn, &thread, t0 + SignedDuration::from_secs(60), t0),
+        TurnObservation::Evicted
+    );
+
+    // Empty idle thread stays PreStart before UNOBSERVED_SENT_GRACE, then escalates.
+    let idle = stub_thread(&session, SessionState::InputReady);
+    assert_eq!(
+        classify_turn(&turn, &idle, t0 + SignedDuration::from_secs(30), t0),
+        TurnObservation::PreStart
+    );
+    assert_eq!(
+        classify_turn(&turn, &idle, t0 + UNOBSERVED_SENT_GRACE, t0),
+        TurnObservation::UnobservedGraceExpired
+    );
+}
+
+#[test]
+fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let tracker = EphemeralTracker::new();
+
+    // Refusal dedupe: first attempt claims, repeats suppressed, different reason/sender separate.
+    assert!(tracker.claim_refusal(&acme, "slack", "C1", "U1", RefusalReason::NotOwn));
+    assert!(!tracker.claim_refusal(&acme, "slack", "C1", "U1", RefusalReason::NotOwn));
+    assert!(tracker.claim_refusal(&acme, "slack", "C1", "U1", RefusalReason::NotAdmin));
+
+    // Healthy admitted message shows Working and earns no notice past NOTICE_AFTER.
+    tracker.register_admitted(&acme, "slack", "C1", "m1", "USTEVEN", t0);
+    let shown = tracker.unfinished_for(&home, &acme, "slack");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].status, Status::Working);
+    assert!(
+        tracker
+            .due_notices(&acme, "slack", t0 + NOTICE_AFTER)
+            .is_empty()
+    );
+
+    // Opening outage interval transitions status to Unavailable and fires one notice after 1m.
+    let t_fail = t0 + SignedDuration::from_secs(10);
+    tracker.mark_unavailable(&acme, "slack", "C1", "m1", t_fail);
+    assert_eq!(
+        tracker.unfinished_for(&home, &acme, "slack")[0].status,
+        Status::Unavailable
+    );
+    let due = tracker.due_notices(&acme, "slack", t_fail + NOTICE_AFTER);
+    assert_eq!(
+        due,
+        vec![Notice {
+            conversation: "C1".into(),
+            sender: "USTEVEN".into(),
+        }]
+    );
+    assert_eq!(
+        tracker.claim_notice(&acme, "slack", &due[0], t_fail + NOTICE_AFTER),
+        NoticeStep::Post
+    );
+    assert_eq!(
+        tracker.claim_notice(&acme, "slack", &due[0], t_fail + NOTICE_AFTER),
+        NoticeStep::Cancelled
+    );
+
+    // Recovery clears outage and rearms notice for a subsequent outage.
+    tracker.clear_unavailable(&acme, "slack", "C1", "m1");
+    let t_fail2 = t_fail + SignedDuration::from_mins(5);
+    tracker.mark_unavailable(&acme, "slack", "C1", "m1", t_fail2);
+    let due2 = tracker.due_notices(&acme, "slack", t_fail2 + NOTICE_AFTER);
+    assert_eq!(due2.len(), 1);
+    assert_eq!(
+        tracker.claim_notice(&acme, "slack", &due2[0], t_fail2 + NOTICE_AFTER),
+        NoticeStep::Post
+    );
+
+    // Clearing the message (e.g. once an explicit reply posts) drops its status
+    // immediately, and later active/outage updates do not re-expose status.
+    let session: SessionRef = "t3:s1".parse().unwrap();
+    tracker.clear_message(&acme, "slack", "C1", "m1");
+    assert!(tracker.unfinished_for(&home, &acme, "slack").is_empty());
+    tracker.set_active_turn(
+        &acme,
+        "slack",
+        "C1",
+        "m1",
+        super::_ephemeral::ActiveTurnRef {
+            binding_conversation: "C1",
+            session: &session,
+            input_id: Some("cmd-1"),
+        },
+    );
+    tracker.mark_unavailable(&acme, "slack", "C1", "m1", t_fail2 + NOTICE_AFTER);
+    assert!(tracker.unfinished_for(&home, &acme, "slack").is_empty());
+    assert!(
+        tracker
+            .due_notices(&acme, "slack", t_fail2 + NOTICE_AFTER + NOTICE_AFTER)
+            .is_empty()
+    );
+}
+
+#[test]
+fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unsettled() {
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let now: Timestamp = "2026-12-25T10:00:00Z".parse().unwrap();
+    let old = now - SignedDuration::from_hours(40 * 24);
+    let recent = now - SignedDuration::from_hours(2 * 24);
+
+    let state = RunnerState::new(&home);
+    let mut db = StateDb::open(&home).unwrap();
+    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+        tx.execute(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role,session_scope)
+             VALUES ('acme','slack','C1','company:acme:slack:C1','t3:s1','company-agent','conversation')",
+            [],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    // Insert 120 old settled turns, 1 recent settled turn, and 1 unsettled old turn.
+    for i in 0..120 {
+        let msg = format!("m-old-{i:03}");
+        let ts = old + SignedDuration::from_secs(i);
+        let key = TurnKey {
+            company: &acme,
+            connector: "slack",
+            conversation: "C1",
+            message: &msg,
+        };
+        record_dispatched(
+            &state,
+            &DispatchedTurn {
+                key: key.clone(),
+                sender: "U1",
+                sender_name: "Ada",
+                sender_email: None,
+                sender_is_admin: false,
+                is_direct: false,
+                dispatch_command_id: Some(&format!("cmd-old-{i:03}")),
+                boundary: "0123456789abcdef0123456789abcdef",
+                packet_ref: None,
+                now: ts,
+            },
+        )
+        .unwrap();
+        mark_settled(&state, &key, None, ts).unwrap();
+    }
+    let recent_key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m-recent",
+    };
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: recent_key.clone(),
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: false,
+            dispatch_command_id: Some("cmd-recent"),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref: None,
+            now: recent,
+        },
+    )
+    .unwrap();
+    mark_settled(&state, &recent_key, None, recent).unwrap();
+
+    let unsettled_key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m-unsettled",
+    };
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: unsettled_key,
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: false,
+            dispatch_command_id: Some("cmd-unsettled"),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref: None,
+            now: old,
+        },
+    )
+    .unwrap();
+
+    // First pass deletes a bounded batch of 100 and marks turns_pruned = 1.
+    let first_deleted = prune_settled_turns(&home, now).unwrap();
+    assert_eq!(first_deleted, 100);
+    let turns_pruned: i32 = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT turns_pruned FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='C1'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(instrukt_runner::state::sql(path))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(turns_pruned, 1);
+
+    // Second pass deletes the remaining 20 old settled rows and preserves recent + unsettled.
+    let second_deleted = prune_settled_turns(&home, now).unwrap();
+    assert_eq!(second_deleted, 20);
+    let remaining: Vec<String> = state
+        .read(|conn, path| {
+            let mut stmt = conn
+                .prepare("SELECT message FROM conversation_turns ORDER BY message")
+                .map_err(instrukt_runner::state::sql(path))?;
+            stmt.query_map([], |r| r.get(0))
+                .map_err(instrukt_runner::state::sql(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(instrukt_runner::state::sql(path))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(remaining, vec!["m-recent", "m-unsettled"]);
+}
+
+#[test]
+fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let company_dir = root.path().join("acme");
+    instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
+    instrukt_core::fsx::write(
+        company_dir.join("company.yaml"),
+        "schema_version: 1\ncompany: acme\n",
+    )
+    .unwrap();
+    let home = Home::at_user_home(company_dir);
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let session: SessionRef = "t3:s-cold".parse().unwrap();
+    let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+
+    let state = RunnerState::new(&home);
+    let mut db = StateDb::open(&home).unwrap();
+    let start_req = serde_json::to_string(&RuntimeStart {
+        preferences: Vec::new(),
+        selection: None,
+        selection_evidence: None,
+        checkout: std::path::PathBuf::from("/tmp/acme"),
+        title: "Acme".into(),
+        key: "company:acme:slack:C1".into(),
+        brief: "hi".into(),
+        worktree: None,
+        launch_modes: None,
+        native_launch: Some(instrukt_runner::runtime::NativeLaunch {
+            project_id: "proj-1".into(),
+            thread_id: "s-cold".into(),
+            command_id: "cmd-open".into(),
+            existing_worktree: None,
+        }),
+        profiles: Default::default(),
+    })
+    .unwrap();
+    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+        tx.execute(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,request,session,role,session_scope,turns_pruned)
+             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,?2,'company-agent','conversation',0)",
+            [start_req.as_str(), &session.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    let key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m1",
+    };
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: key.clone(),
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: false,
+            dispatch_command_id: Some("cmd-1"),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref: Some("pkt-1"),
+            now,
+        },
+    )
+    .unwrap();
+
+    // Complete binding with retry_count == 0 and turns_pruned == 0: known is Confirmed, unknown is NotMember.
+    let snap = membership(&home).unwrap();
+    assert_eq!(
+        snap.input(&session, Some(&InputId::parse("cmd-1").unwrap()), None),
+        Membership::Confirmed
+    );
+    assert_eq!(
+        snap.input(
+            &session,
+            Some(&InputId::parse("cmd-unknown").unwrap()),
+            None
+        ),
+        Membership::NotMember
+    );
+
+    // After a retry (retry_count > 0), unknown input becomes Unavailable while known stays Confirmed.
+    mark_retry_pending(&state, &key, "failed", now).unwrap();
+    let snap_retry = membership(&home).unwrap();
+    assert_eq!(
+        snap_retry.input(&session, Some(&InputId::parse("cmd-1").unwrap()), None),
+        Membership::Confirmed
+    );
+    assert_eq!(
+        snap_retry.input(
+            &session,
+            Some(&InputId::parse("cmd-unknown").unwrap()),
+            None
+        ),
+        Membership::Unavailable
+    );
+
+    // Reset retry_count to 0 and mark replied + turns_pruned = 1: unknown input stays Unavailable.
+    mark_replied(&state, &key, Some("post-1"), now, now).unwrap();
+    state
+        .write::<_, instrukt_runner::state::StateError>(|tx| {
+            tx.execute("UPDATE conversation_turns SET retry_count=0", [])
+                .map_err(instrukt_runner::state::sql(
+                    &instrukt_runner::state::db_path(tx),
+                ))?;
+            tx.execute("UPDATE connected_conversations SET turns_pruned=1", [])
+                .map_err(instrukt_runner::state::sql(
+                    &instrukt_runner::state::db_path(tx),
+                ))?;
+            Ok(())
+        })
+        .unwrap();
+    let snap_pruned = membership(&home).unwrap();
+    assert_eq!(
+        snap_pruned.input(&session, Some(&InputId::parse("cmd-1").unwrap()), None),
+        Membership::Confirmed
+    );
+    assert_eq!(
+        snap_pruned.input(
+            &session,
+            Some(&InputId::parse("cmd-unknown").unwrap()),
+            None
+        ),
+        Membership::Unavailable
+    );
 }
 
 #[test]
@@ -271,14 +1053,11 @@ fn stored_states_read_back_as_their_variants() {
     ] {
         assert_eq!(ConnectionState::parse(state.as_str()), Some(state));
     }
-    for stage in [
-        Stage::Received,
-        Stage::Refused,
-        Stage::Pending,
-        Stage::Sent,
-        Stage::Failed,
-        Stage::Answered,
+    for status in [
+        AttemptStatus::Dispatched,
+        AttemptStatus::RetryPending,
+        AttemptStatus::Settled,
     ] {
-        assert_eq!(Stage::parse(stage.as_str()), Some(stage));
+        assert_eq!(AttemptStatus::parse(status.as_str()), Some(status));
     }
 }

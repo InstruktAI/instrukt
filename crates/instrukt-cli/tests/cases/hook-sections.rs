@@ -171,22 +171,19 @@ fn with_blueprint_on_the_pre_push_section_is_installed_and_a_push_still_complete
     ]);
     repo.write(
         "instrukt.yaml",
-        &format!(
-            "{}modules:\n  blueprint: true\n",
-            repo.read("instrukt.yaml")
-        ),
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
     );
-    repo.commit("switch blueprint on");
+    repo.commit("switch todos on");
 
     let installed = env.run(repo.path(), ["hooks", "install"]).success();
     insta::assert_snapshot!("install-with-blueprint", stdout(&env, &installed));
     repo.git(["push", "--quiet", "origin", "main"]);
     assert_eq!(env.git(&remote, ["rev-parse", "main"]), repo.head());
 
-    let blueprint_on = repo.read("instrukt.yaml");
+    let todos_on = repo.read("instrukt.yaml");
     repo.write(
         "instrukt.yaml",
-        &blueprint_on.replace("blueprint: true", "blueprint: false"),
+        &todos_on.replace("todos: true", "todos: false"),
     );
     let reinstalled = env.run(repo.path(), ["hooks", "install"]).success();
     insta::assert_snapshot!("reinstall-with-blueprint-off", stdout(&env, &reinstalled));
@@ -224,12 +221,9 @@ fn a_pre_push_section_after_instrukts_reads_the_full_ref_list() {
     }
     repo.write(
         "instrukt.yaml",
-        &format!(
-            "{}modules:\n  blueprint: true\n",
-            repo.read("instrukt.yaml")
-        ),
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
     );
-    repo.commit("switch blueprint on");
+    repo.commit("switch todos on");
     let captured = env.path("captured");
     std::fs::create_dir_all(&captured).unwrap();
     // The developer's own section: keeps the ref list git sent, per remote.
@@ -291,7 +285,11 @@ fn push_with_failing_step(failure: &Failure) {
     std::fs::create_dir_all(&fakes).unwrap();
     let fake = |name: &str, script: &str| write_hook(&fakes.join(name), script, 0o755);
     match failure {
-        Failure::Removal => fake("rm", "#!/bin/sh\nexit 1\n"),
+        // The file it leaves goes with the fixture, not into the host's.
+        Failure::Removal => {
+            fake("rm", "#!/bin/sh\nexit 1\n");
+            env.set_env("TMPDIR", &env.path("tmp").display().to_string());
+        }
         Failure::Copy => fake("cat", "#!/bin/sh\nexit 1\n"),
         // The temporary directory is the host's, shared with tests running
         // beside this one, so `cat` removes exactly the file this push's
@@ -342,12 +340,9 @@ fn push_with_failing_step(failure: &Failure) {
     ]);
     repo.write(
         "instrukt.yaml",
-        &format!(
-            "{}modules:\n  blueprint: true\n",
-            repo.read("instrukt.yaml")
-        ),
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
     );
-    repo.commit("switch blueprint on");
+    repo.commit("switch todos on");
     let pre_push = hook_path(&repo, "pre-push");
     write_hook(&pre_push, "#!/bin/sh\nset -eu\n", 0o755);
     env.run(repo.path(), ["hooks", "install"]).success();
@@ -590,7 +585,7 @@ fn a_commit_carries_the_agent_instructions_its_content_yields() {
     repo.write("docs/project/policy/house.md", &policy("House", "Be kind."))
         .write(
             "docs/project/index.yaml",
-            "expanded:\n  - project/demo/policy/house\n",
+            "compression: off\nexpanded:\n  - project/demo/policy/house\n",
         );
 
     // 1. The first commit after init carries the rendering, new in the index.

@@ -6,19 +6,23 @@ expression: "String::from_utf8(bytes).unwrap()"
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "compression": {
+      "$ref": "#/$defs/CompressionScope",
+      "default": "baseline"
+    },
     "expanded": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/SnippetId"
       },
-      "description": "Rendered in full, each with its closure; may name any domain's ids."
+      "description": "Rendered in full, each with its closure; `general` ids only."
     },
     "listed": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/SnippetId"
       },
-      "description": "Rendered as one listing line each; may name any domain's ids."
+      "description": "Rendered as one listing line each; `general` ids only."
     },
     "agents": {
       "type": "object",
@@ -38,6 +42,16 @@ expression: "String::from_utf8(bytes).unwrap()"
   "title": "GeneralIndex",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "CompressionScope": {
+      "type": "string",
+      "enum": [
+        "off",
+        "baseline",
+        "listed",
+        "everything"
+      ],
+      "description": "How much of one documentation position is eligible for compressed units."
+    },
     "SnippetId": {
       "type": "string",
       "description": "A snippet id: `<domain>/<taxonomy>/<rest>` or `project/<slug>/<taxonomy>/<rest>`."

@@ -9,8 +9,8 @@ expression: "String::from_utf8(bytes).unwrap()"
   "properties": {
     "schema_version": {
       "type": "integer",
-      "minimum": 1,
-      "description": "The schema version this document is written in; `instrukt config init` writes the current one, an older document is converted and a newer one refused."
+      "minimum": 6,
+      "description": "The schema version this document is written in; `instrukt config init` writes the current one, an older one from the kind's baseline is converted, and one below that baseline or newer is refused."
     },
     "project": {
       "type": "string"
@@ -19,9 +19,7 @@ expression: "String::from_utf8(bytes).unwrap()"
       "type": "array",
       "items": {
         "enum": [
-          "blueprint",
           "todos",
-          "events",
           "history"
         ]
       }
@@ -52,24 +50,6 @@ expression: "String::from_utf8(bytes).unwrap()"
       },
       "additionalProperties": false
     },
-    "approvals": {
-      "type": "object",
-      "properties": {
-        "prd": {
-          "enum": [
-            "human",
-            "peer"
-          ]
-        },
-        "task": {
-          "enum": [
-            "human",
-            "peer"
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
     "workflow": {
       "type": "object",
       "properties": {
@@ -82,16 +62,7 @@ expression: "String::from_utf8(bytes).unwrap()"
     "modules": {
       "type": "object",
       "properties": {
-        "blueprint": {
-          "type": "boolean"
-        },
         "todos": {
-          "type": "boolean"
-        },
-        "events": {
-          "type": "boolean"
-        },
-        "history": {
           "type": "boolean",
           "default": true
         }
@@ -294,6 +265,11 @@ expression: "String::from_utf8(bytes).unwrap()"
       "default": false,
       "description": "On, declares the repository a company's: its documentation is the company's knowledge, read and rendered as a company's (project/instrukt/spec/feature/configuration/company-homes, The home). Off, it is a project like any other."
     },
+    "company_name": {
+      "type": "string",
+      "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
+      "description": "The name people write the company by: one line of text that is not blank. Valid only beside `company_repository: true`; with a `project` of the form `company-<key>` it declares the repository's company identity (project/instrukt/spec/domain/configuration, The company identity)."
+    },
     "regenerable": {
       "type": "array",
       "items": {
@@ -316,17 +292,80 @@ expression: "String::from_utf8(bytes).unwrap()"
       "type": "object",
       "properties": {
         "autostart": {
-          "anyOf": [
-            {
-              "type": "boolean"
+          "type": "object",
+          "description": "Automatic todo pickup controls with a master kill-switch and separate preparation (`prep`) and build/work (`work`) phase gates.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Master kill-switch for automatic todo pickup; false stops all automatic pickup across both prep and work."
             },
-            {
+            "prep": {
               "type": "object",
-              "additionalProperties": {
-                "type": "boolean"
-              }
+              "description": "Automatic pickup controls for entering preparation; omitted kind booleans default to true under this phase gate.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Hard gate for this phase; false disables all kinds in this phase."
+                },
+                "feature": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `feature` todos are permitted in this phase."
+                },
+                "change": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `change` todos are permitted in this phase."
+                },
+                "bug": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `bug` todos are permitted in this phase."
+                },
+                "task": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `task` todos are permitted in this phase."
+                }
+              },
+              "additionalProperties": false
+            },
+            "work": {
+              "type": "object",
+              "description": "Automatic pickup and continuing-orchestrator entry controls for build/implementation and scheduled task execution; omitted kind booleans default to true under this phase gate.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Hard gate for this phase; false disables all kinds in this phase."
+                },
+                "feature": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `feature` todos are permitted in this phase."
+                },
+                "change": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `change` todos are permitted in this phase."
+                },
+                "bug": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `bug` todos are permitted in this phase."
+                },
+                "task": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether `task` todos are permitted in this phase."
+                }
+              },
+              "additionalProperties": false
             }
-          ]
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

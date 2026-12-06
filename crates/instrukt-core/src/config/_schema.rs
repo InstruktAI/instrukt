@@ -15,22 +15,18 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 7;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 13;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
-pub const PROJECT_SCHEMA_VERSION: u64 = 6;
+pub const PROJECT_SCHEMA_VERSION: u64 = 8;
 
 /// The schema version of a company home's document
 /// (`~/.instrukt/companies/<name>/company.yaml`) this instrukt writes. The
 /// first is 1.
-pub const COMPANY_SCHEMA_VERSION: u64 = 6;
+pub const COMPANY_SCHEMA_VERSION: u64 = 7;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
-
-/// The key below `modules` that switched conversations on in schema
-/// versions before 6; conversion removes it.
-pub(super) const CONVERSATIONS: &str = "conversations";
 
 /// The `blueprint.engine` values that name a shipped adapter: the only
 /// values a project layer may give it. Any other value is a command, which
@@ -62,6 +58,16 @@ impl LayerKind {
         match self {
             LayerKind::Global => GLOBAL_SCHEMA_VERSION,
             LayerKind::Project => PROJECT_SCHEMA_VERSION,
+            LayerKind::Company => COMPANY_SCHEMA_VERSION,
+        }
+    }
+
+    /// The oldest schema version of this kind of document this instrukt
+    /// brings forward; an older one is refused.
+    pub fn baseline_schema_version(self) -> u64 {
+        match self {
+            LayerKind::Global => 8,
+            LayerKind::Project => 6,
             LayerKind::Company => COMPANY_SCHEMA_VERSION,
         }
     }
@@ -147,23 +153,22 @@ impl Rule {
 
 #[derive(Debug, Clone, Copy)]
 enum Shape {
-    /// A positive integer.
-    Version,
-    /// `schema_version`: a [`Shape::Version`] with that key's contract.
+    /// `schema_version`: a positive integer with that key's contract.
     SchemaVersion,
-    RedisTimeout,
+    /// `nats.local.url`: a local NATS client address.
+    NatsUrl,
+    /// `nats.cluster.url`: a NATS address with a host and a port.
+    NatsClusterUrl,
     Webhooks,
     Members,
     Connectors,
     Mcp,
     McpClients,
-    Issuer,
     IngressUrl,
     Runtimes,
     MachineId,
     Port,
     Credential,
-    LocalRedisUrl,
     Slug,
     /// `company`: a [`Shape::Slug`] naming the company home's folder.
     CompanyName,
@@ -173,12 +178,13 @@ enum Shape {
     OwningOrganisation,
     /// `company_repository`: a [`Shape::Bool`] with that key's contract.
     CompanyRepository,
+    /// `company_name`: the one line people write the company by.
+    CompanyDisplayName,
     /// `false`, or a GitHub project `<owner>/<number>` (`board`).
     Board,
     Apps,
     Str,
     OnOff,
-    Approver,
     Autostart,
     WatchList,
     StrList,
@@ -189,8 +195,14 @@ enum Shape {
     Identity,
     /// Paths inside a checkout (`regenerable`).
     Regenerable,
-    /// `off` or a retention window (`runner.archive_finished_after`).
+    /// `off` or a retention window (`runner.purge_finished_after`).
     RetentionWindow,
+    /// Machine-wide encrypted home backup (`backup`).
+    Backup,
+    /// Purpose-scoped capability-free LLM endpoints (`llm`).
+    Llm,
+    /// Machine release channel (`channel`: `stable` | `edge`).
+    ReleaseChannel,
 }
 
 enum Node {
@@ -222,7 +234,6 @@ fn schema() -> Node {
         ("profiles", Leaf(Rule::CompanyOnly, Shape::Profiles)),
         ("mcp", Leaf(Rule::GlobalOrCompany, Shape::Mcp)),
         ("mcp_clients", Leaf(GlobalOnly, Shape::McpClients)),
-        ("issuer", Leaf(Rule::CompanyOnly, Shape::Issuer)),
         ("requires", Leaf(ProjectOnly, Shape::ModuleList)),
         ("board", Leaf(ProjectOnly, Shape::Board)),
         (
@@ -237,32 +248,35 @@ fn schema() -> Node {
             ]),
         ),
         (
-            "approvals",
-            map(vec![
-                ("prd", Leaf(ProjectOnly, Shape::Approver)),
-                ("task", Leaf(ProjectOnly, Shape::Approver)),
-            ]),
-        ),
-        (
             "workflow",
             map(vec![("domain", Leaf(ProjectOnly, Shape::Domain))]),
         ),
         (
             "modules",
-            map(Module::ALL
-                .iter()
-                .map(|module| (module.key(), Leaf(Both, Shape::Bool)))
-                .collect()),
+            map(vec![
+                (Module::Todos.key(), Leaf(ProjectOnly, Shape::Bool)),
+                (Module::History.key(), Leaf(GlobalOnly, Shape::Bool)),
+            ]),
         ),
         (
             "events",
             map(vec![("watch", Leaf(ProjectOnly, Shape::WatchList))]),
         ),
         (
-            "redis",
+            super::_nats::NATS_KEY,
             map(vec![
-                ("cluster", redis_scope(false)),
-                ("local", redis_scope(true)),
+                (
+                    "local",
+                    map(vec![
+                        ("url", Leaf(GlobalOnly, Shape::NatsUrl)),
+                        ("owned", Leaf(GlobalOnly, Shape::Bool)),
+                    ]),
+                ),
+                ("seed", Leaf(GlobalOnly, Shape::Credential)),
+                (
+                    "cluster",
+                    map(vec![("url", Leaf(GlobalOnly, Shape::NatsClusterUrl))]),
+                ),
             ]),
         ),
         ("webhooks", Leaf(Rule::ProjectOrCompany, Shape::Webhooks)),
@@ -292,10 +306,20 @@ fn schema() -> Node {
             Leaf(ProjectOnly, Shape::CompanyRepository),
         ),
         (
+            super::_identity::COMPANY_NAME_KEY,
+            Leaf(ProjectOnly, Shape::CompanyDisplayName),
+        ),
+        (
             super::_regenerable::REGENERABLE_KEY,
             Leaf(ProjectOnly, Shape::Regenerable),
         ),
         ("ticks", Leaf(GlobalOnly, Shape::OnOff)),
+        (
+            super::_channel::CHANNEL_KEY,
+            Leaf(GlobalOnly, Shape::ReleaseChannel),
+        ),
+        (super::_backup::BACKUP_KEY, Leaf(GlobalOnly, Shape::Backup)),
+        (super::_llm::LLM_KEY, Leaf(GlobalOnly, Shape::Llm)),
         (
             "blueprint",
             map(vec![("engine", Leaf(ShippedAdapterInProject, Shape::Str))]),
@@ -307,7 +331,7 @@ fn schema() -> Node {
                 ("runtime", Leaf(GlobalOnly, Shape::Str)),
                 ("autostart", Leaf(Both, Shape::Autostart)),
                 (
-                    "archive_finished_after",
+                    "purge_finished_after",
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
             ]),
@@ -322,28 +346,6 @@ fn schema() -> Node {
                 )]))),
             },
         ),
-    ])
-}
-
-fn redis_scope(local: bool) -> Node {
-    use Node::Leaf;
-    use Rule::GlobalOnly;
-    map(vec![
-        (
-            "url",
-            Leaf(
-                GlobalOnly,
-                if local {
-                    Shape::LocalRedisUrl
-                } else {
-                    Shape::Str
-                },
-            ),
-        ),
-        ("username", Leaf(GlobalOnly, Shape::Credential)),
-        ("password", Leaf(GlobalOnly, Shape::Credential)),
-        ("max_connections", Leaf(GlobalOnly, Shape::Version)),
-        ("socket_timeout", Leaf(GlobalOnly, Shape::RedisTimeout)),
     ])
 }
 
@@ -442,7 +444,7 @@ fn check_node(node: &Node, value: &Value, path: &str, layer: LayerKind, out: &mu
                     None => out.push(KeyFinding::new(
                         &child_path,
                         FindingKind::UnknownKey,
-                        "unknown key",
+                        if child_path=="runner.archive_finished_after" {"retired setting; configure runner.purge_finished_after explicitly to enable destructive retention"} else {"unknown key"},
                     )),
                 }
             }
@@ -483,10 +485,13 @@ fn check_shape(
     match shape {
         Shape::Runtimes => match value.as_mapping() {
             Some(entries) => {
-                let fields: Vec<_> = super::_runtime::ACTIONS
+                let mut fields: Vec<_> = super::_runtime::ACTIONS
                     .iter()
                     .map(|(name, _)| (*name, Field::NonEmptyStr))
                     .collect();
+                // Retain compatibility for existing machine overrides that still
+                // carry the retired `discuss` runtime action key.
+                fields.push(("discuss", Field::NonEmptyStr));
                 for (name, entry) in entries {
                     check_record(entry, &join(path, &key_text(name)), &[], &fields, out);
                 }
@@ -504,7 +509,6 @@ fn check_shape(
         Shape::Connectors => super::_company::check_connectors(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
-        Shape::Issuer => super::_mcp::check_issuer(value, path, out),
         Shape::IngressUrl => {
             if !value
                 .as_str()
@@ -540,23 +544,21 @@ fn check_shape(
                 out.push(invalid("credentials must be references"));
             }
         }
-        Shape::LocalRedisUrl => {
-            if !value
-                .as_str()
-                .is_some_and(|s| s.starts_with("unix://") || mask_references(s, "reference").1)
-            {
-                out.push(invalid("local Redis requires a unix:// socket URL"));
-            }
-        }
-        Shape::RedisTimeout => {
+        Shape::NatsUrl => {
             if value
-                .as_u64()
-                .is_none_or(|v| v <= super::_redis::REDIS_BLOCK_SECONDS)
+                .as_str()
+                .and_then(super::_nats::nats_loopback_port)
+                .is_none()
             {
-                out.push(invalid("must outlast the 10 second blocking read"));
+                out.push(invalid("expected nats://127.0.0.1:<port>"));
             }
         }
-        Shape::Version | Shape::SchemaVersion => {
+        Shape::NatsClusterUrl => {
+            if !value.as_str().is_some_and(super::_nats::is_nats_address) {
+                out.push(invalid(super::_nats::NATS_CLUSTER_URL_EXPECTED));
+            }
+        }
+        Shape::SchemaVersion => {
             if value.as_u64().is_none_or(|v| v < 1) {
                 out.push(invalid("expected a positive integer"));
             }
@@ -568,6 +570,14 @@ fn check_shape(
                 }
             }
             None => out.push(invalid("expected a project slug string")),
+        },
+        Shape::CompanyDisplayName => match value.as_str() {
+            Some(text) => {
+                if let Err(error) = super::_identity::CompanyName::parse(text) {
+                    out.push(invalid(&error.to_string()));
+                }
+            }
+            None => out.push(invalid("expected the company's name as one line of text")),
         },
         Shape::Domain => check_field(Field::Domain, value, path, out),
         Shape::Bool | Shape::CompanyRepository => check_field(Field::Bool, value, path, out),
@@ -592,34 +602,13 @@ fn check_shape(
                 out.push(invalid("expected `on` or `off`"));
             }
         }
-        Shape::Approver => {
-            if !matches!(value.as_str(), Some("human" | "peer")) {
-                out.push(invalid("expected `human` or `peer`"));
-            }
-        }
 
         Shape::Identity => match value.as_str() {
             Some(text) if is_identity_template(text) => {}
             Some(_) => out.push(invalid("expected a git author identity `Name <email>`")),
             None => out.push(invalid("expected a string")),
         },
-        Shape::Autostart => match value {
-            Value::Bool(_) => {}
-            Value::Mapping(map) => {
-                for (kind, on) in map {
-                    if !kind.is_string() || !on.is_bool() {
-                        out.push(KeyFinding::new(
-                            &join(path, &key_text(kind)),
-                            FindingKind::InvalidValue,
-                            "expected a kind mapped to true or false",
-                        ));
-                    }
-                }
-            }
-            _ => out.push(invalid(
-                "expected true, false or a mapping of kind to true or false",
-            )),
-        },
+        Shape::Autostart => super::_autostart::check(value, path, out),
         Shape::BranchPrefixes => {
             if !value.as_sequence().is_some_and(|seq| {
                 seq.iter()
@@ -654,6 +643,9 @@ fn check_shape(
 
         Shape::Regenerable => super::_regenerable::check(value, path, out),
         Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
+        Shape::Backup => super::_backup::check(value, path, out),
+        Shape::Llm => super::_llm::check(value, path, out),
+        Shape::ReleaseChannel => super::_channel::check(value, path, out),
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {
@@ -792,30 +784,40 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
     let text = |s: &str| Value::String(s.to_owned());
     match layer {
         LayerKind::Global => {
-            for module in Module::ALL {
-                insert_at(
-                    &mut root,
-                    &["modules", module.key()],
-                    Value::Bool(module == Module::History),
-                );
-            }
+            insert_at(
+                &mut root,
+                &["modules", Module::History.key()],
+                Value::Bool(true),
+            );
             insert_at(&mut root, &["ticks"], text("on"));
+            insert_at(
+                &mut root,
+                &[super::_channel::CHANNEL_KEY],
+                text(super::_channel::ReleaseChannel::default().as_str()),
+            );
             insert_at(
                 &mut root,
                 &["github", "api_url"],
                 text(DEFAULT_GITHUB_API_URL),
             );
-            insert_at(&mut root, &["runner", "autostart"], Value::Bool(false));
             insert_at(
                 &mut root,
-                &["runner", "archive_finished_after"],
+                &["runner", "autostart"],
+                super::_autostart::default_value(),
+            );
+            insert_at(
+                &mut root,
+                &["runner", "purge_finished_after"],
                 text(super::_thread_retention::OFF),
             );
         }
         LayerKind::Project => {
+            insert_at(
+                &mut root,
+                &["modules", Module::Todos.key()],
+                Value::Bool(true),
+            );
             insert_at(&mut root, &["board"], Value::Bool(false));
-            insert_at(&mut root, &["approvals", "prd"], text("human"));
-            insert_at(&mut root, &["approvals", "task"], text("human"));
             insert_at(&mut root, &["workflow", "domain"], text("sdlc"));
             insert_at(
                 &mut root,
@@ -858,15 +860,16 @@ mod tests {
     }
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: true, archive_finished_after: 7d}\n\
+        modules: {history: true}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
+        modules: {todos: false}\n\
         requires: [todos]\n\
-        board: acme/7\ngithub: {approvers: [me]}\napprovals: {prd: peer, task: human}\n\
+        board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
-        runner: {autostart: {build: true}}\n";
-    const BOTH: &str = "schema_version: 1\nmodules: {blueprint: true, todos: false, events: true}\n\
-        blueprint: {engine: graphify}\n";
+        runner: {autostart: {enabled: true, work: {bug: false}}}\n";
+    const BOTH: &str = "schema_version: 13\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -971,7 +974,9 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 1\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| {
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nruntimes:\n  t3:\n{actions}")
+        };
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -1011,7 +1016,9 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 1\nruntimes: {t3: {}}\n");
+            let mut doc = yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nruntimes: {{t3: {{}}}}\n"
+            ));
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1029,7 +1036,11 @@ mod tests {
     /// Whether validation and the published global schema each admit
     /// `window` as the retention window.
     fn window_admitted(window: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 1\nrunner: {{archive_finished_after: {window}}}\n");
+        let doc = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}
+runner: {{purge_finished_after: {window}}}
+"
+        );
         (
             check(&yaml(&doc), LayerKind::Global).is_empty(),
             fits(&layer_json_schema(LayerKind::Global), &as_json(&doc)),
@@ -1038,7 +1049,7 @@ mod tests {
 
     #[test]
     fn validation_and_the_global_schema_admit_a_counted_window() {
-        assert_eq!(window_admitted("7d"), (true, true));
+        assert_eq!(window_admitted("90d"), (true, true));
     }
 
     #[test]
@@ -1134,7 +1145,7 @@ mod tests {
     /// Whether validation and the company home's JSON Schema each admit a
     /// company home holding `members`, in that order.
     fn members_admitted(members: &str) -> (bool, bool) {
-        let doc = format!("schema_version: 1\ncompany: acme\nmembers: {members}\n");
+        let doc = format!("schema_version: 7\ncompany: acme\nmembers: {members}\n");
         (
             check(&yaml(&doc), LayerKind::Company).is_empty(),
             fits(&layer_json_schema(LayerKind::Company), &as_json(&doc)),
@@ -1203,7 +1214,7 @@ mod tests {
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 1\n")
+            yaml(&format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"))
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(
@@ -1253,10 +1264,11 @@ mod tests {
             judged(&findings),
             [
                 ("agents.claude.git_author", N),
+                ("modules.history", N),
                 ("ticks", N),
                 ("runner.notify", N),
                 ("runner.runtime", N),
-                ("runner.archive_finished_after", N),
+                ("runner.purge_finished_after", N),
                 ("github.api_url", N),
             ]
         );
@@ -1285,7 +1297,7 @@ mod tests {
             &yaml(&format!("schema_version: 1\n{PROJECT_ONLY}")),
             LayerKind::Global,
         );
-        assert_eq!(findings.len(), 8, "{findings:?}");
+        assert_eq!(findings.len(), 7, "{findings:?}");
         assert!(
             findings
                 .iter()
@@ -1294,10 +1306,32 @@ mod tests {
     }
 
     #[test]
+    fn retired_module_switches_and_requires_entries_are_refused() {
+        use FindingKind::{InvalidValue as I, UnknownKey as U};
+        for layer in [LayerKind::Global, LayerKind::Project] {
+            let doc = yaml(&format!(
+                "schema_version: {}\nmodules: {{events: true, blueprint: false}}\n",
+                layer.current_schema_version()
+            ));
+            assert_eq!(
+                judged(&check(&doc, layer)),
+                [("modules.events", U), ("modules.blueprint", U)]
+            );
+        }
+        let requires = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nrequires: [events, blueprint, todos]\n"
+        ));
+        assert_eq!(
+            judged(&check(&requires, LayerKind::Project)),
+            [("requires.0", I), ("requires.1", I)]
+        );
+    }
+
+    #[test]
     fn shapes_unknown_keys_and_a_missing_version_are_findings() {
         let findings = check(
             &yaml(
-                "modules: {core: true, todos: 'yes'}\nticks: true\nrunner: {autostart: 3}\n\
+                "modules: {core: true, history: 'yes'}\nticks: true\nrunner: {autostart: 3}\n\
                  runtimes: [{name: a, session_id_env: A, start: s, send: s, alive: a, bogus: x}]\n\
                  agents: {tier: deep, order: [claude, true, {a: b}]}\nnope: 1\n",
             ),
@@ -1309,7 +1343,7 @@ mod tests {
             [
                 ("schema_version", M),
                 ("modules.core", U),
-                ("modules.todos", I),
+                ("modules.history", I),
                 ("ticks", I),
                 ("runner.autostart", I),
                 ("runtimes", I),
@@ -1384,6 +1418,78 @@ mod tests {
                     .iter()
                     .any(|f| f.key == key && f.kind == FindingKind::InvalidValue),
                 "{key}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_nats_cluster_url_validation_and_json_schema_match() {
+        let schema = layer_json_schema(LayerKind::Global);
+        let pattern =
+            schema["properties"]["nats"]["properties"]["cluster"]["properties"]["url"]["pattern"]
+                .as_str()
+                .unwrap();
+        let compiled = ecma_pattern(pattern);
+        let cases = [
+            ("nats://cluster.example.test:4222", true),
+            ("tls://nats.example.test:443", true),
+            ("nats://127.0.0.1:1", true),
+            ("tls://192.0.2.10:65535", true),
+            ("tls://[::1]:443", true),
+            ("nats://[2001:db8::1]:4222", true),
+            ("tls://[::ffff:127.0.0.1]:443", true),
+            ("", false),
+            ("nats.example.test:443", false),
+            ("http://nats.example.test:443", false),
+            ("https://nats.example.test:443", false),
+            ("ws://nats.example.test:443", false),
+            ("wss://nats.example.test:443", false),
+            ("nats+tls://nats.example.test:443", false),
+            ("TLS://nats.example.test:443", false),
+            ("NATS://cluster.example.test:4222", false),
+            ("tls://nats.example.test", false),
+            ("tls://nats.example.test:0", false),
+            ("tls://nats.example.test:65536", false),
+            ("tls://nats.example.test:0443", false),
+            ("tls://user:pass@nats.example.test:443", false),
+            ("nats://@cluster.example.test:4222", false),
+            ("tls://nats.example.test:443/", false),
+            ("tls://nats.example.test:443/path", false),
+            ("tls://nats.example.test:443?k=v", false),
+            ("tls://nats.example.test:443#frag", false),
+            ("tls://nats example.test:443", false),
+            ("tls://nats.example.test:443 ", false),
+            ("tls://nats.example.test:443\n", false),
+            ("tls://[::1]", false),
+            ("tls://::1:443", false),
+            ("tls://[]:443", false),
+            ("tls://[:::]:443", false),
+            ("tls://[not-ipv6]:443", false),
+            ("tls://[1:2:3:4:5:6:7:8:9]:443", false),
+        ];
+        for (url, expected) in cases {
+            let mut doc = yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats: {{cluster: {{}}}}\n"
+            ));
+            doc["nats"]["cluster"]
+                .as_mapping_mut()
+                .unwrap()
+                .insert(Value::from("url"), Value::from(url));
+            let json = serde_json::to_value(&doc).unwrap();
+            assert_eq!(
+                check(&doc, LayerKind::Global).is_empty(),
+                expected,
+                "check mismatch for {url:?}"
+            );
+            assert_eq!(
+                fits(&schema, &json),
+                expected,
+                "schema fits mismatch for {url:?}"
+            );
+            assert_eq!(
+                compiled.find(url).is_some(),
+                expected,
+                "ecma_pattern mismatch for {url:?}"
             );
         }
     }

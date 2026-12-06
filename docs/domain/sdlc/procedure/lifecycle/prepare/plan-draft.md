@@ -12,11 +12,15 @@ parameters:
 
 ## Required reads
 
-- sdlc
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)
-- [sdlc/principle/module-depth](../../../principle/module-depth.md)
+- [sdlc/policy/no-semantic-validators](../../../policy/no-semantic-validators.md)
+- [sdlc/policy/code-quality](../../../policy/code-quality.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/policy/definition-of-done](../../../policy/definition-of-done.md)
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/version-control-safety](../../../policy/version-control-safety.md)
 
 ## Goal
 
@@ -47,9 +51,10 @@ one todo is the scope-and-size gate's decision
    `change` has no PRD by design; `input` is its intent. Every kind retains
    `input`, including a change with a seeded `implementation-plan`; the seed
    is a technical hypothesis rather than an alternate intent authority.
-   A feature PRD has current independent review and the configured human or
-   peer approval before this phase. The position-based intent check binds the
-   current `input`, not a derived requirements or plan artifact.
+   A feature PRD has current independent review and the human's approval
+   before this phase. Preparation-entry comparison against a
+   human originating conversation applies to `input`, not to a derived
+   requirements or plan artifact (`sdlc/policy/todo-creation-discipline`).
 
 2. `architecture` is either reviewer-approved or explicitly skipped.
 3. Slug is active (not icebox, not delivered).
@@ -64,7 +69,7 @@ Apply these configured action values to the identified assignment and session.
 
 Use `instrukt <command> -h` for individual commands.
 
-First read the sdlc principles that apply to this work, as `instrukt docs get --domain sdlc` lists them, with `instrukt docs get`.
+First read the sdlc principles that apply to this work, as listed in the `sdlc` domain rendering.
 
 ### 1. Read and ground
 
@@ -136,8 +141,9 @@ dispatch-reason header or token selects behavior.
 - **Kickback** — read `todo-orchestrator`'s recorded reason in `input`
   first. It names why the build could not execute the plan and how far back
   re-derivation reaches: a localized replan or the feature-spec scenarios it
-  binds. Re-ground against that reason as well as code. A new input version
-  requires a current position-based intent check.
+  binds. Re-ground against that reason as well as code. A materially revised
+  human-lineage `input` version receives one fresh read-only comparison at
+  preparation entry (`sdlc/policy/todo-creation-discipline`).
 - **Revision answering findings** — read `plan-review-findings` alongside
   the existing plan. Apply the validation, disposition and evidence rules of
   `sdlc/procedure/lifecycle/fix-review-findings`, preserving unaffected tasks
@@ -206,7 +212,7 @@ states:
   meaningful deferral trigger;
 - the observable outcome the plan's tasks must deliver.
 
-Apply the same four open shaping questions used for a PRD, but never use the
+Apply the same six open shaping focuses from `sdlc/policy/preparation-artifact-quality`, but never use the
 plan to acquire product authority the input does not carry. A discovered
 product outcome beyond the authorized horizon returns to the feature intent
 path. For a bug, betterment may make the root-cause removal coherent and
@@ -240,14 +246,24 @@ grounded change surface and record the verdict before drafting. That policy owns
 the splitting criteria.
 
 **If the work fails the scope/size gate, stop here.** Do not draft a plan for
-work that will fail gate validation. Group first:
+work that will fail gate validation.
 
-- read the parent's full authorized scope from its resolved intent artifact and any approved architecture context
-- create each child with `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug>`, partitioning the parent's existing scope — adding no functional or business scope absent from the parent
-- act on a child only once its filing outcome reports it created
-- narrow each child to its scope slice, referencing that parent intent and any applicable approved architecture context
-- add dependency ordering between the children with `instrukt todo update <child> --after <dep>`
-- stop treating the parent as directly prepare/work-ready; it is now a structural holder
+Splitting into multiple children multiplies execution fan-out and delivery order.
+Apply the release boundary before filing any child (`general/policy/human-contract`):
+
+- **When a `change` or `bug` (no approved `prd`) needs a split and the human has
+  not released that split in the originating conversation:** stop without
+  creating children. Return the proposed partition — the slices, their
+  dependency order, and why the scope cannot ship coherently as one delivery —
+  through the orchestrator for human release before any child is filed.
+- **When a `feature` has an approved `prd` or the human has already released the
+  split:** group the parent and file the children:
+  - read the parent's full authorized scope from its resolved intent artifact and any approved architecture context
+  - create each child with `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug>`, partitioning the parent's existing scope — adding no functional or business scope absent from the parent
+  - copy the human's constraints and originating-conversation pointer verbatim into each child's `input` alongside its narrow scope slice (`general/policy/human-contract`); referencing the parent holder never substitutes for carrying the constraints and origin pointer
+  - act on a child only once its filing outcome reports it created
+  - add dependency ordering between the children with `instrukt todo update <child> --after <dep>`
+  - stop treating the parent as directly prepare/work-ready; it is now a structural holder
 
 If the work passes the scope/size gate, continue to plan drafting.
 
@@ -270,14 +286,14 @@ to consolidate the rule into its established owner and adapt existing
 consumers is causal completion, not adjacent refactoring. Moving an adjacent
 owner's rule into the bug's current context is still scope and ownership creep.
 
-### 2d. Reserve scenario test bindings in preparation when the project has tests
+### 2d. Reserve scenario test bindings in preparation
 
-Before drafting the tasks in a project that opts into tests, reserve every
+Unless the project opts out under `sdlc/policy/testing`, reserve every
 feature-spec scenario the plan will bind so concurrent work does not bind
 the same scenario. Read the
 current scenario inventory on main and in `<slug>/work` for each feature spec the plan touches — the
-live scenarios via `instrukt docs get <id>`, and any pending claims via
-`instrukt docs index --target <slug>` and `instrukt docs get <id> --target <slug>`.
+live scenarios by reading each spec, and any pending claims via
+`instrukt docs index --target <slug>` and each spec's `--target <slug>` view.
 
 Run `instrukt specs coverage` to inspect the inventory and existing bindings.
 For every proposed binding, run
@@ -319,8 +335,8 @@ non-zero = fatal lookup error), using the exact rules in
 `git merge-base HEAD "<canonical-ref>"` before any `git diff`; check `git log`
 exit status before interpreting empty stdout as absent). On any fatal ref or
 history lookup failure, never treat a fill or workflow as absent — leave
-`<slug>/work` clean, record the diagnostic in `log`, and stop without writing
-`implementation-plan` or stamping `--role-complete`.
+`<slug>/work` clean, record the diagnostic in `log`, and release the attempt
+with `--role-complete`. Return without an `implementation-plan`.
 
 Resolve Layer 1 accurately against `<canonical-ref>`, including on a retained
 worktree predating a recently landed bootstrap or substrate extension:
@@ -331,8 +347,8 @@ worktree predating a recently landed bootstrap or substrate extension:
   (`docs/project/spec/verification-substrate.md` and
   `docs/project/spec/verification-substrate.*.md`, including working-tree edits
   or companions in `<slug>/work`, per `general/procedure/doc-snippet-authoring`).
-  When matched, read `{slug}`'s candidate view via
-  `instrukt docs get project/<project>/spec/verification-substrate --target {slug}`;
+  When matched, read `{slug}`'s candidate view of
+  `project/<project>/spec/verification-substrate` (with `--target {slug}`);
   when `{slug}` retires Layer 1 via an empty sibling companion (rendered with an
   empty body) or removes it, treat Layer 1 as absent for `{slug}`, report that
   absence explicitly in the plan, and assess surfaces against the generic
@@ -353,11 +369,11 @@ worktree predating a recently landed bootstrap or substrate extension:
   matrix or draft against a stale fill — leave `<slug>/work` clean (discarding
   any uncommitted scratch edits while preserving legitimate committed
   preparation work), record the published commit versus `<canonical-ref>`'s fill
-  commit in `log`, and stop without writing `implementation-plan` or stamping
-  `--role-complete` so `todo-orchestrator` resolves this stopped attempt
-  (`--failed`) and retries once publication catches up. Once publication is
-  current for that path, read the delivered fill via
-  `instrukt docs get project/<project>/spec/verification-substrate` (without
+  commit in `log`, and release the attempt with `--role-complete` before
+  returning without a plan. The orchestrator retries once publication catches
+  up. Once publication is
+  current for that path, read the delivered fill
+  `project/<project>/spec/verification-substrate` (without
   `--target`); only when unlisted on current published canonical docs and absent
   from `{slug}`, report the missing fill in the plan and assess surfaces against
   the generic archetype matrix:
@@ -367,8 +383,8 @@ worktree predating a recently landed bootstrap or substrate extension:
   verification workflow path migration (`sdlc/policy/live-verification`:
   a standalone CI workflow bootstrap or path migration carries no application
   change), do **not** stop on the missing default-branch workflow.
-  Verify the pre-entry reviewed pending Layer 1 and Layer 2 fills committed on
-  `<slug>/work` (`sdlc/policy/todo-creation-discipline` for pre-entry authoring
+  Verify the reviewed pending Layer 1 and Layer 2 fills the todo carries
+  (`sdlc/policy/todo-creation-discipline` for written-ahead authoring
   and independent review; `general/spec/snippet-authoring-schema`,
   `general/procedure/doc-snippet-authoring`, and
   `sdlc/procedure/verification-bootstrap` for `delivered_by: [{slug}]`
@@ -392,10 +408,10 @@ worktree predating a recently landed bootstrap or substrate extension:
   workflow bootstrap or path migration carries no application change) and do not draft a stale plan against the
   unbootstrapped repository: leave `<slug>/work` clean (discarding any
   uncommitted scratch edits while preserving legitimate committed preparation
-  work), record the missing default-branch workflow in `log`, and stop without
-  writing `implementation-plan` or stamping `--role-complete` so
-  `todo-orchestrator` resolves this stopped attempt cleanly (`--failed`) and
-  orders `{slug}` after the standalone prerequisite bootstrap todo (`--after` +
+  work), record the missing default-branch workflow in `log`, and release the
+  attempt with `--role-complete`. Return without an `implementation-plan`.
+  `todo-orchestrator` orders `{slug}` after the standalone prerequisite
+  bootstrap todo (`--after` +
   `--unclaim`, `sdlc/procedure/lifecycle/overview`).
 - **Existing substrate extension and retained-worktree synchronization:** When
   the default-branch verification workflow already exists on `<canonical-ref>`
@@ -441,13 +457,13 @@ policy. Structure the plan as an ordered task list. Each task must include:
 - **Why**: the rationale for the approach. This prevents the builder from taking shortcuts.
   If the plan says "use adapter pattern" but doesn't say why, the builder may inline the
   logic instead. The "why" is the guard against drift.
-- **Test binding, where the project opts into tests**: the scenario-bound test
-  the task will add or update under the project's testing contract. Do not
+- **Test evidence** under `sdlc/policy/testing`: name the binding for a scenario the task delivers. For an internal change, name the admitted test and its owner, or why the change warrants no additional test. Apply the project's test-authorship ruling. Do not
   prescribe logger/config/native-shape/private-helper/wiring assertions as
   substitutes for behavior.
 
 - **Referenced files**: exact file paths the grounded plan expects to create or
-  modify. These are used by the fact provider for grounding and staleness detection.
+  modify, listed inside the ` ```referenced-paths ` block below (which is the
+  sole code-drift surface the fact provider reads).
 - **Referenced paths contract**: author exactly one machine-readable
   ` ```referenced-paths ` fenced block in the plan body, listing every file
   the grounded plan expects the work to create or modify, one path per line. The
@@ -462,7 +478,7 @@ derived in step 2c. Where a preparatory deepening meets its five conditions —
 behavior-preserving, owner-local, contract-preserving, one coherent reviewable
 commit, within the todo's cost cap — add it as its own task before the
 behavioral task it prepares, anchored to the module it deepens per
-`sdlc/policy/substrate-anchoring`. Where it does not, record the deepening candidate and
+`sdlc/policy/substrate-anchoring` and `sdlc/principle/module-depth`. Where it does not, record the deepening candidate and
 the reason for deferral in the plan, so deferral processing decides it rather
 than losing it. A plan with neither on a change path that carries structural debt
 is incomplete.
@@ -504,7 +520,7 @@ the briefing instead.
 A bug plan removes the diagnosed mechanism (`diagnosis#mechanism`) where the
 diagnosis places it — the reproducing site and, for a shared-contract root,
 every entry in its implementation census — with the smallest change that does
-so, plus a scenario-bound regression test where the project opts into tests.
+so, plus a scenario-bound regression test unless the project opts out under `sdlc/policy/testing`.
 The family census (`diagnosis#family-census`) stays a record in the diagnosis;
 its sites outside that boundary are outside the plan, and a family site enters
 the lifecycle only on evidence of its own (`sdlc/concept/defect-evidence`,
@@ -532,8 +548,7 @@ deferral with its reason; it never rides the fix.
 **Regression scenario — the only scenario authoring a bug plan owns.** When the
 reported symptom has no matching scenario in the owning feature spec, author
 exactly one pending scenario encoding the reported symptom as
-`Given / When / Then` — nothing adjacent, nothing speculative. When a bindable
-scenario already exists, the plan binds it and authors nothing. When the fix is
+`Given / When / Then` — nothing adjacent, nothing speculative. When a scenario already describes that failing situation and its outcomes, use its single binding. A happy-path scenario for the same feature cannot supply a binding for a different failure. When the fix is
 a contract-defining declaration with no bindable scenario
 (`sdlc/policy/testing`), there is correctly no test and no
 scenario.
@@ -573,8 +588,8 @@ omitted — silence is not coverage.
 - Deliverable-producing lanes (tests, security, docs, config, browser/UI, ADR)
   are ticked by naming the task and the artifact it produces (the doc lane via
   step 4b).
-- The tests line names the governing project testing contract and, where tests
-  are opted into, the tasks that bind scenario-derived tests.
+- The tests line names the governing project testing contract and refers to
+  the test evidence identified for the relevant tasks above.
 - Lanes that produce no artifact — `code` Duplication, `paradigm` Component
   reuse, and `simplify` — are ticked against the plan's own `referenced-paths`:
   confirm no task re-derives, mirrors, or re-implements logic an existing cited
@@ -587,6 +602,12 @@ omitted — silence is not coverage.
   reaches the same outcome through the system's existing paths
   (`sdlc/policy/substrate-anchoring`): name that alternative, and give a reason
   for every task, file, or mechanism the plan carries beyond it.
+- The plan states its **size budget**, derived from that smallest alternative:
+  the net production lines it expects, and every new durable state, storage
+  file and dependency, each tied to the criterion it serves; how the builder
+  decomposes those lines stays the builder's. Test lines are budgeted separately, against the use cases the plan
+  binds. The budget binds the build
+  (`sdlc/policy/preparation-artifact-quality`).
 
 A plan that does not tick every lane will produce review findings that cost more
 to fix than they cost to prevent. Ticking a lane never means adding work: for a
@@ -661,12 +682,18 @@ If the todo stays one delivery, write (using the approved intent artifact and th
 Do not write grounding fields directly. The work record captures provenance; the fact provider derives grounding
 and current worktree facts.
 
-If the todo is grouped instead:
+If the todo is grouped under step 2's release boundary (a `feature` with an
+approved `prd`, or a split the human has released):
 
 - Create each child with `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug>`, one per independently deliverable slice.
 - Treat the parent as a stateless holder once children group-reference it. Its retained input artifact is frozen source material; do not plan follow-up writes against the holder.
-- Each child's content carries the relevant subset of the parent's intent artifact and reviewer-approved architecture-snippet context.
+- Each child's `input` copies the human's constraints and originating-conversation pointer verbatim (`general/policy/human-contract`) alongside the relevant subset of the parent's intent artifact and reviewer-approved architecture-snippet context.
 - Treat only the children as prepare/work targets. The parent is a holder and must not be prepared or worked as an implementation item.
+
+If a `change` or `bug` (no approved `prd`) requires splitting and the human has
+not released that split, file no children; return the proposed partition,
+dependency order, and scope/size rationale to `todo-orchestrator` for human
+release per step 2.
 
 ### 6. Enforce boundaries
 
@@ -683,24 +710,38 @@ If the todo is grouped instead:
 
 ### 7. Final step — complete and return to `todo-orchestrator`
 
-When the implementation-plan artifact is written (or child grouping has been
-executed via `instrukt todo create ... --approved --group` and each child's filing outcome
-reports it created), stamp role completion (`instrukt todo stamp {slug} --role-complete`)
-and inspect `instrukt todo show {slug}`.
-
-The dispatching `todo-orchestrator` reads the factual ledger (`instrukt todo show {slug} --json`)
-and dispatches an independent `plan-reviewer` session. The review is done when
-the record carries the current `plan-review-findings` artifact and `plan_review`
-verdict stamp. Approval lets `todo-orchestrator` advance to build; `needs_work`
-returns here with `plan-review-findings` for fix, evidence-backed rejection,
-or re-derivation under step 1b.
+- **Atomic plan written:** stamp role completion
+  (`instrukt todo stamp {slug} --role-complete`) and inspect
+  `instrukt todo show {slug}`. The dispatching `todo-orchestrator` reads the
+  factual ledger (`instrukt todo show {slug} --json`) and dispatches an
+  independent `plan-reviewer` session. The review is done when the record
+  carries the current `plan-review-findings` artifact and `plan_review` verdict
+  stamp. Approval lets `todo-orchestrator` advance to build; `needs_work`
+  returns here with `plan-review-findings` for fix, evidence-backed rejection,
+  or re-derivation under step 1b.
+- **Released child grouping executed under step 2:** stamp
+  `instrukt todo stamp {slug} --role-complete` from the clean workspace.
+  Report the child slugs and dependency order to `todo-orchestrator`. The
+  structural holder has no plan review.
+- **Unreleased split proposal awaiting human release:** record the proposed
+  partition, dependency order, and scope/size rationale in `log`
+  (`instrukt todo artifacts write {slug} log <content>`). Release the clean
+  workspace attempt with `instrukt todo stamp {slug} --role-complete` and
+  return without filing children. `todo-orchestrator` presents the partition
+  for human release and keeps its claim or places `--hold` while waiting
+  (`sdlc/procedure/lifecycle/overview`).
 
 ## Outputs
 
 1. Atomic case:
    `instrukt todo artifacts read {slug} implementation-plan`.
-2. Grouped case:
-   child todos, dependency links, and a stateless holder row with frozen input only.
+2. Released grouped case:
+   child todos carrying the human's constraints and originating-conversation
+   pointer verbatim, dependency links, and a stateless holder row with frozen
+   input only.
+3. Unreleased split case (`change` or `bug` without human-released split):
+   proposed partition and dependency order returned through `todo-orchestrator`
+   for human release, with no children filed.
 
 ## Recovery
 
@@ -711,8 +752,11 @@ or re-derivation under step 1b.
    `bug`, ambiguity resolves through the `diagnosis`, or is held for the human
    only when it concerns the intended behavior, never by inference (step 3c).
 2. If planning reveals the work is not one coherent delivery under the
-   scope-and-size gate (`sdlc/policy/definition-of-ready`), group it into
-   children.
+   scope-and-size gate (`sdlc/policy/definition-of-ready`), apply step 2's
+   release boundary and grouping rules — returning the proposed partition for
+   human release when a `change` or `bug` split is unreleased, and copying the
+   human's constraints and originating-conversation pointer verbatim into every
+   released child.
 3. If a file referenced in an upstream artifact does not exist, verify whether it should be
    created or whether the upstream artifact is stale.
 

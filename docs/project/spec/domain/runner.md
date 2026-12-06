@@ -7,16 +7,19 @@ visibility: public
 ## What it is
 
 The runner bounded context connects eligible work, received events and due
-times to agent sessions. It owns dispatch, the runtime adapter, operational
-session inspection, event-source translation, conversation links and time
-eligibility, including anomaly reporting. It executes the enabled modules' work
-in one process, entered through `instrukt run` or `instrukt tick` and woken by
-the OS scheduler. The long-lived `instrukt run` also hosts turn-end conversation
-relay and, through hosting the company context implements, that context's
-connectors (`project/instrukt/spec/domain/company`); scheduled `tick` does
-neither. It has no consumer daemon beside the runner;
-with a company's connector declared, an owned service keeps `instrukt run`
-itself running.
+times to agent sessions through the runtime context's adapter boundary
+(`project/instrukt/spec/domain/runtime`). It owns dispatch, keyed start
+orchestration, operational session inspection, event-source translation and
+time eligibility, including anomaly reporting. It executes the enabled modules'
+work in one process, entered through `instrukt run` or `instrukt tick` and
+woken by the OS scheduler. The long-lived `instrukt run` also hosts, through
+hosting the company context implements, that context's thin protocol connectors
+and the runner's shared keyed-concurrency JetStream consumer
+(`company-conversations` on `INSTRUKT_CONVERSATIONS`,
+`project/instrukt/spec/domain/company`); scheduled `tick` does not. It has no
+consumer daemon beside the runner; with a company's connector declared, an
+owned service keeps `instrukt run` itself running alongside the local NATS
+server.
 A separate opt-in loopback webhook receiver accepts signed external events,
 and the returns of people's sign-ins to MCP servers, on the designated ingress
 computer. The work context owns work content, artifacts
@@ -59,28 +62,18 @@ and stamps; workflow owns authorization and derived workflow state.
   runner through work’s interface; standing-agent bindings belong to runner.
 
 **Runtime adapter**
-: A Rust trait implemented in code, selected explicitly by global
-`runner.runtime`. T3 is shipped first over authenticated native keyed-launch RPC, native-ID CLI reads and native thread stream. The
-adapter translates start-or-wake, start, send, state and conversation reads,
-recognises caller identity without runtime I/O,
-and reports optional capabilities. Its recognized native session is the key to
-work/standing assignment lookup, not a role supplied by the caller.
-Native agent-operation prose is supplied by configuration and rendered through `@config`, independently of this adapter.
+: The vendor-neutral boundary owned by the runtime context
+  (`project/instrukt/spec/domain/runtime`) and injected into runner by the CLI
+  composition root. Runner invokes its universal live spine and optional
+  capabilities without importing any concrete runtime adapter crate; its
+  recognized native session is the key to work/standing assignment lookup, not
+  a role supplied by the caller.
 
 **Singleton key**
 : The standing procedure, exact home and optional subject identity carried as an
   object key, separate from display title. Its authoritative database binding
   captures each generation and fixed native launch identity. Exact-key ownership
   admits one starter or deliverer at a time.
-
-**Conversation link**
-: A runner-owned relationship between two agent threads in which the human
-  participates from either thread and finished conversational turns reach the
-  peer with their original authorship.
-
-**Relay position**
-: Per-link directional source-stream and completed-delivery progress, retained
-  across ordinary runner restarts.
 
 **Due task**
 : A prepared, authorized task whose recorded schedule makes it eligible for
@@ -115,63 +108,147 @@ Native agent-operation prose is supplied by configuration and rendered through `
 **Requested review**
 : An independent review of an exact committed worktree head that an authoring
   session asks for with `instrukt review start`, naming coordinates only; the
-  runner renders the reviewer's assignment and starts the requested reviewer
-  on it. It is no review request and emits no event
+  runner admits the coordinates and emits `runner.review_requested` on the
+  branch subject (or the continuing standing reviewer's existing responsibility
+  subject when tracing a prior report or disputing a standing verdict),
+  activating the standing `commit-reviewer`, and delivers
+  `runner.review_recorded` via NATS back to the asking session
   (`project/instrukt/spec/feature/runner/requested-review`).
 
+**Author ask**
+: The runner's event `runner.review_decision_needed` to the authoring session
+  of an uncovered commit in the active integration candidate, asking it to
+  decide whether the commit owes review; deduplicated once per project, commit
+  and session through the event log and NATS JetStream
+  (`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held
+  candidate's authors).
+
+**Proposal handoff**
+: The runner's fact `runner.proposal_approved`: in a company home, an open
+  pull request whose current head is an admitted proposal
+  (`project/instrukt/spec/domain/company`) holds an approving verdict, and the
+  company's standing integrator is woken to integrate that exact head.
+
+**Worktree submission**
+: A computer-local record created by `instrukt repo submit` naming an ad-hoc
+  linked worktree's project, branch, exact `HEAD` commit, canonicalized path,
+  optional submitting session and fresh submission identity, paired with the
+  local fact `runner.worktree_submitted` that wakes the project's standing
+  integrator (`project/instrukt/spec/feature/runner/worktree-submission`).
+
+**Computer fleet**
+: The computers that share one cluster NATS endpoint, each named by its instrukt
+  computer identity. The identity belongs to an instrukt home, so two homes on
+  one machine are two computers of the computer fleet. It is not a project's
+  fleet, its active todos and the sessions working them, which fleet attention
+  concerns (`project/instrukt/spec/feature/runner/fleet-attention`).
+
+**Fleet membership record**
+: The computer fleet's one record of its members on the cluster NATS endpoint: per member,
+  its computer identity, when it was last seen, and its advertised compatibility
+  metadata (running version, release channel, wire protocol version, and
+  supported capability set).
+
+**Fleet member**
+: A computer of the computer fleet whose runner, `instrukt run` or
+  `instrukt tick`, keeps its entry on the fleet membership record; it stays a
+  member while it is offline.
+
+**Fleet query**
+: The runner's bounded request/reply over the cluster NATS endpoint between computers of
+  the computer fleet: one request to each computer asked, all answers awaited
+  together under one deadline, and for every computer asked either its answer
+  or why there is none.
+
+**Query kind**
+: One consumer's requests and answers on the fleet query, travelling apart from
+  every other kind's: merged history search, and the evaluation report's
+  computer answers.
+
+**Wire protocol version**
+: The positive integer identifying the runner's shared cluster wire protocol
+  series for fleet queries and compatibility negotiation. Changes within a
+  series are additive; a non-additive change increments the version and fails
+  closed across the boundary.
+
+**Fleet capability**
+: A bounded, opaque identifier advertised by a fleet member to declare support
+  for a shared wire behavior. Optional capabilities are safe for unaware peers
+  to ignore; required coordination capabilities must be mutually supported and
+  otherwise fail closed.
+
+**Compatibility refusal**
+: The runner's fail-closed fleet query outcome when peers sit on incompatible
+  wire protocol versions, a target peer lacks a required coordination
+  capability, or a target peer's compatibility metadata is unreadable for a
+  capability-gated interaction. Where protocol versions or missing capabilities
+  establish which side is behind, the refusal names the outdated side (local
+  computer or remote peer) and carries only safe, non-sensitive diagnostic
+  context.
 
 ## Ownership boundary
 
 
-- **Owns:** Per-computer history extraction/search and merged history queries;
-  module-aware runner execution; todo dispatch policy; procedure
-  activation from events; the admission, rendering and start of requested
-  reviews; the runtime-adapter trait, operational session inspection and session reuse behavior;
-  runtime capability translation, conversation-link membership, identity-envelope
-  vocabulary and deterministic turn-end relay;
-  unattended event/approval delivery and runner-owned execution observation; time
-  eligibility and missed-run decisions; anomaly-notification routing; the
-  container each company's sessions run in on a host, its state, its tools,
-  its shared defaults and the export and import of its irreplaceable state; resolving
-  a session's assignment from work's, its own and the company context's facts;
-  agents'
-  access to declared MCP servers (which declarations a caller sees and the
-  login a call carries), people's sign-ins to them and the logins kept from
-  them; the
-  meaning and writes of its tables in the state database (the
-  event log, consumer cursors and handled marks, request validators,
-  watched-ref observations, executions, authoritative object bindings and generation history, pending delivery targets and per-key locks,
-  conversation links and directional relay positions, held task failures and the last wake-up, MCP client registrations, signed-in logins and their generations, and pending sign-ins and their waiting calls), whose schema is published in
+
+- **Owns:** Per-computer history extraction/search and merged history queries
+  (consuming runtime's non-live `ColdTextSource` for retained conversation text
+  extraction and `RuntimeDeclaration`'s static legacy-history normalizer hook
+  for legacy record normalization); module-aware runner execution; todo dispatch policy;
+  procedure activation from events; the admission and event emission of
+  requested reviews and NATS delivery of recorded verdicts and author-decision
+  events; operational session inspection, keyed start orchestration, and session
+  reuse behavior; unattended event/approval delivery and runner-owned execution
+  observation; time eligibility and missed-run decisions; anomaly-notification
+  routing; resolving a session's assignment from work's, its own and the
+  company context's facts; agents' access to declared MCP servers (which
+  declarations a caller sees and the login a call carries), people's sign-ins
+  to them and the logins kept from them; the meaning and writes of its tables
+  in the state database (the event log,
+  request validators, watched-ref observations, executions, authoritative
+  object bindings and generation history, pending delivery targets and per-key
+  locks, held task failures and the last wake-up, MCP client registrations,
+  signed-in logins and their generations, and pending sign-ins and their
+  waiting calls), whose schema is published in
   `project/instrukt/spec/feature/work/state-database`; the history store with
   its file, lock and migrations, holding retained history, source positions and
-  import progress (`project/instrukt/spec/feature/runner/history`); the
-  requested-review store with its file, lock and migrations, holding the
-  admitted asks (`project/instrukt/spec/feature/runner/requested-review`).
-- **Does not own:** Work content, approval, workflow derivation or step
-  completion evidence, owned by work and workflow;
-  configuration storage and interpolation, owned by configuration;
-  subscription document validation and delivery, owned by docs and publication; pushed-revision graph generation, owned by
-  blueprint;
-  session lifecycle, input delivery, restart, revival, handover,
-  live transcripts and lifecycle cleanup, owned by the runtime, which also
-  performs the archives thread retention decides; connectors,
-  conversations, the speaker of a conversation turn and the conversation tables,
-  owned by company (`project/instrukt/spec/domain/company`); instrukt's
-  extracted searchable history is a separate contract. instrukt calls only the adapter's
-  released primitives. Events, schedules and dispatch decisions are the
-  runner's own; a runtime's task, schedule or event features are not used.
+  import progress (`project/instrukt/spec/feature/runner/history`);
+  encrypted home backup and guarded restore, its local bookkeeping and
+  staleness-notification stores, its staleness threshold and local standing
+  query, and convergence of the owned daily home backup timer
+  (`project/instrukt/spec/feature/runner/home-backup`,
+  `project/instrukt/spec/feature/runner/module-installation`); the runner's
+  per-worker failure files (`state/runner-workers/` and
+  `state/computer-fleet.json`) and its wake-loop state files
+  (`state/runner-skipped-wake.json` and `state/runner-admission.json`).
+
+- **Does not own:** The vendor-neutral runtime adapter boundary, concrete
+  runtime adapters, runtime capability declarations, and T3 wire/compatibility
+  contracts, owned by runtime (`project/instrukt/spec/domain/runtime`); work
+  content, approval, workflow derivation or step completion evidence, owned by
+  work and workflow; configuration storage and interpolation, owned by
+  configuration; subscription document validation and delivery, owned by docs
+  and publication; pushed-revision graph generation, owned by blueprint;
+  session lifecycle, input delivery, restart, revival, handover, live
+  transcripts and lifecycle cleanup, owned by the external runtime; connectors,
+  conversations, explicit replies, curated working status, active-turn speaker
+  resolution, the conversation tables, and company hosting / containers, owned
+  by company (`project/instrukt/spec/domain/company`). Events, schedules and
+  dispatch decisions are the runner's own; a runtime's task, schedule or event
+  features are not used, and no live runner path reads a runtime's private
+  database.
 - **Published contracts:** `instrukt run`, `instrukt tick`, the runtime-neutral
   operational `instrukt sessions list` surface,
   `instrukt history extract|search|show`,
   `instrukt ticks status`, `instrukt mcp list|list-tools|call|sign-out`,
-  `instrukt review start`, the sign-in return path, and wake-up
-  and runner-service registration by `instrukt install`;
-  structured adapter operations, semantic-state observation, optional bounded native conversation
-  reads and explicit delivery/assignment evidence capabilities, linked-thread
-  streams and optional notification; instrukt-owned start semantic-key discovery
-  and database locking; the hosting and the conversation assignment lookup that
-  the company context implements and the CLI wires. Every operational sessions
-  command accepts `--json`.
+  `instrukt review start`, `instrukt backup run|list|restore`,
+  `instrukt fleet members`, `instrukt fleet check-removal`, the local-only
+  home backup standing query (core-declared, CLI-wired for publication), the
+  sign-in return path, and wake-up, runner-service, and daily home backup timer
+  registration by `instrukt install`; instrukt-owned start semantic-key
+  discovery, keyed-start and present-idle rollover orchestration, and database
+  locking; the hosting and the conversation assignment lookup that the company
+  context implements and the CLI wires. Every operational sessions command
+  accepts `--json`.
   Agents use configured native operations in their own conversation and
   record native child attempts through work. The adapter starts only without
   an agent or for an explicit native-capability gap. Native delegation returns
@@ -181,16 +258,42 @@ Native agent-operation prose is supplied by configuration and rendered through `
   `runner.upstream_changed`,
   `runner.ci_completed`, `runner.dependency_failing`, `runner.main_failing` and
   `workflow.finalized`.
-- **Allowed dependencies:** blueprint supplies its release-owned tool lifecycle to module installation; configuration supplies effective machine and
-  project settings and company homes; publication supplies project checkout paths; docs supplies subscribed procedures; work
-  supplies records and session identity, and the state database's file,
-  writer lock and migrations; workflow supplies assignments; company supplies
-  conversation hosting and conversation assignments; the runtime and
-  GitHub supply execution and external observations. These
-  relationships are specified in the context map position below.
+- **Allowed dependencies:** runtime supplies the vendor-neutral
+  `RuntimeAdapter` universal live spine, structured active/recent turn
+  observations, and declared optional progressive capabilities
+  (`project/instrukt/spec/domain/runtime`,
+  `project/instrukt/spec/feature/runtime/adapter`) through `instrukt-runtime`,
+  without importing any concrete adapter crate; blueprint
+  supplies its release-owned tool lifecycle to module installation;
+  configuration supplies effective machine and project settings and company
+  homes; publication supplies project checkout paths; docs supplies subscribed
+  procedures; workspace supplies the durable
+  `~/.instrukt/workspaces/` tree and `state/workspace.lock` for home backup and
+  guarded live-home restore; work supplies records and session identity, and the state
+  database's file, writer lock and migrations; workflow supplies assignments;
+  company supplies conversation hosting and conversation assignments; GitHub
+  supplies external observations. These relationships are specified in the
+  context map position below.
 - **Implementation roots:** `instrukt-runner` realizes this context, shared by
-  `todos`, `events` and `history`, and depends on `instrukt-core` and `instrukt-blueprint`. `instrukt-todos`
-  depends on `instrukt-runner`; `instrukt-cli` wires these crates together.
+  `todos`, `events` and `history`, and depends on `instrukt-runtime`,
+  `instrukt-core`, `instrukt-blueprint` and `instrukt-outside` (never
+  `instrukt-runtime-t3`). `instrukt-todos` depends on `instrukt-runner`;
+  `instrukt-cli` wires these crates and the concrete runtime adapter together.
+
+MCP administrator on-behalf-of execution (`--obo <email>` on
+`instrukt mcp list-tools` and `instrukt mcp call`) is the runner's
+(`project/instrukt/spec/feature/runner/mcp-access`). The runner's MCP core
+enforces caller authorization (`is_admin = true` from company's published
+fail-closed active-speaker lookup, in both direct messages and channels) before
+any credential lookup or network call, resolves strictly the target member's
+own login by case-insensitive canonical email (existing usable signed-in login
+with renewal only and never starting an interactive sign-in, matching stored
+member credential, or no login for an open server), refuses naming the target
+member with no fallback to administrator or company credentials when no usable
+login exists, and emits production `INFO`-level dual-attribution audit records
+(`caller` and `on_behalf_of`, with zero credential values) under
+`project/instrukt/spec/feature/configuration/logging`.
+
 
 Fleet attention is the runner's: which facts of a project's active work are
 attention conditions, the `runner.attention.*` vocabulary, each condition's
@@ -200,6 +303,29 @@ contract work calls inside its record transactions, and the raise through
 (`project/instrukt/spec/feature/runner/fleet-attention`). Each underlying fact
 stays with its owner: work passes the facts of its own record changes, and the
 runner decides which of them are conditions and appends their events.
+
+The runner also owns the fleet query, the fleet membership record, and
+cross-version fleet compatibility on the cluster NATS endpoint
+(`project/instrukt/spec/feature/runner/computer-fleet-compatibility`): how a
+request reaches each computer asked and its answer comes back, the deadline,
+what the query observes when a computer has no answer or refuses on wire
+incompatibility, the responders and the tick drain that carry each query kind's
+requests on the computers that kind's owner says answer, who is on the record
+with each member's last-seen time and advertised compatibility metadata, and
+whether live advertised fleet capabilities permit retiring a shared wire
+compatibility behavior (Fleet query and membership, below). Its published
+contracts there are `instrukt fleet members`, `instrukt fleet check-removal`,
+the fleet query, membership read, and capability-removal evaluation it offers
+its in-process consumers, and the evaluation-answer interface it declares for
+work, implemented by work and wired by the CLI. It does not own release channel
+vocabulary or machine channel configuration (owned by configuration and
+distribution), what a kind's requests, payload format versions, and answers
+mean, which computers answer a kind, or how a consumer words a missing or
+refused answer on its own surface: for merged history search these are
+history's (`project/instrukt/spec/feature/runner/history`), and for the
+evaluation report — including its kind-local answer format version, covered
+computers, and pooling — work's
+(`project/instrukt/spec/feature/work/eval-report`).
 
 
 The runner also owns worktree reclamation: that and when the disk todo
@@ -211,19 +337,303 @@ todo's worktree and work branch, owned by work; or the declaration of
 regenerable output and its validation, owned by configuration
 (`project/instrukt/spec/feature/runner/worktree-reclamation`).
 
-The runner also owns thread retention: which finished runtime threads of the
-registered projects on a computer are archived, and when, under the computer's
-retention window. The selected runtime performs each archive through the
-adapter and owns everything else in the thread's lifecycle. It does not own
-whether a todo has reached a terminal outcome, owned by work, or the window's
-admitted value and its validation, owned by configuration
-(`project/instrukt/spec/feature/runner/thread-retention`).
+The runner also owns ad-hoc worktree submission and its mechanical reclamation:
+recording submitted ad-hoc linked worktrees through `instrukt repo submit` in
+its runner-owned `worktree_submissions` table inside `state/instrukt.db`
+atomically with `runner.worktree_submitted` in `events` under
+`state/writer.lock`, announcing unconfirmed local facts immediately after
+commit to the local NATS JetStream endpoint (`INSTRUKT_LOCAL`), reclaiming
+declared regenerable output from waiting clean idle submitted ad-hoc
+worktrees, releasing merged ad-hoc worktrees and their branches under
+non-blocking `state/ad-hoc-release.lock` via `instrukt-core::git` primitives,
+and retiring settled post-merge submissions via conditional deletion in
+`state/instrukt.db` (`project/instrukt/spec/feature/runner/worktree-submission`,
+`project/instrukt/spec/feature/runner/worktree-reclamation`). Its published
+contract there is `instrukt repo submit` (sharing the `repo` namespace beside
+`instrukt repo reclaim` and repository's `instrukt repo commit`). It does not
+own todo workspace or branch ownership (owned by work and queried through the
+runner-declared `TodoWorkspaceOwnership` interface), live active-turn
+observation (owned by runtime behind `RuntimeAdapter::worktree_activity`),
+review verdicts or integration admission (owned by work and workflow), or the
+declaration of regenerable output (owned by configuration).
 
-`runner.autostart` is a boolean or a map `{<kind>: bool}`, available in both
-configuration layers and controlling todos only. `runner.notify` is global-only.
-Project-layer `events.watch: [{remote, ref}]` selects refs checked each tick.
+The runner owns retention selection and the reporting of its deletion outcomes
+through `project/instrukt/spec/feature/runner/thread-retention`. It consumes runtime's
+guarded purge contract, work's protected-session answer and company's dialogue
+membership answer. History owns dialogue admission and capture confirmation.
+The pre-deletion behavioral-extraction answer is supplied through the separate
+retention handoff below; retention owns neither its collector nor its stores.
+
+The runner also owns encrypted home backup and guarded restore for a computer's
+instrukt home (`project/instrukt/spec/feature/runner/home-backup`), which also
+carries `~/.instrukt/` when moving a single-company guest between host boxes
+(`project/instrukt/design/architecture/company-hosting`). It does not own
+global `backup` configuration schema or entry validation (configuration), workspace lifecycle
+or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
+`instrukt status` rendering (publication).
+
+The runner also owns channel-gated self-update, post-install convergence and
+health assessment, breaking-release hold and local platform-event handoff
+(`instrukt.installation.release_held`), checkout-free platform-home standing
+execution (`~/.instrukt/platform/`), local update bookkeeping
+(`state/self-update.json` and `state/self-update.lock`), and the local-only,
+lock-free `SelfUpdateStanding` query consumed by publication's `instrukt status`
+(`project/instrukt/spec/feature/runner/self-update`,
+`project/instrukt/spec/feature/runner/procedure-standing-agent`). It does not
+own global `channel` configuration schema, layer rules, or validation
+(configuration), release pipeline publication or asset format (distribution),
+`instrukt status` rendering (publication), or the standing
+`installation-inspector` procedure's breaking-upgrade choreography (`sdlc`
+maintenance procedures, `general/principle/intelligence-boundaries`).
+
+The runner also owns carrying a company's knowledge proposals to review and
+integration, and what of them reaches the operator, in a company home
+admitted for automatic review. Its review observation's fetch of a company
+home prunes remote-tracking branches the remote no longer holds. On each
+review observation's tick it considers only the heads of the home's
+remote-tracking branches, never a branch that exists only on the computer,
+and asks the company context's proposal lookups
+(`project/instrukt/spec/domain/company`):
+
+- **Opens pull requests.** For each such head that company admits as a
+  recorded local proposal, is not contained in the remote-tracking canonical
+  branch, and that no pull request, open or closed, has as its head, the
+  runner has work's GitHub boundary open a pull request for its branch, as the
+  identity the `company-agent` role selects. The pull request is then reviewed
+  as every eligible pull request is.
+- **Hands off.** When an open eligible pull request's current head is admitted
+  by the company context for its author kind (recorded local proposal for a
+  configured App bot, or trusted human pull request for a trusted human
+  GitHub author), holds an approving verdict that work answers is current and
+  covers the canonical branch, and is not contained in the remote-tracking
+  canonical branch, the runner emits `runner.proposal_approved`.
+- **Reports.** `instrukt events status` lists, with their doors, the
+  unestablished entries the company context names and a proposal store whose
+  condition is not usable, derived through the company context's snapshot
+  lookups each time it runs. The runner raises each as an anomaly through
+  `project/instrukt/spec/feature/runner/anomaly-notification` as that
+  contract stands, once per running process.
+
+Opening proposal pull requests, and nothing else, needs the proposal
+pull-request credential, whose readiness work answers as it answers automatic
+review's: met, unmet with a finding, or GitHub cannot be asked
+(`project/instrukt/spec/domain/work`). It is asked as automatic review's is:
+
+- **At entry.** `instrukt install` and `instrukt install --check` ask it for
+  each company home admitted for automatic review, beside automatic review's
+  readiness, and report an unmet answer or one GitHub cannot give as a finding
+  with its repair door
+  (`project/instrukt/spec/feature/runner/module-installation`).
+- **On each pass.** The review observation of a company home asks it once.
+  - **Met:** pull requests are opened as above.
+  - **Unmet:** only the opening of proposal pull requests is withheld, with a
+    warning naming the finding and its door.
+  - **GitHub cannot be asked:** only the opening is withheld for that pass,
+    the source's cause is recorded and a warning is logged, as for automatic
+    review's readiness; the next tick asks again.
+
+Automatic review of the home's other pull requests, the handoff of heads
+already approved and CI observation never wait on this credential. An opening
+GitHub or the runtime cannot answer falls under
+`project/instrukt/spec/feature/runner/pull-request-review`, Availability: a
+warning is logged and the next tick tries again. An opening GitHub refuses
+while the credential is met is a defect of the part: a warning carries GitHub's
+answer, as the review pass warns of its own failures. Neither writes any
+state. The verdict is work's,
+and what the integrator does with the head is workflow's integrator's.
+
+`runner.autostart` uses the explicit `{enabled, prep, work}` mapping owned by
+`project/instrukt/spec/feature/configuration/layered-configuration`, available
+in both configuration layers and controlling todos only. `runner.notify` is
+global-only. Project-layer `events.watch: [{remote, ref}]` selects refs checked
+each tick.
 
 ## Canonical fields
+
+### Cold dialogue maintenance
+
+History's core admits dialogue using runtime-owned structured provenance and
+company-owned membership, through the contracts of
+`project/instrukt/spec/domain/runtime` and
+`project/instrukt/spec/domain/company`. It supplies the company membership
+revision with each extraction. Direct human inputs and their agent replies
+are selected by native message/turn identity; automated notifications and
+autonomous exchanges do not become dialogue merely by sharing a qualifying
+thread. Unestablished provenance admits no new automated content and supplies
+no evidence for destructive migration.
+
+The upgrade boundary (`instrukt install` and live `instrukt backup restore`,
+`project/instrukt/spec/feature/runner/module-installation`) is the sole writer
+of schema migrations on an existing older `state/history.db`, running
+backup-first under `state/history.lock` and immediately reclaiming space that
+schema migration freed. The history maintenance executor is the sole ongoing
+writer of retained dialogue, source positions, capture confirmations,
+maintenance outcomes, bounded resumable dialogue-selection pruning
+(`history_selection_move`) and post-pruning or resumed reclamation, and creates
+an absent store at the current schema; it never migrates an existing store at
+an earlier schema version. A periodic pass runs independently of live dispatch,
+input delivery and notifications; the long-lived runner supervises it, and
+scheduled ticks run bounded due work without requiring the long-lived runner.
+Each batch has a bounded source read, released before the local history
+transaction. Cancellation and budget expiry leave committed progress available
+to the next pass. Cadence and batch limits are code-owned maintenance
+parameters, not per-thread configuration.
+
+Explicit extraction (`instrukt history extract`) runs the maintenance drain
+directly under `state/history.lock` and returns the completed extraction
+outcome synchronously with no durable request store or receipt protocol.
+Search, lookup and capture queries are read-only. Two refusal doors stay
+distinct:
+
+- **Earlier schema version (or an interrupted write's rollback journal on a
+  snapshot read):** refused immediately before waiting for the store's lock by
+  every non-boundary reader and writer — search, lookup, explicit extraction,
+  capture queries, maintenance and host-side company search — directing to
+  `instrukt install` (owner-side `instrukt install` for a hosted company).
+- **Current schema with unfinished dialogue-selection pruning or pending
+  reclamation:** reported by search, lookup and host-side company search with
+  the owner-maintenance door (`instrukt history extract`), without migrating or
+  compacting on read; explicit `instrukt history extract` executes that
+  pruning and reclamation synchronously under `state/history.lock`.
+
+History commands and hosted-home reads classify their home opening under the
+CLI opening contract (`project/instrukt/spec/feature/configuration/owned-files`):
+`search`, `show` and hosted company handles open with `Opening::Quiet`
+(refusing older machine-owned configuration and behind stores, reading stores
+through sidecar-free snapshots with no locks or sidecars); `extract` and
+private `maintain` enter with `Opening::Quiet` so a disabled module refuses
+without touching files or locks, and transition to `Opening::Write` only once
+admitted with `modules.history` on. None of these commands suppresses the
+history tracing destination (outside `strict_inspection`), so extraction and
+private maintenance emit contracted operation summaries and failure diagnostics
+without conversation content while read-only store and home inspection remains
+sidecar-free. Retention execution reads likewise use `Opening::Quiet`, whereas
+diagnostic `events status` keeps its caller's `Opening::Diagnostic`. This
+writer and opening separation follows `sdlc/policy/state-storage`.
+
+### Capture confirmation
+
+A capture is keyed by home, source incarnation and native conversation. Its
+covered state consists of the runtime's opaque dialogue revision and the
+history selection revision, including the company's membership revision where
+applicable. A revision is not a timestamp or an incremental source cursor.
+Only the transaction committing a complete stable conversation read, its
+selected dialogue and its index can record current durable capture. Partial
+pages, streaming content and pending hydration record no completed revision.
+A changed source or selection revision makes the earlier capture stale.
+
+The capture query is local and read-only and returns current, absent,
+incomplete, stale, disabled or failed with its covered identity and revision.
+It performs no extraction. Legacy retained content survives independently of
+capture currency; preservation of that content never manufactures permission
+to delete a newly observed source revision.
+
+### Behavioral-extraction handoff
+
+Retention declares a narrow read-only completion query, wired by the CLI to
+the extraction owner. The request names the exact home, runtime source
+incarnation, every native conversation whose content can be lost and its
+runtime-owned execution revision. The answer is either durable completion for
+that exact set of revisions, pending, unavailable, disabled, unsupported or
+failed. The owner can report completion with no facts only after examining
+that revision; a missing implementation or store is not an empty successful
+extraction. Retention consumes the answer without opening an activity store,
+choosing facts, running a collector or creating extraction work itself.
+
+Only matching durable completion releases this handoff. Every other answer,
+including absent CLI wiring, defers deletion with its cause while keeping the
+runtime content. A changed execution revision requires a new completion
+answer. This handoff covers dialogue and background-only threads alike and
+is independent of cold-dialogue capture. It carries neither conversation text
+nor raw execution payloads. Its implementation can be supplied independently
+after retention's seam exists; unavailability is a runtime deferral, not a
+reverse prerequisite in the work graph.
+
+### Deletion identity and native reconciliation
+
+Retention's core evaluates the complete runtime-reported loss set, using
+`project/instrukt/spec/feature/runner/thread-retention` for selection. A set
+outside the admitted inventory, an unreadable protection owner or any member
+without sufficient evidence defers the whole native operation. Immediately
+before submission it refreshes work and standing protection, company
+membership, capture and extraction answers, then asks runtime to revalidate
+the observed set. It holds no work, history or company transaction across that
+request. A changed set or revision returns to selection.
+
+Retention records nothing of its own before the external command. It submits
+under the command identity runtime derives from the observed loss set
+(`project/instrukt/spec/domain/runtime`), so an unchanged observation always
+yields the same command. The runtime's own record of that command, written
+with the native effect, is the durable evidence of whether it was accepted,
+rejected or never received. Every pass derives eligibility afresh from the
+owners' current answers; an earlier observation or submission is never a
+grant. An uncertain submission is settled on a later pass from runtime state:
+a root runtime reports deleted by a retention command is that deletion; a root
+still present is selected again, and when its observation is unchanged its
+submission replays the native result instead of causing a second effect. A
+root deleted by no retention command is reported as externally absent, not as
+a retention success or evidence that capture or extraction occurred.
+
+Request acceptance, native deletion and native content-cleanup completion are
+separate states. Before admitting new deletion, each pass reads through
+runtime the retention-issued deletions whose native cleanup has not completed
+and reports them. A deleted tombstone with native dependency-delayed cleanup
+is deleted with cleanup pending, not reclaimed storage. Cleanup failure stays
+visible without re-deleting the thread. Within a running runner session, a root
+the previous pass reported with cleanup pending is tracked in memory and
+reported via structured logs once runtime confirms completion. The executor
+admits only bounded work and defers new commands while runtime reports its
+bound of retention-issued deletions with cleanup outstanding, or cannot say
+how many there are.
+
+### Cold maintenance state
+
+`state/history.db` is the sole cold-maintenance SQLite store
+(`sdlc/policy/state-storage`). It has one home scope, owner-only permissions,
+refusal of store/sidecar symlinks, a bounded lock wait and declaration to the
+backup-first upgrade boundary
+(`project/instrukt/spec/feature/runner/module-installation`) for lock-free
+copy-free inspection (`instrukt install --check`) and backup-first schema
+migration (`instrukt install` and live `instrukt backup restore`). A brand-new
+absent store is created at the current schema by its writer; an existing store
+at an earlier schema version is refused by every non-boundary reader and writer
+directing to `instrukt install` before waiting for its lock. Company stores
+move with the company home; a host reader never upgrades or migrates them.
+Thread-retention pass outcomes stay ephemeral (in-memory during a runner
+session and emitted via structured logs) with no persisted database or lock
+file, and explicit history extraction runs synchronously without a persisted
+request store.
+
+| State | Nature and loss cost | Writer and write isolation | Lifecycle |
+| --- | --- | --- | --- |
+| `state/history.db` and `state/history.lock` | Authoritative dialogue and capture confirmations; loss can destroy the last dialogue copy. Source positions are external bookkeeping; their loss repeats source reads. The FTS index is derived from retained dialogue alone. | Upgrade boundary for schema migration and schema-freed reclamation on an existing older store; runner history maintenance and synchronous `instrukt history extract` for creation when absent, ongoing capture, dialogue-selection pruning and post-pruning/resumed reclamation. All serialize under `state/history.lock`, separate from work. | Dialogue outlives runtime expiry. Capture records follow retained conversation identities. Schema migrations run backup-first at the upgrade boundary; dialogue-selection pruning removes only positively established A2A in maintenance and records pending reclamation atomically; reclamation resumes under this lock. |
+
+SQLite schema migration (`user_version` forward steps and reclamation of space
+those steps freed) runs only at the upgrade boundary under `state/history.lock`
+after the pre-migration backup. Dialogue-selection A2A pruning runs in history
+maintenance in bounded resumable batches (`history_selection_move`) using
+retained structured evidence and company's historical membership answer, never
+disappearance from the source. Unknown and imported human history stays.
+Selection, retained texts, index changes and reclamation progress commit
+together; native runtime stores remain read-only. Post-pruning or resumed
+compaction holds only the history unit and runs in maintenance, outside caller
+waits. No history path opens the state database or uses work's writer lock.
+
+Host search obtains company-scoped locations opened with `Opening::Quiet`
+through company's host catalog and uses the sidecar-free snapshot reader from
+the state-store infrastructure (`Store::read(StoreAccess::Snapshot)` under
+bounded memory, concurrency and time budgets). It applies the store's uniform
+schema admission rules before querying — reporting an older schema or snapshot
+rollback journal with the owner-side `instrukt install` door, a newer or
+below-baseline schema with its upgrade/unsupported door, and a current-schema
+store with unfinished dialogue-selection pruning or pending reclamation with
+the owner-maintenance door — performs no in-memory or on-disk migration, and
+opens no writing history path. It processes companies individually under a
+bounded resource and caller budget, reporting unavailable, incompatible or
+over-budget stores separately. Snapshot acquisition reads the database and
+committed WAL; it does not use immutable mode on a changing live database.
+Snapshot cost is proportional to that store's database and WAL, not only to the
+returned matches.
 
 ### Role-bearing assignments
 
@@ -243,13 +653,15 @@ responsibility is distinct from its configured role class.
 - **Root entity:** The current invocation.
 - **Contains:** Effective module enablement and todo pickup policy, and the
   work selected for dispatch during that execution.
-- **Invariants:** Execution follows the enabled modules. Todo pickup mode
-  controls todos only; event activation remains independently switchable.
-  One process handles those enabled responsibilities. It runs only with the
-  prerequisites it admitted at its start or at a later wake; a part that depends
-  on a service outside instrukt retries inside itself until that service returns
-  (`project/instrukt/policy/checks-and-guards`: a prerequisite is gated, an
-  outside failure is retried).
+- **Invariants:** Execution follows the enabled modules and whether
+  `runner.runtime` (or receive-only ingress) activates events. Todo pickup mode
+  controls todos only; event activation runs automatically on runner-enabled
+  hosts independently of `modules.todos` and todo pickup mode. One process
+  handles those active responsibilities. It runs only with the prerequisites it
+  admitted at its start or at a later wake
+  (`sdlc/principle/design-fundamentals`, Fail Fast); a long-lived runner part
+  that depends on a service outside instrukt retries transient outages until
+  that service returns (`project/instrukt/design/architecture/outside-gate`).
 - **Identifier:** The invocation itself; no new durable invocation identifier
   is established by this contract.
 - **Lifecycle:** Begins at a runner entry point and ends when that invocation
@@ -277,19 +689,6 @@ responsibility is distinct from its configured role class.
   (`project/instrukt/spec/feature/runner/session-continuity`: only absence
   proves an actor gone). The standing-agent and procedure-event-delivery contracts own continuing
   home/subject responsibility and eligible event delivery; routing itself resolves no session.
-
-#### Conversation link
-
-- **Root entity:** One link between two runtime-scoped native threads.
-- **Contains:** Its two members, active/closed state, opening positions and
-  per-direction pending handover and accepted-delivery evidence.
-- **Invariants:** Admission, attribution, closure and turn eligibility are
-  owned by `project/instrukt/spec/feature/runner/conversation-links`. T3
-  transcripts supply content; transport positions confer no speaker authority.
-- **Lifecycle:** Opening establishes both directions; the long-lived runner
-  follows native completions, resumes retained progress on startup and stops
-  both directions when a member closes the link. State remains runner-owned
-  in the existing state database.
 
 #### Event activation
 
@@ -319,17 +718,73 @@ responsibility is distinct from its configured role class.
   due work. A recurring schedule supplies later occurrences without per-task
   external scheduler registration.
 
+#### Worktree submission
+
+- **Root entity:** A computer-local ad-hoc worktree submission.
+- **Contains:** `project`, canonicalized `worktree` path, fresh 32-character
+  lowercase hex `submission_id`, `branch`, exact `head` commit SHA, optional
+  submitting `session`, and `submitted_at` (RFC 3339 UTC).
+- **Invariants:** Admits only linked worktrees of an ordinary registered
+  project — never the primary checkout, never an unregistered repository, never
+  a company home repository (`project/instrukt/spec/domain/company`, where only
+  admitted knowledge proposals enter automated integration via
+  `runner.proposal_approved`), never a company-bound session
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`), and
+  never a todo-owned worktree (`project/instrukt/spec/domain/work`, queried
+  unconditionally regardless of invocation working directory or transient
+  `todos` configuration findings) — on a non-canonical local branch (never
+  detached `HEAD`), with a clean working tree and resolvable `HEAD`. Performs
+  no git push, no review-verdict check, no CI check, and no branch-name
+  policing (`general/principle/intelligence-boundaries`,
+  `general/principle/trust-and-guardrails`). Re-submitting from the same
+  `(project, worktree)` supersedes the active submission row in place with a
+  fresh `submission_id` in the same transaction that appends
+  `runner.worktree_submitted` to `events`. Retiring a settled post-merge
+  submission deletes only the row matching `(project, worktree, submission_id)`
+  so a concurrent newer re-submission is never clobbered.
+- **Identifier:** Keyed by `(project, worktree)` for the current active slot;
+  each admitted submission carries a unique `submission_id`.
+- **Lifecycle:** Created by interactive `instrukt repo submit` in one
+  `state/instrukt.db` transaction together with `runner.worktree_submitted` in
+  `events` (`project/instrukt/design/architecture/homes`,
+  `project/instrukt/spec/feature/runner/event-transport`), followed immediately
+  post-commit by `transport::announce` outside `state/writer.lock`. Retired by
+  background runner reclamation once post-merge worktree, local-branch, and
+  `origin`-branch cleanup has no owed retry remaining by deleting the matching
+  `(project, worktree, submission_id)` row in `state/instrukt.db` under
+  `ad-hoc-release` → `writer` lock order. Historical submissions remain in
+  `events` as operational accounting.
+
+`worktree_submissions` in `state/instrukt.db` is durable state
+(`sdlc/policy/state-storage`, `project/instrukt/spec/feature/work/state-database`):
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative computer-local record of active submitted ad-hoc worktrees awaiting integration or post-merge reclamation. |
+| Owner | The runner (runner table in `state/instrukt.db`, schema migration 48). |
+| Loss cost | Pending submitted ad-hoc worktrees lose automatic waiting-output reclamation and post-merge cleanup until re-submitted with `instrukt repo submit`; no git history, commit, work record, or already-published event is lost. |
+| Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and sidecar-free non-migrating reader contract without a separate SQLite store. |
+| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). All git, runtime, filesystem, and remote reclamation work runs outside `state/writer.lock` and `state/runner.lock`, serialized by non-blocking `state/ad-hoc-release.lock` (registered in live-home restore's fixed lock set beside `state/delivered-release.lock`, never taken by interactive commands); only the single-row conditional retirement delete takes `state/writer.lock` briefly in `ad-hoc-release` → `writer` order. |
+| Scope | One home (`~/.instrukt`). |
+| Durability | Persisted across invocations, crashes, and restarts until superseded or retired on post-merge settlement. |
+| Bound and retirement | Strictly bounded to currently active submitted ad-hoc worktrees on this computer (one row per `(project, worktree)`); re-submissions replace in place and settled post-merge rows are deleted conditionally on `(project, worktree, submission_id)`, keeping current state apart from history in `events`. |
+
 ### Events and conversations
 
-Two paths bring the outside world to agents, and they never cross. Events carry
-facts: signed webhooks and observed state become events, published procedures
-subscribe to them, and standing agents answer in the home the event names.
-Conversations carry a person talking to a company's agent and belong to the
+Two paths bring the outside world to agents over the shared local NATS
+JetStream spine, and their streams never cross. Domain events carry facts on
+`INSTRUKT_LOCAL` and `INSTRUKT_EVENTS`: signed webhooks and observed state
+become events, published procedures subscribe to them, and standing agents
+answer in the home the event names. Company conversations carry a person
+talking to a company's agent over the structurally isolated local stream
+`INSTRUKT_CONVERSATIONS` (`instrukt.local.conversations`) and belong to the
 company context (`project/instrukt/spec/domain/company`). A connector emits no
-event and activates no subscribed
-procedure: the conversation's session starts from the company-assistance procedure
-(`project/instrukt/spec/feature/company/conversations`), and an event never
-reaches a conversation session.
+domain event into `INSTRUKT_LOCAL` or `events`, and `procedure-activation`
+never attaches to `INSTRUKT_CONVERSATIONS`, so no subscribed procedure
+(including wildcard `*`) is ever activated by a conversation message, and no
+domain event reaches a conversation session
+(`project/instrukt/spec/feature/company/conversations`,
+`project/instrukt/spec/feature/runner/event-transport`).
 
 ### Event-platform boundary
 
@@ -348,23 +803,57 @@ one published procedure runs in each company's own home, wherever its publishing
 project is checked out.
 A project-local subscribed procedure reaches only that project's origin.
 
-`instrukt run` hosts independent event readers. `instrukt tick` gives each a
-bounded pending-then-new drain, retaining Redis groups between invocations.
-A scheduled-only computer reacts to retained instrukt events on its next wake,
-within stream retention. Conversation relay is a separate native-thread reader
-in `instrukt run`, governed by
-`project/instrukt/spec/feature/runner/conversation-links`. Redis is transport
-only; it owns no conversation turns or link decisions.
-One consumer's slow handler or unavailable Redis does not block unrelated readers
-or local work. SQLite writer-lock ownership is limited to local write sections;
-network waits and reactions run outside it.
+`instrukt run` hosts independent durable consumers on the shared consumer
+runtime supporting two delivery modes
+(`project/instrukt/spec/feature/runner/event-consumers`):
 
-A1's local event log and local settled cursors remain. Redis owns transport
-positions and bounded replay; SQLite occurrence marks protect a logical consumer
-against the same event ID for seven days. Existing local event rows retain
-retryable publication status and coordinates so a committed fact is published
-later with its original ID. This supplies no separate outbox/inbox service and
+- **Serialized (`max_ack_pending: 1`)** for domain event consumers
+  (`procedure-activation`, `review-delivery`), which `instrukt tick` also
+  drains in bounded pending-then-new passes when `instrukt run` is absent.
+- **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
+  `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
+  only, never `instrukt tick`), executing distinct binding keys concurrently
+  while serializing active work per key in an in-memory per-key queue with
+  `AckKind::Progress` heartbeats (never burning `max_deliver` with busy-key
+  `Nak`). A failed attempt returns `AckKind::Nak(Some(delay))` and releases
+  the key's active slot immediately so newer ready messages for that key
+  proceed ahead of the deferred retry.
+
+Declaring any company connector demands the local NATS server (`nats.local`)
+and prepares `INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`,
+`INSTRUKT_ADVISORIES`, and `company-conversations` independently of
+`modules.events`, and `instrukt events status` inspects that consumer whenever
+connectors are declared. One consumer's slow handler or unreachable endpoint
+does not block unrelated readers or local work. SQLite writer-lock ownership
+is limited to local write sections; network waits and reactions run outside it.
+
+A1's local event log remains the one local record. NATS JetStream owns delivery
+bookkeeping: positions, bounded replay, attempts, dropping a repeated event ID
+for seven days, and setting aside what keeps failing. Existing local event rows
+retain retryable publication status and coordinates so a committed fact is
+published later with its original ID. This supplies no separate outbox/inbox service and
 no accepted ingress buffering during a cluster outage.
+
+Every cluster-scoped runner capability — cluster event transport, computer fleet
+membership and queries, merged history search, and MCP sign-in returns — shares
+the runner's single cluster NATS client boundary supplied with configuration's
+typed endpoint transport classification (`project/instrukt/spec/domain/configuration`,
+`project/instrukt/spec/feature/runner/event-transport`). When `nats.cluster.url`
+declares explicit TLS-first transport (`tls://<host>:<port>`), the runner
+establishes TLS immediately on TCP connect before reading any NATS protocol
+greeting, sends SNI and verifies the server certificate chain and hostname
+against system root certificates, ignores backend-advertised server-discovery
+addresses on the TLS-first cluster connection, authenticates inside the TLS
+tunnel with this computer's own NKey signing key, and fails closed with no
+plaintext downgrade and no silent fallback to the local NATS server. The local
+loopback endpoint (`nats.local.url`) remains plain and isolated on its own
+independent connection slot so cluster verification, authentication, or
+connectivity failures leave local event streams, local company conversations,
+and unrelated local work unaffected while surfacing visibly without secret
+disclosure across `instrukt install`, `instrukt install --check`, `instrukt
+events status`, and cluster operations
+(`project/instrukt/spec/feature/runner/module-installation`,
+`sdlc/policy/security-awareness`).
 
 ### Mechanical canonical checkout maintenance
 
@@ -377,58 +866,741 @@ of event enablement and without a GitHub API call or a main-ahead event.
 
 ### Mechanical worktree reclamation
 
-On each invocation, after its dispatch and event work, the runner reclaims the
-disk todo worktrees hold on its computer, for each considered project whose
-work tracking is admitted there. It removes the project's declared regenerable
-output from the worktrees workflow reports idle, and has work release the
-worktree and work branch of each delivered todo. `instrukt repo reclaim` gives
-a session working a todo the same removal in its own worktree; it is the
-runner's command in the `repo` namespace, beside repository's commit
-composition (`project/instrukt/spec/domain/repository`). The contract is
-`project/instrukt/spec/feature/runner/worktree-reclamation`: this work starts
-no session, emits no event and keeps no state of its own. It reaches only the
-worktrees the work record assigns to todos; every other checkout stays with
-its creator.
+On each invocation, after its dispatch and event work, the runner reclaims
+worktree disk across every considered project (`todos` or `events` switched
+on; registered projects with both off are not considered and add no wake-up
+demand) under `project/instrukt/spec/feature/runner/worktree-reclamation`.
+This work starts no session and emits no event:
+
+- **Todo worktrees (gated by admitted work tracking):** For each considered
+  project whose work tracking is admitted, the runner removes the project's
+  declared regenerable output from the worktrees workflow reports idle, and
+  has work release the worktree and work branch of each delivered todo, keeping
+  no reclamation state of its own for todo worktrees. `instrukt repo reclaim`
+  gives a session working a todo the same removal in its own worktree; it is
+  the runner's command in the `repo` namespace, beside `instrukt repo submit`
+  and repository's commit composition
+  (`project/instrukt/spec/domain/repository`).
+- **Submitted ad-hoc worktrees (all considered projects, including `events`-only):**
+  Ad-hoc submission reclamation runs for every considered project independent
+  of todo enablement or admission, reading active submissions lock-free from
+  `worktree_submissions` in `state/instrukt.db` and retiring settled post-merge
+  submissions via conditional single-row deletion in `state/instrukt.db`.
+  Todo-owned worktrees and branches (`project/instrukt/spec/domain/work`,
+  queried unconditionally) and unsubmitted checkouts stay untouched.
+  - **Stable staging, orphan sweep, and hold-back:** Waiting-output staging
+    reuses the same real-directory, git-ignored, atomic-rename staging
+    discipline as idle todo worktrees, keying each ad-hoc staging directory,
+    orphan sweep match, and post-merge hold-back guard by a deterministic
+    worktree identity derived from `(project, canonicalized worktree path)` —
+    never by the ephemeral per-submission `submission_id` — so re-submitting
+    the same worktree neither orphans earlier staged output nor defeats the
+    hold-back guard while staged output beside it remains undeleted.
+  - **Waiting ad-hoc output reclamation:** Gated by admitted non-empty
+    `regenerable` paths, independent of todo enablement. If remote canonical
+    main cannot be observed (missing remote-tracking canonical main ref or git
+    error), reclamation fails closed — neither staging waiting output nor
+    entering post-merge release or retirement. While remote canonical main does
+    not contain the submitted `head`, the runner verifies (using canonicalized
+    porcelain worktree lookup) that the worktree is registered and non-primary,
+    is not todo-owned (failing closed on an ownership read error), still has
+    the submitted branch checked out at the submitted `head`, is clean, and is
+    observed `Idle` via `runtime`'s optional `worktree_activity` capability
+    (`Capability::WorktreeActivity`, re-checking immediately before renaming
+    each admitted path out, and failing closed on `Active`, unsupported
+    capability — reported distinctly from transient failure — or observation
+    error; confirmed archived or purged/absent sessions are non-active and do
+    not block).
+  - **Merged ad-hoc worktree and branch release:** Runs in deferred work for
+    every considered project (regardless of `regenerable` or todo enablement),
+    outside `state/runner.lock` and `state/writer.lock`, serialized across
+    concurrent runner invocations by non-blocking `state/ad-hoc-release.lock`
+    (parallel to `state/delivered-release.lock`) and reusing shared mechanical
+    Git release operations in strict staged-output sweep → worktree → local
+    branch → `origin` remote branch → retirement order. No pre-effect durable
+    intent record or git ref marker is written: git state and the filesystem
+    alone determine what remains owed on retry. When remote canonical main
+    contains the submitted `head`:
+    1. **Staged-output sweep and hold-back (gates release and retirement):**
+       Sweep staged waiting-output directories in the worktree's parent
+       directory matching the stable `(project, canonicalized worktree path)`
+       identity (a confirmed-absent parent directory has no staged output to
+       sweep). Whenever staged output for that worktree identity remains
+       undeleted, or an existing parent directory could not be read in full,
+       hold back the entire post-merge release and keep the
+       `worktree_submissions` row active and owed for retry — regardless of
+       whether the worktree itself is present, absent, moved, switched, or
+       detached — so staged output is never orphaned (matching delivered-todo
+       release's hold-back guard).
+    2. **Worktree release (runs only once step 1 holds nothing back; gates all
+       branch cleanup):** Query `owns_worktree` (`project/instrukt/spec/domain/work`).
+       An ownership read error fails closed without touching the worktree or
+       any local or `origin` branch and keeps post-merge cleanup owed for
+       retry. If the worktree is confirmed todo-owned (`owns_worktree == true`)
+       or is the primary checkout, leave it untouched (never entering ad-hoc
+       removal; todo-owned worktrees stay exclusively under `workflow` and
+       `work`) and settle step 2. Otherwise look up the worktree in
+       `git worktree list --porcelain` using canonicalized path comparison
+       across both the recorded worktree path and its deterministic move-aside
+       staging location beside the worktree (keyed by the stable worktree
+       identity and distinct from delivered-todo and regenerable-output staging
+       locations) so a crash between move-aside and removal resumes removal or
+       restoration rather than misclassifying the worktree as absent. If
+       neither path is listed, or if the listed worktree moved to newer
+       commits, switched to another branch, or became detached, leave it
+       untouched and settle step 2. Otherwise (still on the submitted branch at
+       the merged `head`), remove it via deterministic move-aside / recheck /
+       remove / restore-on-failure only if unlocked, clean, and observed `Idle`
+       via `runtime`'s optional `worktree_activity` capability (failing closed
+       and keeping cleanup owed for retry on locked, dirty, `Active`, missing
+       capability — reported distinctly from transient failure — observation
+       error, or transient removal failure).
+    3. **Local branch deletion (runs only once step 2 is settled; gates
+       `origin` cleanup):** When the local submitted branch still exists, check
+       that it is non-canonical, checked out in no worktree, not owned by a
+       todo (`project/instrukt/spec/domain/work`), and holds no commits beyond
+       the submitted `head`. An ownership read error fails closed without
+       touching local or `origin` branches and keeps cleanup owed for retry. If
+       the local branch is owned by a todo, checked out in any worktree, or
+       holds commits beyond the submitted `head`, leave both the local branch
+       and any `origin` remote branch (and its tracking ref) untouched and
+       settle branch cleanup with no retry owed. Otherwise delete it atomically
+       via compare-and-swap (`git update-ref -d refs/heads/<branch> <tip>`),
+       keeping cleanup owed for retry on transient deletion failure.
+    4. **Remote branch deletion on `origin` (runs only once step 2 is settled
+       and the local branch is deleted or absent):** When an `origin`
+       remote-tracking ref exists for the submitted branch, inspect `origin`'s
+       live branch tip. Remote operations target the fully qualified submitted
+       branch reference and run without requesting credentials or other
+       terminal input. If the branch is already absent on `origin`, prune its
+       stale tracking ref and settle. If the live tip holds commits beyond the
+       submitted `head`, leave `origin` untouched and settle. Otherwise delete
+       the remote branch only with a lease requiring its live tip to remain
+       equal to the inspected tip. A transient remote-operation or tracking-ref
+       pruning failure keeps cleanup owed for retry.
+    5. **Retirement:** Once no staged-output sweep, worktree, local-branch, or
+       `origin`-branch cleanup remains owed, delete the matching `(project,
+       worktree, submission_id)` row from `worktree_submissions` in
+       `state/instrukt.db` under `ad-hoc-release` → `writer` lock order.
 
 ### Mechanical thread retention
 
-While the computer's retention window is set, each runner invocation, after
-its dispatch and event work, archives finished runtime threads of every
-registered project whose checkout is on the computer, whatever modules that
-project switches on. The contract is
-`project/instrukt/spec/feature/runner/thread-retention`.
+Retention maintenance executes the selection, handoff and reconciliation
+contracts above and
+`project/instrukt/spec/feature/runner/thread-retention`. Passes run after
+dispatch without holding the runner, runtime-dispatch, work or history lock,
+with no retention database or retention lock file: `instrukt run` serializes
+passes in process on its single retention worker, and `instrukt tick` spawns
+retention maintenance only when the runner lock was uncontended.
 
-A pass reads, for each such project, the finished threads the selected runtime
-lists for it through the adapter's finished-thread listing
-(`project/instrukt/spec/feature/runner/session-continuity`). It keeps every thread a standing responsibility holds — the
-session of its current binding, of its standing runtime binding, or of its
-manual reservation, observed or bound — and every thread work associates with
-one of the project's todos without a terminal outcome. When the standing
-bindings or work's answers cannot be read, the pass archives nothing. A
-project whose listing or whose work answer cannot be read in a pass is left
-whole for a later pass: nothing is archived on a partial answer. Of the
-remaining eligible threads across projects, the pass attempts the longest
-quiet first, up to its bound on archive attempts whatever their outcome, each
-archived only while the adapter finds the observation it was chosen from still
-holds.
+A pass observes bounded work, reads the retention-issued deletions runtime
+still reports with cleanup outstanding before admitting new deletion and
+returns at its maintenance budget. Accepted native cleanup continues under the
+runtime's lifecycle and is observed on later passes. Per-thread, project and
+pass deferrals and failures stay ephemeral — kept in memory across passes
+within a runner session for cause-change reporting and emitted via structured
+logs; status reports only whether retention is enabled and reads no persisted
+retention outcome. An off capability, unknown eligibility, extraction deferral,
+capture failure, uncertain command, confirmed deletion and pending native
+cleanup remain distinct.
 
-No pickup, event reaction or other command waits on a pass; only the
-`instrukt tick` that runs one returns after it. In `instrukt run` it
-runs on a thread of its own, started after a wake once the one an earlier wake
-started has ended; in `instrukt tick` it runs after the tick has released the
-runner and runtime-invocation locks, before the tick returns. Passes that
-overlap converge. A pass
-keeps no durable state: it reads the window from the admitted configuration
-and eligibility from the runtime, work and the runner's standing bindings
-every time. Each archive is a structured log event. A failed archive, a
-finished thread whose latest activity the runtime does not report, a project
-left for later and a pass that archived nothing for want of an answer
-are logged with their cause when that cause appears or changes for its thread,
-project or pass, as worktree reclamation reports what stays owed
-(`project/instrukt/spec/feature/runner/worktree-reclamation`).
+Retention runs where the runner already runs; it adds no event, agent
+session or independent daemon. Periodic history demand is owned by
+`project/instrukt/spec/feature/runner/module-installation`.
 
-Retention runs where the runner already runs: the window adds no wake-up
-demand (`project/instrukt/spec/feature/runner/module-installation`).
+### Fleet query and membership
+
+The fleet query carries a request of one query kind to each computer a consumer
+asks, over the cluster NATS endpoint configured on the asking computer
+(`project/instrukt/spec/feature/runner/module-installation`, Local NATS
+server), and waits for all their answers together. A consumer asks with a
+deadline of at most 120 seconds; the wait ends when every computer asked has
+answered or the deadline passes, whichever comes first, and no timeout of the
+connection ends it sooner. Each kind travels on its own per-computer queue, so
+a computer meets only the requests of the kinds it answers, and a build that
+does not know a kind never takes one of its requests. A request waits on the
+cluster endpoint until its computer takes it, also when that computer is not
+running when it is sent, and lives 120 seconds; a computer that finds it
+expired leaves it unanswered. Each request names a reply place of its own,
+random and of the kind's form, and a computer answers only to such a place; a
+request it cannot read, of a form it does not know, whose compatibility header
+is malformed or naming another place is left unanswered and logged on that
+computer. Expiry and reply-place validation come before any compatibility
+check and before anything is sent to the reply place. The cluster endpoint
+holds a request until it is taken or its lifetime ends and never stores an
+answer: an answer reaches only a consumer waiting at its reply place. Nothing
+of a kind's data is kept beyond that.
+
+Within wire protocol version 1, a request that requires no coordination
+capability travels in the flat baseline request form, which needs no membership
+lookup for a query kind that does not consult the membership record; readers
+ignore unfamiliar optional fields and optional capabilities
+(`sdlc/policy/backward-compatibility-hygiene`). A request at another wire
+protocol version, or one requiring a coordination capability, travels in a
+structured compatibility form whose reply place, expiry, compatibility header
+and kind payload all sit inside it, none of them at the flat form's top level.
+The compatibility header travels in the request body; the request's transport
+headers carry none of it. When a compatibility-aware responder takes an
+unexpired request naming a valid reply place whose wire protocol version
+differs from its own (a flat baseline request included, once its own version
+is later than 1) or that requires a capability this computer does not support,
+it refuses fail closed before the kind's handler runs, sends a bounded,
+non-sensitive runner compatibility refusal to that reply place, and logs the
+detailed diagnostics on that computer.
+
+For capability-gated queries, and for consumers that supply a live membership
+view, the runner evaluates known peer compatibility before a request is sent;
+a runner compatibility refusal arriving at a reply place is decoded at the
+fleet query boundary before kind decoding, while ordinary failure answers from
+compatible peers pass through unchanged
+(`project/instrukt/spec/feature/runner/computer-fleet-compatibility`). A
+capability-gated query targeting a peer whose compatibility metadata is
+unreadable fails closed without attributing either side as outdated. All
+peer-supplied wire strings are length- and character-bounded at decode time,
+and cross-peer refusal diagnostics remain strictly non-sensitive
+(`sdlc/policy/security-awareness`).
+
+Every computer that writes brings the fleet query's request stream and the
+membership record's bucket on the cluster endpoint to its own configuration of
+them, so that configuration is a shared wire surface like the request and
+entry forms: within a wire protocol version it does not change.
+
+A query that cannot start tells its consumer so, for the whole query and
+before any computer is asked: no cluster connection is configured on the
+asking computer, or the configured one cannot be used. Once started, the
+consumer receives, for every computer asked, the answer as it arrived or what
+the query observed instead:
+
+- **The store could not be reached** when the query began.
+- **The request could not be delivered:** the store refused it, or failed
+  while it was sent.
+- **The store failed while the answer was awaited.**
+- **No answer before the wait ended.**
+- **Incompatible protocol or missing required capability:** the runner refused
+  the interaction fail closed, carrying the safe diagnostic context and, where
+  protocol versions or missing capabilities determine it, whether the local
+  computer or the remote peer is outdated (and any missing required
+  capabilities); an unreadable peer compatibility entry fails closed without
+  attributing either side as outdated.
+
+The asking computer is never asked through the store: a consumer that covers it
+reads its own part locally. Reading an answer is the consumer's, and so is the
+wording a consumer gives each of these outcomes; an answer the consumer cannot
+read is the consumer's own reason.
+
+The runner hosts each kind's answering on the computers that kind's owner says
+answer:
+
+- **History kind:** the long-lived `instrukt run`, on history's responder, as
+  `project/instrukt/spec/feature/runner/history` states.
+- **Evaluation kind:** wherever `project/instrukt/spec/feature/work/eval-report`
+  says a computer answers. `instrukt run` answers on a responder of its own,
+  apart from history's, so neither kind's answer waits for the other's.
+  `instrukt tick` answers, before the rest of its wake, every unexpired request
+  waiting for it when it starts, so a computer woken by the minute wake-up
+  answers within the request's life. The answer is work's: the runner obtains
+  it through the evaluation-answer interface and returns it as work gave it.
+  Answering writes no report.
+
+Every runner invocation on a computer with a cluster NATS endpoint configured
+keeps that computer's entry on the fleet membership record: `instrukt tick`
+on each invocation that is not refused for a running `instrukt run`, and
+`instrukt run` when its evaluation responder starts and at least once a minute
+while it runs. A computer writes only its own entry, recording its last-seen
+time alongside its compiled release identity (`BUILD_VERSION`, including
+`<version>+edge.<sha12>` on `edge` builds), its resolved global release channel
+(`Configuration::release_channel`: `edge` or `stable`, defaulting to `stable`,
+refreshed dynamically in `instrukt run` when admitted global configuration
+changes), wire protocol version and code-owned supported capability set. A
+member that stops running stays on the record with its last written entry;
+nothing removes an entry. A consumer reads the whole record. Reading it only
+reads: it creates and changes nothing on the cluster endpoint, neither the
+request stream, the bucket nor a durable consumer, and a record whose bucket
+does not exist yet reads as empty. Decoding degrades per member and never fails
+the read of other members: an entry naming no computer identity is counted as
+unidentified; last-seen time decodes as a timestamp or unknown; compatibility
+metadata decodes independently as advertised (preserving peer channel and
+unfamiliar capability identifiers opaquely within safe string bounds and
+ignoring unfamiliar fields), legacy-absent (when the entry carries none of the
+compatibility fields), or unreadable (when the entry is malformed or any
+compatibility field is invalid, incomplete, or out of bounds, never collapsing
+into legacy-absent). A read tells the store being unreachable apart from the
+store refusing the read.
+
+Live capability-removal readiness is derived on read from the fleet membership
+record under `project/instrukt/spec/feature/runner/computer-fleet-compatibility`,
+evaluating all blocking conditions in one pass without consulting version
+strings.
+
+Operators and agents inspect live fleet membership through
+`instrukt fleet members [--json]` and evaluate capability-removal readiness
+through `instrukt fleet check-removal <capability> [--json]`. Both are strict
+read-only inspection commands: they take no local lock, create no state or
+identity file, need no configured `runner.runtime`, and read the fleet membership
+record over the configured cluster NATS endpoint with this computer's key,
+needing no permission beyond what installation checks for the fleet query
+(`project/instrukt/spec/feature/runner/module-installation`). They are
+admitted as machine-wide installation reads before any project-layer
+configuration load
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+`instrukt fleet members` writes its membership report (including per-member
+degraded or unidentified entries) and exits `0` once the record is read, and
+fails with one `instrukt:` stderr line and exit status `1` when no cluster
+NATS endpoint is configured or usable or when the store is unreachable or
+refuses the read; `instrukt fleet check-removal` writes its assessment and any
+blocking conditions (including an unconfigured, unusable, unreachable, or
+refusing cluster store) with no trailing `instrukt:` stderr line, exiting `0`
+when removal is safe and `1` when unsafe, with invalid capability syntax
+rejected as a usage error (`project/instrukt/design/architecture/overview`).
+On a home whose machine-owned configuration an earlier release left behind,
+both are ordinary reads
+(`project/instrukt/spec/feature/configuration/owned-files`): each refuses
+before reading the record, with one `instrukt:` stderr line naming the file,
+its version and the `instrukt install` door, and exit status `1`. That
+refusal is not about the cluster store: `instrukt fleet members` does not
+present it as an unusable endpoint, and `instrukt fleet check-removal` writes
+no assessment and reports no blocking condition for it.
+
+A responder or membership write that cannot reach the cluster store retries:
+`instrukt run`'s responder in its own thread, and `instrukt tick` at its next
+wake, running the rest of its wake meanwhile
+(`project/instrukt/design/architecture/outside-gate`). While the failure lasts it is
+recorded, with when it began, in the computer fleet's failure file
+`state/computer-fleet.json`; a changed failure keeps the time it began, the
+next success removes the file, a configured cluster connection that cannot be
+used is recorded the same way, and the file is removed when no cluster
+connection is configured. A failure to write or remove the file is logged and
+leaves what the writer has recorded as it was, so the next outcome writes it
+again; it is never taken as a recorded success. `instrukt events status`
+reports the file as it reports the runner's other workers, under the name
+`computer-fleet`, and reports a file it cannot read as that worker's failure. The file is written whole beside its previous
+version and renamed over it, by `instrukt run`'s responder or by
+`instrukt tick`'s fleet step, which the runner lock never lets run at once;
+readers take no lock. It is current state the runner owns for this home, and
+losing it costs nothing: the next attempt records the failure again.
+
+
+The fleet query's uses of the cluster store — the history responder, `instrukt run`'s evaluation
+responder, `instrukt tick`'s fleet step, membership writes and the evaluation
+report's asking — write nothing into the state database: the transport they
+use keeps no reachability record, and whether the store can be reached
+shows in their failure files instead: `state/computer-fleet.json`, and the
+history responder's under the runner's workers. A state database older than this build's
+schema is refused, directing to `instrukt install`, as every read of an older
+database is (`project/instrukt/spec/feature/work/state-database`). They never
+wait on, or hold, the writer lock that work commands wait on
+(`sdlc/policy/state-storage`, Write isolation). Events, the fleet query,
+history and sign-in returns reach NATS.
+Whether the cluster endpoint serves the fleet query for this computer's key
+is checked where the connection enters, at installation
+(`project/instrukt/spec/feature/runner/module-installation`).
+
+
+The fleet membership record is durable state (`sdlc/policy/state-storage`):
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative: the only record of which computers have been fleet members, when each was last seen, and each member's last advertised compatibility metadata (running version, release channel, wire protocol version, and supported capability set). |
+| Owner | The runner; each computer's runner writes its own entry and no other. |
+| Loss cost | A member running `instrukt run` writes its entry (last-seen time and compatibility metadata) again within a minute; a member that only ticks writes it again at its next tick, whenever its scheduling runs it. A member that is not running is missing from reports covering the whole computer fleet and from capability-removal checks until it runs again; an empty record keeps removal unsafe. No evaluation data, stated intent or external effect is lost. |
+| Medium | One key-value bucket on the cluster NATS endpoint, the only store the computer fleet shares, one key per member and only its latest value kept; each write sets one key in one operation. |
+| Write isolation | Writers set separate keys and wait on no one; readers create and change nothing on the endpoint; the record shares the cluster endpoint with requests but no subject. |
+| Scope | The cluster. |
+| Durability | As the cluster NATS server persists its JetStream store on disk. |
+| Bound and retirement | One bounded entry (a few hundred bytes, capped at decode) per computer identity that ever ran a runner with a cluster endpoint; a re-created identity adds an entry. Entries are not retired. |
+
+### Home backup and guarded restore
+
+`instrukt backup run`, `instrukt backup list`, and `instrukt backup restore`
+execute as one-shot CLI invocations speaking provider-neutral S3-compatible
+object storage directly through an established S3 client with bounded retries
+and plain upload framing, never routed through `instrukt-outside`
+(`project/instrukt/design/architecture/outside-gate`,
+`project/instrukt/spec/feature/runner/home-backup`).
+
+- **Snapshot confinement and streaming staging:** `instrukt backup run`
+  serializes on `state/backup.lock` without taking `state/writer.lock` or
+  `state/runner.lock`. Runner confines its own backup roots and snapshot
+  inputs, company homes' `company.yaml` among them, pruning excluded trees before
+  descent (including regenerable `companies/<name>/.instrukt/schemas/`,
+  `state/.backup-staging-*`, `state/.backup-restore-staging-*`,
+  `state/.backup-restore-rollback-*`, and local backup bookkeeping files) and
+  refusing any visited escaping or unresolvable symlink fail-closed; symlinks
+  are never archived as symlink entries. Each discovered SQLite store is
+  snapshotted through core's reusable online-backup primitive into owner-only
+  staging, verified, streamed immediately into the compressed `age`-encrypted
+  archive, and unlinked before the next database is snapshotted. Pre-staging
+  headroom is enforced against the shared-machine free-space floor
+  (`general/policy/shared-machine-resources`) and staging is removed
+  unconditionally on exit.
+- **Publication, post-validation, and bookkeeping errors:** Staged upload,
+  exact-size verification, in-region single-object or multipart server-side
+  promotion, validation marking, and per-machine retention pruning follow
+  `project/instrukt/spec/feature/runner/home-backup`. Runner also cleans stale
+  remote staging objects and incomplete multipart uploads scoped strictly to
+  this computer's namespace. Once `_validated/<key>` is written,
+  `state/backup-state.json` records the published generation and success
+  timestamp even if subsequent staging deletion, retention pruning, or orphan
+  cleanup fails, while still recording the post-validation error, invoking
+  `runner.notify`, and exiting non-zero. On any failed backup run, a failure
+  writing `state/backup-state.json` never suppresses `runner.notify` and
+  surfaces alongside the primary failure.
+- **Guarded restore:** Restore enforces headroom across every filesystem
+  written during staging and swap, stages on the same filesystem as each target
+  subtree (handling mountpoint targets and symlinked `INSTRUKT_HOME` or
+  `state/` layouts without cross-device rename failures), rejects unsafe tar
+  paths and every non-regular/non-directory entry type, and verifies every
+  restored SQLite store before touching the destination. Canonicalizing
+  `--into` against active `INSTRUKT_HOME` prevents bypassing the live-home lock
+  guard. Before acquiring any live-home lock or mutating the destination,
+  restore enforces full component-by-component symlink confinement (rejecting
+  symlinks at every component including the leaf) below the resolved
+  destination root, resolved `state/` directory, and each company folder.
+  Live-home restore verifies confinement on every fixed and dynamically
+  discovered lock path before opening or creating it, then acquires
+  non-blocking exclusive locks across all fixed home, company, and known-issues
+  locks (creating absent fixed locks) and all dynamically discovered active
+  home locks in deterministic order, holding them across the entire swap. After
+  locks are held and before swap mutations or permission changes, restore
+  enforces the same leaf-inclusive confinement on every restored destination
+  path and its SQLite sidecars. During swap, replaced destination files are
+  moved to same-filesystem rollback staging before renaming staged files into
+  place, and pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`) are
+  moved into that same-filesystem rollback staging after each main database's
+  atomic rename succeeds (never unlinked mid-swap) so rollback restores both
+  replaced databases and their matching sidecars intact; rollback staging and
+  its moved sidecars are deleted only after the entire swap commits. Any
+  mid-swap failure rolls back already-moved entries and sidecars from
+  same-filesystem rollback staging; if rollback fails, restore reports the
+  partial state and names the repeat-restore recovery door. Overwrite
+  confirmation without `--yes` reads the controlling terminal when standard
+  input carries the decryption identity and fails closed non-interactively.
+- **Standing, staleness, alerting, and daily timer:** Runner owns the
+  staleness threshold of `36 hours` past the last successful backup timestamp
+  (or past the first recorded attempt timestamp when no backup has succeeded
+  yet), evaluated whenever global `backup` is configured (whether admitted or
+  withheld) and independently of the latest attempt's outcome. The local-only,
+  lock-free standing query reads global backup configuration and
+  `state/backup-state.json` without remote calls, returning standing or a
+  structured `(path, reason)` error. Failure and staleness notifications follow
+  `project/instrukt/spec/feature/runner/anomaly-notification`: failed runs
+  notify directly; `instrukt tick` and `instrukt run` deduplicate staleness
+  notifications under `state/runner.lock` via
+  `state/backup-staleness-notified.json` keyed by episode anchor, recording the
+  mark before invoking `runner.notify`. In `instrukt tick` and `instrukt run`,
+  an unreadable or newer-schema `state/backup-state.json` logs a warning
+  without aborting unrelated runner work and triggers no fabricated staleness
+  notification, and an unreadable or unwritable deduplication mark logs a
+  warning and skips notification rather than looping. `instrukt events status`
+  reads backup standing independently of project/company admission, surfacing
+  both active failure and staleness (and unreadable bookkeeping errors with
+  path and reason) without either masking the other. Owned daily timer
+  convergence and withdrawal follow
+  `project/instrukt/spec/feature/runner/module-installation`.
+
+Home backup consumes workspace's published storage root as opaque files,
+including retained removals, under its existing snapshot contract
+(`project/instrukt/spec/feature/runner/home-backup`). It interprets no workspace
+metadata and runs no expiry. Snapshot collection and archive streaming use
+runner's existing confinement and failure handling without holding the
+workspace mutation lock across collection, streaming or remote I/O. Live-home
+restore adds workspace's mutation lock to its fixed exclusion set before
+destination swaps (`project/instrukt/spec/domain/workspace`).
+
+### Channel-gated self-update
+
+The runner executes channel-gated self-update on periodic wakes (`instrukt tick`
+and `instrukt run`) without requiring inbound webhook ingress, an `events`
+listener, a local `instrukt` git checkout, or a local Rust toolchain
+(`project/instrukt/spec/feature/runner/self-update`,
+`project/instrukt/design/architecture/homes`):
+
+- **Wake-up integration and lock isolation:** Self-update runs outside
+  `state/runner.lock` and `state/writer.lock` (after `instrukt tick` releases
+  `state/runner.lock`, and in a bounded deferred background pass in
+  `instrukt run`, matching worktree reclamation), serialized per home by
+  non-blocking `state/self-update.lock`. Plain non-runner CLI installations
+  without `runner.runtime` (and not receive-only ingress), with global
+  `modules.history: false` and no enabled projects or company connectors,
+  retain `TickMode::NoDemand`; default installations (global `modules.history`
+  on) and hosts with `runner.runtime`, project `modules.todos`, or company
+  connectors inherit the existing shared minute wake-up or runner service
+  (`project/instrukt/spec/feature/runner/module-installation`).
+- **Deployment-authority binary guard:** Under
+  `project/instrukt/policy/deployment-authority`, self-update resolves its
+  target executable from `$INSTRUKT_INSTALL_DIR/instrukt` when set, else the
+  canonicalized path of the currently executing binary (refusing symlink or
+  directory targets). When compiled as `BuildIdentity::Development` or running
+  under an isolated development home (`home.is_development()`), self-update is
+  inactive unless targeting an explicitly isolated `INSTRUKT_INSTALL_DIR`
+  strictly outside `$HOME/.local/bin`, `$XDG_BIN_HOME`, and `$HOME/.instrukt`
+  (and never targeting the live `$HOME/.instrukt` home), guaranteeing a
+  development build never overwrites the live installed binary or live home.
+- **Direct GitHub Releases polling and rate-limit discipline:** Using the
+  machine's admitted global `channel` (`Configuration::release_channel`) and
+  `github.api_url` (`project/instrukt/spec/domain/configuration`), the runner
+  polls `InstruktAI/instrukt` directly with unauthenticated conditional HTTPS
+  requests (`If-None-Match` carrying the persisted ETag scoped to
+  `(channel, api_url)`, `Accept: application/vnd.github+json`,
+  `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: instrukt/<BUILD_VERSION>`):
+  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=30`,
+    filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
+    SemVer tags.
+  - On `edge`: `GET {api_url}/repos/InstruktAI/instrukt/releases/tags/edge`,
+    requiring non-draft tag `edge` and reading its `SHA256SUMS` asset (the
+    single authoritative manifest of the current `edge` build per
+    `project/instrukt/spec/domain/distribution`). A transient `404` on
+    `SHA256SUMS` during an upstream `edge` refresh is treated as temporary
+    unavailability and retried on the next due poll.
+  - Minimum poll cadence is enforced by `MIN_POLL_CADENCE` in
+    `crates/instrukt-runner/src/self_update/_poll.rs` and persisted as
+    `next_poll_at` in `state/self-update.json` (reset immediately when `channel`
+    or `api_url` changes). Server rate-limit and backoff headers (`Retry-After`,
+    `x-ratelimit-reset` when `x-ratelimit-remaining == 0`, `X-Poll-Interval`)
+    advance `next_poll_at` across short-lived `instrukt tick` invocations, and
+    long-lived `instrukt run` additionally routes polls through the host's
+    `instrukt-outside::Gate` (key `("github-releases", "self-update", channel)`)
+    for once-per-episode outage reporting
+    (`project/instrukt/design/architecture/outside-gate`).
+- **Admission, monotonicity, and idempotency:**
+  - On `edge`: a build `<version>+edge.<sha12>` parsed from `SHA256SUMS` for
+    this computer's supported Rust target triple is admitted only when its
+    SemVer core is `>=` the active binary's SemVer core, its build identity
+    differs from `BUILD_VERSION`, it is absent from the bounded
+    `applied_edge_identities` history, and (when sharing the active SemVer
+    core) its `SHA256SUMS` asset `updated_at` is not older than
+    `last_applied_asset_updated_at`. Matching or older/replayed signals are
+    absorbed idempotently with zero reinstall.
+  - On `stable`: by true SemVer ordering against the active binary's SemVer
+    core, the runner selects the highest strictly newer compatible release
+    within the active compatibility series (patch within `0.x.*` while
+    `major == 0`; same major from `1.0` onward) and, independently, the highest
+    strictly newer breaking release crossing that series (`major == 0` with
+    higher `minor` or `major >= 1`; `major >= 1` with higher `major`). When
+    both exist, the compatible release still applies while the breaking release
+    is held. Older or equal releases (including after an `edge` → `stable`
+    channel switch while active SemVer equals or exceeds the latest `stable`
+    release) produce no reinstall and no downgrade
+    (`sdlc/policy/backward-compatibility-hygiene`).
+- **Native verified atomic binary installation:** Rather than downloading or
+  executing an unverified remote shell script, the runner executes the
+  verification contract of
+  `project/instrukt/spec/feature/distribution/release-installer` directly in
+  Rust: verifies host target support, enforces HTTPS-only asset URLs (permitting
+  loopback `http` only when `github.api_url` targets loopback), downloads
+  `SHA256SUMS` and the target `.tar.gz` archive under their bounded byte limits
+  (`MAX_CHECKSUMS_BYTES` and `MAX_ARCHIVE_BYTES` in
+  `crates/instrukt-runner/src/self_update/`) into a
+  private `0700` staging directory `state/.self-update-staging-XXXXXX`,
+  verifies the exact single `SHA256SUMS` line with `sha2::Sha256`, inspects
+  archive members and types before extraction (rejecting links, traversal, and
+  unexpected entries), unpacks and executes `<staged>/instrukt --version` to
+  confirm runnability and exact identity match, stages a `0755` fsynced temp
+  file in the target binary's directory, and atomically renames it over
+  `<target_dir>/instrukt`. Any failure through this step removes staging, leaves
+  the previously active binary untouched and running, records `last_outcome:
+  "failed"` / `failure_stage: "install"` with redacted `last_error`, and raises
+  a deduplicated non-session anomaly via `runner.notify`.
+- **Service convergence and deterministic local health assessment:**
+  Immediately after atomic binary replacement, the runner persists
+  `pending_convergence` (`target_release`, `installed_at`, `stage: "converge"`)
+  and `assessment: "pending"` in `state/self-update.json` so the newly installed
+  binary performs backup-first home migrations and converges units/services
+  (`project/instrukt/policy/deployment-authority`,
+  `project/instrukt/spec/feature/runner/module-installation`):
+  - **Outside an owned runner service (`instrukt tick` and non-service
+    `instrukt run`):** the runner invokes `<target_binary> install` with the
+    active `INSTRUKT_HOME` and, once convergence succeeds, immediately runs
+    deterministic local post-install health assessment.
+  - **Inside an owned `instrukt run --service`:** the runner never invokes an
+    unconditional `stop(desired)` (`launchctl unload` / `systemctl --user
+    disable --now`) against its own service unit mid-convergence. Instead, it
+    invokes `<target_binary> install --self-update-from-service` (an internal
+    `Opening::Boundary` mode of `instrukt install`), which executes the full
+    backup-first home upgrade (`installation::upgrade` across global config and
+    all module stores) and converges every demanded resource (`nats`, `backup`,
+    `runtime_projects`, `wake-up`, `receiver`, `fleet_permissions`,
+    `boot_prerequisite`) while reconciling `runner_service` without stopping or
+    disabling the active unit:
+    - When the runner service definition is unchanged and no other service
+      manager holds it, `runner_service` marks the unit `Reused` without
+      unloading or stopping it.
+    - When the runner service definition changed on systemd and no other service
+      manager holds it, `runner_service` writes the updated unit file and runs
+      `systemctl --user daemon-reload` and `systemctl --user enable <unit>` (never
+      `disable --now`) so the subsequent restart launches under the reloaded unit.
+    - When the runner service plist definition changed on launchd, or another
+      service manager holds the unit, `runner_service` performs no destructive
+      unload and instead reports an unmet finding naming `instrukt install` so
+      remaining convergence steps finish cleanly.
+    - On successful convergence, the runner advances `pending_convergence.stage`
+      to `"assess"` and signals `instrukt run --service`'s main loop for a
+      graceful self-update exit (stopping in-process workers and releasing
+      `state/runner.lock` while the unit stays loaded and enabled). The service
+      manager (`KeepAlive=true` on launchd, `Restart=always` on systemd)
+      automatically starts `<target_binary> run --service` onto the new binary.
+    - On convergence failure (or unmet findings), the runner records
+      `last_outcome: "failed"`, `failure_stage: "converge"`,
+      `assessment: "unhealthy"`, and redacted `last_error`, clears
+      `pending_convergence`, raises a deduplicated `runner.notify` anomaly,
+      preserves any `backups/pre-migrate-*` and the `instrukt install` repair
+      door without automatic binary or migration rollback, and still performs a
+      graceful exit so the service manager launches `<target_binary> run
+      --service` without entering a convergence loop.
+    - When the restarted `<target_binary> run --service` starts up and observes
+      `pending_convergence` matching `BUILD_VERSION`, it completes only the
+      remaining stage without re-triggering an unconditional self-stop: when
+      `stage == "assess"`, it runs only deterministic local post-install health
+      assessment (never re-invoking `instrukt install`); when
+      `stage == "converge"` (after an unexpected crash before convergence
+      completed), it invokes `<target_binary> install --self-update-from-service`
+      once, runs deterministic local post-install health assessment, and clears
+      `pending_convergence` on either outcome.
+  - **Deterministic local post-install health assessment:** executes
+    `<target_binary> --version` identity match, read-only `<target_binary>
+    install --check` returning zero unmet findings, and current-schema global
+    config load — without requiring an agent runtime or enabled `events` —
+    recording `last_outcome: "ok"`, `assessment: "healthy"`,
+    `assessed_release`, `last_assessed_at`, `last_success_at`, clearing
+    `pending_convergence`, and clearing any superseded `held_release`. A
+    convergence or assessment failure records `last_outcome: "failed"`
+    (`failure_stage: "converge"` or `"assessment"`), `assessment: "unhealthy"`,
+    and redacted `last_error`, clears `pending_convergence`, preserves any
+    `backups/pre-migrate-*` and the `instrukt install` repair door without
+    automatic binary or migration rollback, and raises a deduplicated
+    non-session anomaly via `runner.notify`.
+- **Breaking `stable` release hold and platform-event handoff:** A breaking
+  `stable` release is never auto-installed. The runner records `held_release`
+  (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
+  and appends `instrukt.installation.release_held` to the local event log
+  (`DbEventLog` in `state/instrukt.db`, `EventScope::Local`, once per
+  `(active_release, held_release)` pair) so a runner-enabled host publishes it
+  to `INSTRUKT_LOCAL` and activates any matching local platform standing
+  procedure. Whenever no local standing procedure activates to handle the hold
+  — because `runner.runtime` is not configured, because this computer only
+  receives (`global.receives_only(home)` holds), or because no active published
+  `SubscriptionHome::Platform` procedure in `GlobalIndex` matches
+  `instrukt.installation.release_held` (including an absent or unreadable
+  publication index) — the runner raises a deduplicated non-session anomaly via
+  `runner.notify` (once per `(active_release, held_release)` pair) naming the
+  held release tag, `instrukt status`, and the manual upgrade door. The hold
+  clears automatically once `BUILD_VERSION` reaches or exceeds
+  `held_release.version`.
+- **Checkout-free platform execution home:** Platform-home standing procedures
+  (`SubscriptionHome::Platform`, `exact_home == "platform"`) execute in the
+  machine-local directory `<INSTRUKT_HOME>/platform/` (`0700`, symlink-confined
+  under `INSTRUKT_HOME`) with no project slug and no company context, requiring
+  no registered local `instrukt` git checkout
+  (`project/instrukt/spec/feature/runner/procedure-standing-agent`). When
+  `runner.runtime` is configured and this computer activates standing
+  procedures (excluding receive-only ingress computers where
+  `global.receives_only(home)` holds, per
+  `project/instrukt/spec/feature/runner/module-installation`), `instrukt
+  install` checks `Feature::StandingAgents` and demands the platform execution
+  root's runtime project (creating `<INSTRUKT_HOME>/platform/` when absent, or
+  reporting it unmet under `install --check`); receive-only ingress computers
+  demand neither `Feature::StandingAgents` nor a platform runtime project. When
+  `runner.runtime` is configured (or this computer is a receive-only ingress)
+  and no adopted project or company home contributes project-level events
+  demand, `instrukt install` records global platform `events` demand so local
+  NATS and the shared minute wake-up converge on checkout-free hosts.
+- **Local update standing query (`runner → publication`):** Runner implements
+  the core-declared `SelfUpdateStanding` trait, reading global `channel`,
+  compiled `BUILD_VERSION`, and `state/self-update.json` lock-free without
+  remote calls or file mutations, returning `UpdateStanding` (`channel`,
+  `active_release`, `standing`, `assessment`, `held_release`, timestamps,
+  `failure_stage`, redacted `last_error`) or structured
+  `UpdateStandingError { path, reason }` when local bookkeeping is unreadable,
+  symlinked, malformed, or from a newer schema. `instrukt events status` also
+  surfaces active held-release or self-update failures with their repair doors.
+
+`state/self-update.json`, `state/self-update.lock`,
+`state/.self-update-staging-*`, and `platform/` are declared under
+`sdlc/policy/state-storage` (and excluded from home backup snapshots, with
+`state/self-update.lock` registered in live-home `instrukt backup restore`'s
+fixed lock set):
+
+| State | Nature and loss cost | Writer and write isolation | Lifecycle |
+| --- | --- | --- | --- |
+| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_held_release`, `notified_failure_episode`) and authoritative local operational state for the latest self-update/convergence/assessment pass (`pending_convergence` with `target_release`, `installed_at`, `stage`). Loss resets ETag/cooldown (one unconditional poll), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or anomaly notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), bounded single-record atomic `0600` JSON (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
+| `state/self-update.lock` | Transient advisory lock file; re-created on next self-update pass. | Exclusive non-blocking lock held by runner self-update; also acquired non-blocking in live-home `instrukt backup restore`'s fixed lock set. | Per-home, excluded from home backups. |
+| `state/.self-update-staging-*` | Transient private download and archive-verification staging; nothing lost. | Created and removed by runner self-update under `state/self-update.lock`. | Per-home `0700` temp directory, removed unconditionally on attempt exit, excluded from home backups. |
+| `platform/` | Authoritative machine-local execution root for `SubscriptionHome::Platform` standing agents; re-created empty on next activation or `instrukt install`. | Created `0700` symlink-confined under `INSTRUKT_HOME` by `instrukt install` and `standing::checkout`. | Per-home, outside home backups, independent of any local `instrukt` git checkout. |
+
+
+### Runner background state
+
+
+Background worker failure files and the run loop's wake-loop state files live
+outside the state database so no interactive command ever waits behind
+background writers on `state/writer.lock` (`sdlc/policy/state-storage`).
+
+
+Each failing worker outside `computer-fleet` (`history-extraction`,
+`history-search`, `readiness`, deferred consumer source transitions and
+keyed-start findings) keeps its current failure in
+`state/runner-workers/<id>.json` (`{worker, failure, since}`, where `<id>` is
+the deterministic digest of `worker`), written whole beside its previous version
+and renamed over it with symlink refusal, preserving `since` across updates and
+removed on recovery, shutdown or feature disable. `instrukt events status` reads
+`state/runner-workers/` alongside `state/computer-fleet.json` without taking any
+lock, skipping concurrent removals (`NotFound`) and surfacing any unreadable
+`.json` file as a worker failure rather than health. When an admitted
+generation changes the `nats` settings, a hosted runner replaces its event
+readers: it waits up to one second for the previous readers to stop, records
+"waiting for previous readers to stop" as the runner's consumer-transition
+worker failure while they have not, and keeps other wake-up work running until a
+later wake replaces them.
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative for `since` (when the active failure streak began) and current operational status of each worker. |
+| Owner | The runner; each worker owns its own file (`state/runner-workers/<id>.json` or `state/computer-fleet.json`). |
+| Loss cost | Nothing beyond resetting `since`: the next failing pass records the failure again; no work, intent or external effect is lost. |
+| Medium | One atomic JSON state file per worker under `state/runner-workers/` (and `state/computer-fleet.json`), written via temp-file + fsync + rename. |
+| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access); readers take no lock; none acquires `state/writer.lock`. |
+| Scope | One home (`~/.instrukt`). |
+| Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
+| Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
+
+The run loop keeps its last skipped wake in `state/runner-skipped-wake.json`
+(`{at, cause}`) and its last configuration admission outcome in
+`state/runner-admission.json` (`{at, outcome}`, where `outcome` is `replaced`
+or `kept`). Each file is written whole beside its previous version and renamed
+over it with symlink refusal; the next non-skipped wake removes
+`state/runner-skipped-wake.json` with symlink refusal (treating absence as a
+no-op). `instrukt events status` reads both files without taking any lock or
+creating files, refusing symbolic links and surfacing unreadable or corrupt
+files as errors rather than healthy state.
+
+`state/runner-skipped-wake.json` is durable operational state
+(`sdlc/policy/state-storage`):
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative operational state for the run loop's last skipped wake (timestamp and cause). |
+| Owner | The runner (`instrukt run`'s main wake loop). |
+| Loss cost | Losing it hides the last skipped wake in `instrukt events status` until the next skipped wake; the next non-skipped wake removes it anyway. No work, intent, or external effect is lost. |
+| Medium | One bounded atomic JSON state file (`state/runner-skipped-wake.json`, `< 1 KiB`), written whole via temp-file + fsync + rename with symlink refusal. |
+| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired. |
+| Scope | One home (`~/.instrukt`). |
+| Durability | Persisted across wakes and restarts until the next non-skipped wake clears it. |
+| Bound and retirement | Absent while wakes succeed; at most one ~200-byte file while the latest wake was skipped, removed on the next non-skipped wake; excluded from home backups. |
+
+`state/runner-admission.json` is durable operational state
+(`sdlc/policy/state-storage`):
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative operational state for what the running `instrukt run` last did with admitted configuration (`at` and `outcome`: `replaced` or `kept`). |
+| Owner | The runner (`instrukt run`'s main wake loop). |
+| Loss cost | Losing it leaves `admission.runner` null in `instrukt events status` until the next runner wake overwrites it. No work, intent, configuration generation, or external effect is lost. |
+| Medium | One bounded atomic JSON state file (`state/runner-admission.json`, `< 256 B`), written whole via temp-file + fsync + rename with symlink refusal. |
+| Write isolation | Single writer (`instrukt run`'s main wake loop, serialized across processes by `state/runner.lock`); readers take no lock; `state/writer.lock` is never acquired. |
+| Scope | One home (`~/.instrukt`). |
+| Durability | Persisted across wakes and restarts until overwritten on the next startup or wake admission. |
+| Bound and retirement | At most one ~100-byte file, overwritten in place on startup and every wake; never grows; excluded from home backups. |
+
 
 ### Event naming and producer declarations
 
@@ -461,7 +1633,7 @@ ticks are caught by the next state read. Signed native and GitHub requests also 
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
-| `runner.upstream_changed` | A watched upstream ref changes | Project, remote, ref, observed revision | Project, remote, ref, revision | `general/procedure/upstream-watch` |
+| `runner.upstream_changed` | A watched upstream ref changes | Project, remote, ref, observed revision | Project, remote, ref, revision | `sdlc/procedure/upstream-watch` |
 | `runner.ci_completed` | The integrate candidate's CI result completes, or the project has no CI | Project, candidate SHA, CI result (`success`, `failure` or `no_ci`) | Project, candidate SHA, CI result | Workflow's subscribed integrator |
 | `runner.dependency_failing` | A check run on a current configured dependency-update head fails | Project, branch, head SHA, check run ID/name/conclusion | Project, branch, head, run ID and conclusion | Workflow's subscribed integrator, assessing and deduplicating bug work under its procedure |
 | `runner.main_failing` | The CI of remote canonical main's head commit completes red; a red result on a commit that is no longer the head is not observed, as the head's own CI covers the combined state | Project, failing head commit | Project, head commit: a commit's red result is reported once, and a new head is observed afresh | Workflow's subscribed integrator, woken to restore the canonical branch (revert first, repair as separate work); the event authorizes nothing by itself |
@@ -474,6 +1646,42 @@ in data.
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
 | `runner.review_needed` | On a project that opted in to automatic review, a commit is owed a review and has no live request: it is the current head of an eligible pull request with no recognised verdict, or workflow finds that the active integration candidate owes one | Project, the exact commit, the pinned base commit its review starts from, and the request's number for that commit; for a pull request also its number, head branch and base branch | Project, commit, request number | The procedure subscribed to it under its own published declaration; the runner guarantees the subject, the data and the placement (`project/instrukt/spec/feature/runner/pull-request-review`) |
+
+`runner.review_requested`, `runner.review_recorded`, and
+`runner.review_decision_needed` are occurrences on the runner's NATS event
+spine:
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.review_requested` | `instrukt review start` admits coordinates for a one-off worktree review, re-review, or dispute | Project, kind (`review`, `re_review`, `dispute`), worktree, branch, head, base, report, optional `prior_report`, optional `disposition`, sources, optional asker, optional `routing_subject`, optional `challenged_version`, optional `prior_report_digest`, optional `disposition_digest` | Project, head, kind, canonical coordinates, challenged verdict version, and prior-report / disposition digests | Standing `commit-reviewer` (`sdlc/procedure/lifecycle/work/review-commits`) keyed by subject (`repository_ref:<project>/refs/heads/<branch>`, or the continuing reviewer's existing standing responsibility subject across branch changes) |
+| `runner.review_recorded` | `instrukt review record` commits a verdict version into `state/instrukt.db` (appended in the same transaction) | Project, head, base, verdict, version, report digest, reviewer, recorded timestamp | Project, head, version, report digest | Retained NATS `review-delivery` consumer (delivering to asking sessions) and any subscribed standing procedure |
+| `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
+
+`runner.candidate_held` is an occurrence with the integration branch,
+`repository_ref:<project>/origin/integrate`, as its subject.
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.candidate_held` | On a project that opted in to automatic review, workflow finds the active integration candidate held (`project/instrukt/spec/feature/workflow/integration-gate`) and the runtime has answered for every session its uncovered commits name | Project, candidate commit, and each uncovered commit with the sessions it names and whether each was asked or no author of ours can decide for it | Project, candidate commit: a candidate is reported held once | Workflow's subscribed integrator, told which candidate waits on whose decisions; the event authorizes nothing by itself (`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held candidate's authors) |
+
+`runner.proposal_approved` is a state: a newer head of the same pull request
+takes the place of an older one that delivery has not selected for handover.
+Its subject is the pull request, `pull_request:<project>/<number>`; the head
+commit stays in data.
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.proposal_approved` | In a company home admitted for automatic review, an open eligible pull request's current head is admitted by the company context for its author kind (`project/instrukt/spec/domain/company`), holds an approving verdict work answers is current and covers the canonical branch, and is not contained in the remote-tracking canonical branch | Project, the pull request's number, head branch and base branch, the exact head commit and the pinned base its verdict was admitted against | Project, head commit | Workflow's subscribed integrator, which composes that exact head into a candidate; the event authorizes nothing by itself |
+
+`runner.worktree_submitted` is a state: a newer submission for the same branch
+takes the place of an older one that delivery has not selected for handover.
+Its subject is the local branch ref,
+`repository_ref:<project>/refs/heads/<branch>`; the head commit, worktree
+path, optional submitting session, and submission identity stay in data.
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.worktree_submitted` | `instrukt repo submit` admits a clean non-todo, non-company-home linked worktree on a non-canonical branch of an ordinary registered project and persists its submission record | Project, branch, exact `head` commit, canonicalized `worktree` path, nullable `session`, and `submission_id` (with `session` as related reference when present) | Project, `submission_id`: a deliberate re-submission of the same `head` wakes the integrator afresh, while undelivered duplicates on the same branch coalesce via state supersession and transport retries retain the same ID | Workflow's subscribed integrator, which assesses review coverage and composes the head into a candidate; the event authorizes nothing by itself |
 
 Fleet attention's conditions are occurrences with a todo subject in their
 project origin; which facts count, and from what point, is
@@ -503,7 +1711,26 @@ For `instrukt.system.event.dead_lettered`, subject is the failing stream entry,
 origin is none, and data declares string fields `attempt_count`, `consumer`,
 `consumer_id`, `dlq_destination`, `failing_stage`, `original_entry_id` and
 `original_stream`. It reports a parked act, not a failing lifecycle state.
+
+For `instrukt.system.event.lost`, subject is the stream range a reader could no
+longer read, origin is none, and data declares string fields `consumer`,
+`stream`, `first_lost` and `last_lost`: the stream sequences discarded before
+the reader reached them. It reports a recorded loss, not a handled event.
 No signal/correlation or runtime-lifecycle producer is added by this declaration.
+
+For `instrukt.installation.release_held`, `delivery_kind` is `state`, `version`
+is `1`, subject is `install:<computer>/instrukt` (`ReferenceKind::Install`),
+origin is `none` (`EventHome::None`, matching `SubscriptionHome::Platform` on
+the emitting computer only via `EventScope::Local` / `INSTRUKT_LOCAL`), related
+references carry `release:InstruktAI/instrukt/<held_tag>`
+(`ReferenceKind::Release`), and `data` declares string fields `channel`,
+`active_release`, `held_release`, `held_tag`, `repository`, and nullable string
+field `release_url`. Its deterministic occurrence identity derives from
+`("instrukt.installation.release_held", computer, active_release, held_release)`
+so repeated polls for the same held release emit once while a newer breaking
+release supersedes an undelivered older hold on the same installation subject.
+It activates the local standing `installation-inspector` procedure where
+published and `events` is enabled; the event authorizes nothing by itself.
 
 ### Domain events consumed
 
@@ -512,9 +1739,9 @@ No signal/correlation or runtime-lifecycle producer is added by this declaration
 | `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
 
 The local event log preserves source facts and retryable publication with stable
-occurrence IDs. Scoped Redis groups own transport progress; settled SQLite
-cursors retain local accounting. A consumer's occurrence mark commits with its
-accepted outcome before ACK. Replay and duplicate protection are bounded, and
+occurrence IDs. Each consumer's durable reader on the stream owns its progress;
+a reaction's accepted outcome comes before its acknowledgement. Replay and
+duplicate protection are bounded, and
 handlers reconcile their subject against current state. Runtime session observations supply the five
 semantic states; they do not expand the first-build event vocabulary or replace
 record-backed completion.
@@ -525,27 +1752,30 @@ The source events above concern a watched ref, a main revision or an
 integrate candidate in their project origin. The event declarations define
 their typed subjects (`project/instrukt/spec/feature/runner/event-envelope`).
 `instrukt.system.event.dead_lettered` concerns the failing stream entry and
-has no origin, as declared in Canonical fields.
+`instrukt.system.event.lost` the lost stream range; neither has an origin, as
+declared in Canonical fields.
 
 The `runner.attention.*` events concern a todo in its project origin; a
 condition between todos names the others, and a raise its raising session, as
 related references.
 
+`instrukt.installation.release_held` concerns this computer's installation
+(`install:<computer>/instrukt`) with `origin: none` (`EventScope::Local`,
+matching platform-home standing procedures on this computer alone) and names
+the held release (`release:InstruktAI/instrukt/<held_tag>`) as a related
+reference.
+
 ## Use cases
 
-- **T3 dependency compatibility** — [project/instrukt/spec/feature/runner/t3-contract](../feature/runner/t3-contract.md) — deterministic real-release checks, test-double agreement and nightly warning.
-
-- **History** — [project/instrukt/spec/feature/runner/history](../feature/runner/history.md) — local extraction from T3 and merged search across computers.
+- **History** — [project/instrukt/spec/feature/runner/history](../feature/runner/history.md) — local extraction via runtime's non-live `ColdTextSource` and merged search across computers.
 - **Work dispatch** — `project/instrukt/spec/feature/runner/work-dispatch`
   — choose automatic or deliberate pickup of eligible work.
 - **Session continuity** — `project/instrukt/spec/feature/runner/session-continuity`
-  — session reuse, five-state observation, working on T3 Code once it is
-  chosen, refusing a feature the chosen runtime cannot carry, and native
-  delegation with record-backed attempts. Archive search and agent-owned
+  — keyed start orchestration, session reuse, five-state observation, refusing
+  a feature the chosen runtime cannot carry, and native delegation with
+  record-backed attempts over the runtime context's adapter boundary
+  (`project/instrukt/spec/domain/runtime`). Archive search and agent-owned
   session ending are retired goals.
-- **Conversation links** — `project/instrukt/spec/feature/runner/conversation-links`
-  — hold a three-way conversation across two agent threads and close it for
-  everyone; includes the runner-owned identity-envelope vocabulary.
 - **Event activation** — `project/instrukt/spec/feature/runner/event-activation`
   — learn about upstream changes before deciding to reconcile a fork.
 - **Task timing** — `project/instrukt/spec/feature/runner/task-timing`
@@ -554,8 +1784,6 @@ related references.
   — notice unattended failures while keeping questions in their threads.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — use a declared server's tools under the right login and load them only when needed; sign in once, in your own browser, and be answered in the same turn.
-- **Company containers** — [project/instrukt/spec/feature/runner/company-containers](../feature/runner/company-containers.md)
-  — run each company apart from the others and from the host, keep its logins and conversations through a replaced container, update its tools without a new image and export and import it.
 
 - **Pull-request review** — [project/instrukt/spec/feature/runner/pull-request-review](../feature/runner/pull-request-review.md)
   — have trusted authors' pull-request heads reviewed independently without anyone asking.
@@ -583,8 +1811,19 @@ related references.
 - **Worktree reclamation** — [project/instrukt/spec/feature/runner/worktree-reclamation](../feature/runner/worktree-reclamation.md)
   — get the disk idle and delivered todo worktrees hold back without anyone running a deletion command, and reclaim one's own worktree during work.
 
+- **Worktree submission** — [project/instrukt/spec/feature/runner/worktree-submission](../feature/runner/worktree-submission.md)
+  — record an ad-hoc linked worktree for integration and mechanical post-merge reclamation and wake the standing integrator with `runner.worktree_submitted`.
+
 - **Thread retention** — [project/instrukt/spec/feature/runner/thread-retention](../feature/runner/thread-retention.md)
   — have long-quiet finished threads leave the thread list without anyone archiving them.
+
+- **Home backup** — [project/instrukt/spec/feature/runner/home-backup](../feature/runner/home-backup.md)
+  — encrypted nightly offsite backup and guarded restore of an instrukt home to provider-neutral S3-compatible object storage.
+- **Computer fleet compatibility** — [project/instrukt/spec/feature/runner/computer-fleet-compatibility](../feature/runner/computer-fleet-compatibility.md)
+  — cross-version cluster interoperability across skewed channels: peer compatibility advertisement, tolerant additive wire evolution, live capability-gated retirement, and fail-closed breaking protocol boundaries.
+
+- **Self-update** — [project/instrukt/spec/feature/runner/self-update](../feature/runner/self-update.md)
+  — direct channel-gated release polling, verified atomic binary replacement, service convergence and local post-install health assessment, breaking-release hold with local platform-event handoff, and local update standing query.
 
 ## Governing designs and decisions
 
@@ -595,6 +1834,7 @@ related references.
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
+| runtime → runner | Customer / Supplier | Universal live adapter spine, structured active/recent turn observations with zero live runtime-database reads, and declared optional progressive capabilities (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
 | configuration → runner | Customer / Supplier | Runtime mapping, module switches, runner settings, and company homes with their settings and secrets |
 | workflow → runner | Customer / Supplier; Published language | Computed state, transitions and finalize-ready event used for dispatch |
 | work → runner | Customer / Supplier | Work reads and command-contract writes: claims and reflection flushes, last-fired stamps, automatic holds, expired-record purge and per-role session bindings |
@@ -602,9 +1842,17 @@ related references.
 | docs → runner | Customer / Supplier | Procedures and their event subscriptions |
 | publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
 | work → runner | Customer / Supplier | The state database's file, writer lock and migrations, holding the runner's tables |
-| company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
-| runner → company | Customer / Supplier | Runtime adapter, native conversation source and turn relay, keyed start, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
+
+Carrying a company's knowledge proposals adds these crossings:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| company → runner | Customer / Supplier | The proposal lookups runner declares and company implements: whether a head is an admitted proposal, the unestablished entries on remote-tracking branches and the store's condition |
+| work → runner | Customer / Supplier | Through its GitHub boundary, the proposal pull-request credential's readiness (met, unmet with a finding, or GitHub cannot be asked), whether any pull request has a commit as its head, and opening a pull request for a branch under the proposal pull-request credential |
+| runner → workflow | Published language | `runner.proposal_approved` wakes the company's integrator to integrate an approved admitted proposal's exact head |
 
 Fleet attention adds these crossings
 (`project/instrukt/spec/feature/runner/fleet-attention`):
@@ -615,36 +1863,49 @@ Fleet attention adds these crossings
 | work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an episode |
 | workflow → runner | Customer / Supplier | Whether a claimed todo waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
 
+The evaluation report across computers adds these crossings
+(`project/instrukt/spec/feature/work/eval-report`):
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| runner → work | Customer / Supplier | The fleet query, carrying the evaluation report's request to the computers it covers and returning each answer or why there is none, and the fleet membership record, read by the report on the asking computer |
+| work → runner | Customer / Supplier | This computer's answer to an evaluation request, through the evaluation-answer interface the runner declares, work implements and the CLI wires; the runner's responder returns it unread |
+
 For automatic review the runner asks its suppliers and derives none of their
 answers: work says whether a pull request is a todo's, whether a commit carries
 a verdict and whether both identities are ready, and workflow says whether the
-active candidate's content is covered. Through work's command contract the
+active candidate's content is covered and, for a held candidate, which
+uncovered commits wait on which session's decision and whether the candidate
+owes its own review. Through work's command contract the
 runner records or withdraws a derived approval and has outstanding verdicts published,
 handing over the eligible pull requests it observed at each head. It supplies
 work with a commit's review requests, each with its number, standing, the
-session it reached and pinned base, with the input that opened the turn a
-session has in progress when it offers a revision, and with a named session's
-conversation
+session it reached and pinned base; it supplies workflow with whether the
+selected runtime holds a named session (composed over runtime's `read_state`
+and project verification with runner's delivery-eligibility policy). For a held
+candidate it sends each author ask through its input delivery and tells the
+integrator with `runner.candidate_held`
 (`project/instrukt/spec/domain/context-map`).
 
 
 For a requested review the runner asks work whether the head's verdict stands
 here, with the session that recorded its current version, or was handed off,
-with the export that handed it off, and for the pinned base work admits its
-verdict against; it reads the commit's review requests from its own delivery
-records.
+with the export that handed it off, for the pinned base work admits its
+verdict against and, for a re-review, for the commit of that project whose
+standing verdict has a version with the prior report's digest; it reads the
+commit's review requests from its own delivery records.
 It starts the requested reviewer through the runtime adapter under its own
-start key; work admits that reviewer's verdict like any other
+start key, or wakes the existing reviewer of record under its start key; work
+admits that reviewer's verdict like any other and hands each version it records
+to the runner, which queues a verdict notice for each session that asked
 (`project/instrukt/spec/feature/runner/requested-review`).
 
 
-The runtime adapter and the event-source boundary form an
-**Anti-corruption layer (ACL)** translating session operations and external
-observations. These are
-external boundaries, not additional bounded contexts. The runtime side is a Rust
-trait and code implementations; T3 is the first, over authenticated native keyed-launch RPC, native-ID CLI reads and
-read-scoped `subscribeThread` stream. The explicit
-configuration name selects the implementation
+The event-source boundary and S3 storage adapter form runner's
+**Anti-corruption layer (ACL)** translating external observations and remote
+backup operations. The runtime adapter ACL belongs to the runtime bounded
+context (`project/instrukt/spec/domain/runtime`); runner consumes its neutral
+trait without importing any concrete adapter crate
 (`project/instrukt/spec/feature/runner/session-continuity`).
 
 Event activation carries the exact home and optional subject through this seam.
@@ -669,10 +1930,64 @@ delivered todo still owes, and work the section of its record in which no
 role attempt opens, together with the release of a delivered todo's worktree
 and work branch (`project/instrukt/spec/domain/context-map`).
 
-For thread retention the runner asks its suppliers and derives none of their
-answers: configuration supplies the computer's admitted retention window, and
-work the native sessions bound to, or holding the execution claim of, a
-project's todos that have not reached a terminal outcome. The runtime adapter lists finished threads and archives them
+For ad-hoc worktree submission and reclamation, work supplies the read-only,
+lock-free `TodoWorkspaceOwnership` query wired unconditionally by the CLI
+(`project/instrukt/spec/domain/work`), runtime supplies the optional
+`worktree_activity` capability (`Capability::WorktreeActivity`, failing closed
+on unsupported capability or observation error,
+`project/instrukt/spec/domain/runtime`),
+`instrukt-core::git` supplies the shared mechanical worktree-and-branch release
+primitives, and the runner routes `runner.worktree_submitted` to an ordinary
+project's standing integrator (`project/instrukt/spec/domain/context-map`).
+
+For cold maintenance and retention the runner composes the supplier contracts
+in `project/instrukt/spec/domain/context-map`: configuration admission,
+runtime observations and guarded deletion, work's protected-session snapshot,
+company's historical membership and hosted-home catalog, and the independent
+behavioral-extraction completion answer. No supplier's policy moves into the
+runner or into another supplier.
+
+For home backup, configuration supplies admitted global `backup` settings
+(withheld alone when invalid), runner's S3-compatible storage adapter forms an anti-corruption layer over
+provider-neutral S3 APIs, and runner supplies publication's `instrukt status`
+with the local-only, lock-free `HomeBackupStanding` query behind an interface
+core declares and the CLI wires (`project/instrukt/spec/domain/context-map`).
+
+For home backup of living workspaces, workspace supplies the durable
+`~/.instrukt/workspaces/` tree and `state/workspace.lock`
+(`project/instrukt/spec/domain/context-map`,
+`project/instrukt/spec/domain/workspace`).
+
+For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
+local state so reflection and dispatch distinguish non-waking states from
+todos in their orchestrator's hands; runner publishes its unified
+conditional-request validator contract (`RequestValidators` over
+`request_validators`, isolating both `mentions:` (`MENTIONS_PREFIX`) and
+`review:` (`REVIEW_PREFIX`) namespaces from CI polling via literal prefix
+exclusion) for work's per-surface mention ETags, lifecycle pruning, and review
+observation/recognition conditional responses; work hands
+admitted, HTML-stripped and safety-screened mentions to runner during the tick;
+runner wakes or rolls over a bound orchestrator waiting at
+`waiting_for_human_approval` when needed and delivers each mention alone in its
+own runtime turn through `runtime_inputs` (`kind = 'github_mention'`,
+`[Instrukt GitHub Context]` + `[GitHub Mention]` envelopes under a recorded
+`dispatch_command_id` reused across uncertain-send retries and freshly minted
+with a rotated envelope boundary on interrupted-turn replays or
+previously-rejected command receipts); and runner supplies `instrukt todo stamp`
+with both the active-turn provenance query (`read_state_within` +
+`active_turn.input_id`) and the lock-free handover-existence check
+(`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) for owner-only GitHub gate admission
+(including earlier-cited mentions without a separate receipt table) and
+`Human statement in a session` blocking during GitHub-mention turns
+(`project/instrukt/spec/domain/context-map`).
+
+For channel-gated self-update, configuration supplies the computer's resolved
+global-only `channel` (`edge` | `stable`, defaulting to `stable`), global
+`github.api_url`, and the shipped `installation-inspector` standing role;
+distribution's GitHub Releases contract supplies the verified two-channel
+release assets and `SHA256SUMS`; and runner supplies publication's
+`instrukt status` with the local-only, lock-free `SelfUpdateStanding` query
+behind a core-declared, CLI-wired interface
 (`project/instrukt/spec/domain/context-map`).
 
 ## Known caveats
@@ -681,8 +1996,8 @@ project's todos that have not reached a terminal outcome. The runtime adapter li
   selection, procedure-first briefing and untrusted activation provenance. Its
   realization uses the selected runtime's supported input boundary. Missing
   steering degrades ASAP attention to queued input or idle entry without a
-  validation finding. Runner automation never settles a standing T3 thread; a
-  standing procedure may self-settle when parked dormant
+  validation finding. Runner automation never settles a standing runtime
+  thread; a standing procedure may self-settle when parked dormant
   (`general/procedure/event-handling/overview`), and a settled one stays
   reachable (`project/instrukt/spec/feature/runner/procedure-standing-agent`).
 - A people registry, person homes, voice and memory, tmux/TUI/chiptunes/person chips,
@@ -691,9 +2006,10 @@ project's todos that have not reached a terminal outcome. The runtime adapter li
   instrukt. Moving a todo between computers is not supported: the runner picks
   up only the todos of its own computer's work record, and GitHub carries no
   copy of a todo for another computer to take up.
-- There is no installation inspector or incident-alert subsystem. Module
-  infrastructure checks retain their existing contract; anomaly notification
-  and the log bug hunter cover unattended failures.
+- There is no incident-alert subsystem; module infrastructure checks, anomaly
+  notification, the log bug hunter, and the standing `installation-inspector`
+  role (activated locally on `instrukt.installation.release_held`) cover
+  unattended failures and breaking `stable` release upgrades.
 - Event reactions activate agents under their declared roles. Script-run
   event actions and event-bound maintenance are outside scope. Path-based
   post-commit follow-ups use git hooks, including existing sync hooks.

@@ -1,0 +1,642 @@
+//! The runner's per-tick GitHub reflection pass (`github-record`,
+//! `work-dispatch` "Execution contract"): the single path that acquires
+//! `state/reflection.lock`, reads inbound human controls (`hold` label
+//! actions and `/instrukt` commands) before pickup, and publishes work
+//! branches and flushes pending reflection after pickup.
+//!
+//! One [`ReflectionSession`] spans a single tick: `begin` resets the
+//! per-pass GitHub App cache once (`UC-GA1`), and any command-wide failure
+//! (`Remote::Unavailable` or `Remote::Client { down: Some(_) }`) recorded
+//! during `pull_inbound` stays on the session into `flush_pass` so zero
+//! further GitHub requests are sent on that tick (`github-apps`,
+//! "Installation credentials").
+
+use std::collections::HashSet;
+
+use instrukt_core::config::BoardRef;
+use instrukt_core::git;
+use instrukt_core::github;
+use instrukt_runner::interfaces::{
+    ConfirmedMentionHandover, GitHubReach, MentionStandingMap, PendingGitHubMention, ProjectRef,
+    ReflectionReport,
+};
+use jiff::Timestamp;
+
+use super::_apps::Clock;
+use super::_error::WorkError;
+use super::_github::{GitHub, GitHubError};
+use super::_reflect;
+use super::_session::{PendingReason, ReflectionStatus, Session, describe, status_of};
+use super::_store::{self, ProviderState, ReflectionLock};
+use super::Work;
+use crate::evidence::TodoStatus;
+
+pub(super) enum Remote {
+    Client {
+        gh: Box<GitHub>,
+        /// Set when GitHub stopped answering during this pass.
+        down: Option<GitHubError>,
+    },
+    Unavailable(PendingReason),
+}
+
+/// Runner-only GitHub reflection pass for one project on one tick.
+pub(super) struct ReflectionSession<'w> {
+    pub(super) session: Session<'w>,
+    api_url: String,
+    repository: String,
+    clock: Clock,
+    pub(super) remote: Option<Remote>,
+    /// Why this pass's flush could not take the reflection lock:
+    /// another process reflected for longer than the bounded wait.
+    reflection_busy: Option<String>,
+    /// A cockpit setup failure retained independently of item reflection.
+    board_setup_failure: Option<String>,
+    /// Todos whose inbound `on-hold` events could not be fully read or
+    /// verified during this pass's `pull_inbound`, so `flush_pass` preserves
+    /// their remote `on-hold` label rather than overwriting an unverified edit.
+    pub(super) defer_on_hold: HashSet<super::_model::TodoId>,
+    /// Ordered waking-surface state held in memory until runner confirms or
+    /// defers waking mention handovers into `runtime_inputs`.
+    pub(super) pending_surface_watermarks: Vec<super::_github_mentions::PendingSurfaceState>,
+}
+
+impl<'w> ReflectionSession<'w> {
+    /// Opens a reflection pass for `project`, resetting the per-pass GitHub
+    /// App credential cache once and deferring client construction until the
+    /// first GitHub need. Takes no lock and performs no GitHub I/O.
+    pub(super) fn begin(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
+        work.github.begin_pass().map_err(GitHubError::from)?;
+        let (session, api_url, repository) = Session::open_parts(work, project, false)?;
+        // Anchored here, before any capability lock wait, so a wait for it
+        // is part of every GitHub answer's elapsed time.
+        let clock = Clock::starting(session.now);
+        Ok(Self {
+            session,
+            api_url,
+            repository,
+            clock,
+            remote: None,
+            reflection_busy: None,
+            board_setup_failure: None,
+            defer_on_hold: HashSet::new(),
+            pending_surface_watermarks: Vec::new(),
+        })
+    }
+
+    /// Reads people's inbound controls (`on-hold` label actions, output-label
+    /// drift, and `@<author_slug>` mentions across issue and PR surfaces)
+    /// before `pickup`.
+    ///
+    /// Runs in 3 lock-isolated phases (`state/instrukt.db` + direct `octocrab`):
+    /// - Phase 1 holds `reflection.lock` (never `state/writer.lock` during I/O)
+    ///   while reading label controls, fetching conditional comment/review
+    ///   surfaces (with pre-sort batched GraphQL `PullRequestReview.updatedAt`),
+    ///   short-circuiting already-enqueued waking typo-edits via `runtime_inputs`,
+    ///   posting non-waking fixed replies and authenticated collaborators-only
+    ///   refusals (`Bot::matches`), and committing waking-safe Phase 1 surface
+    ///   cursors + `request_validators` updates in one short local
+    ///   `state/writer.lock` transaction before dropping `reflection.lock`.
+    /// - Phase 2 runs stateless safety screening (`is_safe`) with zero locks
+    ///   held (neither `reflection.lock` nor `state/writer.lock`).
+    /// - Phase 2b & Phase 3 re-acquire `reflection.lock` (still outside
+    ///   `state/writer.lock` during `octocrab` reads/POSTs), re-check
+    ///   `withdrawal_intents` and live todo status lock-free, check verified
+    ///   project-App comments on GitHub (`Bot::matches`) before posting owed
+    ///   escalation notices, and return ready waking mentions for runner
+    ///   handover and post-handover cursor/ETag finalization.
+    pub(super) fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkError> {
+        self.session.reload()?;
+        let live: Vec<usize> = (0..self.session.items.len())
+            .filter(|&index| {
+                let item = &self.session.items[index];
+                item.reflection.issue.is_some()
+                    && !matches!(
+                        item.record.status,
+                        TodoStatus::Delivered | TodoStatus::Removed
+                    )
+            })
+            .collect();
+        if live.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lock = match ReflectionLock::acquire(self.session.home()) {
+            Ok(lock) => lock,
+            Err(WorkError::Fs(busy @ instrukt_core::fsx::FsError::LockTimeout { .. })) => {
+                tracing::warn!(
+                    event = "work_reflection_busy",
+                    project = %self.session.project.slug,
+                    error = %busy,
+                    "another reflection holds the reflection lock; skipping inbound pull for this tick"
+                );
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        self.ensure_remote()?;
+        for &index in &live {
+            if self.down_reason().is_some() {
+                break;
+            }
+            self.pull_through(&lock, index)?;
+        }
+        let phase1 =
+            super::_github_mentions::collect_and_handle_phase1(self, &lock, &live, standing)?;
+        drop(lock);
+        if phase1.is_empty() {
+            return Ok(Vec::new());
+        }
+        let screened = super::_github_mentions::screen_waking_candidates(
+            self.session.home(),
+            &self.session.work.screening_gate,
+            phase1,
+        )?;
+        let lock = match ReflectionLock::acquire(self.session.home()) {
+            Ok(lock) => lock,
+            Err(WorkError::Fs(busy @ instrukt_core::fsx::FsError::LockTimeout { .. })) => {
+                tracing::warn!(
+                    event = "work_reflection_busy",
+                    project = %self.session.project.slug,
+                    error = %busy,
+                    "another reflection holds the reflection lock after screening; deferring waking mentions to next tick"
+                );
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        let ready = super::_github_mentions::finalize_waking_mentions(self, &lock, screened)?;
+        drop(lock);
+        Ok(ready)
+    }
+
+    pub(super) fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkError> {
+        super::_github_mentions::confirm_mention_handovers(self, confirmed)
+    }
+
+    /// Reloads local items (picking up `pickup`'s writes), publishes work
+    /// branches outside `reflection.lock`, then flushes pending reflection
+    /// under `reflection.lock`, returning the pass report.
+    pub(super) fn finish(mut self) -> Result<ReflectionReport, WorkError> {
+        self.flush_pass()?;
+        if let Some(cause) = &self.board_setup_failure {
+            return Err(WorkError::refused(format!(
+                "cockpit setup pending: {cause}"
+            )));
+        }
+        let reach = match self.down_reason() {
+            None => GitHubReach::Reachable,
+            Some(PendingReason::RateLimited { until }) => GitHubReach::RateLimited { until },
+            Some(_) => GitHubReach::Unreachable,
+        };
+        let pending = self
+            .session
+            .items
+            .iter()
+            .filter(|item| matches!(status_of(item), ReflectionStatus::Pending(_)))
+            .map(|item| item.record.slug.clone())
+            .collect();
+        Ok(ReflectionReport { reach, pending })
+    }
+
+    /// Initializes `self.remote` on first GitHub need, preserving any client
+    /// or command-wide failure already established on this pass.
+    fn ensure_remote(&mut self) -> Result<(), WorkError> {
+        if self.remote.is_some() {
+            return Ok(());
+        }
+        let provider = self.session.store.provider()?;
+        let remote = match unavailable(self.session.work, &provider, self.session.now) {
+            Some(reason) => Remote::Unavailable(reason),
+            None => match GitHub::for_app(
+                self.session.work.github.clone(),
+                &self.api_url,
+                &self.repository,
+                None,
+                github::Operation::Record,
+                self.clock,
+            ) {
+                Ok(gh) => Remote::Client {
+                    gh: Box::new(gh),
+                    down: None,
+                },
+                Err(err) => Remote::Unavailable(reason_of(&err)),
+            },
+        };
+        self.remote = Some(remote);
+        Ok(())
+    }
+
+    pub(super) fn down_reason(&self) -> Option<PendingReason> {
+        match self.remote.as_ref() {
+            Some(Remote::Unavailable(reason)) => Some(reason.clone()),
+            Some(Remote::Client {
+                down: Some(err), ..
+            }) => Some(reason_of(err)),
+            _ => None,
+        }
+    }
+
+    /// Publishes work branches outside `reflection.lock`, then flushes
+    /// pending reflection of every stored item of the project under
+    /// `reflection.lock`. Persists command-wide reach/unavailable/rate-limit
+    /// failure causes onto every pending/owed item in `reflections.failure`
+    /// without issuing further GitHub requests once down.
+    fn flush_pass(&mut self) -> Result<(), WorkError> {
+        self.session.reload()?;
+        // Publication runs outside the reflection lock so a git push never
+        // holds it.
+        self.publish()?;
+        let lock = match ReflectionLock::acquire(self.session.home()) {
+            Ok(lock) => lock,
+            Err(WorkError::Fs(busy @ instrukt_core::fsx::FsError::LockTimeout { .. })) => {
+                tracing::warn!(
+                    event = "work_reflection_busy",
+                    project = %self.session.project.slug,
+                    error = %busy,
+                    "another reflection holds the reflection lock; this flush reflects nothing and leaves what is unconfirmed to a later flush"
+                );
+                self.reflection_busy = Some(busy.to_string());
+                for row in self.session.store.items()? {
+                    self.session.learned(Some(row));
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        self.ensure_remote()?;
+        // The todos whose card this pass owes: only they carry a setup failure.
+        let mut owing: Vec<_> = Vec::new();
+        // Whether setup created or repaired an owned field, which owes every
+        // card, also when a later setup step failed.
+        let mut repaired = false;
+        let (board, board_error) = if self.down_reason().is_some() {
+            (None, None)
+        } else {
+            let wanted = self.wanted_cards()?;
+            let every: Vec<_> = wanted
+                .iter()
+                .map(|(item, _)| item.record.id.clone())
+                .collect();
+            // Until the board is known, a card is owed when it is owed on any
+            // board: it is not on one yet, or its last update failed.
+            owing = wanted
+                .iter()
+                .filter(|(item, _)| {
+                    item.reflection.board_item.is_none() || item.reflection.board_failure.is_some()
+                })
+                .map(|(item, _)| item.record.id.clone())
+                .collect();
+            let board_result = (|| {
+                // A board the developer names in the project layer leads; otherwise
+                // the one this computer recorded. Setup reconciles either with
+                // GitHub, finding an existing board before creating one.
+                let configured = self.session.config.board()?;
+                let recorded = self.session.store.recorded_board()?;
+                let known = configured
+                    .clone()
+                    .or_else(|| recorded.as_deref().and_then(BoardRef::parse));
+                let Some(Remote::Client { gh, down: None }) = self.remote.as_ref() else {
+                    return Ok(None);
+                };
+                // The board is a display: a pass that owes no card leaves it
+                // untouched once its board is recorded.
+                let unrecorded = recorded.is_none()
+                    || configured.as_ref().is_some_and(|named| {
+                        recorded.as_deref() != Some(named.to_string().as_str())
+                    });
+                owing = wanted
+                    .iter()
+                    .filter(|(item, needs_you)| {
+                        known
+                            .as_ref()
+                            .is_none_or(|known| _reflect::card_owed(item, known, *needs_you))
+                    })
+                    .map(|(item, _)| item.record.id.clone())
+                    .collect();
+                if known.is_some() && !unrecorded && owing.is_empty() {
+                    return Ok(None);
+                }
+                let account = gh.for_role(None, github::Operation::Board);
+                let board = super::_board::setup(&account, gh, known.as_ref())?;
+                // The reference is the machine's record: reflection never writes
+                // the committed project layer.
+                if configured.as_ref() != Some(&board)
+                    && recorded.as_deref() != Some(&board.to_string())
+                {
+                    self.session.store.record_board(&board.to_string())?;
+                }
+                repaired = super::_board::repair_fields(&account, &board)?;
+                super::_board::configure(&account, &board)?;
+                // A named board is recorded once its setup succeeded.
+                if configured.as_ref() == Some(&board)
+                    && recorded.as_deref() != Some(&board.to_string())
+                {
+                    self.session.store.record_board(&board.to_string())?;
+                }
+                Ok(Some((board, repaired)))
+            })();
+            match board_result {
+                Ok(board) => (board, None),
+                Err(error) => {
+                    if repaired {
+                        owing = every;
+                    }
+                    if let WorkError::GitHub(
+                        gh_error @ (GitHubError::RateLimited { .. }
+                        | GitHubError::App(github::AppError::RateLimited { .. })),
+                    ) = &error
+                    {
+                        self.note(gh_error.clone());
+                    }
+                    tracing::warn!(event="work_board_setup_pending", error=%error);
+                    (None, Some(error.to_string()))
+                }
+            }
+        };
+        self.board_setup_failure = board_error.clone();
+        for loaded in self.session.store.items()? {
+            let id = loaded.record.id.clone();
+            let mut reflected = loaded.clone();
+            if !reflected.reflection.pending {
+                reflected.reflection.failure = None;
+            }
+            if let Some(error) = &board_error
+                && owing.contains(&id)
+            {
+                reflected.reflection.board_failure = Some(error.clone());
+            }
+            // The card is written only when owed: a repair of the owned fields
+            // owes every card.
+            let card = match &board {
+                Some((board, repaired))
+                    if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
+                {
+                    let needs_you = Self::needs_you(&reflected.record);
+                    (*repaired || _reflect::card_owed(&reflected, board, needs_you))
+                        .then_some((board, needs_you))
+                }
+                _ => None,
+            };
+            let owed = reflected.reflection.pending
+                || _reflect::pull_request_owed(&reflected)
+                || card.is_some();
+            if owed {
+                if let Some(reason) = self.down_reason() {
+                    reflected.reflection.failure = Some(describe(&reason));
+                } else {
+                    let preserve_remote_on_hold = self.defer_on_hold.contains(&id);
+                    let result = match self.remote.as_ref() {
+                        Some(Remote::Client { gh, down: None }) => Some(_reflect::flush(
+                            gh,
+                            &mut reflected,
+                            &self.session.project.root,
+                            &self.session.base,
+                            card.map(|(board, _)| board),
+                            card.is_some_and(|(_, needs_you)| needs_you),
+                            preserve_remote_on_hold,
+                        )),
+                        _ => None,
+                    };
+                    if let Some(Err(err)) = result {
+                        if err.is_reach() {
+                            let reason = reason_of(&err);
+                            self.note(err);
+                            reflected.reflection.failure = Some(describe(&reason));
+                        } else {
+                            tracing::warn!(
+                                event = "work_reflection_pending",
+                                project = %self.session.project.slug,
+                                todo = %reflected.record.slug,
+                                error = %err,
+                                "reflection failed; the local record keeps the change"
+                            );
+                            reflected.reflection.failure = Some(err.to_string());
+                        }
+                    }
+                    if let Some(error) = &board_error
+                        && owing.contains(&id)
+                    {
+                        reflected.reflection.board_failure = Some(error.clone());
+                    }
+                }
+            }
+            // A row this flush left as it was may still be news to the
+            // session: another process can have reflected it already.
+            let row = if _store::stored(&reflected) != _store::stored(&loaded) {
+                self.session.store.commit_reflection(&loaded, &reflected)?
+            } else {
+                Some(loaded)
+            };
+            self.session.learned(row);
+        }
+        drop(lock);
+        Ok(())
+    }
+
+    /// Whether a todo's card shows `Needs you`. A todo shown as held already
+    /// needs you: its record is not projected for approval.
+    fn needs_you(record: &super::_model::TodoRecord) -> bool {
+        let Ok(needs) =
+            super::_ports::waits_on_person(super::_envelope::record_status(record), || {
+                Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
+                    &super::_ports::to_evidence(record.clone(), Vec::new()),
+                ))
+            });
+        needs
+    }
+
+    /// Each stored todo that has a card, or is about to get one with its
+    /// issue, with whether that card shows `Needs you`.
+    fn wanted_cards(&self) -> Result<Vec<(super::_store::LocalItem, bool)>, WorkError> {
+        let mut wanted = Vec::new();
+        for item in self.session.store.items()? {
+            if item.reflection.issue.is_some() || item.reflection.pending {
+                let needs_you = Self::needs_you(&item.record);
+                wanted.push((item, needs_you));
+            }
+        }
+        Ok(wanted)
+    }
+
+    /// Publishes the work branch of each repository todo still owed it
+    /// (`github-record`, Issues and visible work), outside `reflection.lock`.
+    fn publish(&mut self) -> Result<(), WorkError> {
+        let remote = github::tracked_remote(&self.session.project.root, &self.session.base)?;
+        for index in 0..self.session.items.len() {
+            let item = &self.session.items[index];
+            let id = item.record.id.clone();
+            let owed = super::_envelope::is_repository_work(item.record.kind)
+                && item.record.delivery.is_none()
+                && item.record.status != TodoStatus::Removed
+                && self.session.store.withdrawal_intent(&id)?.is_none();
+            let Some(branch) = item.record.branch.clone().filter(|_| owed) else {
+                if item.reflection.publication_outstanding.is_some() {
+                    self.session
+                        .amend(index, |r| r.publication_outstanding = None)?;
+                }
+                continue;
+            };
+            let head = match git::run(
+                &self.session.project.root,
+                [
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}^{{commit}}"),
+                ],
+            ) {
+                Ok(head) => instrukt_core::ids::CommitSha::parse(head.trim())
+                    .map_err(|e| WorkError::refused(e.to_string()))?,
+                Err(git::GitError::Failed { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if item.reflection.published_head.as_ref() == Some(&head)
+                && item.reflection.publication_outstanding.is_none()
+            {
+                continue;
+            }
+            let Some(remote) = remote.as_deref() else {
+                let why = format!(
+                    "the default branch `{}` tracks no remote, so branch `{branch}` is not published",
+                    self.session.base
+                );
+                if item.reflection.publication_outstanding.as_deref() != Some(why.as_str()) {
+                    self.session
+                        .amend(index, |r| r.publication_outstanding = Some(why.clone()))?;
+                }
+                continue;
+            };
+            match super::_publication::push(&self.session.project.root, remote, &branch) {
+                super::_publication::Pushed::Published => {
+                    tracing::info!(
+                        event = "work_branch_published",
+                        project = %self.session.project.slug,
+                        todo = %self.session.items[index].record.slug,
+                        branch,
+                        head = %head,
+                        "the work branch is on the remote"
+                    );
+                    self.session.amend(index, |r| {
+                        r.published_head = Some(head.clone());
+                        r.publication_outstanding = None;
+                    })?;
+                }
+                super::_publication::Pushed::Diverged => {
+                    let why = format!(
+                        "branch `{branch}` on `{remote}` moved where this computer's branch cannot follow it, so its commits are not published; the branch on `{remote}` is left as it is"
+                    );
+                    if self.session.items[index]
+                        .reflection
+                        .publication_outstanding
+                        .as_deref()
+                        == Some(why.as_str())
+                    {
+                        tracing::debug!(event = "work_branch_diverged", project = %self.session.project.slug, todo = %self.session.items[index].record.slug, branch, "the remote work branch is still moved");
+                        continue;
+                    }
+                    tracing::warn!(
+                        event = "work_branch_diverged",
+                        project = %self.session.project.slug,
+                        todo = %self.session.items[index].record.slug,
+                        branch,
+                        "the remote work branch moved; publication is left to the developer"
+                    );
+                    self.session
+                        .amend(index, |r| r.publication_outstanding = Some(why.clone()))?;
+                }
+                super::_publication::Pushed::Unreached(reason) => {
+                    let why = format!(
+                        "branch `{branch}` could not reach `{remote}` ({reason}); the next tick publishes it"
+                    );
+                    if self.session.items[index]
+                        .reflection
+                        .publication_outstanding
+                        .as_deref()
+                        == Some(why.as_str())
+                    {
+                        tracing::debug!(event = "work_branch_unpublished", project = %self.session.project.slug, todo = %self.session.items[index].record.slug, branch, reason, "the work branch still cannot reach its remote");
+                        continue;
+                    }
+                    tracing::warn!(
+                        event = "work_branch_unpublished",
+                        project = %self.session.project.slug,
+                        todo = %self.session.items[index].record.slug,
+                        branch,
+                        reason,
+                        "the work branch could not reach its remote; the next tick tries again"
+                    );
+                    self.session
+                        .amend(index, |r| r.publication_outstanding = Some(why.clone()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Records that GitHub stopped answering; a rate limit is remembered
+    /// across ticks until the provider permits requests again.
+    pub(super) fn note(&mut self, err: GitHubError) {
+        if let GitHubError::RateLimited { until: Some(until) }
+        | GitHubError::App(github::AppError::RateLimited { until: Some(until) }) = &err
+        {
+            let saved = self.session.store.provider().and_then(|mut state| {
+                state.deferred_until = Some(*until);
+                self.session.store.save_provider(&state)
+            });
+            if let Err(save) = saved {
+                tracing::warn!(event = "work_rate_limit_unsaved", error = %save, "cannot remember GitHub's rate limit");
+            }
+        }
+        if err.is_reach() {
+            tracing::warn!(
+                event = "work_github_unavailable",
+                project = %self.session.project.slug,
+                error = %err,
+                "GitHub is not answering; the local record continues"
+            );
+            if let Some(Remote::Client { down, .. }) = self.remote.as_mut() {
+                *down = Some(err);
+            }
+        } else {
+            tracing::warn!(
+                event = "work_github_read_failed",
+                project = %self.session.project.slug,
+                error = %err,
+                "a GitHub read failed"
+            );
+        }
+    }
+}
+
+/// Why GitHub cannot be reached for `work` at `now`, read from this
+/// computer alone: a rate limit GitHub set, or App credentials that cannot
+/// be used. `None` when a client can be built.
+fn unavailable(work: &Work, provider: &ProviderState, now: Timestamp) -> Option<PendingReason> {
+    match provider.deferred_until {
+        Some(until) if until > now => Some(PendingReason::RateLimited { until: Some(until) }),
+        _ => work
+            .github
+            .validate()
+            .err()
+            .map(|err| reason_of(&GitHubError::from(err))),
+    }
+}
+
+fn reason_of(err: &GitHubError) -> PendingReason {
+    match err {
+        GitHubError::Unreachable(_) => PendingReason::Unreachable,
+        GitHubError::App(github::AppError::Unreachable) => PendingReason::Unreachable,
+        GitHubError::App(github::AppError::RateLimited { until }) => {
+            PendingReason::RateLimited { until: *until }
+        }
+        GitHubError::RateLimited { until } => PendingReason::RateLimited { until: *until },
+        GitHubError::Unauthorized { .. } => PendingReason::Unauthorized,
+        other => PendingReason::Failed(other.to_string()),
+    }
+}

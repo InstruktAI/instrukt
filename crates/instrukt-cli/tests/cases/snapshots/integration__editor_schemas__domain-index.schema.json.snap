@@ -6,6 +6,10 @@ expression: "String::from_utf8(bytes).unwrap()"
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "compression": {
+      "$ref": "#/$defs/CompressionScope",
+      "default": "baseline"
+    },
     "description": {
       "type": "string",
       "description": "The one line saying what the domain is about."
@@ -21,6 +25,11 @@ expression: "String::from_utf8(bytes).unwrap()"
       "items": {
         "$ref": "#/$defs/SnippetId"
       }
+    },
+    "skill": {
+      "type": "boolean",
+      "description": "The domain's independent skill selection input.",
+      "default": true
     }
   },
   "required": [
@@ -30,6 +39,16 @@ expression: "String::from_utf8(bytes).unwrap()"
   "title": "DomainIndex",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "CompressionScope": {
+      "type": "string",
+      "enum": [
+        "off",
+        "baseline",
+        "listed",
+        "everything"
+      ],
+      "description": "How much of one documentation position is eligible for compressed units."
+    },
     "SnippetId": {
       "type": "string",
       "description": "A snippet id: `<domain>/<taxonomy>/<rest>` or `project/<slug>/<taxonomy>/<rest>`."

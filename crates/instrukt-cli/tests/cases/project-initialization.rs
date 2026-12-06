@@ -237,7 +237,7 @@ fn a_hand_written_agents_file_is_kept_aside_and_the_rendering_takes_its_place() 
     // kept copy; the next commit carries it.
     repo.write("docs/project/policy/house.md", MOVED).write(
         "docs/project/index.yaml",
-        "expanded:\n  - project/demo/policy/house\n",
+        "compression: off\nexpanded:\n  - project/demo/policy/house\n",
     );
     std::fs::remove_file(repo.path().join(".instrukt/adopted/AGENTS.md")).unwrap();
     repo.commit("place the house rules");
@@ -316,7 +316,7 @@ fn publisher(env: &TestEnv, name: &str, domain: &str, files: &[(&str, &str)]) ->
     let repo = env.git_repo(name);
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 1\nproject: {name}\n"),
+        &format!("schema_version: 6\nproject: {name}\n"),
     );
     repo.write(
         &format!("{}/policy/rules.md", common::position_dir(domain)),
@@ -370,6 +370,10 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
     repo.write("docs/general/policy/always.md", &policy("Always"));
     repo.write("docs/domain/free/policy/free.md", &policy("Free"));
     repo.write("docs/domain/ops/policy/ops.md", &policy("Ops"));
+    repo.write(
+        "docs/domain/company-base/policy/rules.md",
+        &policy("Company rules"),
+    );
     repo.write(
         "docs/domain/project/policy/reserved.md",
         &policy("Reserved"),

@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/work-dispatch.rs
-assertion_line: 151
 expression: "String::from_utf8_lossy(&refused.get_output().stderr)"
 ---
-instrukt: `instrukt sessions` serves the todos and events modules and the sessions conversations start, and all are off; switch on `modules.todos` or `modules.events`, or declare a connector in a company home
+instrukt: `instrukt sessions` serves runner events (`runner.runtime`), the todos module and the sessions conversations start, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project, or declare a connector in a company home

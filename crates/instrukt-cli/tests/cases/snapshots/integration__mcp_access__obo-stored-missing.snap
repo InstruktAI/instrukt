@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: missing_stored
+---
+instrukt: the on-behalf-of call is refused: target member bram@example.com has no usable login for MCP server `erp` in company acme; they must sign in or have a login configured first

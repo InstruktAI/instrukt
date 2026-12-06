@@ -7,8 +7,11 @@ parameters:
 subscriptions:
   - workflow.finalized
   - runner.ci_completed
+  - runner.candidate_held
   - runner.main_failing
   - runner.dependency_failing
+  - runner.proposal_approved
+  - runner.worktree_submitted
 subscription_home: project
 interruptible: false
 ---
@@ -23,8 +26,10 @@ interruptible: false
 
 ## Goal
 
-Merge finalized work and ready one-off worktree heads into a verified candidate,
-advance canonical main to exactly that commit, recover a red baseline
+Merge finalized work, ready one-off worktree heads and a company home's
+approved knowledge proposals into a verified candidate, carrying a company
+home's rendered agent material in it, advance canonical main to exactly that
+commit, recover a red baseline
 before repairing its cause, and assess failed dependency updates for bug work.
 The standing integrator owns composition,
 failure interpretation, promotion and recovery.
@@ -34,17 +39,26 @@ failure interpretation, promotion and recovery.
 - Main names the repository's canonical default branch; use its actual ref.
 - `workflow.finalized` identifies a todo and finalized commit, or
   `runner.ci_completed` identifies the submitted candidate and result, or
+  `runner.candidate_held` identifies a candidate held for its authors'
+  review decisions, with each undecided commit and its authoring sessions, or
   `runner.main_failing` identifies remote main's head commit whose CI completed red,
-  or `runner.dependency_failing` identifies a dependency branch, commit and failed check run for assessment.
+  or `runner.dependency_failing` identifies a dependency branch, commit and failed check run for assessment,
+  or `runner.proposal_approved` identifies a company home's open pull request,
+  its branch and the exact head commit whose approving verdict was admitted,
+  or `runner.worktree_submitted` identifies an ordinary project's submitted
+  ad-hoc worktree branch and exact head commit.
 - One standing integrator session is recorded per subscribing procedure and
   project; the runner starts or wakes that session.
-- The integrator operates in the persistent integration worktree at
-  `trees/_integration/`, separately from the project checkout and todo worktrees.
+- The integrator operates in its runtime-recognized isolated checkout,
+  separately from the canonical checkout and todo worktrees. The runtime owns
+  its path; its working branch is non-canonical. `origin/integrate` identifies
+  the published candidate independently of that local branch and path.
 - Every todo candidate — and every ad hoc candidate that owes independent review
   under `general/policy/commits` — MUST carry an independent reviewer's `APPROVE`
   stamp (or digest-bound review report for ad hoc branches) bound to that
   **exact commit SHA** plus green CI before advancing `main`. An ad hoc candidate
-  exempt from review under `general/policy/commits` advances on green CI alone.
+  whose commits carry their authors' exemptions under `general/policy/commits`
+  advances on green CI alone.
   Only `integrate` writes `main`.
 - Project CI and required checks, or the documented project test command when CI is
   absent, provide verification. GitHub branch protection guards main where CI exists.
@@ -81,8 +95,37 @@ Apply these configured action values to the identified assignment and session.
   dependency PR for remediation. This event is not evidence of red main and
   invokes no main revert. The project supplies its dependency-update branch
   selection to the runner's CI observation; this procedure owns the assessment.
+- **`runner.candidate_held`:** the candidate holds commits with no review
+  decision on record; each author the runner could reach has been asked to
+  decide. For each listed commit you authored, such as a conflict resolution or
+  a recovery commit, decide now under `general/policy/commits`: record why it
+  owes no review with `instrukt review exempt --commit <commit> --basis <basis>`,
+  or ask for its independent review. Other authors' commits stay theirs to
+  decide. When a held delivery should not keep the others waiting, compose the
+  next candidate without it. A commit no author can decide for waits for the
+  candidate's own independent review, which the runner asks for once no
+  decision is left to an author. The candidate proceeds once every listed
+  commit is covered, with nothing further asked of you for it.
 - **`runner.main_failing`:** take the recovery path under Step 5: revert the
   offending delivery first, then repair it in its own todo.
+- **`runner.proposal_approved`:** a company's knowledge proposal is ready to
+  integrate. Fetch the pull request's branch and confirm that its head is
+  still exactly the event's commit and that `instrukt review show <head>`
+  shows an approving verdict standing for that commit; a head that moved, or a
+  verdict that no longer approves, waits for the newer event. Compose that
+  exact head under Step 2 as a ready one-off head. A replay of the same
+  project and head commit is the same logical handoff. The event authorizes
+  nothing by itself: the approving verdict on that exact head does.
+- **`runner.worktree_submitted`:** an ordinary project's ad-hoc worktree head
+  was handed off via `instrukt repo submit` (`general/policy/commits`). Inspect
+  the submitted branch and exact `head` commit (never in a company home, where
+  only `runner.proposal_approved` admits proposals). Verify review coverage or
+  recorded author exemptions for the range under `general/policy/commits`
+  (`instrukt review show <head>`), and compose that exact head under Step 2
+  onto `origin/integrate` through the existing CI and review-coverage gate. A
+  replay of the same project, branch, and head is the same logical handoff. The
+  event authorizes nothing by itself: independent review coverage or exemptions
+  and green CI do.
 
 Event delivery retains idempotency keys and per-consumer cursors. A wake-up
 carries a reason to inspect current evidence, not authority to repeat a merge
@@ -92,17 +135,27 @@ or promote whatever commit now occupies the integration branch.
 
 1. Fetch current remote main and candidate branches. Inspect the integration
    worktree before reuse; preserve any unique edits or an in-flight candidate.
+   Prepare or reuse this session's isolated checkout with the configured
+   operation, supplying the project, non-canonical working branch, accepted
+   base and continuing task. Confirm runtime placement and Git identity before
+   composition; keep an existing candidate's exact head through any transition.
+
+   <!-- @config: runtime.prepare_workspace -->
+
 2. Compose from accepted upstream main in the integration worktree. Merge the
    finalized `<slug>/work` branch or ready one-off branch.
    Where `general/policy/commits` requires independent review, match independent
    approval to that exact branch head and complete report; a changed or
    unreviewed head waits for current review, and no per-commit git-note verdict
-   admits a candidate. Ad hoc branches exempt under `general/policy/commits`
-   require no review report.
+   admits a candidate. Ad hoc branches whose commits carry their authors'
+   exemptions (`instrukt review show <commit>`) require no review report.
    Uncommitted project-root files are outside the candidate and remain untouched.
 3. Read the delivery context, diff and branch history. Where integration needs
    a commit, compose it around the delivery intent and record it through
-   `instrukt repo commit` under `general/policy/commits`.
+   `instrukt repo commit` with its review-routing choice under
+   `general/policy/commits`; a merge of work already reviewed or exempted
+   where it was written owes no review and records its exemption on that
+   basis.
 4. Fold pending documentation at delivery: run `instrukt docs fold <slug>` to
    reconcile the todo's pending documentation (clearing `binding_reservations`
    once their attached tests are present) under the owning documentation
@@ -114,24 +167,49 @@ or promote whatever commit now occupies the integration branch.
    `instrukt docs render --check`. Include the folded snippets, updated
    `docs/project/index.yaml`, and regenerated entrypoints in the exact commit
    verified.
-5. The integrator may batch finalized candidates according to its judgment.
+5. In a company home, render and check only the root entrypoint in the
+   integration worktree after composition and folding: `instrukt docs render`
+   and `instrukt docs render --check`. Commit the mechanical rendering through
+   `instrukt repo commit` under its reproduction basis
+   (`general/policy/commits`). Preserve the candidate's owning reproduction and
+   full-tree checks. Reproducing an entrypoint grants no coverage to skill or
+   catalog changes; those outputs retain their authorized CI writer.
+   A finding admits no candidate: return affected content to its owner and
+   preserve the previous output until repaired. Company identity, proposal
+   authority and exact-head review retain their existing owners.
+6. The integrator may batch finalized candidates according to its judgment.
    Retain the work and commits represented by the batch so a failure can be
-   attributed to its responsible todo.
-6. Push the resulting exact commit to `origin/integrate`. Keep main unchanged
+   attributed to its responsible todo or proposal.
+7. Push the resulting exact commit to `origin/integrate`. Keep main unchanged
    while verification is pending. A rejected candidate push is a failed
    publication, never verification evidence.
+8. Inspect the project's configured CI triggers. Where candidate CI requires
+   a pull request, open or reuse one from this runtime-attached working branch
+   to canonical main using the operation below. Supply its repository, branch,
+   frozen head, target, title and delivery description. Confirm the PR head is
+   exactly the commit published to `origin/integrate` and that its verification
+   starts. A PR for a different commit supplies no candidate evidence. Reuse
+   an existing PR on later candidates and verify its updated head after pushing.
+
+   <!-- @config: runtime.open_pull_request -->
 
 ### 3. Verify the exact candidate
 
-With CI, the push to `integrate` runs checks. The runner checks that candidate's
-CI status with conditional requests on ticks and wakes this session through
-`runner.ci_completed`. Yield to that event rather than constructing a local
-watch. Missing, incomplete or mismatched results leave main unchanged.
+With CI, start verification through the project's configured trigger; publishing
+`origin/integrate` alone suffices only when that push is a configured trigger.
+The runner checks the exact candidate's CI status with conditional requests on
+ticks and wakes this session through `runner.ci_completed`. Follow the runtime's
+native PR-watch instructions when a PR supplies that verification, and yield
+to native or runner completion delivery. Reconcile either wake against the
+same candidate. Missing, incomplete or mismatched results leave main unchanged.
 
 Without CI, the runner wakes this session through `runner.ci_completed` with
 the result `no_ci` for the exact candidate. Read the project's documented test
 command and run it in the integration worktree against that exact candidate.
-A missing documented check or failing command supplies no admission. This is the local gate;
+A missing documented check or failing command supplies no admission.
+In a
+company home, ordinary docs validation and `instrukt docs render --check` on
+the exact candidate supply the entrypoint-only local admission evidence. This is the local gate;
 builders, reviewers and the evaluator add no suite execution of their own.
 
 - **Green:** fast-forward main to exactly the verified candidate and push it.
@@ -142,7 +220,7 @@ builders, reviewers and the evaluator add no suite execution of their own.
   (which resets the finalized handoff so the runner wakes `todo-orchestrator`
   even when no new commit was pushed yet; note that `--kickback` also marks any
   existing `plan_review` invalidated in the ledger, so `todo-orchestrator`
-  inspects the recorded reason and routes directly to `builder`/`fixer` for
+  inspects the recorded reason and routes directly to a `builder` round for
   code-only or CI failures rather than re-planning unless the contract or plan
   itself is defective), make a trivial fix within integration scope, or isolate
   the culprit among a batch. A change to intent or the prepared contract returns
@@ -177,7 +255,9 @@ contributions — this is the leading cause of silent regression in multi-agent 
    - Does it preserve all behavioral features (not just code) from both sides?
    - Are tests from both sides still valid against the merged implementation?
 Stage the resolved files and record the resolution through `instrukt repo
-commit`. Submit the resulting candidate for fresh verification.
+commit` with its review-routing choice: a resolution is your own change, and
+whether it owes review is your decision as its author under
+`general/policy/commits`. Submit the resulting candidate for fresh verification.
 
 If main moved or its push is rejected, fetch and inspect the new ancestry.
 Reconcile against current main, preserving all accepted deliveries. A new merge,
@@ -196,7 +276,9 @@ owner; the runner retries after the obstruction is resolved.
 ### 5. Restore a red main first
 
 If main becomes red despite the gate, revert the offending delivery first.
-Compose and push the revert through `integrate` and obtain CI, or the local
+A revert that removes more than the red head's own promotion added is your
+own change like any other: record its review-routing choice when committing
+it. Compose and push the revert through `integrate` and obtain CI, or the local
 `test` result when CI is absent. Prioritize that verified restoration before
 subsequent deliveries build on the known-red baseline. Repair the cause in its
 own todo. Judge whether the red-main evidence warrants a bug under
@@ -224,17 +306,31 @@ through `runtime.finish_thread` under `sdlc/policy/todo-creation-discipline`
 still owed shows in that ledger and does not gate finishing. Preserve the
 runtime thread record and retained attempt evidence.
 
+A knowledge proposal has no todo and no delivery record. After its promotion,
+confirm that remote main contains its exact head; GitHub then marks its pull
+request merged, and its branch and authoring worktree are its author's to
+remove.
+
+A submitted ad-hoc worktree (`runner.worktree_submitted`) likewise has no todo
+and no delivery record. After its promotion, confirm that remote main contains
+its exact head; the runner mechanically removes the submitted ad-hoc worktree
+and deletes its local and `origin` branches once merged
+(`general/policy/shared-machine-resources`).
+
 When all current work is settled — no open candidate in verification, no
 pending delivery or conflict, and no open human question — park as the standing
 integrator and finish this thread under `general/procedure/event-handling/overview`.
-The next `workflow.finalized`, `runner.ci_completed`, `runner.main_failing` or
-`runner.dependency_failing` resumes this session in place; its mandate continues
-across idle turns under the recorded standing-session binding.
+The next `workflow.finalized`, `runner.ci_completed`, `runner.candidate_held`,
+`runner.main_failing`, `runner.dependency_failing`, `runner.proposal_approved`
+or `runner.worktree_submitted` resumes this session in place; its mandate
+continues across idle turns under the recorded standing-session binding.
 
 ## Outputs
 
 - Exact verified candidates promoted and confirmed on remote main (with pending
-  docs folded at delivery); ready one-off work integrated through the same gate.
+  docs folded at delivery); ready one-off work and approved knowledge
+  proposals integrated through the same gate, a company home's candidates
+  carrying its rendered agent material.
 - Durable delivery evidence, or findings and `--kickback` returned to the responsible todo.
 - A failing main restored by a verified revert before separate repair work.
 

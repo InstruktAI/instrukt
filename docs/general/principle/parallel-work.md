@@ -1,5 +1,5 @@
 ---
-description: 'Parallelize independent work with clear briefs, model and reasoning choices suited to each task, and reconciliation.'
+description: 'Parallelize independent work with clear briefs, model and reasoning choices per task, and reconciliation.'
 visibility: 'public'
 ---
 
@@ -37,4 +37,4 @@ Delegated tasks can need different settings from their parent's workload. Choosi
 - **Coverage vs. cost:** more parallel work can increase resource usage; timebox and scope it.
 - **Autonomy vs. alignment:** workers need freedom to execute, but must adhere to the brief and output format.
 - **Communication loss:** delegation can drop nuance or intent; mitigate with precise briefs and concise result summaries.
-- **Availability vs. wake cost:** background dispatch keeps the dispatcher available, and every wake that brings it back to check costs a turn and model quota; the awaited work's expected pace sets how often.
+- **Availability vs. wake cost:** background dispatch keeps the dispatcher available while native completion wakes it on normal finishes, and every scheduled wake costs a turn and model quota; a reply check exists to catch missed wakes or stalls past expected completion, not to poll active progress.

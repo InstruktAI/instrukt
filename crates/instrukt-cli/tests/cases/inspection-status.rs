@@ -20,9 +20,9 @@ fn fresh_status_is_complete_and_writes_nothing() {
     insta::assert_json_snapshot!(report["repository"]["adoption"], @r#"
 "not_adopted"
 "#);
-    for module in ["todos", "events", "blueprint"] {
-        assert_eq!(report["modules"][module]["enabled"], false);
-    }
+    assert_eq!(report["modules"]["todos"]["enabled"], false);
+    assert!(report["modules"].get("events").is_none());
+    assert!(report["modules"].get("blueprint").is_none());
     assert_eq!(report["instrukt"]["version"], env!("CARGO_PKG_VERSION"));
     assert!(!env.instrukt_home().exists());
     assert!(!env.home().join(".local").exists());
@@ -35,29 +35,18 @@ fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original =
-        "schema_version: 1\nrunner: {runtime: t3}\nagents: {order: [codex], tier: strong}\n";
+    let original = "schema_version: 8\nrunner: {runtime: t3}\nmodules: {history: false}\n";
     std::fs::write(&file, original).unwrap();
     let result = env
         .run(env.home(), ["install", "--check", "--json"])
-        .success();
+        .failure();
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert!(!report["notices"].as_array().unwrap().is_empty());
+    assert!(!report["findings"].as_array().unwrap().is_empty());
     let report = status(&env, env.home());
-    assert_eq!(report["machine"]["schema_version"], 1);
-    env.run(env.home(), ["config", "get", "--global", "--json"])
-        .success();
+    assert_eq!(report["machine"]["schema_version"], 8);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert!(!env.instrukt_home().join("locks").exists());
     assert!(!env.instrukt_home().join("agents.yaml").exists());
-    env.run(env.home(), ["config", "init", "--global"])
-        .success();
-    let current: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    assert_eq!(
-        current["schema_version"].as_u64(),
-        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
-    );
 }
 // spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS3
 #[test]
@@ -66,7 +55,10 @@ fn status_uses_compiled_capabilities_and_recognizes_native_caller_without_runtim
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 7\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -174,7 +166,10 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     first.write("instrukt.yaml","schema_version: 6\nproject: first\nmodules: {todos: true}\ngithub: {repository: example/project}\n");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 7\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let report = status(&env, first.path());
@@ -206,41 +201,17 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn revision_from_old_inspection_is_accepted_by_the_next_atomic_writing_command() {
+fn an_older_machine_configuration_is_refused_by_initialization_and_left_as_found() {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
-    let original = "schema_version: 2\nticks: off\n";
+    let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
-    let revision = env
-        .run(env.home(), ["config", "get", "--global", "--revision"])
-        .success();
-    let revision = String::from_utf8_lossy(&revision.get_output().stdout)
-        .trim()
-        .to_owned();
+    let refused = env
+        .run(env.home(), ["config", "init", "--global"])
+        .failure();
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 13; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-    env.run(
-        env.home(),
-        [
-            "config",
-            "patch",
-            "--global",
-            "--revision",
-            &revision,
-            "--yaml",
-            "ticks: on",
-        ],
-    )
-    .success();
-    let value: serde_yaml_ng::Value =
-        serde_yaml_ng::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    assert_eq!(
-        value["schema_version"].as_u64(),
-        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
-    );
-    insta::assert_json_snapshot!(value["ticks"].as_str(), @r#"
-"on"
-"#);
 }
 
 fn filesystem(
@@ -285,6 +256,16 @@ fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
         "INSTRUKT_LOG_DIR",
         env.path("inspection-logs").to_str().unwrap(),
     );
+    // UC-MI1's Given: todos, events and history off.
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     let before = filesystem(&env.path(""));
     env.run(env.home(), ["install", "--check", "--json"])
         .success();
@@ -304,7 +285,10 @@ fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_f
     drop(StateDb::open(&home).unwrap());
     std::fs::write(
         home.global_config(),
-        "schema_version: 7\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -333,7 +317,10 @@ fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {
     documented::sync(&env, &foreign);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 7\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let first = status(&env, env.home());
@@ -353,4 +340,219 @@ fn status_renders_the_configuration_owners_default_value() {
         serde_json::from_slice(&configured.get_output().stdout).unwrap();
     let report = status(&env, env.home());
     assert_eq!(report["modules"]["history"]["enabled"], expected);
+}
+
+// spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS5
+#[test]
+fn status_reports_local_backup_standing_without_network_or_mutation() {
+    let mut env = TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2030-01-06T03:00:00Z");
+
+    let before = filesystem(env.home());
+    let unconf = status(&env, env.home());
+    assert_eq!(unconf["backup"]["standing"], "unconfigured");
+    assert_eq!(before, filesystem(env.home()));
+
+    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let home = env.instrukt_home();
+    std::fs::create_dir_all(home.join("state")).unwrap();
+    let yaml = [
+        format!(
+            "schema_version: {}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+        "runner: {runtime: t3}".to_owned(),
+        "backup:".to_owned(),
+        "  endpoint: https://s3.unreachable.invalid".to_owned(),
+        "  region: auto".to_owned(),
+        "  bucket: bkt".to_owned(),
+        "  access_key_id: ${BK_KEY}".to_owned(),
+        "  secret_access_key: ${BK_SECRET}".to_owned(),
+        format!("  age_recipient: {recipient}"),
+        String::new(),
+    ]
+    .join("\n");
+    std::fs::write(home.join("instrukt.yaml"), yaml).unwrap();
+    std::fs::write(home.join("secrets.env"), "BK_KEY=ak\nBK_SECRET=sk\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            home.join("secrets.env"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+
+    let never = status(&env, env.home());
+    assert_eq!(never["backup"]["standing"], "never_run");
+    assert_eq!(never["backup"]["admitted"], true);
+
+    let state_file = home.join("state/backup-state.json");
+    std::fs::write(
+        &state_file,
+        r#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-06T03:00:00Z","last_outcome":"ok","last_success_at":"2030-01-06T03:00:00Z","last_generation":"m1/gen1.tar.zst.age","last_error":null}"#,
+    )
+    .unwrap();
+    let ok_rep = status(&env, env.home());
+    assert_eq!(ok_rep["backup"]["standing"], "ok");
+    assert_eq!(ok_rep["backup"]["stale"], false);
+    assert_eq!(ok_rep["backup"]["last_generation"], "m1/gen1.tar.zst.age");
+
+    env.set_env("INSTRUKT_NOW", "2030-01-07T15:00:01Z");
+    let stale_rep = status(&env, env.home());
+    assert_eq!(stale_rep["backup"]["standing"], "stale");
+    assert_eq!(stale_rep["backup"]["stale"], true);
+    assert_eq!(stale_rep["backup"]["admitted"], true);
+
+    std::fs::write(
+        &state_file,
+        r#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-07T15:00:00Z","last_outcome":"failed","last_success_at":"2030-01-06T03:00:00Z","last_generation":"m1/gen1.tar.zst.age","last_error":"storage failed: <redacted>"}"#,
+    )
+    .unwrap();
+    let fail_rep = status(&env, env.home());
+    assert_eq!(fail_rep["backup"]["standing"], "failed");
+    assert_eq!(fail_rep["backup"]["stale"], true);
+    assert_eq!(
+        fail_rep["backup"]["last_error"],
+        "storage failed: <redacted>"
+    );
+
+    std::fs::write(&state_file, "not-valid-json{").unwrap();
+    let broken = env.run(env.home(), ["status", "--json"]).failure();
+    let broken_json: serde_json::Value =
+        serde_json::from_slice(&broken.get_output().stdout).unwrap();
+    assert!(
+        broken_json["backup"]["errors"]
+            .as_array()
+            .is_some_and(|errs| !errs.is_empty()),
+        "{broken_json}"
+    );
+    assert!(broken_json["machine"].is_object());
+    assert!(broken_json["runtime"].is_object());
+}
+
+// spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS6
+#[test]
+fn status_reports_local_self_update_standing_without_network_or_mutation() {
+    use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, ReleaseChannel};
+    use instrukt_core::interfaces::{UpdateAssessment, UpdateStandingStatus};
+
+    let env = TestEnv::new();
+    let fake = env.with_fake_github();
+    let home = env.instrukt_home();
+    std::fs::create_dir_all(home.join("state")).unwrap();
+
+    // Fresh global config (default stable, no bookkeeping): never_checked, zero writes, zero HTTP.
+    let before = filesystem(env.home());
+    let fresh = status(&env, env.home());
+    assert_eq!(
+        fresh["self_update"]["channel"],
+        ReleaseChannel::Stable.as_str()
+    );
+    assert_eq!(
+        fresh["self_update"]["active_release"],
+        instrukt_core::BUILD_VERSION
+    );
+    assert_eq!(
+        fresh["self_update"]["standing"],
+        UpdateStandingStatus::NeverChecked.as_str()
+    );
+    assert_eq!(
+        fresh["self_update"]["assessment"],
+        UpdateAssessment::NotAssessed.as_str()
+    );
+    assert!(fresh["self_update"]["held_release"].is_null());
+    assert_eq!(fresh["self_update"]["errors"], serde_json::json!([]));
+    assert_eq!(before, filesystem(env.home()));
+    assert!(fake.requests().is_empty());
+
+    // Configured edge + healthy local bookkeeping renders verbatim in JSON and text.
+    let global_yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: {}\ngithub:\n  api_url: {}\n",
+        ReleaseChannel::Edge.as_str(),
+        fake.url()
+    );
+    std::fs::write(home.join("instrukt.yaml"), global_yaml).unwrap();
+    let state_file = home.join("state/self-update.json");
+    std::fs::write(
+        &state_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "last_checked_at": "2030-01-06T03:00:00Z",
+            "last_success_at": "2030-01-06T03:00:00Z",
+            "last_assessed_at": "2030-01-06T03:00:00Z",
+            "assessed_release": instrukt_core::BUILD_VERSION,
+            "last_outcome": "ok",
+            "assessment": "healthy",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let healthy = status(&env, env.home());
+    assert_eq!(
+        healthy["self_update"]["channel"],
+        ReleaseChannel::Edge.as_str()
+    );
+    assert_eq!(
+        healthy["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert_eq!(
+        healthy["self_update"]["assessment"],
+        UpdateAssessment::Healthy.as_str()
+    );
+    assert_eq!(
+        healthy["self_update"]["assessed_release"],
+        instrukt_core::BUILD_VERSION
+    );
+    // Human text mode also succeeds and remains strictly offline.
+    env.run(env.home(), ["status"]).success();
+    assert!(fake.requests().is_empty());
+
+    // Held breaking release on stable renders held_release details verbatim.
+    let stable_yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: {}\ngithub:\n  api_url: {}\n",
+        ReleaseChannel::Stable.as_str(),
+        fake.url()
+    );
+    std::fs::write(home.join("instrukt.yaml"), stable_yaml).unwrap();
+    std::fs::write(
+        &state_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "last_checked_at": "2030-01-06T04:00:00Z",
+            "held_release": {
+                "version": "0.2.0",
+                "tag": "v0.2.0",
+                "release_url": "https://github.com/InstruktAI/instrukt/releases/tag/v0.2.0",
+                "detected_at": "2030-01-06T04:00:00Z"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let held = status(&env, env.home());
+    assert_eq!(
+        held["self_update"]["standing"],
+        UpdateStandingStatus::Held.as_str()
+    );
+    assert_eq!(held["self_update"]["held_release"]["version"], "0.2.0");
+    assert_eq!(held["self_update"]["held_release"]["tag"], "v0.2.0");
+    assert!(fake.requests().is_empty());
+
+    // Malformed bookkeeping fails status with structured error while sibling sections stay intact.
+    std::fs::write(&state_file, "{not-valid-json").unwrap();
+    let broken = env.run(env.home(), ["status", "--json"]).failure();
+    let broken_json: serde_json::Value =
+        serde_json::from_slice(&broken.get_output().stdout).unwrap();
+    assert!(broken_json["self_update"]["standing"].is_null());
+    assert!(
+        broken_json["self_update"]["errors"]
+            .as_array()
+            .is_some_and(|errs| !errs.is_empty()),
+        "{broken_json}"
+    );
+    assert!(broken_json["machine"].is_object());
+    assert!(broken_json["runtime"].is_object());
+    assert!(fake.requests().is_empty());
 }

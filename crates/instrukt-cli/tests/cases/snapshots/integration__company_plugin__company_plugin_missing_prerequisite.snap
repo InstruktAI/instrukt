@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/company-plugin.rs
+expression: printed(&refused)
+---
+docs/project/concept/suppliers.md: skill-reference-invalid: project/company-acme/concept/terms: missing or outside the declared body; dependency chain: project/company-acme/concept/suppliers

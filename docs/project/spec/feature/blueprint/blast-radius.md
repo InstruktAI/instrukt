@@ -41,7 +41,7 @@ command says so and the agent explores by hand.
   error.
 - **Unreadable graph** (missing or not satisfying the contract): the same
   unavailable answer.
-- **Module off:** the command says the blueprint module is off.
+- **Todos off:** when `modules.todos` is `false` (or outside an adopted project), blueprint is off and the command reports that blueprint requires `modules.todos`.
 
 ## Use cases
 

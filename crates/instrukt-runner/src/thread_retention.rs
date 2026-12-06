@@ -1,308 +1,781 @@
-//! Mechanical thread retention
-//! (`project/instrukt/spec/feature/runner/thread-retention`;
-//! `project/instrukt/spec/domain/runner`, "Mechanical thread retention"):
-//! archiving the finished runtime threads of the registered projects that
-//! have been quiet for the computer's retention window. A pass holds no lock,
-//! keeps no durable state and emits no event; it reads eligibility again from
-//! the runtime, work and the runner's standing bindings every time.
+//! Capture- and extraction-guarded retention settled from native deletion records.
+//!
+//! Pass outcomes stay ephemeral: kept in memory across passes within a runner
+//! session ([`Reported`]) and emitted via structured tracing logs, with no
+//! persisted retention database or lock file.
+mod _eligibility;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use crate::{
+    history::{Capture, SelectionRevision},
+    interfaces::{ColdMembership, ProjectRef, RunnerWiring},
+    runtime::{
+        RuntimeAdapter,
+        purge::{
+            Cleanup, Deletion, InventoryThread, LossSet, OutstandingCleanup, PurgeCleanup,
+            PurgeCommandId, PurgeInventory, PurgeObservation, PurgeOutcome, PurgeUnsupported,
+        },
+    },
+    state::RunnerState,
+};
+pub use _eligibility::Deferral;
+use _eligibility::{DialogueEvidence, Evidence, Release};
+use instrukt_core::{
+    config::{Admitted, Env},
+    home::Home,
+    ids::{ProjectSlug, RuntimeName, SessionRef},
+};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use instrukt_core::config::{Admitted, Runtime};
-use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, SessionRef};
-use jiff::{SignedDuration, Timestamp};
+const ATTEMPTS: usize = 20;
+const OUTSTANDING: usize = 64;
+const OBSERVATIONS: usize = 64;
+const REPORT_ENTRIES: usize = 128;
+const OUTCOME_EVENT: &str = "thread_retention_outcome";
+const PASS_BUDGET: Duration = Duration::from_secs(120);
 
-use crate::interfaces::{OpenWorkSessions, ProjectRef, RunnerWiring};
-use crate::runtime::{ArchiveOutcome, FinishedThread, RuntimeAdapter};
-use crate::state::RunnerState;
+#[derive(Debug, thiserror::Error)]
+pub enum RetentionError {
+    #[error(transparent)]
+    Admission(#[from] instrukt_core::config::AdmissionError),
+    #[error("retention state needs a compatible owner build")]
+    StorageShape,
+}
 
-/// The most archive attempts one pass makes, whatever their outcome, so a
-/// backlog drains over successive passes while the runtime keeps serving.
-const ARCHIVE_ATTEMPTS_PER_PASS: usize = 20;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Outcome {
+    Off,
+    Unsupported { reason: PurgeUnsupported },
+    Deferred { cause: Deferral },
+    Changed,
+    ExternallyAbsent,
+    Unsubmitted,
+    Accepted,
+    Uncertain,
+    Rejected,
+    Deleted { cleanup: Cleanup },
+    Failed,
+}
 
-/// What a recurring cause is reported against.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<PurgeCommandId>,
+    pub outcome: Outcome,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub at: Timestamp,
+    pub outcomes: Vec<Entry>,
+    pub cleanup: Option<OutstandingCleanup>,
+}
+impl Report {
+    fn push(
+        &mut self,
+        session: Option<SessionRef>,
+        command: Option<PurgeCommandId>,
+        outcome: Outcome,
+    ) {
+        if self.outcomes.len() < REPORT_ENTRIES {
+            self.outcomes.push(Entry {
+                session,
+                command,
+                outcome,
+            });
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Subject {
-    /// The pass as a whole: the standing or work answer it needs.
     Pass,
-    /// A project whose listing or work answer could not be read.
-    Project(ProjectSlug),
-    /// A finished thread whose latest activity is unknown.
-    Activity(SessionRef),
-    /// A thread whose archive failed.
-    Archive(SessionRef),
+    Cleanup,
+    Session(SessionRef),
 }
 
-/// The causes this process last logged, so a recurring cause is logged when
-/// it appears or changes rather than on every pass.
+/// Ephemeral in-memory state across passes within a runner session: suppresses
+/// duplicate structured-log outcomes and tracks cleanup-pending roots for
+/// settlement re-observation on the next pass.
 #[derive(Debug, Default)]
 pub struct Reported {
-    causes: BTreeMap<Subject, String>,
+    last: BTreeMap<Subject, String>,
+    previous: Option<Report>,
 }
-
 impl Reported {
-    /// Records `cause` for `subject`; whether it is new or changed.
-    fn changed(&mut self, subject: Subject, cause: &str) -> bool {
-        if self.causes.get(&subject).map(String::as_str) == Some(cause) {
-            return false;
+    fn publish(&mut self, report: Report) {
+        for entry in &report.outcomes {
+            if self.last.get(&subject(entry)) != Some(&format!("{:?}", entry.outcome)) {
+                if matches!(
+                    entry.outcome,
+                    Outcome::Rejected
+                        | Outcome::Deleted {
+                            cleanup: Cleanup::Failed
+                        }
+                ) {
+                    tracing::warn!(event=OUTCOME_EVENT,session=?entry.session,command=?entry.command,outcome=?entry.outcome);
+                } else {
+                    tracing::info!(event=OUTCOME_EVENT,session=?entry.session,command=?entry.command,outcome=?entry.outcome);
+                }
+            }
         }
-        self.causes.insert(subject, cause.to_owned());
-        true
+        let current = causes(&report);
+        if self.last.get(&Subject::Cleanup) != current.get(&Subject::Cleanup) {
+            tracing::info!(event="thread_retention_cleanup",counts=?report.cleanup.as_ref().map(|cleanup| (cleanup.in_progress.len(), cleanup.complete, cleanup.held.count, cleanup.failed.count)));
+        }
+        self.last = current;
+        self.previous = Some(report);
     }
-
-    fn settled(&mut self, subject: &Subject) {
-        self.causes.remove(subject);
-    }
-
-    /// Forgets the threads no longer listed as finished, so what is kept
-    /// stays bounded by what the runtime lists.
-    fn retain_threads(&mut self, listed: &BTreeSet<&SessionRef>) {
-        self.causes.retain(|subject, _| match subject {
-            Subject::Activity(session) | Subject::Archive(session) => listed.contains(session),
-            Subject::Pass | Subject::Project(_) => true,
-        });
+}
+fn subject(entry: &Entry) -> Subject {
+    match &entry.session {
+        Some(session) => Subject::Session(session.clone()),
+        None => Subject::Pass,
     }
 }
 
-/// One retention pass, prepared from an admitted generation; it runs on any
-/// thread.
+fn causes(report: &Report) -> BTreeMap<Subject, String> {
+    let mut causes: BTreeMap<_, _> = report
+        .outcomes
+        .iter()
+        .map(|entry| (subject(entry), format!("{:?}", entry.outcome)))
+        .collect();
+    causes.insert(
+        Subject::Cleanup,
+        format!(
+            "{:?}",
+            report.cleanup.as_ref().map(|cleanup| (
+                cleanup.in_progress.len(),
+                cleanup.complete,
+                cleanup.held.count,
+                cleanup.failed.count
+            ))
+        ),
+    );
+    causes
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    pub enabled: Option<bool>,
+}
+pub fn status(home: &Home) -> Status {
+    let enabled = match Admitted::load(home) {
+        Ok(candidate) => Some(candidate.generation.thread_retention().is_some()),
+        Err(error) => {
+            tracing::warn!(event="thread_retention_admission_unavailable",%error);
+            None
+        }
+    };
+    Status { enabled }
+}
+
 pub struct Pass {
     home: Home,
-    runtime: Runtime,
-    window: SignedDuration,
-    projects: Vec<ProjectRef>,
-    work: Option<Arc<dyn OpenWorkSessions>>,
+    env: Env,
+    wiring: RunnerWiring,
 }
-
 impl Pass {
-    /// The pass `admitted` asks for: `None` while its retention window is off
-    /// or withheld. It covers every published project whose checkout is on
-    /// this computer, whatever modules that project switches on.
-    pub fn prepare(home: &Home, admitted: &Admitted, wiring: &RunnerWiring) -> Option<Self> {
-        let window = admitted.thread_retention()?;
-        let runtime = match admitted.global().runner_runtime() {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                tracing::warn!(event = "thread_retention_withheld", cause = %error);
-                return None;
-            }
-        };
+    pub fn prepare(
+        home: &Home,
+        env: &Env,
+        admitted: &Admitted,
+        wiring: &RunnerWiring,
+    ) -> Option<Self> {
+        admitted.thread_retention()?;
         Some(Self {
             home: home.clone(),
-            runtime,
-            window,
-            projects: admitted
-                .projects()
-                .iter()
-                .map(|project| ProjectRef {
-                    slug: project.slug.clone(),
-                    root: project.checkout.clone(),
-                })
-                .collect(),
-            work: wiring
-                .work
-                .as_ref()
-                .map(|work| Arc::clone(&work.open_sessions)),
+            env: env.clone(),
+            wiring: wiring.clone(),
         })
     }
-
-    /// Archives, at `now` on the runner's clock, the longest-quiet eligible
-    /// threads up to the per-pass bound, logging recurring causes in
-    /// `reported` when they appear or change.
     pub fn run(self, now: Timestamp, reported: &mut Reported) {
-        let adapter = crate::runtime::adapter(self.runtime);
-        self.run_with(adapter.as_ref(), now, reported);
-    }
-
-    fn run_with(&self, adapter: &dyn RuntimeAdapter, now: Timestamp, reported: &mut Reported) {
-        let state = RunnerState::new(&self.home);
-        let standing = crate::standing::held_sessions(&state, self.runtime.name())
-            .map_err(|error| error.to_string());
-        let work = self
-            .work
-            .as_ref()
-            .ok_or_else(|| "work's answers are not available in this build".to_owned());
-        let (standing, work) = match (standing, work) {
-            (Ok(standing), Ok(work)) => (standing, work),
-            (Err(cause), _) | (_, Err(cause)) => {
-                if reported.changed(Subject::Pass, &cause) {
-                    tracing::warn!(event = "thread_retention_withheld", cause = %cause);
-                }
-                return;
+        let result = self.execute(now, reported.previous.as_ref());
+        match result {
+            Ok(report) => {
+                reported.publish(report);
+                crate::state::worker_state(&self.home, "thread-retention", None);
             }
+            Err(error) => {
+                tracing::warn!(event="thread_retention_failed",%error);
+                crate::state::worker_state(
+                    &self.home,
+                    "thread-retention",
+                    Some(&error.to_string()),
+                );
+            }
+        }
+    }
+    fn execute(&self, now: Timestamp, previous: Option<&Report>) -> Result<Report, RetentionError> {
+        let deadline = Instant::now() + PASS_BUDGET;
+        let mut report = Report {
+            at: now,
+            outcomes: Vec::new(),
+            cleanup: None,
         };
-        reported.settled(&Subject::Pass);
-        let mut kept: BTreeSet<SessionRef> = standing.into_iter().collect();
-        let mut observed = Vec::new();
-        for project in &self.projects {
-            let subject = Subject::Project(project.slug.clone());
-            let answers = adapter
-                .finished_threads(&project.root)
-                .map_err(|error| error.to_string())
-                .and_then(|finished| {
-                    work.open_work_sessions(project)
-                        .map(|open| (finished, open))
-                        .map_err(|error| error.to_string())
-                });
-            match answers {
-                Ok((finished, open)) => {
-                    reported.settled(&subject);
-                    kept.extend(open);
-                    observed.extend(finished.into_iter().map(|thread| (&project.slug, thread)));
+        let runtime = Admitted::load(&self.home.opened(instrukt_core::home::Opening::Quiet))?
+            .generation
+            .global()
+            .runner_runtime()
+            .map_err(|_| RetentionError::StorageShape)?
+            .name()
+            .to_owned();
+        match self
+            .adapter(&runtime)
+            .and_then(|adapter| adapter.purge_capability()?.outstanding(OUTSTANDING))
+        {
+            Ok(PurgeCleanup::Observed(cleanup)) => {
+                for deletion in cleanup
+                    .in_progress
+                    .iter()
+                    .chain(&cleanup.held.sample)
+                    .chain(&cleanup.failed.sample)
+                {
+                    report_deletion(&mut report, deletion);
                 }
-                Err(cause) => {
-                    if reported.changed(subject, &cause) {
-                        tracing::warn!(event = "thread_retention_deferred", project = %project.slug, cause = %cause);
+                report.cleanup = Some(cleanup);
+            }
+            Ok(PurgeCleanup::Unsupported(reason)) => {
+                report.push(None, None, Outcome::Unsupported { reason });
+                return Ok(report);
+            }
+            Err(crate::runtime::RuntimeError::MissingCapability { .. }) => {
+                report.push(
+                    None,
+                    None,
+                    Outcome::Unsupported {
+                        reason: PurgeUnsupported::MissingCapability,
+                    },
+                );
+                return Ok(report);
+            }
+            Err(error) => tracing::warn!(event="thread_retention_cleanup_unavailable",%error),
+        }
+        if let Some(previous) = previous {
+            let roots = previous
+                .outcomes
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry.outcome,
+                        Outcome::Accepted
+                            | Outcome::Uncertain
+                            | Outcome::Deleted {
+                                cleanup: Cleanup::InProgress | Cleanup::Held | Cleanup::Failed
+                            }
+                    )
+                })
+                .filter_map(|entry| {
+                    entry
+                        .session
+                        .clone()
+                        .map(|session| (session, entry.command.clone()))
+                })
+                .collect::<BTreeMap<_, _>>();
+            for (root, command) in roots {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                if report
+                    .outcomes
+                    .iter()
+                    .any(|entry| entry.session.as_ref() == Some(&root))
+                {
+                    continue;
+                }
+                match self.observe(&root, now) {
+                    Ok(PurgeObservation::Observed(_)) => {}
+                    Ok(observation) => report_observation(&mut report, root, observation),
+                    Err(error) => {
+                        tracing::warn!(event="thread_retention_settlement_unavailable",%root,%error);
+                        report.push(Some(root), command, Outcome::Uncertain);
                     }
                 }
             }
         }
-        let listed: BTreeSet<&SessionRef> = observed.iter().map(|(_, t)| &t.session).collect();
-        reported.retain_threads(&listed);
-        for (project, thread) in &observed {
-            let subject = Subject::Activity(thread.session.clone());
-            if thread.latest_activity.is_some() {
-                reported.settled(&subject);
-            } else if reported.changed(subject, "unknown") {
-                tracing::warn!(event = "thread_activity_unknown", project = %project, session = %thread.session);
-            }
+        if cleanup_defers(report.cleanup.as_ref()) {
+            report.push(
+                None,
+                None,
+                Outcome::Deferred {
+                    cause: Deferral::OutstandingLimit,
+                },
+            );
+            return Ok(report);
         }
-        // A window reaching before the earliest instant leaves nothing old
-        // enough.
-        let Ok(cutoff) = now.checked_sub(self.window) else {
-            return;
+        let initial = match self.inventory(now, &mut report, deadline) {
+            Ok(facts) => facts,
+            Err(outcome) => {
+                report.push(None, None, outcome);
+                return Ok(report);
+            }
         };
-        for (project, thread) in eligible(&observed, &kept, cutoff) {
-            let subject = Subject::Archive(thread.session.clone());
-            match adapter.archive(thread, now) {
-                Ok(ArchiveOutcome::Archived) => {
-                    reported.settled(&subject);
-                    tracing::info!(
-                        event = "thread_archived",
-                        project = %project,
-                        session = %thread.session,
-                        finished_at = ?thread.finished_at,
-                        latest_activity = ?thread.latest_activity,
-                    );
-                }
-                Ok(outcome) => {
-                    reported.settled(&subject);
-                    tracing::debug!(event = "thread_archive_skipped", project = %project, session = %thread.session, outcome = ?outcome);
+        let mut candidates = initial
+            .entries
+            .values()
+            .filter(|thread| {
+                thread.present
+                    && thread.finished_at.is_some_and(|at| at <= initial.cutoff)
+                    && thread
+                        .latest_activity
+                        .is_some_and(|at| at <= initial.cutoff)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        candidates.sort_by(|a, b| {
+            a.latest_activity
+                .cmp(&b.latest_activity)
+                .then(a.session.cmp(&b.session))
+        });
+        let mut covered = BTreeSet::new();
+        let mut attempts = 0;
+        let mut admitted = report
+            .cleanup
+            .as_ref()
+            .map_or(0, |cleanup| cleanup.in_progress.len());
+        for candidate in candidates.into_iter().take(OBSERVATIONS) {
+            if attempts >= ATTEMPTS || Instant::now() >= deadline {
+                break;
+            }
+            if covered.contains(&candidate.session) {
+                continue;
+            }
+            if admitted >= OUTSTANDING {
+                report.push(
+                    None,
+                    None,
+                    Outcome::Deferred {
+                        cause: Deferral::OutstandingLimit,
+                    },
+                );
+                break;
+            }
+            let root = candidate.session;
+            let loss = match self.observe(&root, now) {
+                Ok(PurgeObservation::Observed(loss)) if loss.root == root => loss,
+                Ok(observation) => {
+                    report_observation(&mut report, root, observation);
+                    continue;
                 }
                 Err(error) => {
-                    let cause = error.to_string();
-                    if reported.changed(subject, &cause) {
-                        tracing::warn!(event = "thread_archive_failed", project = %project, session = %thread.session, cause = %cause);
+                    tracing::warn!(event="thread_retention_observation_failed",%root,%error);
+                    report.push(
+                        Some(root),
+                        None,
+                        Outcome::Deferred {
+                            cause: Deferral::Unavailable,
+                        },
+                    );
+                    continue;
+                }
+            };
+            if let Err(outcome) = self.authorize(&loss, now, &mut report, deadline, &covered) {
+                report.push(Some(root), None, outcome);
+                continue;
+            }
+            if Instant::now() >= deadline {
+                report.push(
+                    Some(root),
+                    None,
+                    Outcome::Deferred {
+                        cause: Deferral::WorkBudget,
+                    },
+                );
+                break;
+            }
+            let command =
+                PurgeCommandId::derive(&loss).map_err(|_| RetentionError::StorageShape)?;
+            covered.extend(loss.members.iter().map(|member| member.session.clone()));
+            attempts += 1;
+            let outcome = match self
+                .adapter(root.runtime.as_str())
+                .and_then(|adapter| adapter.purge_capability()?.submit(&loss, &command, now))
+            {
+                Ok(outcome) => submission_outcome(outcome),
+                Err(error) => {
+                    tracing::warn!(event="thread_retention_submission_uncertain",command=%command.as_str(),%error);
+                    Outcome::Uncertain
+                }
+            };
+            if matches!(
+                outcome,
+                Outcome::Accepted
+                    | Outcome::Uncertain
+                    | Outcome::Deleted {
+                        cleanup: Cleanup::InProgress
                     }
+            ) {
+                admitted += 1;
+            }
+            report.push(Some(root), Some(command), outcome);
+        }
+        Ok(report)
+    }
+    fn adapter(
+        &self,
+        runtime: &str,
+    ) -> Result<Arc<dyn RuntimeAdapter>, crate::runtime::RuntimeError> {
+        self.wiring.runtimes.adapter(runtime, &self.env)
+    }
+    fn observe(
+        &self,
+        root: &SessionRef,
+        now: Timestamp,
+    ) -> Result<PurgeObservation, crate::runtime::RuntimeError> {
+        self.adapter(root.runtime.as_str())?
+            .purge_capability()?
+            .observe(root, now)
+    }
+    fn inventory(
+        &self,
+        now: Timestamp,
+        report: &mut Report,
+        deadline: Instant,
+    ) -> Result<Facts, Outcome> {
+        let candidate = Admitted::load(&self.home.opened(instrukt_core::home::Opening::Quiet))
+            .map_err(|error| {
+                tracing::warn!(event="thread_retention_admission_unavailable",%error);
+                Outcome::Deferred {
+                    cause: Deferral::Unavailable,
+                }
+            })?;
+        let admitted = &candidate.generation;
+        let window = admitted.thread_retention().ok_or(Outcome::Off)?;
+        let cutoff = now.checked_sub(window).map_err(|_| Outcome::Deferred {
+            cause: Deferral::WorkBudget,
+        })?;
+        let runtime = admitted
+            .global()
+            .runner_runtime()
+            .map_err(|_| Outcome::Deferred {
+                cause: Deferral::Unavailable,
+            })?;
+        let adapter = self
+            .adapter(runtime.name())
+            .map_err(|_| Outcome::Unsupported {
+                reason: PurgeUnsupported::MissingCapability,
+            })?;
+        let purge = adapter
+            .purge_capability()
+            .map_err(|_| Outcome::Unsupported {
+                reason: PurgeUnsupported::MissingCapability,
+            })?;
+        let projects = admitted
+            .projects()
+            .iter()
+            .map(|project| ProjectRef {
+                slug: project.slug.clone(),
+                root: project.checkout.clone(),
+            })
+            .collect::<Vec<_>>();
+        let mut inventory = BTreeMap::new();
+        let mut entries = BTreeMap::new();
+        for project in &projects {
+            if Instant::now() >= deadline {
+                return Err(Outcome::Deferred {
+                    cause: Deferral::WorkBudget,
+                });
+            }
+            match purge.inventory(&project.root) {
+                Ok(PurgeInventory::Threads(threads)) => {
+                    for thread in threads {
+                        if inventory
+                            .insert(thread.session.clone(), project.slug.clone())
+                            .is_some()
+                        {
+                            return Err(Outcome::Deferred {
+                                cause: Deferral::ProjectChanged,
+                            });
+                        }
+                        entries.insert(thread.session.clone(), thread);
+                    }
+                }
+                Ok(PurgeInventory::Unsupported(reason)) => {
+                    return Err(Outcome::Unsupported { reason });
+                }
+                Err(error) => {
+                    tracing::warn!(event="thread_retention_inventory_unavailable",project=%project.slug,%error);
+                    report.push(
+                        None,
+                        None,
+                        Outcome::Deferred {
+                            cause: Deferral::InventoryUnavailable,
+                        },
+                    );
                 }
             }
         }
+        let mut protected = crate::standing::held_sessions(
+            &RunnerState::new(&self.home.opened(instrukt_core::home::Opening::Quiet)),
+            adapter.runtime_name(),
+        )
+        .map_err(|error| {
+            tracing::warn!(event="thread_retention_standing_unavailable",%error);
+            Outcome::Deferred {
+                cause: Deferral::ProtectionUnavailable,
+            }
+        })?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        let work = self.wiring.work.as_ref().ok_or(Outcome::Deferred {
+            cause: Deferral::ProtectionUnavailable,
+        })?;
+        for project in &projects {
+            if Instant::now() >= deadline {
+                return Err(Outcome::Deferred {
+                    cause: Deferral::WorkBudget,
+                });
+            }
+            protected.extend(work.open_sessions.open_work_sessions(project).map_err(|error|{tracing::warn!(event="thread_retention_work_unavailable",project=%project.slug,%error);Outcome::Deferred{cause:Deferral::ProtectionUnavailable}})?);
+        }
+        let company = self.wiring.company.as_ref().ok_or(Outcome::Deferred {
+            cause: Deferral::MembershipUnavailable,
+        })?;
+        let membership = company.cold_membership(&self.home).map_err(|error| {
+            tracing::warn!(event="thread_retention_membership_unavailable",%error);
+            Outcome::Deferred {
+                cause: Deferral::MembershipUnavailable,
+            }
+        })?;
+        if membership.home() != self.home.root() {
+            return Err(Outcome::Deferred {
+                cause: Deferral::MembershipUnavailable,
+            });
+        }
+        Ok(Facts {
+            inventory,
+            entries,
+            protected,
+            membership,
+            cutoff,
+            runtime: RuntimeName::parse(runtime.name()).map_err(|_| Outcome::Deferred {
+                cause: Deferral::Unavailable,
+            })?,
+        })
+    }
+    fn authorize(
+        &self,
+        loss: &LossSet,
+        now: Timestamp,
+        report: &mut Report,
+        deadline: Instant,
+        reservations: &BTreeSet<SessionRef>,
+    ) -> Result<Release, Outcome> {
+        // These are fresh owner answers immediately before native preflight;
+        // none of their transactions survives this call.
+        if loss.members.is_empty() || loss.members.len() > _eligibility::MAX_LOSS_MEMBERS {
+            return Err(Outcome::Deferred {
+                cause: Deferral::WorkBudget,
+            });
+        }
+        let mut facts = self.inventory(now, report, deadline)?;
+        facts.protected.extend(reservations.iter().cloned());
+        if loss.root.runtime != facts.runtime {
+            return Err(Outcome::Deferred {
+                cause: Deferral::Changed,
+            });
+        }
+        let selection = SelectionRevision::current(facts.membership.revision());
+        let expected = loss
+            .members
+            .iter()
+            .filter(|member| {
+                member.provenance
+                    == crate::runtime::purge::ConversationProvenance::HumanParticipation
+                    || facts.membership.session(&member.session)
+                        == crate::interfaces::Membership::Confirmed
+            })
+            .filter_map(|member| member.dialogue.clone())
+            .collect::<Vec<_>>();
+        let captures =
+            crate::history::capture_many(&self.home, &loss.source, &expected, &selection);
+        let dialogue = loss
+            .members
+            .iter()
+            .map(|member| {
+                let capture = captures
+                    .get(&member.session.id)
+                    .cloned()
+                    .unwrap_or(Capture::Absent);
+                (
+                    member.session.clone(),
+                    DialogueEvidence {
+                        membership: facts.membership.session(&member.session),
+                        capture,
+                        selection: selection.clone(),
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let extraction = self
+            .wiring
+            .behavioral_extraction
+            .completion(&_eligibility::coverage(self.home.root(), loss));
+        _eligibility::eligible(&Evidence {
+            home: self.home.root(),
+            loss,
+            inventory: &facts.inventory,
+            protected: &facts.protected,
+            dialogue: &dialogue,
+            extraction: &extraction,
+            cutoff: facts.cutoff,
+        })
+        .map_err(|cause| Outcome::Deferred { cause })
     }
 }
 
-/// The threads of `observed` a pass attempts to archive, longest quiet
-/// first, ties by native id, at most [`ARCHIVE_ATTEMPTS_PER_PASS`]: quiet,
-/// not pinned, not in `kept`, and both finished and last active at or before
-/// `cutoff`. A thread with an unknown time is not eligible.
-fn eligible<'a, P>(
-    observed: &'a [(P, FinishedThread)],
-    kept: &BTreeSet<SessionRef>,
+struct Facts {
+    inventory: BTreeMap<SessionRef, ProjectSlug>,
+    entries: BTreeMap<SessionRef, InventoryThread>,
+    protected: BTreeSet<SessionRef>,
+    membership: Arc<dyn ColdMembership>,
     cutoff: Timestamp,
-) -> Vec<&'a (P, FinishedThread)> {
-    let mut eligible: Vec<_> = observed
-        .iter()
-        .filter(|(_, thread)| {
-            thread.quiet
-                && !thread.pinned
-                && !kept.contains(&thread.session)
-                && thread.finished_at.is_some_and(|at| at <= cutoff)
-                && thread.latest_activity.is_some_and(|at| at <= cutoff)
-        })
-        .collect();
-    eligible.sort_by(|(_, a), (_, b)| {
-        a.latest_activity
-            .cmp(&b.latest_activity)
-            .then_with(|| a.session.id.as_str().cmp(b.session.id.as_str()))
-    });
-    eligible.truncate(ARCHIVE_ATTEMPTS_PER_PASS);
-    eligible
+    runtime: RuntimeName,
+}
+
+fn cleanup_defers(cleanup: Option<&OutstandingCleanup>) -> bool {
+    cleanup.is_none_or(|cleanup| !cleanup.complete || cleanup.in_progress.len() >= OUTSTANDING)
+}
+
+fn report_deletion(report: &mut Report, deletion: &Deletion) {
+    report.push(
+        Some(deletion.root.clone()),
+        Some(deletion.command.clone()),
+        Outcome::Deleted {
+            cleanup: deletion.cleanup,
+        },
+    );
+}
+
+fn report_observation(report: &mut Report, root: SessionRef, observation: PurgeObservation) {
+    match observation {
+        PurgeObservation::Deleted(deletion) => report_deletion(report, &deletion),
+        PurgeObservation::ExternallyAbsent => {
+            report.push(Some(root), None, Outcome::ExternallyAbsent)
+        }
+        PurgeObservation::Unsupported(reason) => {
+            report.push(Some(root), None, Outcome::Unsupported { reason })
+        }
+        PurgeObservation::Observed(_) => report.push(Some(root), None, Outcome::Changed),
+    }
+}
+
+fn submission_outcome(outcome: PurgeOutcome) -> Outcome {
+    match outcome {
+        PurgeOutcome::Unsupported { reason } => Outcome::Unsupported { reason },
+        PurgeOutcome::Changed => Outcome::Changed,
+        PurgeOutcome::ExternallyAbsent => Outcome::ExternallyAbsent,
+        PurgeOutcome::Unsubmitted => Outcome::Unsubmitted,
+        PurgeOutcome::Accepted => Outcome::Accepted,
+        PurgeOutcome::Uncertain => Outcome::Uncertain,
+        PurgeOutcome::Rejected => Outcome::Rejected,
+        PurgeOutcome::Deleted(deletion) => Outcome::Deleted {
+            cleanup: deletion.cleanup,
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{OUTSTANDING, Outcome, Report, cleanup_defers, report_observation};
+    use instrukt_core::ids::SessionRef;
+    use instrukt_runtime::purge::{
+        Cleanup, CleanupCount, Deletion, OutstandingCleanup, PurgeCommandId, PurgeObservation,
+        PurgeSource, RealizationId,
+    };
+    use jiff::Timestamp;
 
-    fn at(text: &str) -> Timestamp {
-        text.parse().unwrap()
+    fn source() -> PurgeSource {
+        PurgeSource {
+            source: "source".into(),
+            incarnation: instrukt_runtime::cold_text::SourceIncarnation::new("generation".into()),
+            realization: RealizationId::new("realization".into()),
+        }
+    }
+    fn cleanup() -> OutstandingCleanup {
+        OutstandingCleanup::empty(source())
+    }
+    fn deletion(cleanup: Cleanup) -> Deletion {
+        let root = SessionRef::parse("t3:root").unwrap();
+        Deletion {
+            source: source(),
+            root: root.clone(),
+            command: PurgeCommandId::parse("command").unwrap(),
+            affected: vec![root],
+            cleanup,
+        }
+    }
+    fn report() -> Report {
+        Report {
+            at: Timestamp::UNIX_EPOCH,
+            outcomes: Vec::new(),
+            cleanup: None,
+        }
     }
 
-    fn thread(id: &str, finished: &str, active: &str) -> ((), FinishedThread) {
-        (
-            (),
-            FinishedThread {
-                session: SessionRef::parse(&format!("t3:{id}")).unwrap(),
-                finished_at: Some(at(finished)),
-                latest_activity: Some(at(active)),
-                quiet: true,
-                pinned: false,
+    #[test]
+    fn in_progress_at_the_bound_defers_new_deletion() {
+        let cleanup = OutstandingCleanup {
+            in_progress: vec![deletion(Cleanup::InProgress); OUTSTANDING],
+            complete: true,
+            ..cleanup()
+        };
+        assert!(cleanup_defers(Some(&cleanup)));
+    }
+    #[test]
+    fn unknown_cleanup_counts_defer_new_deletion() {
+        assert!(cleanup_defers(None));
+        let mut incomplete = cleanup();
+        incomplete.complete = false;
+        assert!(cleanup_defers(Some(&incomplete)));
+    }
+    #[test]
+    fn dependency_held_and_failed_cleanup_do_not_block_new_deletion() {
+        let cleanup = OutstandingCleanup {
+            complete: true,
+            held: CleanupCount {
+                count: OUTSTANDING,
+                sample: vec![deletion(Cleanup::Held)],
             },
-        )
+            failed: CleanupCount {
+                count: OUTSTANDING,
+                sample: vec![deletion(Cleanup::Failed)],
+            },
+            ..cleanup()
+        };
+        assert!(!cleanup_defers(Some(&cleanup)));
+        let mut report = report();
+        super::report_deletion(&mut report, &cleanup.held.sample[0]);
+        super::report_deletion(&mut report, &cleanup.failed.sample[0]);
+        assert!(matches!(
+            report.outcomes[0].outcome,
+            Outcome::Deleted {
+                cleanup: Cleanup::Held
+            }
+        ));
+        assert!(matches!(
+            report.outcomes[1].outcome,
+            Outcome::Deleted {
+                cleanup: Cleanup::Failed
+            }
+        ));
     }
-
-    fn ids(chosen: &[&((), FinishedThread)]) -> Vec<String> {
-        chosen
-            .iter()
-            .map(|(_, thread)| thread.session.id.to_string())
-            .collect()
-    }
-
-    const CUTOFF: &str = "2026-11-01T00:00:00Z";
-
     #[test]
-    fn the_longest_quiet_go_first_and_equal_quiet_by_native_id() {
-        let observed = [
-            thread("c", "2026-10-01T00:00:00Z", "2026-10-03T00:00:00Z"),
-            thread("b", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z"),
-            thread("a", "2026-10-01T00:00:00Z", "2026-10-03T00:00:00Z"),
-        ];
-        let chosen = eligible(&observed, &BTreeSet::new(), at(CUTOFF));
-        assert_eq!(ids(&chosen), ["b", "a", "c"]);
-    }
-
-    #[test]
-    fn a_pass_attempts_no_more_than_its_bound() {
-        let observed: Vec<_> = (0..ARCHIVE_ATTEMPTS_PER_PASS + 5)
-            .map(|n| {
-                thread(
-                    &format!("t{n:03}"),
-                    "2026-10-01T00:00:00Z",
-                    "2026-10-02T00:00:00Z",
-                )
-            })
-            .collect();
-        let chosen = eligible(&observed, &BTreeSet::new(), at(CUTOFF));
-        assert_eq!(chosen.len(), ARCHIVE_ATTEMPTS_PER_PASS);
-    }
-
-    #[test]
-    fn a_thread_with_an_unknown_time_is_not_eligible() {
-        let (_, mut unknown_activity) = thread("a", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z");
-        unknown_activity.latest_activity = None;
-        let (_, mut unknown_finish) = thread("b", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z");
-        unknown_finish.finished_at = None;
-        let observed = [((), unknown_activity), ((), unknown_finish)];
-        assert!(eligible(&observed, &BTreeSet::new(), at(CUTOFF)).is_empty());
-    }
-
-    #[test]
-    fn a_thread_active_exactly_at_the_cutoff_is_eligible_and_one_after_it_is_not() {
-        let observed = [
-            thread("at", "2026-10-01T00:00:00Z", CUTOFF),
-            thread("after", "2026-10-01T00:00:00Z", "2026-11-01T00:00:01Z"),
-        ];
-        let chosen = eligible(&observed, &BTreeSet::new(), at(CUTOFF));
-        assert_eq!(ids(&chosen), ["at"]);
+    fn an_external_tombstone_is_never_a_retention_deletion() {
+        let mut report = report();
+        report_observation(
+            &mut report,
+            SessionRef::parse("t3:root").unwrap(),
+            PurgeObservation::ExternallyAbsent,
+        );
+        assert_eq!(report.outcomes[0].outcome, Outcome::ExternallyAbsent);
+        assert!(report.outcomes[0].command.is_none());
     }
 }

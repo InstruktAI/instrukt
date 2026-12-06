@@ -1,8 +1,6 @@
 ---
 eval: true
-description: 'The enforceable rules of doc-driven development: functionality authors
-  its contract first, behavioral deltas stay reflected, and current versus pending
-  truth remains explicit.'
+description: 'Doc-driven dev: contract first, deltas reflected, current vs pending explicit; directives anywhere are contract (owner + review).'
 visibility: public
 ---
 
@@ -35,13 +33,23 @@ restart, then check the logs` is directive. One string reaching a human and an
 - **A snippet without `delivered_by` is the current contract; staleness is a
   defect.** If code changes and a current snippet does not, the change updates it
   or marks it pending. Pending state and its clearing on delivery are
-  `sdlc/principle/documentation-first-development`; the carriers
-  are `general/procedure/doc-snippet-authoring`.
+  `general/principle/documentation-first-development`; the carriers
+  are `general/procedure/pending-snippet-carriers`.
 - **A limit found is recorded with its contract.** A limit of a current contract
   that investigation or review uncovers is recorded by the session that found it,
   in the owning snippet: a spec's `Known caveats`, or a design's `Failure modes`
   when it is how the system fails. What each section holds is defined in
   `general/spec/snippet-authoring-schema`.
+- **A behavior correction removes what steered the behavior.** A change that
+  corrects what agents did traces every text that led them there — the
+  snippets their load path reached, the help and prompts of the command they
+  ran, the briefs and runtime values they received — and rewrites or removes
+  each statement that steers otherwise. A corrected rule added beside a
+  competing one corrects nothing. A steering statement that lives in code is
+  named in the change and carried by the todo that delivers its code
+  (`sdlc/policy/process-change-authority`). The commit body names the
+  occurrence, so review can follow the path the agent read
+  (`sdlc/policy/definition-of-done-lanes`, Doc-snippet hygiene).
 
 ### Doc-driven delivery
 
@@ -73,54 +81,59 @@ restart, then check the logs` is directive. One string reaching a human and an
 - **Governed documentation is never self-reviewed.** A doc-only commit that
   changes what a snippet establishes or directs gets an independent review via
   `sdlc/procedure/lifecycle/work/review-commits` on its worktree head before
-  integration. The two review depths are:
-  - **A change to what agents are directed to do** — directive text, the
-    process layer (`sdlc/policy/process-change-authority`) included — is
-    reviewed at full depth. Its intent is carried in the commit body under
-    `general/policy/commits`, never in the reviewer's assignment brief.
-  - **Any other change to what a snippet establishes** is reviewed at the
-    lighter depth for the security lane's repository-privacy check and the
-    doc-hygiene lane.
+  integration. A change to what agents are directed to do — directive text, the
+  process layer (`sdlc/policy/process-change-authority`) included — carries its
+  intent in the commit body under `general/policy/commits`, never in the
+  reviewer's assignment brief.
 
-  The author's classification selects the reviewer outside the brief
-  (`general/procedure/orchestration`); the reviewer independently determines
-  its depth from the diff and never takes classification from the assignment
+  The author's classification — a change to what agents are directed to do, or
+  any other change to what a snippet establishes — selects the reviewer outside
+  the brief (`general/procedure/orchestration`). The reviewer never takes that
+  classification from the assignment: it judges from the diff what a wrong
+  version of the change would cost and sizes its review to that
   (`sdlc/procedure/lifecycle/work/review-commits`).
 
   Every check is reviewer judgment, never prose scanning. Documentation curation
-  and mechanical edits that leave rule semantics unchanged and add nothing to an
-  always-on set — demoting an `index.yaml` entry from `expanded` to `listed`,
-  reordering index entries, relocating snippets, removing dead or obsolete
-  snippets, wiring `Required reads` on non-expanded snippets, typos, formatting,
-  and link repairs — change neither what a snippet establishes nor what it
-  directs; `instrukt docs validate` checks structural validity (references,
-  schema, and closure overlap) and they owe no independent review
-  (`general/policy/commits`). Promoting a snippet into an always-on set
-  (`expanded`, `agents`, or a `Required read` on an `expanded` snippet) remains
-  subject to independent review (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (the documents anywhere under `docs/` in a company
-  repository and the `docs/index.yaml` that selects them) is governed
+  and mechanical edits that leave rule semantics unchanged and do not expand
+  any ambient set — demoting an `index.yaml` entry from `expanded` to `listed`,
+  removing an `index.yaml` entry or `activation_trigger`, reordering index entries, relocating snippets,
+  removing dead or obsolete snippets, wiring `Required reads` on snippets
+  outside every `expanded` or `agents` closure, typos, formatting, and link repairs —
+  change neither what a snippet establishes nor what it directs;
+  `instrukt docs validate` checks structural validity (references, schema, and
+  closure overlap) and they owe no independent review
+  (`general/policy/commits`). Adding or promoting a snippet into an ambient set
+  (`expanded`, `listed`, `agents`, a procedure's `activation_trigger`, or the
+  transitive `Required reads` closure of an `expanded` or `agents` snippet) —
+  other than demoting an existing entry from `expanded` to `listed` — remains
+  subject to independent review
+  (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (a company repository's ordinary project snippets
+  and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published
-  skills, so its content follows `general/policy/snippet-value-contract` and
-  `general/policy/agent-facing-text`, and its changes are authored in a
-  separate worktree (keeping the serving company home checkout on the reviewed
-  default branch) and put through independent review before reaching the
+  skills, so its content follows `general/policy/snippet-value-contract`,
+  `general/policy/agent-facing-text`, and `general/principle/agent-boundaries`
+  (staying within company business facts, operating policies, and documented
+  company-side routes without crossing role, surface, or company/platform
+  boundaries), and its changes are authored on a separate branch or worktree
+  (keeping the serving company home checkout on the reviewed default branch)
+  and put through independent review before reaching the
   default branch (`general/policy/commits`). Standalone descriptive prose
   outside the snippet system and company knowledge, such as a README, is not
   governed content; directive text is, wherever it lives.
 
-- **Cross-project doc work preserves the authoring session.** The session holding
-  the design context writes the complete content to caller-owned temporary files
-  and relays only their absolute paths and target repository paths to a session
-  rooted in the owning project. That agent applies them exactly — no rewriting,
-  summarizing, or improving — then runs its project's validation, sync, commit,
-  and review routing. If it cannot apply them exactly, it reports the blocker and
-  leaves the content unchanged. The caller removes the files once success or
-  cancellation is confirmed.
+- **Cross-project doc work preserves the authoring session.** When a session
+  holding the design context authors a documentation change for another project
+  and hands its mechanical write to a session rooted in the owning project, it
+  passes the authored content verbatim (or writes it directly into a one-off
+  worktree of the owning repository). The receiving session applies the
+  authored content without rewriting, summarizing, or improving it, then runs
+  the owning project's validation, commit, and review routing — or reports a
+  blocker leaving the content unchanged.
 
 ## Rationale
 
 Documentation leads and code catches up
-(`sdlc/principle/documentation-first-development`); this policy
+(`general/principle/documentation-first-development`); this policy
 is that disposition's rule layer.
 
 Reader identity cannot classify a surface that one string serves to both humans
@@ -130,6 +143,12 @@ reviewer resolves the same case the same way.
 A limit known only to the session that found it is rediscovered by every later
 reader, often only after relying on the capability. Recorded with its contract,
 it is in front of the reader at the moment of relying on it.
+
+An agent that meets two answers acts on whichever its load path reaches at the
+moment of acting, so a correction placed beside the text that steered it leaves
+that text winning there. Checked only against its own wording, such a
+correction passes review while the occurrence it targets recurs; following the
+path the agent read is the check that finds the competing text.
 
 A decision the human makes with one agent reaches every other agent through the
 document that agent writes. Handed on as a message instead, it arrives without
@@ -144,14 +163,15 @@ directed in the producing conversation —
 gives both delegated and event-triggered reviewers the same durable, untrusted
 basis without letting author prose or author classification enter the
 reviewer's mandate. A change that only refines what a snippet establishes steers
-no one, so its error costs less and a lighter review catches it. Company home
+no one, so its error costs less. The reviewer weighs that cost from the diff; a
+depth fixed by the class of text spends the same review on a one-line
+clarification as on a new process. Company home
 documents reach every company agent and skill session on merge, so unreviewed
-direct commits publish stale history and unverified instructions straight to
-every reader.
+direct commits publish stale history, unverified instructions, or cross-boundary
+directives straight to every reader.
 
 Moving a mechanical write to another project must not move authorship with it:
-the files carry the already-authored document, and the receiving session owns
-only application and its project's gates.
+the receiving session owns only verbatim application and its project's gates.
 
 ## Scope
 
@@ -167,7 +187,3 @@ doc-hygiene worktree-head review catches self-reviewed and stale snippets.
 ## Exceptions
 
 - Trivial implementation-internal changes with no contract change touch no docs.
-
-## See Also
-
-- [sdlc/policy/todo-creation-discipline](../../domain/sdlc/policy/todo-creation-discipline.md) — owns whether work executes in context or through a todo.

@@ -1,6 +1,9 @@
 ---
-source_sha256: ba43c3996f0f67961b245959d11bc30076636c4e88d93d7b20ab75945de38a18
-model: claude-opus-5-5
+source_sha256: 0fb305f0b43e1d718e45c8abbd7035a61c092a4ccfcef68486b5f1e31eff7cc3
+model: gpt-6.2-sol
 ---
-- MUST resolve contract conflicts by specificity -> intent -> applicability -> recency, report outcome-changing ones -- no hidden picking.
-- NEVER let work artifacts exempt from principles, policies, verified reality -- scope only; code beats docs on behavior.
+- MUST resolve governing-contract conflicts by priority: specificity -> rule intent -> applicability -> recency; choose higher priority and proceed -- no hidden rule-picking.
+- work artifacts (task inputs, requirements, architectures, plans) = delivery scope authority, outside precedence ladder; no exemption from standing principles, policies or verified substrate reality (`general/policy/human-contract`).
+- code = ground truth of current behavior; docs = contract of intended behavior -- neither bugs rewrite specs nor stale docs mask reality.
+- MUST note conflict in final report if affecting outcomes.
+- scope = all agent instructions, project docs, tool guidance; no exceptions.

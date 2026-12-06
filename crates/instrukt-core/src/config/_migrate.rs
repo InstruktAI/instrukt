@@ -1,133 +1,45 @@
-//! One-way conversion of owned configuration: each document kind's older
-//! schema versions into its current one, and the machine's old agent
-//! selection into `agents.yaml`.
-use super::{Agents, ConfigError, Layer, LayerKind, SHIPPED_AGENTS};
-use crate::{fsx::atomic_write, home::Home};
+//! One-way conversion of owned configuration: each document kind's schema
+//! versions from its baseline into its current one.
+use super::LayerKind;
 use serde_yaml_ng::Value;
 
-pub(super) fn selection(
-    home: &Home,
-    layer: &Layer,
-    value: &mut Value,
-    persist: bool,
-) -> Result<Option<Value>, ConfigError> {
-    if !matches!(layer, Layer::Global) {
-        return Ok(None);
-    }
-    let Some(old) = value.get_mut("agents").and_then(Value::as_mapping_mut) else {
-        return Ok(None);
-    };
-    let mut next: Value =
-        serde_yaml_ng::from_str(SHIPPED_AGENTS).map_err(|e| invalid(e.to_string()))?;
-    let mut changed = false;
-    for key in ["order", "tier"] {
-        if let Some(v) = old.get(key) {
-            next["default"][key] = v.clone();
-            changed = true;
+/// The global schema version that retired the archive preference: earlier
+/// global documents may still carry `runner.archive_finished_after`.
+const ARCHIVE_RETIRED: u64 = 10;
+
+/// The global schema version that replaced polymorphic `runner.autostart`
+/// (`bool | {<kind>: bool}`) with explicit `{enabled, prep, work}` controls.
+const AUTOSTART_SPLIT_GLOBAL: u64 = 11;
+
+/// The project schema version that replaced polymorphic `runner.autostart`
+/// (`bool | {<kind>: bool}`) with explicit `{enabled, prep, work}` controls.
+const AUTOSTART_SPLIT_PROJECT: u64 = 7;
+
+/// The global schema version that retired `modules.events` and
+/// `modules.blueprint` and restricted `modules.todos` to project layers.
+const MODULES_CONSOLIDATED_GLOBAL: u64 = 13;
+
+/// The project schema version that retired `modules.events` and
+/// `modules.blueprint` (and their `requires` entries) and restricted
+/// `modules.history` to the global layer.
+const MODULES_CONSOLIDATED_PROJECT: u64 = 8;
+
+/// `value`, a document of `kind` at an older schema version, converted to its
+/// kind's current version: the archive preference of an earlier global
+/// document retired with destructive retention off, legacy `runner.autostart`
+/// shapes converted to explicit `prep`/`work` controls (inheriting explicit
+/// global kind settings when `kind == LayerKind::Project` and `global` is
+/// supplied), retired/cross-layer `modules.*` and `requires` entries stripped,
+/// every other setting kept, and the kind's version stamped.
+pub(super) fn upcycle(mut value: Value, kind: LayerKind, global: Option<&Value>) -> Value {
+    let from = value.get("schema_version").and_then(Value::as_u64);
+    if let Some(from) = from {
+        if kind == LayerKind::Global {
+            retire_archive_preference(&mut value, from);
         }
+        migrate_autostart(&mut value, from, kind, global);
+        migrate_modules(&mut value, from, kind);
     }
-    // A migrated machine-wide order or tier leaves the file naming no role,
-    // so every shipped role keeps its shipped order and tier and the
-    // migrated ones reach only roles without a shipped entry. A profile
-    // chain migrated below reaches every role that selects that profile and
-    // tier.
-    if changed {
-        next["roles"] = Value::Mapping(Default::default());
-    }
-    for (name, fields) in old.iter() {
-        let Some(name) = name.as_str() else {
-            continue;
-        };
-        if matches!(name, "order" | "tier") {
-            continue;
-        }
-        for tier in ["light", "standard", "strong", "premium"] {
-            let Some(chain) = fields.get(tier) else {
-                continue;
-            };
-            let profile = if name == "gemini" {
-                "antigravity"
-            } else {
-                name
-            };
-            if !matches!(profile, "codex" | "claude" | "antigravity") {
-                return Err(invalid(format!(
-                    "no migration for selection profile `{name}`"
-                )));
-            }
-            let entries = chain
-                .as_sequence()
-                .ok_or_else(|| invalid("model chain is not a sequence"))?;
-            let mut converted = Vec::new();
-            for entry in entries {
-                let mut entry = entry
-                    .as_mapping()
-                    .cloned()
-                    .ok_or_else(|| invalid("model entry is not a mapping"))?;
-                if let Some(options) = entry.remove("options") {
-                    let options = options
-                        .as_mapping()
-                        .ok_or_else(|| invalid("model options are not a mapping"))?;
-                    entry.extend(options.clone());
-                }
-                converted.push(Value::Mapping(entry));
-            }
-            next["profiles"][profile][tier] = Value::Sequence(converted);
-            changed = true;
-        }
-    }
-    if changed {
-        if let Some(order) = next["default"]["order"].as_sequence_mut() {
-            for item in order {
-                if item.as_str() == Some("gemini") {
-                    *item = "antigravity".into();
-                }
-            }
-        }
-        Agents::parse(&super::render_yaml(&next).map_err(|e| invalid(e.to_string()))?)?;
-    }
-    if changed && persist {
-        let _lock = crate::fsx::LockGuard::acquire(
-            &home.locks_dir().join("agents.lock"),
-            std::time::Duration::from_secs(10),
-        )?;
-        let text = super::render_yaml(&next).map_err(|e| invalid(e.to_string()))?;
-        Agents::parse(&text)?;
-        let dest = home.agents_file();
-        if dest.try_exists().map_err(|e| invalid(e.to_string()))? {
-            let existing = std::fs::read_to_string(&dest).map_err(|e| invalid(e.to_string()))?;
-            // Do not discard either user's choice when both files already own selection.
-            let _: Agents = Agents::parse(&existing)?;
-            if serde_yaml_ng::from_str::<Value>(&existing).map_err(|e| invalid(e.to_string()))?
-                != next
-            {
-                return Err(invalid(
-                    "agents.yaml already exists with different selections; reconcile it with the old global selections before retrying",
-                ));
-            }
-        } else {
-            atomic_write(&dest, text.as_bytes())?;
-        }
-    }
-    old.remove("order");
-    old.remove("tier");
-    for fields in old.values_mut().filter_map(Value::as_mapping_mut) {
-        for tier in ["light", "standard", "strong", "premium"] {
-            fields.remove(tier);
-        }
-    }
-    old.retain(|_, v| v.as_mapping().is_none_or(|m| !m.is_empty()));
-    Ok(changed.then_some(next))
-}
-/// `value`, a document of `kind` at schema version `from`, converted to its
-/// kind's current version: retired settings removed, every other setting
-/// kept, and the kind's version stamped.
-pub(super) fn upcycle(value: Value, from: u64, kind: LayerKind) -> Value {
-    let mut value = match kind {
-        LayerKind::Global => global(value, from),
-        LayerKind::Project => project(value, from),
-        LayerKind::Company => company(value, from),
-    };
     if let Value::Mapping(map) = &mut value {
         map.insert(
             Value::String("schema_version".to_owned()),
@@ -137,80 +49,92 @@ pub(super) fn upcycle(value: Value, from: u64, kind: LayerKind) -> Value {
     value
 }
 
-fn global(mut value: Value, from: u64) -> Value {
-    if from < 6
-        && let Some(Value::Mapping(modules)) = value.get_mut("modules")
-    {
-        // A declared connector gives a company conversations; the
-        // machine's switch is gone, whatever its value.
-        modules.remove(super::_schema::CONVERSATIONS);
-    }
-    if from < 7
-        && let Some(Value::Mapping(runtimes)) = value.get_mut("runtimes")
-    {
-        // An entry or a `runtimes` map this removal empties goes with it;
-        // one that is not a mapping is left for validation to report.
-        let mut emptied = false;
-        runtimes.retain(|_, entry| {
-            let Value::Mapping(actions) = entry else {
-                return true;
-            };
-            // `retire_thread` is the runtime action global schema 6 accepted
-            // and the current catalog does not define, whatever it holds later.
-            let removed = actions.remove("retire_thread").is_some();
-            let keep = !(removed && actions.is_empty());
-            emptied |= !keep;
-            keep
-        });
-        if emptied
-            && runtimes.is_empty()
-            && let Value::Mapping(map) = &mut value
-        {
-            map.remove("runtimes");
+fn migrate_modules(value: &mut Value, from: u64, kind: LayerKind) {
+    let strip_modules: &[&str] = match kind {
+        LayerKind::Global if from < MODULES_CONSOLIDATED_GLOBAL => {
+            &["events", "blueprint", "todos"]
         }
-    }
-    value
-}
-
-fn project(mut value: Value, from: u64) -> Value {
-    if from < 3
-        && let Value::Mapping(map) = &mut value
-    {
-        map.remove("actions");
-    }
-    value
-}
-
-fn company(mut value: Value, from: u64) -> Value {
-    if from < 6
-        && let Some(Value::Mapping(members)) = value.get_mut("members")
-    {
-        // A member entry no longer names a connector identity; an entry
-        // left without an email address stays a finding.
-        for (_, entry) in members.iter_mut() {
-            if let Value::Mapping(fields) = entry {
-                // The connectors that existed when schema 6 was written,
-                // whatever this binary supports later.
-                const V6_CONNECTOR_KEYS: [&str; 1] = ["slack"];
-                for connector in V6_CONNECTOR_KEYS {
-                    fields.remove(connector);
-                }
+        LayerKind::Project if from < MODULES_CONSOLIDATED_PROJECT => {
+            &["events", "blueprint", "history"]
+        }
+        _ => return,
+    };
+    let Some(root) = value.as_mapping_mut() else {
+        return;
+    };
+    if let Some(modules) = root.get_mut("modules").and_then(Value::as_mapping_mut) {
+        let mut removed = false;
+        for key in strip_modules {
+            if modules.remove(*key).is_some() {
+                removed = true;
             }
         }
+        if removed && modules.is_empty() {
+            root.remove("modules");
+        }
     }
-    value
+    if kind == LayerKind::Project
+        && let Some(requires) = root.get_mut("requires").and_then(Value::as_sequence_mut)
+    {
+        let before = requires.len();
+        requires.retain(|item| !matches!(item.as_str(), Some("events" | "blueprint")));
+        if requires.len() != before && requires.is_empty() {
+            root.remove("requires");
+        }
+    }
 }
 
-fn invalid(message: impl Into<String>) -> ConfigError {
-    ConfigError::InvalidValue {
-        key: "configuration migration".into(),
-        message: message.into(),
+fn migrate_autostart(value: &mut Value, from: u64, kind: LayerKind, global: Option<&Value>) {
+    let needs_migration = match kind {
+        LayerKind::Global => from < AUTOSTART_SPLIT_GLOBAL,
+        LayerKind::Project => from < AUTOSTART_SPLIT_PROJECT,
+        LayerKind::Company => false,
+    };
+    if !needs_migration {
+        return;
+    }
+    let Some(runner) = value.get_mut("runner").and_then(Value::as_mapping_mut) else {
+        return;
+    };
+    let key = Value::String("autostart".to_owned());
+    let Some(old) = runner.remove(&key) else {
+        return;
+    };
+    runner.insert(
+        key,
+        super::_autostart::migrate_legacy_for(old, kind, global),
+    );
+}
+
+/// The upgrade diagnostic owed when an earlier global document enabled the
+/// archive preference: it never becomes destructive retention.
+pub(super) fn retention_notice(value: &Value, from: u64, kind: LayerKind) -> Option<String> {
+    (kind == LayerKind::Global
+        && from < ARCHIVE_RETIRED
+        && value
+            .get("runner")
+            .and_then(|runner| runner.get("archive_finished_after"))
+            .is_some_and(|old| old.as_str() != Some("off")))
+    .then(super::_thread_retention::upgrade_notice)
+}
+
+fn retire_archive_preference(value: &mut Value, from: u64) {
+    if let Some(notice) = retention_notice(value, from, LayerKind::Global) {
+        tracing::warn!(event = "archive_preference_retired", notice);
+    }
+    if from < ARCHIVE_RETIRED
+        && let Some(runner) = value.get_mut("runner").and_then(Value::as_mapping_mut)
+    {
+        let retired = runner.remove("archive_finished_after").is_some();
+        if retired || runner.contains_key("purge_finished_after") {
+            runner.insert("purge_finished_after".into(), "off".into());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::upcycle;
+    use super::{retention_notice, upcycle};
     use crate::config::{GLOBAL_SCHEMA_VERSION, LayerKind, PROJECT_SCHEMA_VERSION};
     use serde_yaml_ng::Value;
 
@@ -218,57 +142,519 @@ mod tests {
         serde_yaml_ng::from_str(text).unwrap()
     }
 
-    /// A global schema-6 document converted to the current global schema.
-    fn global_6(text: &str) -> Value {
-        upcycle(
-            yaml(&format!("schema_version: 6\n{text}")),
-            6,
-            LayerKind::Global,
-        )
-    }
-
-    fn current_global(text: &str) -> Value {
-        yaml(&format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{text}"))
-    }
-
-    #[test]
-    fn a_global_schema_6_runtime_entry_loses_the_retired_action_and_keeps_the_rest() {
-        assert_eq!(
-            global_6(
-                "ticks: 'off'\nrunner: {runtime: t3}\nruntimes:\n  t3:\n    finish_thread: Settle it.\n    retire_thread: Archive it.\n"
-            ),
-            current_global(
-                "ticks: 'off'\nrunner: {runtime: t3}\nruntimes:\n  t3:\n    finish_thread: Settle it.\n"
-            ),
-        );
-    }
-
-    #[test]
-    fn a_global_schema_6_runtimes_map_the_removal_empties_goes() {
-        assert_eq!(
-            global_6("ticks: 'off'\nruntimes:\n  t3:\n    retire_thread: Archive it.\n"),
-            current_global("ticks: 'off'\n"),
-        );
-    }
-
-    #[test]
-    fn only_the_runtime_entry_the_removal_empties_goes() {
-        assert_eq!(
-            global_6(
-                "runtimes:\n  t3:\n    retire_thread: Archive it.\n  other:\n    finish_thread: Settle it.\n    retire_thread: Archive it.\n"
-            ),
-            current_global("runtimes:\n  other:\n    finish_thread: Settle it.\n"),
-        );
-    }
-
     #[test]
     fn a_project_schema_6_document_is_already_current() {
         let text = format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: p\nruntimes:\n  t3:\n    retire_thread: Archive it.\n"
         );
+        assert_eq!(upcycle(yaml(&text), LayerKind::Project, None), yaml(&text),);
+    }
+
+    #[test]
+    fn a_schema_9_archive_preference_converts_to_retention_off() {
+        let text = "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\n";
+        let upcycled = upcycle(yaml(text), LayerKind::Global, None);
         assert_eq!(
-            upcycle(yaml(&text), PROJECT_SCHEMA_VERSION, LayerKind::Project),
-            yaml(&text),
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
         );
+        assert!(upcycled["runner"].get("archive_finished_after").is_none());
+        assert_eq!(
+            upcycled["runner"]["purge_finished_after"].as_str(),
+            Some("off")
+        );
+        assert!(retention_notice(&yaml(text), 9, LayerKind::Global).is_some());
+    }
+
+    #[test]
+    fn golden_v8_global_document_migrates_to_current_with_destructive_retention_off() {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
+        let recipient = age::x25519::Identity::generate().to_public().to_string();
+        let golden_v8 = format!(
+            "\
+schema_version: 8
+ticks: 'off'
+modules:
+  todos: true
+  events: false
+  history: true
+runner:
+  runtime: t3
+  notify: echo notify
+  archive_finished_after: 14d
+github:
+  api_url: https://api.github.com
+backup:
+  endpoint: https://s3.example.test
+  region: auto
+  bucket: machine-backups
+  access_key_id: ${{BACKUP_KEY}}
+  secret_access_key: ${{BACKUP_SECRET}}
+  age_recipient: {recipient}
+"
+        );
+        crate::fsx::atomic_write(&home.global_config(), golden_v8.as_bytes()).unwrap();
+        let view = crate::config::inspect_layer(&home, &crate::config::Layer::Global).unwrap();
+        assert_eq!(view.schema_version, Some(8));
+        assert!(view.migration.as_deref().is_some_and(|migration| {
+            migration.contains(&crate::config::_thread_retention::upgrade_notice())
+        }));
+        let pending = crate::config::machine_migration(&home).unwrap();
+        assert_eq!(pending.documents().len(), 1);
+        assert_eq!(
+            pending.documents()[0].notice.as_deref(),
+            Some(crate::config::_thread_retention::upgrade_notice().as_str())
+        );
+        let cfg = crate::config::Configuration::load_global(&home).unwrap();
+        assert!(!cfg.ticks_enabled().unwrap());
+        assert!(!cfg.module_enabled(crate::config::Module::Todos).unwrap());
+        assert!(cfg.module_enabled(crate::config::Module::History).unwrap());
+        assert_eq!(cfg.runner_runtime().unwrap().name(), "t3");
+        assert!(cfg.llm_screening().unwrap().is_none());
+        assert!(matches!(
+            crate::config::inspect_global_screening(&home).unwrap(),
+            crate::config::LlmAdmission::Unconfigured
+        ));
+        let upcycled = upcycle(yaml(&golden_v8), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert!(upcycled["modules"].get("todos").is_none());
+        assert!(upcycled["modules"].get("events").is_none());
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(true));
+        assert!(upcycled["runner"].get("archive_finished_after").is_none());
+        assert_eq!(
+            upcycled["runner"]["purge_finished_after"].as_str(),
+            Some("off")
+        );
+        assert_eq!(
+            upcycled["backup"]["endpoint"].as_str(),
+            Some("https://s3.example.test")
+        );
+        assert!(upcycled.get("llm").is_none());
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
+    }
+
+    #[test]
+    fn v10_global_autostart_false_migrates_to_enabled_false() {
+        let upcycled = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart: false\n"),
+            LayerKind::Global,
+            None,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  autostart:\n    enabled: false\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v10_global_autostart_true_migrates_to_explicit_enabled_phases() {
+        let upcycled = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart: true\n"),
+            LayerKind::Global,
+            None,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  autostart:\n    enabled: true\n    prep: {{enabled: true}}\n    work: {{enabled: true}}\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v6_project_autostart_kind_map_migrates_preserving_enabled_kinds() {
+        let upcycled = upcycle(
+            yaml(
+                "schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    feature: true\n    bug: true\n",
+            ),
+            LayerKind::Project,
+            None,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nrunner:\n  autostart:\n    enabled: true\n    prep: {{enabled: true, feature: true, change: false, bug: true, task: false}}\n    work: {{enabled: true, feature: true, change: false, bug: true, task: false}}\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v6_project_autostart_empty_map_migrates_to_disabled_phases() {
+        let upcycled = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart: {}\n"),
+            LayerKind::Project,
+            None,
+        );
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nrunner:\n  autostart:\n    enabled: false\n    prep: {{enabled: false, feature: false, change: false, bug: false, task: false}}\n    work: {{enabled: false, feature: false, change: false, bug: false, task: false}}\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn v6_project_without_autostart_keeps_autostart_absent() {
+        let upcycled = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  runtime: t3\n"),
+            LayerKind::Project,
+            None,
+        );
+        assert!(upcycled["runner"].get("autostart").is_none());
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+    }
+
+    #[test]
+    fn v10_global_autostart_with_non_boolean_map_value_stays_untouched_for_validation() {
+        let doc = yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: 'yes'\n");
+        let upcycled = upcycle(doc, LayerKind::Global, None);
+        assert_eq!(
+            upcycled["runner"]["autostart"]["feature"].as_str(),
+            Some("yes")
+        );
+        assert!(!crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
+    }
+
+    #[test]
+    fn v6_project_autostart_unknown_boolean_key_stays_untouched_and_fails_validation() {
+        let upcycled = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    features: true\n"),
+            LayerKind::Project,
+            None,
+        );
+        assert_eq!(upcycled["runner"]["autostart"], yaml("features: true\n"));
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Project);
+        let keys: Vec<(&str, crate::config::FindingKind)> =
+            findings.iter().map(|f| (f.key.as_str(), f.kind)).collect();
+        assert_eq!(
+            keys,
+            [(
+                "runner.autostart.features",
+                crate::config::FindingKind::UnknownKey
+            )]
+        );
+    }
+
+    #[test]
+    fn v10_global_autostart_mixed_known_and_unknown_keys_stay_untouched_and_fail_validation() {
+        let upcycled = upcycle(
+            yaml(
+                "schema_version: 10\nrunner:\n  autostart:\n    feature: true\n    extra: false\n",
+            ),
+            LayerKind::Global,
+            None,
+        );
+        assert_eq!(
+            upcycled["runner"]["autostart"],
+            yaml("feature: true\nextra: false\n"),
+        );
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Global);
+        let keys: Vec<(&str, crate::config::FindingKind)> =
+            findings.iter().map(|f| (f.key.as_str(), f.kind)).collect();
+        assert_eq!(
+            keys,
+            [
+                (
+                    "runner.autostart.feature",
+                    crate::config::FindingKind::UnknownKey
+                ),
+                (
+                    "runner.autostart.extra",
+                    crate::config::FindingKind::UnknownKey
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn v6_project_autostart_current_enabled_key_stays_untouched_without_flipping_false() {
+        let upcycled = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    enabled: true\n"),
+            LayerKind::Project,
+            None,
+        );
+        assert_eq!(upcycled["runner"]["autostart"], yaml("enabled: true\n"));
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Project).is_empty());
+    }
+
+    #[test]
+    fn v10_global_autostart_mixed_enabled_and_legacy_kind_stays_untouched_and_fails_validation() {
+        let upcycled = upcycle(
+            yaml(
+                "schema_version: 10\nrunner:\n  autostart:\n    enabled: true\n    feature: true\n",
+            ),
+            LayerKind::Global,
+            None,
+        );
+        assert_eq!(
+            upcycled["runner"]["autostart"],
+            yaml("enabled: true\nfeature: true\n"),
+        );
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Global);
+        let keys: Vec<(&str, crate::config::FindingKind)> =
+            findings.iter().map(|f| (f.key.as_str(), f.kind)).collect();
+        assert_eq!(
+            keys,
+            [(
+                "runner.autostart.feature",
+                crate::config::FindingKind::UnknownKey
+            )]
+        );
+    }
+
+    #[test]
+    fn v6_project_kind_map_over_legacy_global_kind_map_preserves_inherited_kinds() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n"),
+            LayerKind::Global,
+            None,
+        );
+        let project = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        assert!(
+            project["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        assert!(
+            project["runner"]["autostart"]["work"]
+                .get("feature")
+                .is_none()
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "feature"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "change"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "task"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Work, "feature"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Work, "bug"));
+    }
+
+    #[test]
+    fn v6_project_false_override_over_legacy_global_kind_map_keeps_other_inherited_kinds() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n    bug: true\n"),
+            LayerKind::Global,
+            None,
+        );
+        let project = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: false\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        assert!(project["runner"]["autostart"].get("enabled").is_none());
+        assert!(
+            project["runner"]["autostart"]["prep"]
+                .get("feature")
+                .is_none()
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "feature"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "bug"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Work, "feature"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Work, "bug"));
+    }
+
+    #[test]
+    fn v6_project_kind_map_over_legacy_global_bool_true_enables_only_listed_kinds() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart: true\n"),
+            LayerKind::Global,
+            None,
+        );
+        let project = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart:\n    bug: true\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "feature"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "change"));
+        assert!(cfg.allows(crate::config::AutostartPhase::Prep, "bug"));
+        assert!(!cfg.allows(crate::config::AutostartPhase::Prep, "task"));
+    }
+
+    #[test]
+    fn v6_project_bool_true_over_legacy_global_kind_map_enables_every_kind() {
+        let global = upcycle(
+            yaml("schema_version: 10\nrunner:\n  autostart:\n    feature: true\n"),
+            LayerKind::Global,
+            None,
+        );
+        let project = upcycle(
+            yaml("schema_version: 6\nproject: demo\nrunner:\n  autostart: true\n"),
+            LayerKind::Project,
+            Some(&global),
+        );
+        let effective =
+            crate::config::_effective::effective_value(Some(&global), Some(&project)).unwrap();
+        let cfg = crate::config::_autostart::from_effective(
+            effective.get("runner").and_then(|r| r.get("autostart")),
+        )
+        .unwrap();
+        for kind in ["feature", "change", "bug", "task"] {
+            assert!(cfg.allows(crate::config::AutostartPhase::Prep, kind));
+            assert!(cfg.allows(crate::config::AutostartPhase::Work, kind));
+        }
+    }
+
+    #[test]
+    fn golden_v11_global_document_migrates_losslessly_to_v12_with_default_stable_channel() {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
+        let golden_v11 = "\
+schema_version: 11
+ticks: 'on'
+modules:
+  todos: false
+  events: true
+  history: true
+runner:
+  runtime: t3
+  notify: 'off'
+  autostart:
+    enabled: true
+    prep: {enabled: true}
+    work: {enabled: false}
+github:
+  api_url: https://api.github.com
+";
+        crate::fsx::atomic_write(&home.global_config(), golden_v11.as_bytes()).unwrap();
+        let upcycled = upcycle(yaml(golden_v11), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert!(upcycled.get("channel").is_none());
+        assert!(upcycled["modules"].get("events").is_none());
+        assert!(upcycled["modules"].get("todos").is_none());
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(true));
+        assert_eq!(
+            upcycled["runner"]["autostart"]["work"]["enabled"].as_bool(),
+            Some(false)
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
+        let cfg = crate::config::Configuration::load_global(&home).unwrap();
+        assert_eq!(
+            cfg.release_channel().unwrap(),
+            crate::config::ReleaseChannel::Stable
+        );
+        assert!(cfg.runner_runtime_configured().unwrap());
+        assert!(cfg.module_enabled(crate::config::Module::History).unwrap());
+    }
+
+    #[test]
+    fn golden_v12_global_document_strips_retired_and_project_only_modules_preserving_history() {
+        let golden_v12 = "\
+schema_version: 12
+modules:
+  events: true
+  blueprint: false
+  todos: false
+  history: false
+runner:
+  runtime: t3
+";
+        let upcycled = upcycle(yaml(golden_v12), LayerKind::Global, None);
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules:\n  history: false\nrunner:\n  runtime: t3\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
+
+        let only_stripped = "\
+schema_version: 12
+modules:
+  events: false
+  blueprint: true
+  todos: true
+ticks: 'off'
+";
+        let pruned = upcycle(yaml(only_stripped), LayerKind::Global, None);
+        assert_eq!(
+            pruned,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nticks: 'off'\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&pruned, LayerKind::Global).is_empty());
+    }
+
+    #[test]
+    fn golden_v7_project_document_strips_retired_and_global_only_modules_and_requires() {
+        let golden_v7 = "\
+schema_version: 7
+project: demo
+modules:
+  events: true
+  blueprint: true
+  history: false
+  todos: false
+requires:
+  - events
+  - blueprint
+  - todos
+";
+        let upcycled = upcycle(yaml(golden_v7), LayerKind::Project, None);
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\nrequires:\n  - todos\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Project).is_empty());
+
+        let only_stripped = "\
+schema_version: 7
+project: docs-only
+modules:
+  events: true
+  blueprint: false
+  history: true
+requires:
+  - events
+  - blueprint
+";
+        let pruned = upcycle(yaml(only_stripped), LayerKind::Project, None);
+        assert_eq!(
+            pruned,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: docs-only\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&pruned, LayerKind::Project).is_empty());
     }
 }

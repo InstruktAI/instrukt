@@ -79,6 +79,24 @@ impl ShownStatus {
     }
 }
 
+/// How many hex characters of an evidence digest the issue shows beside an
+/// open gate.
+pub(crate) const SHOWN_DIGEST: usize = 12;
+
+/// The hex of a digest an approval prefix is compared with.
+pub(crate) fn digest_hex(digest: &crate::evidence::ContentDigest) -> &str {
+    digest
+        .as_str()
+        .strip_prefix("sha256:")
+        .unwrap_or(digest.as_str())
+}
+
+/// The prefix the issue shows beside an open gate.
+pub(crate) fn shown_digest(digest: &crate::evidence::ContentDigest) -> &str {
+    let hex = digest_hex(digest);
+    &hex[..hex.len().min(SHOWN_DIGEST)]
+}
+
 /// The record's status as the issue and board show it.
 pub(crate) fn record_status(record: &TodoRecord) -> ShownStatus {
     ShownStatus::of(record.status, record.hold.is_some())
@@ -94,10 +112,8 @@ pub(crate) fn issue(record: &TodoRecord) -> IssueFields {
         lines.push(format!("**On hold:** {}", hold.reason));
     }
     for (gate, digest) in open_gates(record) {
-        let shown = super::_inbound::shown(&digest);
-        lines.push(format!(
-            "**Awaiting approval:** {gate} `{shown}` — an approver approves it with `/instrukt approve {gate} {shown}`"
-        ));
+        let shown = shown_digest(&digest);
+        lines.push(format!("**Awaiting approval:** {gate} `{shown}`"));
     }
     if let Some(group) = &record.group {
         lines.push(format!("**Group:** {}", group.slug));
@@ -186,6 +202,16 @@ fn open_gates(record: &TodoRecord) -> Vec<(&'static str, crate::evidence::Conten
     }
     open
 }
+
+/// Every `TodoStatus` variant, paired with [`status_name`] so output-label
+/// classification derives from the same names [`issue`] emits.
+pub(crate) const ALL_STATUSES: [TodoStatus; 5] = [
+    TodoStatus::Active,
+    TodoStatus::Iceboxed,
+    TodoStatus::StructuralHolder,
+    TodoStatus::Delivered,
+    TodoStatus::Removed,
+];
 
 pub(crate) fn status_name(status: TodoStatus) -> &'static str {
     match status {

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::config::ConfigError;
 use crate::fsx::FsError;
 use crate::git::GitError;
-use crate::ids::IdError;
+use crate::ids::{CommitSha, IdError};
 use crate::interfaces::InterfaceError;
 use crate::publication::PublicationError;
 
@@ -20,7 +20,7 @@ pub enum RepositoryError {
     #[error(transparent)]
     GitHubRepository(#[from] crate::github::ResolveError),
     #[error(
-        "main is integrator-only; commit in the todo worktree or a short-lived ad hoc worktree, then review its head before integration"
+        "main is integrator-only while modules.todos is enabled; commit in the todo worktree or a short-lived ad hoc worktree, then review its head before integration (or set modules.todos: false when this repository does not use an integrator)"
     )]
     CanonicalAuthoring,
     #[error("{dir} is not inside a git repository's working tree")]
@@ -63,6 +63,34 @@ pub enum RepositoryError {
     AgentAuthorMissing { agent: String },
     #[error("`agents.{agent}.git_author` is `{value}`, which is not of the form `Name <email>`")]
     AgentAuthorMalformed { agent: String, value: String },
+    #[error(
+        "nothing was committed: in an adopted project a commit carries its author's review-routing choice; pass `--review` when it goes to the independent review of a head that contains it, or `--exempt <basis>` when it owes none, stating why (`general/policy/commits`)"
+    )]
+    RoutingMissing,
+    #[error(
+        "nothing was committed: `--review` and `--exempt <basis>` are the two sides of one review-routing choice; pass exactly one (`general/policy/commits`)"
+    )]
+    RoutingBoth,
+    #[error(
+        "nothing was committed: `--exempt <basis>` needs a basis stating why the commit owes no independent review; state it, or pass `--review` instead (`general/policy/commits`)"
+    )]
+    RoutingBasisEmpty,
+    #[error(
+        "nothing was committed: review evidence belongs to an adopted project, and this repository is not one, so `--exempt <basis>` has nothing to record; commit with `--review` or without a routing choice (`general/policy/commits`)"
+    )]
+    ExemptOutsideProject,
+    #[error(
+        "nothing was committed: this invocation cannot record an exemption, because work's admission of review evidence is not available; commit with `--review`, or commit and then record the decision with `instrukt review exempt` instead of `--exempt <basis>` (`general/policy/commits`)"
+    )]
+    ExemptionUnavailable,
+    #[error(
+        "committed {commit}, but its exemption was not recorded ({cause}); the commit stands without a routing record — record the decision with `instrukt review exempt --commit {commit} --basis {basis:?}`"
+    )]
+    ExemptionNotRecorded {
+        commit: CommitSha,
+        basis: String,
+        cause: InterfaceError,
+    },
     #[error("`{revision}` names no commit: {source}")]
     UnknownCommit {
         revision: String,
@@ -94,6 +122,14 @@ pub enum RepositoryError {
         path.display()
     )]
     NoProjectSlug { path: PathBuf },
+    #[error(
+        "nothing was committed: staged documentation failed the commit gate ({} issue(s)):\n{}",
+        diagnostics.len(),
+        diagnostics.join("\n")
+    )]
+    DocGate { diagnostics: Vec<String> },
+    #[error(transparent)]
+    Docs(#[from] crate::docs::DocsError),
     #[error(transparent)]
     Publication(#[from] PublicationError),
     #[error(transparent)]

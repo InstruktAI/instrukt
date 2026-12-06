@@ -6,9 +6,10 @@ visibility: public
 
 ## What it is
 
-The events module makes a project's standing agents responsive to changes,
-mostly from outside instrukt. A developer adopting instrukt can learn what
-changed upstream without a CI pipeline driving the response.
+Event activation makes every adopted project's and company home's standing
+agents responsive to changes whenever `runner.runtime` is configured on the
+computer. A developer adopting instrukt can learn what changed upstream without
+a CI pipeline driving the response.
 
 ## Canonical fields
 
@@ -18,7 +19,7 @@ The owning routing contract is
 `project/instrukt/spec/feature/runner/procedure-subscription-routing`. Docs validates
 the declaration and publication supplies its resolved facts and reach through
 the generated index. The matcher is one independent retained consumer, with
-per-procedure acceptance keys rather than another group or SQLite scan for each
+per-procedure acceptance keys rather than another reader or SQLite scan for each
 procedure. General/domain and project-local subscription reach follow that
 contract. Pending declarations stay inactive; event-source data selects no route.
 
@@ -26,8 +27,13 @@ contract. Pending declarations stay inactive; event-source data selects no route
 Procedure frontmatter carries subscriptions. They travel with the
 documentation even when events are disabled. The runner reads an event, resolves matching published subscriptions and durably accepts keyed activations. The runtime adapter owns the subsequent start or wake.
 
-`modules.events` is the sole events switch, available in both layers (project overrides global). `events.watch` is only the project watch list. Off leaves existing subscriptions inert.
-Todo pickup settings do not govern these activations.
+Event activation is always active for every adopted project (including
+repositories with `modules.todos: false`) and company home whenever
+`runner.runtime` is configured in the global layer; on plain non-runner CLI
+machines without `runner.runtime` configured, existing subscriptions remain in
+published documentation and stay inert. `events.watch` is an opt-in project
+watch list with zero overhead when undeclared. Todo pickup settings do not
+govern these activations.
 
 Procedures subscribe to instrukt's vocabulary. Event-source adapters translate
 native deliveries; procedures do not subscribe directly to one runtime's native
@@ -117,7 +123,7 @@ discover whether anything changed. Time-based task due logic belongs to
 
 When a watched upstream ref changes, its subscribed standing agent is activated.
 
-The shipped `general/procedure/upstream-watch` subscribes a standing agent to
+The shipped `sdlc/procedure/upstream-watch` subscribes a standing agent to
 `runner.upstream_changed` and owns assessment, admission, routing and reporting
 of the upstream response, including preservation of local modifications for a
 fork reconciliation.
@@ -132,11 +138,11 @@ of workflow progress. A turn-completion event cannot stand in for a step's
 artifact and stamp. Session observation follows
 `project/instrukt/spec/feature/runner/session-continuity`.
 
-Local event records survive restarts in A1's SQLite store. Publication to
-scoped Redis is a separate effect, retried from the same local row with the same
-occurrence ID and recorded publication coordinates. Redis groups retain
-per-consumer/per-computer progress. Successful handling commits its local outcome,
-handled event ID and settled local cursor before Redis acknowledgment. Duplicate
+Local event records survive restarts in A1's SQLite store. Publication to the
+scope's messaging endpoint is a separate effect, retried from the same local row
+with the same occurrence ID and recorded publication coordinates. Each
+consumer's durable reader on the stream keeps its per-computer progress.
+Successful handling is acknowledged after its outcome is accepted. Duplicate
 protection lasts seven days; retained stream replay is independently bounded.
 Handlers reconcile their subject idempotently after interrupted acceptance.
 
@@ -178,6 +184,15 @@ And repeated observation of that same failure creates no duplicate delivery
 But unrelated branches and successful or unfinished checks do not produce this failure delivery
 ```
 
+### UC-EA3: Activate standing procedures automatically on a docs-only repository on a runner-enabled host
+
+```gherkin
+Given a developer has configured runner.runtime on their computer and adopted a repository with modules.todos disabled
+And a standing procedure subscribes to an event for that repository
+When that event is recorded for the repository
+Then the runner activates and delivers the event to the subscribed standing agent without requiring a separate events toggle
+```
+
 ## Known caveats
 
 - Person origins and references travel intact, but resolving a person home is
@@ -187,6 +202,7 @@ But unrelated branches and successful or unfinished checks do not produce this f
 ## See Also
 
 - [project/instrukt/spec/feature/runner/session-continuity](session-continuity.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md)
 - [project/instrukt/spec/feature/runner/event-transport](event-transport.md)

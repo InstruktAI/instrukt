@@ -10,11 +10,13 @@ pub struct HistoryArgs {
 }
 #[derive(Debug, clap::Subcommand)]
 enum Command {
-    /// Catch up from T3's durable local state.
+    /// Extract cold conversation history synchronously under the history lock.
     Extract {
         #[arg(long)]
         json: bool,
     },
+    #[command(hide = true)]
+    Maintain,
     /// Search locally and on explicitly participating cluster computer ids.
     Search {
         query: String,
@@ -22,7 +24,10 @@ enum Command {
         limit: u16,
         #[arg(long = "computer")]
         computers: Vec<String>,
-        /// Total remote reply deadline in seconds.
+        /// Read hosted company stores serially from the operator home.
+        #[arg(long, conflicts_with = "computers")]
+        hosted_companies: bool,
+        /// Total hosted-inspection or remote-reply budget in seconds.
         #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u16).range(1..=120))]
         timeout: u16,
         #[arg(long)]
@@ -35,9 +40,15 @@ enum Command {
     },
 }
 pub fn run(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let config = instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?;
+    let enabled = if matches!(args.command, Command::Maintain) {
+        instrukt_core::config::Configuration::load_global(&ctx.home)?;
+        history::enabled(&ctx.home)?
+    } else {
+        instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?
+            .module_enabled(instrukt_core::config::Module::History)?
+    };
     anyhow::ensure!(
-        config.module_enabled(instrukt_core::config::Module::History)?,
+        enabled,
         "the history module is off; switch it on with `modules.history: true` in instrukt.yaml"
     );
     execute(args, ctx).map_err(|error| {
@@ -50,34 +61,51 @@ pub fn run(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     })
 }
 fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let env = crate::wiring::environment(ctx)?;
     match args.command {
         Command::Extract { json } => {
-            let result = history::extract(&ctx.home, &env)?;
-            let computer = instrukt_core::machine::machine_id(&ctx.home)?;
+            ctx.turn_writing()?;
+            let env = crate::wiring::environment(ctx)?;
+            let sources = history::Sources {
+                runtimes: crate::runtimes::registry(),
+                company: crate::wiring::company(),
+            };
+            let report = history::extract(&ctx.home, &env, &sources, ctx.clock.now())?;
             if json {
-                ctx.out.json(&serde_json::json!({"computer":computer,"loaded":result.loaded,"position":result.position}))?;
+                ctx.out.json(&report)?;
             } else {
                 ctx.out.line(&format!(
-                    "{}: loaded {} conversations; source position {}",
-                    computer, result.loaded, result.position
+                    "extraction completed: loaded {} conversations",
+                    report.loaded
                 ))?;
             }
+        }
+        Command::Maintain => {
+            ctx.turn_writing_global()?;
+            let env = crate::wiring::environment(ctx)?;
+            let sources = history::Sources {
+                runtimes: crate::runtimes::registry(),
+                company: crate::wiring::company(),
+            };
+            while history::maintain(&ctx.home, &env, &sources, ctx.clock.now())?
+                == history::Maintenance::Pending
+            {}
         }
         Command::Search {
             query,
             limit,
             computers,
+            hosted_companies,
             timeout,
             json,
         } => {
             let result = history::search(
                 &ctx.home,
-                &env,
+                crate::wiring::company().as_ref(),
                 &history::Search {
                     query: &query,
                     limit: usize::from(limit),
                     computers: &computers,
+                    hosted_companies,
                     timeout: Duration::from_secs(u64::from(timeout)),
                 },
             )?;
@@ -85,8 +113,13 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.out.json(&result)?;
             } else {
                 for found in &result.matches {
+                    let company = found
+                        .company
+                        .as_ref()
+                        .map(|company| format!("company {company} | "))
+                        .unwrap_or_default();
                     ctx.out.line(&format!(
-                        "{} (origin {}) | {} | {} | {}\n{}",
+                        "{company}{} (origin {}) | {} | {} | {}\n{}",
                         found.store_computer,
                         found.computer,
                         found.source,
@@ -96,8 +129,13 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     ))?;
                 }
                 for failure in &result.failures {
+                    let company = failure
+                        .company
+                        .as_ref()
+                        .map(|company| format!("company {company} | "))
+                        .unwrap_or_default();
                     ctx.out.line(&format!(
-                        "incomplete: {} | {} | {}",
+                        "{company}incomplete: {} | {} | {}",
                         failure.computer, failure.operation, failure.detail
                     ))?;
                 }
@@ -106,8 +144,8 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 return Ok(crate::output::could_not(&format!(
                     "the search is incomplete: {} could not be searched; each is named {}",
                     match result.failures.len() {
-                        1 => "1 computer".to_owned(),
-                        n => format!("{n} computers"),
+                        1 => "1 history source".to_owned(),
+                        n => format!("{n} history sources"),
                     },
                     if json {
                         "in the output's `failures`"
@@ -125,4 +163,14 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             .json(&history::show(&ctx.home, &source, &conversation)?)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A private, finite maintenance process can outlive this caller's bounded wait.
+/// Like the existing hook worker, it inherits application roots and gets its own
+/// process group. A reaper waits if this short-lived parent remains running.
+pub(super) fn arrange(ctx: &Ctx) -> anyhow::Result<()> {
+    if !history::enabled(&ctx.home)? {
+        return Ok(());
+    }
+    super::runner::start_maintenance(ctx, &["history", "maintain"], "history")
 }

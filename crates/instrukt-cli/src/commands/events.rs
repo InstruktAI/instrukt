@@ -14,7 +14,7 @@ pub struct EventsArgs {
 
 #[derive(Debug, clap::Subcommand)]
 enum EventsCommand {
-    /// Inspect module infrastructure, scoped transport, retained readers, failures and conversation links.
+    /// Inspect module infrastructure, scoped transport, retained readers and failures.
     Status {
         #[arg(long)]
         json: bool,
@@ -117,7 +117,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let status = super::runner::with_installation(
                 ctx,
                 true,
-                None,
+                instrukt_runner::installation::InstallScope::All,
                 instrukt_runner::installation::events_status,
             )?;
             if json {
@@ -131,7 +131,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let records = super::runner::with_installation(
                 ctx,
                 true,
-                None,
+                instrukt_runner::installation::InstallScope::All,
                 instrukt_runner::installation::dead_letters,
             )?;
             if json {
@@ -149,6 +149,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?
             };
             let env = crate::wiring::environment(ctx)?;
+            let runtimes = crate::runtimes::registry();
             let invocation = instrukt_runner::keyed::RuntimeInvocation::acquire(
                 &ctx.home,
                 std::time::Duration::from_secs(120),
@@ -169,6 +170,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                         now: ctx.clock.now(),
                         config: &config,
                         env: &env,
+                        runtimes: &runtimes,
                         entry: &entry,
                         company: args.company.as_ref(),
                         args: args.args.as_deref(),
@@ -205,6 +207,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     &instrukt_runner::standing::ManualBinding {
                         config: &config,
                         env: &env,
+                        runtimes: &runtimes,
                         procedure: args.procedure.as_str(),
                         token,
                         evidence: evidence.as_ref(),
@@ -257,6 +260,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &obligation,
                 ctx.clock.now(),
             )?;
+            instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
             ctx.out.line(&format!("raised {identity}"))?;
         }
         EventsCommand::Schema { r#type } => {

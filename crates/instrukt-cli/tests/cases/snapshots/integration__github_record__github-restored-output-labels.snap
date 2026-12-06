@@ -11,7 +11,7 @@ expression: "project.github.issue(REPOSITORY, 1).unwrap()[\"labels\"]"
   },
   {
     "id": 101301,
-    "name": "kind:feature",
+    "name": "kind:change",
     "color": "ededed",
     "description": null
   },
@@ -22,7 +22,13 @@ expression: "project.github.issue(REPOSITORY, 1).unwrap()[\"labels\"]"
     "description": null
   },
   {
-    "id": 102003,
+    "id": 102303,
+    "name": "hold",
+    "color": "ededed",
+    "description": null
+  },
+  {
+    "id": 102304,
     "name": "team-owned",
     "color": "ededed",
     "description": null

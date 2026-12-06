@@ -11,8 +11,9 @@ runs through the tests: a use
 case is bound by tests, and the latest structural graph says what those tests
 reach. Read the other way, the files of a change are reached by tests, and
 their bindings name the use cases at stake when those files change, grouped by
-the folder of the spec that holds them. Trace is available only when the
-blueprint module is on.
+the folder of the spec that holds them. Trace is available whenever
+`modules.todos` is active for the project (which enables blueprint
+automatically).
 
 ## Canonical fields
 
@@ -53,8 +54,9 @@ blueprint module is on.
 - An unknown spec id or use-case id is refused as unknown.
 - With no graph for the project yet, a use-case trace says so and lists the
   binding tests only; a file trace says the blueprint is unavailable and that
-  the caller explores by hand. With the blueprint module off, the command says
-  the module is off.
+  the caller explores by hand. When `modules.todos` is `false` (or outside an
+  adopted project), blueprint is off and the command reports that blueprint
+  requires `modules.todos`.
 
 ## Use cases
 

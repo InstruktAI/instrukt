@@ -2,16 +2,23 @@
 //! shares the demand model and executes no infrastructure mutation steps.
 //! instrukt's services are found by the names this home gives them; nothing
 //! records what installation wrote.
+mod _backup;
 mod _demand;
+mod _event_status;
 pub(crate) mod _launch;
+mod _legacy_review;
+mod _nats;
 mod _package;
-mod _redis;
+mod _proposals;
 mod _services;
+pub(crate) mod _upgrade;
 use crate::install::{Scheduler, WakeUp};
 use _demand::Demand;
+pub use _event_status::events_status;
+pub use _upgrade::{BackupStep, MigrationError, UnsafePath, Upgraded};
 use instrukt_blueprint::{Graphify, GraphifyState, graphify_version};
 use instrukt_core::{
-    config::{Configuration, Env, Module},
+    config::{Configuration, Env},
     fsx::LockGuard,
     home::Home,
 };
@@ -33,6 +40,13 @@ pub enum InstallationError {
     Filesystem(#[from] instrukt_core::fsx::FsError),
     #[error(transparent)]
     State(#[from] crate::state::StateError),
+    #[error("live-home upgrade failed: {0}")]
+    Migration(#[source] Box<_upgrade::MigrationError>),
+}
+impl From<_upgrade::MigrationError> for InstallationError {
+    fn from(error: _upgrade::MigrationError) -> Self {
+        Self::Migration(Box::new(error))
+    }
 }
 fn inspection_error(resource: &'static str, error: impl std::fmt::Display) -> InstallationError {
     InstallationError::Inspection {
@@ -47,12 +61,12 @@ fn inspection_error(resource: &'static str, error: impl std::fmt::Display) -> In
 pub enum ResourceKind {
     #[serde(rename = "wake-up")]
     WakeUp,
-    #[serde(rename = "redis")]
-    Redis,
+    #[serde(rename = "backup timer")]
+    BackupTimer,
     #[serde(rename = "receiver")]
     Receiver,
-    #[serde(rename = "local Redis")]
-    LocalRedis,
+    #[serde(rename = "nats")]
+    Nats,
     #[serde(rename = "graphify")]
     Graphify,
     #[serde(rename = "runner service")]
@@ -64,9 +78,9 @@ impl ResourceKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::WakeUp => "wake-up",
-            Self::Redis => "redis",
+            Self::BackupTimer => "backup timer",
             Self::Receiver => "receiver",
-            Self::LocalRedis => "local Redis",
+            Self::Nats => "nats",
             Self::Graphify => "graphify",
             Self::Runner => "runner service",
             Self::RuntimeProject => "runtime project",
@@ -195,22 +209,61 @@ impl Report {
         });
     }
 }
+/// Which slice of demanded infrastructure `instrukt install` converges or
+/// inspects (`project/instrukt/spec/feature/runner/module-installation`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstallScope {
+    /// Converge every demanded resource and withdraw obsolete owned units.
+    #[default]
+    All,
+    /// Limit convergence to todos (including implicit blueprint `graphifyy`).
+    Todos,
+    /// Limit convergence to event transport, readers, and receiver.
+    Events,
+    /// Limit convergence to history wake-up and merged-search messaging.
+    History,
+    /// Limit convergence to conversations' dependencies: the runner service.
+    Conversations,
+}
+
 #[derive(Clone)]
 pub struct Request<'a> {
     pub home: &'a Home,
     pub cwd: &'a std::path::Path,
     pub env: &'a Env,
+    pub runtimes: &'a crate::runtime::RuntimeRegistry,
     pub scheduler: Scheduler,
     pub wake: WakeUp<'a>,
     pub check: bool,
-    pub module: Option<Module>,
-    /// Limit convergence to conversations' dependencies: the runner service.
-    pub conversations: bool,
+    pub scope: InstallScope,
     pub github: &'a dyn crate::interfaces::GitHubReadiness,
     pub now: jiff::Timestamp,
     /// The company hosted here, whose conversations section the report
     /// shows; none shows none.
     pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
+    /// The SQLite stores of contexts outside the runner, which the upgrade
+    /// boundary backs up and migrates with the runner's own.
+    pub module_stores: Vec<instrukt_core::state_db::Store>,
+    /// Whether the upgrade boundary migrated this home before convergence:
+    /// a registered runner service then restarts onto it, whichever module
+    /// the install names.
+    pub migrated: bool,
+    /// Invoked from `instrukt run --service` during in-service self-update:
+    /// converge units without stopping the active runner service (which exits
+    /// cleanly afterward so the service manager restarts onto the new binary).
+    pub defer_runner_restart: bool,
+}
+
+/// The upgrade boundary of an existing home: backs up, then migrates,
+/// everything an earlier release left behind
+/// (`project/instrukt/spec/feature/runner/module-installation`). Runs before
+/// convergence; a registered runner service restarts only afterwards.
+pub fn upgrade(request: &Request<'_>) -> Result<Upgraded, InstallationError> {
+    let _lock = LockGuard::acquire(
+        &request.home.locks_dir().join("installation.lock"),
+        std::time::Duration::from_secs(30),
+    )?;
+    _upgrade::upgrade(request)
 }
 /// A failed resource leaves completed resources recorded, so a rerun repairs
 /// observed drift rather than trusting the previous overall outcome.
@@ -233,12 +286,9 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     {
         report.notices.push("alternate LaunchAgents directory is loaded explicitly; it is not automatically scanned at login".into());
     }
-    let demand = _demand::read(request.home, request.cwd, &mut report)
+    let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
         .map_err(|e| InstallationError::Demand(e.to_string()))?;
-    if request.check
-        && !request.conversations
-        && (request.module.is_none() || request.module == Some(Module::Todos))
-    {
+    if request.check && matches!(request.scope, InstallScope::All | InstallScope::Todos) {
         for work in &demand.work {
             if let Err(error) =
                 request
@@ -259,19 +309,11 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         }
     }
     let global = Configuration::load_global(request.home)?;
-    if let Some(notice) =
-        instrukt_core::config::inspect_layer(request.home, &instrukt_core::config::Layer::Global)?
-            .migration
-    {
-        report.notices.push(notice);
+    if request.check {
+        _upgrade::findings(request, &mut report)?;
     }
-    if (request.module.is_none() && !request.conversations)
-        || request.module == Some(Module::Blueprint)
-    {
+    if matches!(request.scope, InstallScope::All | InstallScope::Todos) {
         graphify(request, &demand.blueprint, &mut report);
-    }
-    if request.module == Some(Module::Blueprint) {
-        return Ok(report);
     }
     if !request.check {
         // An earlier release's record of what installation wrote: the names
@@ -284,24 +326,38 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             Err(error) => report.finding("installation record", error),
         }
     }
-    if request.module.is_none()
+    if request.scope == InstallScope::All
         && let Err(error) = _services::withdraw_legacy(request, demand.complete, &mut report)
     {
         report.finding("earlier registrations", error);
     }
-    if request.module.is_none() && !request.conversations {
+    // Before admission is judged: installation may write the `nats` entry
+    // that event responses and company connectors need.
+    _nats::converge(request, &demand, &mut report);
+    if request.scope == InstallScope::All {
         admission_findings(request, &mut report);
+        _backup::converge(request, &mut report);
     }
-    if request.module.is_none() {
+    if matches!(
+        request.scope,
+        InstallScope::All | InstallScope::Conversations
+    ) || (request.migrated && _services::registered(request, ResourceKind::Runner))
+    {
         runner_service(request, &demand, &mut report);
     }
     runtime_projects(request, &demand, &mut report);
-    if request.conversations {
+    if request.scope == InstallScope::Conversations {
+        fleet_permissions(request, &demand, &mut report);
         boot_prerequisite(request, &demand, &mut report);
         return Ok(report);
     }
-    if request.module != Some(Module::History)
-        && (request.module != Some(Module::Events) || !demand.events.is_empty())
+    if request.scope == InstallScope::All
+        || (request.scope == InstallScope::History
+            && (!demand.history.is_empty() || demand.projects().is_empty()))
+        || (request.scope == InstallScope::Events
+            && (!demand.events.is_empty() || demand.projects().is_empty()))
+        || (request.scope == InstallScope::Todos
+            && (!demand.todos.is_empty() || demand.projects().is_empty()))
     {
         let required = !demand.projects().is_empty() && global.ticks_enabled()?;
         let projects = demand.projects();
@@ -326,37 +382,13 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             );
         }
     }
-    if request.module != Some(Module::Todos) {
-        if (request.module != Some(Module::History) && !demand.events.is_empty())
-            || (request.module != Some(Module::Events) && !demand.history_owned_redis.is_empty())
-        {
-            if let Err(error) = _redis::ensure(request, &demand, &mut report) {
-                report.finding("Redis", error);
-            }
-        } else if demand.redis_references.is_empty()
-            && demand.events.is_empty()
-            && let Err(error) = _services::withdraw_named(
-                request,
-                ResourceKind::Redis,
-                demand.complete,
-                &mut report,
-            )
-        {
-            report.finding("Redis", error);
-        }
-        if request.module != Some(Module::Events)
-            && !demand.history.is_empty()
-            && let Err(error) = _redis::history(request, &demand.history, &mut report)
-        {
-            report.finding("history Redis", error);
-        }
-        if request.module != Some(Module::History)
-            && let Err(error) = receiver(request, &demand, &mut report)
-        {
-            report.finding("receiver", error);
-        }
+    if !matches!(request.scope, InstallScope::Todos | InstallScope::History)
+        && let Err(error) = receiver(request, &demand, &mut report)
+    {
+        report.finding("receiver", error);
     }
-    if request.module.is_none()
+    fleet_permissions(request, &demand, &mut report);
+    if request.scope == InstallScope::All
         && let Err(error) = _services::report_unknown(request, &mut report)
     {
         report.finding("registrations", error);
@@ -373,16 +405,12 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
 fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report) {
     use crate::runtime::ExecutionRootMode;
     use _demand::RuntimeProjectModule;
-    let selected = |module: RuntimeProjectModule| {
-        if request.conversations {
-            return module == RuntimeProjectModule::Conversations;
-        }
-        match request.module {
-            None => true,
-            Some(Module::Todos) => module == RuntimeProjectModule::Todos,
-            Some(Module::Events) => module == RuntimeProjectModule::Events,
-            Some(_) => false,
-        }
+    let selected = |module: RuntimeProjectModule| match request.scope {
+        InstallScope::All => true,
+        InstallScope::Todos => module == RuntimeProjectModule::Todos,
+        InstallScope::Events => module == RuntimeProjectModule::Events,
+        InstallScope::Conversations => module == RuntimeProjectModule::Conversations,
+        InstallScope::History => false,
     };
     // One row per canonical root, naming every home that demands it.
     let mut roots: Vec<(PathBuf, PathBuf, Vec<String>)> = Vec::new();
@@ -407,30 +435,51 @@ fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report)
     if roots.is_empty() {
         return;
     }
-    let adapter =
-        match Configuration::load_global(request.home).and_then(|global| global.runner_runtime()) {
-            Ok(runtime) => crate::runtime::adapter(runtime),
-            Err(error) => {
-                for (root, _, labels) in &roots {
-                    report.resource(
-                        ResourceKind::RuntimeProject,
-                        Disposition::Unmet,
-                        vec![root.clone()],
-                        labels,
-                        error.to_string(),
-                    );
-                    report.finding(format!("runtime project {}", root.display()), &error);
-                }
-                return;
+    let adapter = match Configuration::load_global(request.home)
+        .and_then(|global| global.runner_runtime())
+        .map_err(|error| error.to_string())
+        .and_then(|runtime| {
+            request
+                .runtimes
+                .adapter(runtime.name(), request.env)
+                .map_err(|error| error.to_string())
+        }) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            for (root, _, labels) in &roots {
+                report.resource(
+                    ResourceKind::RuntimeProject,
+                    Disposition::Unmet,
+                    vec![root.clone()],
+                    labels,
+                    error.to_string(),
+                );
+                report.finding(format!("runtime project {}", root.display()), &error);
             }
-        };
+            return;
+        }
+    };
     let mode = if request.check {
         ExecutionRootMode::Check
     } else {
         ExecutionRootMode::Ensure
     };
+    let platform_dir = request.home.platform_dir();
     for (root, _, labels) in roots {
         let name = format!("runtime project {}", root.display());
+        if root == platform_dir
+            && let Err(cause) = crate::standing::prepare_platform_dir(request.home, request.check)
+        {
+            report.finding(&name, &cause);
+            report.resource(
+                ResourceKind::RuntimeProject,
+                Disposition::Unmet,
+                vec![root],
+                &labels,
+                cause,
+            );
+            continue;
+        }
         let (disposition, detail) = match adapter.execution_root(&root, mode) {
             Ok(status) => match status.project_id {
                 Some(project) if status.created => (
@@ -462,13 +511,15 @@ fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report)
 }
 
 /// The admission findings that withhold a responsibility on this computer
-/// though the rest of the layer is admitted: event responses switched on
-/// without the event transport they are carried on (`modules.events`), and
-/// automatic review switched on without what it needs
-/// (`review.automatic`), and a declaration of regenerable output that is not
-/// admitted, which withholds worktree reclamation for its project. On a
-/// check, the two identities' readiness is asked for every project admitted
-/// for automatic review.
+/// though the rest of the layer is admitted: automatic review switched on
+/// without what it needs (`review.automatic`), `TodosNeedScreening`, a
+/// declaration of regenerable output that is not admitted (which withholds
+/// worktree reclamation for its project), and thread retention or global home
+/// backup withholding (`backup` is reported directly by [`_backup::converge`]).
+/// `EventsNeedTransport` is excluded here so `install --check` does not
+/// duplicate `_nats::converge` (while `events status --json` continues
+/// reporting `admission.findings`). On a check, the two identities' readiness
+/// is asked for every project admitted for automatic review.
 fn admission_findings(request: &Request<'_>, report: &mut Report) {
     use instrukt_core::config::FindingKind;
     let Ok(candidate) = instrukt_core::config::Admitted::load(request.home) else {
@@ -491,7 +542,9 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
         let label = format!("{} `{}`", finding.document.display(), finding.key);
         if matches!(
             finding.kind,
-            FindingKind::EventsNeedTransport | FindingKind::AutomaticReviewNotReady
+            FindingKind::ConnectorsNeedTransport
+                | FindingKind::AutomaticReviewNotReady
+                | FindingKind::TodosNeedScreening
         ) {
             report.finding(label, &finding.message);
         } else if instrukt_core::config::withholds_thread_retention(finding) {
@@ -514,6 +567,10 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
             );
         }
     }
+    // The proposal pull-request credential is checked where it enters, on
+    // install and on its check alike, for every company home admitted for
+    // automatic review.
+    _proposals::readiness(request, &candidate, report);
     if !request.check {
         return;
     }
@@ -560,8 +617,8 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
 
 /// On Linux every owned unit is a systemd user unit that has to run without
 /// a login; one finding names those that need the user's service manager to
-/// start at boot when it does not. A wake-up registered with cron needs no
-/// such setting, and instrukt never changes it.
+/// start at boot when it does not. A wake-up or daily backup timer registered
+/// with cron needs no such setting, and instrukt never changes it.
 fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &mut Report) {
     if request.scheduler != Scheduler::SystemdUser {
         return;
@@ -569,8 +626,9 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
     let units: Vec<&str> = [
         (ResourceKind::Runner, "the runner service"),
         (ResourceKind::Receiver, "the receiver's socket and service"),
-        (ResourceKind::Redis, "the private local Redis service"),
+        (ResourceKind::Nats, "the local NATS server"),
         (ResourceKind::WakeUp, "the minute timer"),
+        (ResourceKind::BackupTimer, "the daily home backup timer"),
     ]
     .into_iter()
     .filter(|(kind, _)| {
@@ -589,6 +647,39 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
         );
     }
 }
+/// Where `nats` is written and this run covers a demand for messaging
+/// ([`Demand::messaging`]), the cluster endpoint must serve the computer
+/// fleet's query for this computer's key
+/// (`project/instrukt/spec/feature/runner/module-installation`).
+fn fleet_permissions(request: &Request<'_>, demand: &Demand, report: &mut Report) {
+    // Read again: installation may have just written `nats`.
+    let global = &match Configuration::load_global(request.home) {
+        Ok(global) => global,
+        Err(error) => return report.finding("fleet NATS", error),
+    };
+    let demanded = || -> anyhow::Result<bool> {
+        Ok(global.nats_declaration()?.is_some() && demand.messaging(request, global)?)
+    };
+    match demanded() {
+        Ok(false) => {}
+        Ok(true) => {
+            let prepared = match crate::computer_fleet::open(global) {
+                Ok(fleet) => fleet.prepare(request.check).map_err(|error| {
+                    anyhow::anyhow!(
+                        "{error}; let this computer's key provision and use the fleet query's stream and membership bucket on the cluster NATS endpoint, then run `instrukt install`"
+                    )
+                }),
+                Err(crate::computer_fleet::Unopened::Unusable(error)) => Err(error.into()),
+                Err(crate::computer_fleet::Unopened::NotConfigured) => Ok(()),
+            };
+            if let Err(error) = prepared {
+                report.finding("fleet NATS", error);
+            }
+        }
+        Err(error) => report.finding("fleet NATS", error),
+    }
+}
+
 /// The owned service that keeps `instrukt run` running while a company
 /// home declares a connector; withdrawn when that
 /// demand ends. Its state is recorded in the report as it was found.
@@ -768,7 +859,7 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         ingress_port = Some(ingress.port);
     }
     if ingress_port.is_none()
-        && global.module_enabled(Module::Events)?
+        && global.events_active(request.home)?
         && global.ingress_url()?.is_some()
         && let Ok(ingress) = global.ingress()
     {
@@ -794,11 +885,6 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         anyhow::ensure!(
             request.scheduler != Scheduler::Crontab,
             "receiver requires launchd or systemd user socket custody; cron supplies ticks only"
-        );
-        // Readers and publication must be verified before opening intake.
-        anyhow::ensure!(
-            !report.findings.iter().any(|f| f.starts_with("Redis")),
-            "event transport/reader prerequisites are unmet; resolve Redis findings and rerun instrukt install"
         );
         let route = health_route
             .clone()
@@ -826,17 +912,31 @@ pub fn ticks_status(
     request: &Request<'_>,
     now: jiff::Timestamp,
 ) -> Result<TickStatus, InstallationError> {
+    let mut demand_report = Report::default();
+    let demand = _demand::read(
+        request.home,
+        request.cwd,
+        &mut demand_report,
+        request.company,
+    )
+    .map_err(|e| InstallationError::Demand(e.to_string()))?;
+    ticks_status_with_demand(request, &demand, now)
+}
+
+fn ticks_status_with_demand(
+    request: &Request<'_>,
+    demand: &Demand,
+    now: jiff::Timestamp,
+) -> Result<TickStatus, InstallationError> {
     let mut registration = Report::default();
-    let demand = _demand::read(request.home, request.cwd, &mut registration)
-        .map_err(|e| InstallationError::Demand(e.to_string()))?;
     let enabled = !demand.projects().is_empty();
     let policy = Configuration::load_global(request.home)?.ticks_enabled()?;
     let tick = _services::tick(request);
-    let mut inspection = Request {
+    let inspection = Request {
         check: true,
+        scope: InstallScope::All,
         ..request.clone()
     };
-    inspection.module = None;
     if enabled && policy {
         _services::reconcile(
             &inspection,
@@ -869,193 +969,12 @@ pub fn ticks_status(
         stale,
     })
 }
-/// Read retained transport/activation facts without enabling events or creating groups.
-fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
-    use instrukt_core::state_db::rusqlite::OptionalExtension as _;
-    let state = crate::state::RunnerState::new(request.home);
-    // What the runner keeps in its state is reported whatever the files say
-    // now: an invalid machine layer must not hide why the runner holds on.
-    let failures=state.read(|conn,path| {
-        let mut stmt=conn.prepare("SELECT event_id, state, failure FROM procedure_activations WHERE failure IS NOT NULL AND state!='set_aside'").map_err(crate::state::sql(path))?;
-        let rows=stmt.query_map([],|row| Ok(serde_json::json!({"id":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"failure":row.get::<_,String>(2)?}))).map_err(crate::state::sql(path))?;
-        rows.collect::<Result<Vec<_>,_>>().map_err(crate::state::sql(path))
-    })?.unwrap_or_default();
-    // What the retained consumers hold whatever the files say now.
-    let consumers = crate::consumers::status(request.home, &state)?;
-    let stopped_executions = crate::executions::Executions::new(&state).stopped()?;
-    let input_findings = state.read(|conn, path| {
-        let sql = crate::state::sql(path);
-        let mut stmt = conn.prepare("SELECT runtime,session,input_id,state,failure,evidence_source,evidence_at FROM runtime_inputs WHERE state='unconfirmed' OR (state='accepted' AND waiting=1 AND failure IS NOT NULL) ORDER BY rowid").map_err(&sql)?;
-        stmt.query_map([], |row| Ok(serde_json::json!({
-            "session":format!("{}:{}", row.get::<_,String>(0)?,row.get::<_,String>(1)?),
-            "input_id":row.get::<_,String>(2)?,"state":row.get::<_,String>(3)?,"failure":row.get::<_,Option<String>>(4)?,"evidence_source":row.get::<_,Option<String>>(5)?,"evidence_at":row.get::<_,Option<String>>(6)?
-        }))).map_err(&sql)?.collect::<Result<Vec<_>,_>>().map_err(sql)
-    })?.unwrap_or_default();
-    let set_aside = state.read(|conn, path| {
-        let sql = crate::state::sql(path);
-        // A mirrored activation and its input account for one retained entry.
-        let rows = "SELECT event_id AS id, accepted_at AS at, failure FROM procedure_activations WHERE state='set_aside'
-            UNION ALL SELECT i.input_id, i.arrived_at, i.failure FROM runtime_inputs i WHERE i.state='set_aside'
-            AND NOT EXISTS (SELECT 1 FROM standing_deliveries d WHERE d.input_id=i.input_id AND d.target=(i.runtime || ':' || i.session) AND d.state='set_aside')";
-        let count: u64 = conn.query_row(&format!("SELECT count(*) FROM ({rows})"), [], |row| row.get(0)).map_err(&sql)?;
-        let mut statement = conn.prepare(&format!("SELECT id,at,failure FROM ({rows}) ORDER BY julianday(at) DESC,id LIMIT ?1")).map_err(&sql)?;
-        let recent = statement.query_map([crate::inputs::SET_ASIDE_STATUS_LIMIT], |row| Ok(serde_json::json!({
-            "id":row.get::<_,String>(0)?,"at":row.get::<_,String>(1)?,"failure":row.get::<_,Option<String>>(2)?
-        }))).map_err(&sql)?.collect::<Result<Vec<_>,_>>().map_err(sql)?;
-        Ok(serde_json::json!({"count":count,"recent":recent}))
-    })?.unwrap_or_else(|| serde_json::json!({"count":0,"recent":[]}));
-    // The history workers' current failures, while they last.
-    let workers = state.read(|conn, path| {
-        let mut stmt = conn.prepare("SELECT worker,failure,since FROM runner_workers ORDER BY worker").map_err(crate::state::sql(path))?;
-        let rows = stmt.query_map([], |row| Ok(serde_json::json!({"worker":row.get::<_,String>(0)?,"failure":row.get::<_,String>(1)?,"since":row.get::<_,String>(2)?}))).map_err(crate::state::sql(path))?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(crate::state::sql(path))
-    })?.unwrap_or_default();
-    // The run loop's last skipped wake, until a wake is not skipped.
-    let skipped_wake = state.read(|conn, path| {
-        conn.query_row("SELECT at,cause FROM runner_skipped_wake WHERE id=1", [], |row| Ok(serde_json::json!({"at":row.get::<_,String>(0)?,"cause":row.get::<_,String>(1)?}))).optional().map_err(crate::state::sql(path))
-    })?.flatten();
-    // What the running runner last did with the configuration it admitted:
-    // replaced its generation, or kept the one in force.
-    let runner = state.read(|conn, path| {
-        conn.query_row("SELECT at,outcome FROM runner_admission WHERE id=1", [], |row| Ok(serde_json::json!({"at":row.get::<_,String>(0)?,"outcome":row.get::<_,String>(1)?}))).optional().map_err(crate::state::sql(path))
-    })?.flatten();
-    let links = crate::links::status(request.home)
-        .map_err(|e| inspection_error("conversation links", e))?;
-    let conversations = request
-        .company
-        .map(|company| company.status(request.home, request.now))
-        .transpose()
-        .map_err(|e| inspection_error("conversations", e))?
-        .unwrap_or(serde_json::Value::Null);
-    Ok(serde_json::json!({
-        "runner": runner, "workers": workers, "skipped_wake": skipped_wake,
-        "activation_failures": failures, "consumers": consumers,
-        "stopped_executions": stopped_executions, "input_findings": input_findings,
-        "set_aside": set_aside, "links": links, "conversations": conversations
-    }))
-}
-
-pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
-    let home = request.home.for_inspection();
-    let request = &Request {
-        home: &home,
-        ..request.clone()
-    };
-    let mut status = match retained_event_status(request) {
-        Ok(status) => status,
-        Err(InstallationError::State(crate::state::StateError::Db(
-            error @ instrukt_core::state_db::StateDbError::Newer { .. },
-        ))) => {
-            serde_json::json!({"state_database": {"path": home.state_db_file(), "reason": error.to_string()}})
-        }
-        Err(error) => return Err(error),
-    };
-    let runner = status["runner"].take();
-    if let Some(fields) = status.as_object_mut() {
-        fields.remove("runner");
-    }
-    // This computer's own machine ID, as it reads it, for comparison with the
-    // other computers; reading creates no ID.
-    let computer = instrukt_core::machine::existing_machine_id(request.home)
-        .map_err(|e| inspection_error("machine ID", e))?
-        .map(|id| id.as_str().to_owned());
-    // What the files admit now: each project's admitted modules, the findings
-    // of what is left out, or why no generation can be admitted at all.
-    let candidate = instrukt_core::config::Admitted::load(request.home);
-    let notification_configured = candidate.as_ref().ok().and_then(|candidate| {
-        candidate
-            .generation
-            .global()
-            .runner_notify()
-            .ok()
-            .map(|notify| matches!(notify, instrukt_core::config::Notify::Command(_)))
-    });
-    let admission = match &candidate {
-        Ok(candidate) => serde_json::json!({
-            "error": null,
-            "runner": runner,
-            "projects": candidate.generation.projects().iter().map(|project| serde_json::json!({
-                "project": project.slug.as_str(),
-                "todos": project.todos,
-                "events": project.events,
-                "history": project.history,
-            })).collect::<Vec<_>>(),
-            "findings": candidate.findings.iter().map(|finding| serde_json::json!({
-                "document": finding.document,
-                "key": finding.key,
-                "message": finding.message,
-            })).collect::<Vec<_>>(),
-        }),
-        Err(error) => {
-            serde_json::json!({"error": error.to_string(), "runner": runner, "projects": [], "findings": []})
-        }
-    };
-    if candidate.is_err() {
-        // Nothing read from the configuration can be shown: what depends on
-        // it is absent, and the admission error says why.
-        return Ok(merge_status(
-            status,
-            serde_json::json!({"computer":computer,"ingress":null,"enabled_projects":null,"transport":null,"infrastructure":null,"findings":[],"admission":admission,"notification_configured":notification_configured,"runner_service":null}),
-        ));
-    }
-    let mut report = Report::default();
-    let demand = _demand::read(request.home, request.cwd, &mut report)
-        .map_err(|e| InstallationError::Demand(e.to_string()))?;
-    let infrastructure = converge(&Request {
-        check: true,
-        module: Some(Module::Events),
-        ..request.clone()
-    })?;
-    // Only the runner service's state is shown: it is read alone, without
-    // asking the runtime about anything the status leaves out.
-    let mut service = Report::default();
-    runner_service(
-        &Request {
-            check: true,
-            module: None,
-            conversations: true,
-            ..request.clone()
-        },
-        &demand,
-        &mut service,
-    );
-    let runner_service = service.runner_service;
-    let global = Configuration::load_global(request.home)?.get(None, request.env)?;
-    let configured = global.get("redis").is_some();
-    let redis = if demand.events.is_empty() && !configured {
-        vec![]
-    } else {
-        _redis::inspect(request, &mut report).map_err(|e| inspection_error("Redis", e))?
-    };
-    // This computer's own two ingress settings, as it reads them.
-    let setting = |key: &str| {
-        global
-            .get("ingress")
-            .and_then(|ingress| ingress.get(key))
-            .and_then(serde_yaml_ng::Value::as_str)
-            .map(str::to_owned)
-    };
-    Ok(merge_status(
-        status,
-        serde_json::json!({"computer":computer,"ingress":{"computer":setting("computer"),"reactions":setting("reactions")},"enabled_projects":demand.events,"transport":redis,"infrastructure":infrastructure,"findings":report.findings,"admission":admission,"notification_configured":notification_configured,"runner_service":runner_service}),
-    ))
-}
-
-fn merge_status(
-    mut retained: serde_json::Value,
-    mut configured: serde_json::Value,
-) -> serde_json::Value {
-    if let (Some(retained), Some(configured)) =
-        (retained.as_object_mut(), configured.as_object_mut())
-    {
-        retained.append(configured);
-    }
-    retained
-}
-
 /// Inspect retained failure identities and coordinates without exposing payloads.
 pub fn dead_letters(request: &Request<'_>) -> Result<Vec<serde_json::Value>, InstallationError> {
-    _redis::dead_letters(request).map_err(|e| inspection_error("dead letters", e))
+    Configuration::load_global(request.home)
+        .map_err(anyhow::Error::from)
+        .and_then(|config| crate::consumers::dead_letters(&config))
+        .map_err(|e| inspection_error("dead letters", e))
 }
 
 fn receiver_health(port: u16, route: &str) -> anyhow::Result<()> {

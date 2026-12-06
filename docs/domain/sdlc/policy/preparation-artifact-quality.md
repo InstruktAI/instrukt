@@ -176,9 +176,13 @@ claims against authoritative external evidence when they matter. Before choosing
 new construction, assess established implementations and compositions for the
 same outcome as well as the comparable in-system path. Name what is reused and
 the concrete gap that remains; interface familiarity or a list of references is
-not an assessment of existing solutions (`general/principle/grounding`). This
-applies to designs carried by specs and mechanism notes as well as architecture
-artifacts. For every external system the work depends on, the artifact names
+not an assessment of existing solutions (`general/principle/grounding`,
+`sdlc/policy/substrate-anchoring`). This
+applies to designs carried by specs, mechanism notes, and `change` or `bug`
+plans where `architecture` is skipped, as well as architecture
+artifacts — including outward SDK and library adoption for external protocols,
+APIs, auth/OAuth flows, and retry/backoff mechanisms under
+`sdlc/policy/substrate-anchoring`. For every external system the work depends on, the artifact names
 the primitives that system offers for the problem, read from its current
 documentation, and the part of the design each one carries
 (`sdlc/procedure/lifecycle/prepare/architecture`, step 1a). For infrastructure
@@ -243,10 +247,12 @@ rule is the consumer-side backstop for when it leaks through anyway — and it i
 the stronger of the two, because the consumer is the party standing in front of
 the code.
 
-Any mechanism named in an upstream artifact — a function, module, event, CLI
-verb, schema field, or sequence of calls in an `input`, `prd`, or `architecture`
-— is a **hypothesis to verify against the codebase, never a directive to
-execute**. The author consuming it owns the HOW.
+Any mechanism named in an upstream intent artifact (`input` or `prd`), or any
+unreviewed mechanism suggestion, is a **hypothesis to verify against the
+codebase, never a directive to execute** (whereas independently reviewed
+`architecture` decisions bind downstream planning and implementation under
+*Implementation honors reviewed design* below). The author consuming an intent
+artifact owns the HOW.
 
 - **Treat every named mechanism as a grounding lead, not a settled decision.**
   Open the code it points at and confirm the mechanism actually does what the
@@ -287,8 +293,10 @@ work and do not bound it: they are the plan's hypotheses about how to deliver it
 Everything else the prepared artifacts settle binds the builder as they state
 it: the intent's outcomes and success criteria, scope, bounded-context
 ownership, published contracts, invariants, the risk the artifacts accepted,
-applicable quality gates, every decision the reviewed architecture makes, and
-the reviewed plan's tasks. A placement, name, or decomposition that one of these
+applicable quality gates, every decision the reviewed architecture makes, the
+reviewed plan's tasks, and the plan's size budget. A build that exceeds the
+budget records in `log` the criterion each excess part serves; an excess no
+criterion requires is removed before review. A placement, name, or decomposition that one of these
 itself decides — an ownership boundary, a layering rule, an invariant — binds as
 that decision, not as a plan detail.
 
@@ -399,6 +407,20 @@ sections make the scope choice reviewable:
 - meaningful deferrals with triggers;
 - observable success outcomes;
 - unresolved decisions that genuinely belong to the human.
+
+An open human decision is admissible only when at least two distinct realizations
+each honor standing principles and the system's existing standard path — or
+prove a concrete gap where that standard path fails — and diverge on a
+genuinely human-owned axis (product, business, strategic, or exposure). A
+realization that introduces a backward-compatibility or version-tolerance
+fallback for unmigrated owned data instead of forward-migrating once
+(`sdlc/policy/backward-compatibility-hygiene`), or departs from the existing
+standard path without proving why that path cannot satisfy the outcome
+(`sdlc/policy/definition-of-done-lanes`), is not an admissible option. When
+standing principles and the existing standard path leave only one compliant
+realization, the PRD states that aligned decision as decided scope with its
+grounded basis rather than asking the human to pick between the standard path
+and an exception or fallback.
 
 The PRD does not prove that a prescribed process was followed. It preserves the
 semantic outcomes of shaping so an independent reader can audit the choices and
@@ -521,9 +543,8 @@ plan's documentation reflection.
 Plans anticipate what delivery review will check. The PRD owns observable
 outcomes; architecture owns the technical reconciliation needed to preserve
 them; the plan names the task that delivers each outcome and architectural
-constraint. A plan task without a concrete deliverable is incomplete. Where a
-project opts into tests, the plan names the scenario-bound test the task binds
-under that project's testing contract. Preparation prescribes no log records or
+constraint. A plan task without a concrete deliverable is incomplete. Unless the project opts out under
+`sdlc/policy/testing`, a task delivering a scenario names its binding. For an internal change, the plan identifies the admitted owner-level evidence or explains why no additional test is warranted. Preparation prescribes no log records or
 runtime evidence for a delivery. The PRD remains mechanism-free and carries no
 DoD-implications block.
 
@@ -624,7 +645,7 @@ docs/project/spec/feature/workflow/todo-rename#scenario-rename-conflict`. The ta
   shows what was done once; it authorizes nothing. A task step a precedent
   suggests is checked against the contract that governs that act before the
   plan adopts it, and a step no contract supports is dropped.
-- Where the project opts into tests, each task that binds a scenario names the
+- Unless the project opts out under `sdlc/policy/testing`, each task that binds a scenario names the
   specific scenario-bound test. Do not name logger/config/native-shape/private-
   helper/wiring assertions as deliverables.
 - Tasks trace to the approved intent artifact, architecture, or feature-spec

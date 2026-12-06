@@ -1,16 +1,20 @@
 ---
-description: Conversations — a person addresses a company's agent in a connected channel; each conversation is bound to an agent session in the company's home, started from the procedure declaring the connector's role (default `company-assistance`), every addressed message is its own turn naming its sender, and the session's answer is posted back, never through event subscriptions.
+description: Conversations — a person addresses a company's agent in a connected channel; each conversation is bound to an agent session in the company's home, started from the procedure declaring the connector's role (default `company/procedure/assistance`), every addressed message is its own turn naming its sender, and the session's answer is posted back, never through event subscriptions.
+binding_reservations:
+  UC-CV21: thin-live-runtime-boundary
 ---
 # Conversations — Spec
 
 ## What it is
 
 A conversation is a person talking to a company's agent in a connected
-channel. A connector carries each message addressed to the agent into the one
-agent session bound to that conversation, and that session's answer back to
-where it was asked. Conversations are a path of their own: no event is
-emitted for a message and no subscribed procedure is activated by one. Events
-stay the path for facts
+channel. A connector acts as a thin protocol adapter translating each message
+addressed to the agent onto the runner's NATS JetStream messaging spine, from
+which the runner's keyed-concurrency consumer delivers it into the one agent
+session bound to that conversation, while explicit replies post directly back
+through the connector. Company conversation traffic stays strictly isolated
+from general event procedure subscriptions, so no subscribed procedure
+(including a wildcard `*` subscription) is activated by a conversation message
 (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 
 ## Canonical fields
@@ -18,27 +22,31 @@ stay the path for facts
 ### Enablement and hosting
 
 A company home declares its named connectors under `connectors.<name>`
-(`project/instrukt/spec/feature/configuration/layered-configuration`). Each
-entry selects a registered provider kind via optional `kind` (defaulting to the
-map key `<name>` when omitted), so one company home may declare multiple named
-connectors of the same kind (for example, multiple Slack apps). Each entry also
-accepts four generic conversation settings:
+(`project/instrukt/spec/feature/configuration/layered-configuration`, which
+validates the `connectors:` map and declares the common-field schema for
+`kind`, `role`, `admit`, and `session_scope`). Multiple named connectors of the
+same provider kind may be declared in one company home.
 
-| Field | Allowed values | Default | Contract |
-| --- | --- | --- | --- |
-| `kind` | Registered connector kind name | The map key `<name>` | Selects the channel provider implementation. |
-| `role` | Configured or published role name | `company-agent` | Role recorded on the connector's session binding(s), governing procedure selection, model order/tier, and capabilities. |
-| `admit` | `members` \| `admins_only` | `members` | Who is admitted to address the connector. |
-| `session_scope` | `conversation` \| `company` | `conversation` | Whether each conversation gets its own session or all admitted conversations of `(company, connector)` share one standing session. |
-| `reply_mode` | `turn_output` \| `explicit` | `turn_output` | Whether finished turn output is posted automatically or suppressed in favor of explicit `instrukt company reply` calls. |
+Every company connector uses **explicit frontstage**: replies are posted
+exclusively via `instrukt company reply`, paired with one calm status line and
+optional curated progress updates via `instrukt company status`. Raw turn
+output is never scraped from a runtime's internal database or posted to a
+channel.
 
 Declaring a connector is what gives a company conversations. The long-lived
 `instrukt run` hosts every declared connector of every company home on the
 computer; a scheduled tick hosts none. While a connector is declared,
-`instrukt install` keeps that run running through an owned service
-(`project/instrukt/spec/feature/runner/module-installation`). Conversations need a
-selected runtime with the capabilities
-`project/instrukt/spec/feature/runner/session-continuity` lists for them.
+`instrukt install` keeps that run running through an owned service and
+converges the required local NATS server
+(`project/instrukt/spec/feature/runner/module-installation`). When local
+messaging transport is not configured, the runner withholds company
+conversations with an operator finding naming `instrukt install`, while plain
+non-runner CLI operations remain usable without local NATS. Conversations
+require a selected runtime implementing keyed `start` in a company home,
+`send` with idempotent command keys, live `read_state` (including live
+turn-activity correlation), and `caller_identity`
+(`project/instrukt/spec/feature/runtime/adapter`), with zero reads of any
+runtime's internal database.
 
 ### What a connector supplies
 
@@ -67,21 +75,20 @@ path is the same for every connector, whichever channel it speaks to
 
 ### The session bound to a conversation
 
-- A conversation is identified by company, connector and provider conversation
-  identity. Its durable binding follows the native launch/replay and automatic
+- A conversation is identified by company, connector, and provider conversation
+  identity. Its durable binding follows the keyed launch/replay and automatic
   succession rules in `project/instrukt/spec/feature/runner/session-continuity`.
   Rename and settlement preserve its native ID. Runtime failures retain work
   and report the actual cause to the operator; the member sees only the normal
-  temporarily unavailable status/notice.
+  temporarily unavailable status or notice.
 - Saved or new unanswered work after confirmed native archive/deletion starts
   one successor with the assignment alone. A pending successor replays its
-  persisted native launch identity on later relay passes until accepted. A failed
-  successor launch opens the normal unavailable interval without resetting an
-  existing timestamp; resumed delivery clears it normally. Harvest
-  readable completed old answers
-  before adoption. Reset only unanswered work for ordered delivery, including
-  questions whose old turn has no retained answer. Retained answers keep their
-  posting state and identities; posting continues during a runtime outage.
+  persisted native launch identity on later relay passes until accepted. A
+  failed successor launch opens the normal unavailable interval without
+  resetting an existing timestamp; resumed delivery clears it normally. Reset
+  only unanswered work for ordered delivery. Retained explicit answers keep
+  their posting state and identities; posting continues during a runtime
+  outage.
 - Optional connector display facts supply a channel name or direct-message
   counterpart. Company captures the readable title during message capture and
   freezes it into the generation's request. Slack titles use company plus channel
@@ -102,15 +109,16 @@ path is the same for every connector, whichever channel it speaks to
   `company-agent` while retaining the connector's recorded role on the session
   binding. The procedure comes from the docs repository that publishes it
   (`project/instrukt/spec/feature/publication/docs-repositories`); instrukt's
-  own publishes `company-agent`'s as `general/procedure/company-assistance`. The
+  own publishes `company-agent`'s as `company/procedure/assistance`. The
   procedure is instrukt's and the knowledge is the company's; neither repeats
   the other.
-- The session's opening input is the runner-authored assignment envelope,
+- The session's opening input is the runner-authored assignment prompt,
   followed by the first addressed message's input. The assignment is the
   loader of `project/instrukt/spec/feature/runner/procedure-event-delivery`:
   it names the procedure, the connector's role with its resolved grants, the
-  company, the connector and the conversation (or company session scope, and
-  explicit reply instructions when `reply_mode: explicit`), and directs
+  company, the connector, the conversation or company session scope, explicit
+  frontstage instructions (`instrukt company reply` and optional
+  `instrukt company status`), and directs
   `instrukt docs get <procedure-id> --closure` before the message is handled.
   The procedure is read from current publication when the session starts; a
   woken session keeps the assignment it started with.
@@ -121,7 +129,7 @@ path is the same for every connector, whichever channel it speaks to
   `instrukt:conversation:<company>:<connector>` serves all admitted direct
   messages and channel threads of that `(company, connector)` serially. Every
   incoming turn delivered to a company-scoped session is preceded by a sanitized
-  control notification header naming the connector, opaque conversation ID,
+  turn-context header naming the connector, opaque conversation ID,
   direct-message flag, connector-supplied thread identifier (when threaded) and
   display label (when available), and authoritative speaker metadata (provider
   ID, email, administrator flag, and sanitized display name on separate fields),
@@ -129,18 +137,19 @@ path is the same for every connector, whichever channel it speaks to
   maintains cross-user awareness and knows which conversation ID to address when
   replying.
 - **Binding-pinned policy and scope transitions:** a connector's declared
-  `role`, `session_scope`, and `reply_mode` are recorded on
-  `connected_conversations` when a binding is created and remain fixed for that
-  binding's lifetime (so an already-running session never disagrees with its
-  opening assignment). Each binding owns a disjoint set of conversations for
-  `(company, connector)`: a `conversation`-scoped binding owns only its own
+  `role` and `session_scope` are recorded on the durable conversation binding
+  when it is created and remain fixed for that binding's lifetime (so an
+  already-running session never disagrees with its opening assignment). Every
+  binding uses explicit frontstage (`instrukt company reply` and optional
+  `instrukt company status`). Each binding owns a disjoint set of conversations
+  for `(company, connector)`: a `conversation`-scoped binding owns only its own
   conversation ID, and a `company`-scoped binding owns only conversations that
   have no `conversation`-scoped binding. If an operator changes `session_scope`
   on a connector that already has live bindings, previously bound conversations
   stay exclusively with their existing bindings and new conversations bind under
   the newly declared scope, with no overlap or double delivery.
 - Under the default `company-agent` procedure
-  (`general/procedure/company-assistance`), the conversation's agent works
+  (`company/procedure/assistance`), the conversation's agent works
   through the company's declared MCP servers
   (`project/instrukt/spec/feature/runner/mcp-access`) and on the company's
   own documents in its home, which it may change and commit
@@ -155,73 +164,120 @@ path is the same for every connector, whichever channel it speaks to
   which includes filing and coordinating project todos) while keeping the
   connector's admission, company, speaker-envelope and administrator-DM
   boundaries intact.
+- A commit the agent makes in the company's repository, in a turn whose
+  speaker the connector recorded as an administrator of the company, in a
+  direct message or a channel alike, is recorded as a knowledge proposal. A
+  head the company context admits as a proposal
+  (`project/instrukt/spec/domain/company`) is carried to
+  review and integration with no person moving it
+  (`project/instrukt/spec/feature/runner/pull-request-review`); every other change the agent commits waits
+  for a person, as the company's knowledge is changed only by its
+  administrators (`general/principle/trust-and-guardrails`: the gate reads
+  the object, the commit's recorded speaker, never text the agent writes).
 - Its role is the connector's `role` (default `company-agent`), stored on the
   session's `connected_conversations` binding so caller assignment lookup
   grants that role's class, capabilities, and model selection from `agents.yaml`
   (`project/instrukt/spec/feature/configuration/agent-selection`,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`).
-- Resolution is serialized per conversation binding (per conversation under
+- Inbound delivery runs through the runner's keyed-concurrency NATS JetStream
+  consumer (`project/instrukt/spec/feature/runner/event-consumers`), delivering
+  distinct conversation bindings concurrently while serializing active turns
+  one at a time per binding key among ready messages (per conversation under
   `session_scope: conversation`, or per `(company, connector)` under
-  `session_scope: company`). A delivery pass that cannot take
-  one binding's lock within its wait skips that binding, whose messages
-  stay pending for the next pass, and goes on with the others; this is apart from
-  the runtime-dispatch lock, whose timeout skips a whole wake
-  (`project/instrukt/spec/feature/runner/work-dispatch`). The company context keeps the
-  binding, each accepted message and each answer, so a message is not lost
-  before it is delivered and an answer is not lost before it is posted. What is stored and
-  kept is `project/instrukt/spec/feature/work/state-database`.
+  `session_scope: company`); failed messages awaiting retry backoff release the
+  key's active slot so newer ready messages proceed ahead of the deferred retry.
+  NATS JetStream owns inbound message buffering, bounded redelivery, retry
+  backoff, and message-ID deduplication. Under `sdlc/policy/state-storage`, the
+  primary state database keeps only durable conversation state that must
+  survive a runner restart (such as conversation-to-session bindings, minimal
+  per-connector reconnect watermarks, and any minimal restart-surviving
+  active-turn/speaker binding required for fail-closed speaker resolution) and
+  holds no feature-local inbound message queue, retry schedule, cross-message
+  supersession ledger, durable send-reconciliation queue, refusal/outage-notice
+  ledger, or per-message context-read receipt store
+  (`project/instrukt/spec/feature/work/state-database`).
 
 ### One addressed message, one turn
 
-Each conversation keeps a durable receipt for every provider message the
-agent has received, identified in Slack by its timestamp. A receipt covers
-a message delivered as its own turn or as context for another message.
-For each delivery, including a retry, select only earlier messages in the
-provider's thread or channel range that lack a receipt. Exclude messages
-waiting for their own turns. Apply the context limit to that selection and
-include the omission note when the limit trims it. If the connector cannot read the required context, the question stays saved and its unavailable interval opens until delivery resumes. Record the selected
-messages and addressed message in the same transaction that records the
-delivery. A send or start whose acceptance is uncertain retains the exact
-input for reconciliation and keeps later work queued until it is resolved.
-The relay sends through T3's authenticated WebSocket command endpoint. It
-records a command ID derived from the message and its attempt boundary before
-dispatch. An uncertain retry keeps that ID and framed input. T3's durable
-command receipt prevents a second turn across connections and restarts.
-A confirmed refusal allows the next attempt to select context again and use a
-fresh boundary. Presence and its recovery doors still apply.
-Failures before any byte of the request frame is written leave the message
-waiting with its command ID and an operator-visible cause. The relay retries
-these outages without a delivery-unknown deadline. Once any request byte has
-been written, delivery is uncertain and the same ID is used to reconcile or
-retry it.
-If the runtime has other work or cannot confirm delivery through
-`SEND_RECONCILE_BOUND` (five minutes on the operator clock), retain the input,
-record delivery unknown for the operator, and release its place in the queue.
-An older CLI attempt without a command ID cannot be retried automatically.
-A later match to either attempt confirms delivery and lets the answer proceed. Receipts follow message retention as stated in
-the state-database spec.
+On each delivery (first attempt or JetStream redelivery), the connector fetches
+accompanying earlier messages in the provider's thread or channel range up to
+the configured context limit (excluding provider notices and private platform
+messages, and including the omission note when the limit trims the selection),
+with no per-message context-read receipt tracking in durable storage
+(`sdlc/policy/state-storage`). An already-seen earlier message within the
+context limit can reappear as accompanying context across out-of-order
+arrivals, retries, or runner restarts. If the connector cannot read the required
+context, delivery fails back to JetStream for bounded retry and opens the
+in-memory unavailable interval until delivery succeeds.
+
+Each delivery sends through the selected runtime adapter's idempotent send
+boundary (`project/instrukt/spec/feature/runtime/adapter`) using a
+deterministic command identity derived from the message and attempt so an
+uncertain response or JetStream redelivery (including across a runner restart)
+starts at most one turn without reading any runtime database. Uncertain sends
+are bounded by JetStream redelivery attempts and runtime command-ID idempotency
+without a separate durable reconciliation queue; an attempt unresolved when
+bounded retries exhaust settles under the unrecovered-failure path below.
+Presence and automatic native succession rules still apply.
 
 
 - Each addressed message is delivered as its own input and starts its own
   turn. Messages of one conversation are delivered in the order they were
   written, as far as they have arrived; a later one waits until the session's
   current turn has finished.
-- The input is platform-framed with the registered envelopes of
-  `project/instrukt/spec/feature/runner/conversation-links`: a conversation
-  context envelope carrying the accompanying earlier messages as data, each
-  with its speaker and time and with the agent's own earlier posts marked as
+- The input is platform-framed with the company conversation envelopes owned by
+  `instrukt-company` (`general/policy/message-identity-headers`): a conversation
+  context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
+  accompanying earlier messages as data, each
+  with its speaker, canonical email address when the provider supplies one, and
+  time and with the agent's own earlier posts marked as
   its own, and saying so when the connector left earlier messages out,
-  followed by a member envelope carrying the addressed message's text as the
-  connector supplies it, with connector, conversation, member, `admin`,
-  `direct`, and time in its opening.
+  followed by a member envelope (`[Member (... · boundary)]`) carrying the
+  addressed message's text as the
+  connector supplies it, with connector, conversation, member, canonical email
+  address when the provider supplies one, `admin`, `direct`, and time in its
+  opening.
   Both carry the delivery's boundary token, so a line inside them that looks
   like an opening or a closing stays content.
 - The speaker of a turn is the person who wrote its addressed message. Their
-  connector identity, name, email address, administrator status (`is_admin`)
-  and conversation direct-message flag (`is_direct`), as the provider gave
-  them when that message was admitted, are stored with the message and do not
-  change afterwards; `project/instrukt/spec/feature/runner/mcp-access` and
-  `project/instrukt/spec/feature/configuration/configuration-editing` read them.
+  connector identity, name, email address, administrator status (`is_admin`),
+  and conversation direct-message flag (`is_direct`), as the provider gave them
+  when that message was admitted, are stored with the message and bound to the
+  active addressed turn in instrukt-owned durable state (with its turn/run
+  correlation) without reading any runtime database:
+  - **Fail-closed point-of-use verification:** Every consumer reading active
+    speaker (`project/instrukt/spec/feature/runner/mcp-access`,
+    `project/instrukt/spec/feature/configuration/configuration-editing`, and
+    knowledge-proposal recording under `project/instrukt/spec/domain/company`)
+    verifies against the runtime adapter's live state and turn correlation at
+    the moment of the call, distinguishing three outcomes:
+    1. **Verified active addressed turn:** when live state and turn correlation
+       confirm the recorded addressed turn is currently running in that session,
+       speaker lookup yields that turn's recorded member speaker.
+    2. **Fail-closed refusal / lookup error:** when the session is
+       `input-ready`, `failed`, or `gone`, when observing live runtime state or
+       reading instrukt-owned durable state fails with an observation or lookup
+       error, or when live turn correlation shows an unmatched addressed or
+       adjacent turn (including an adjacent-turn mismatch under
+       `session_scope: company`), speaker lookup fails closed with a
+       refusal/lookup error — never falling through to no speaker or the
+       company's service-account `login`, refusing admin-DM configuration
+       access, and preserving retry and `unestablished` audit recording when
+       the runtime or state store does not answer
+       (`project/instrukt/spec/domain/company`).
+    3. **Confirmed running direct operator or technical company-owner turn:**
+       when live state confirms a running turn in a bound conversation session
+       started directly by an operator or technical company owner (with no
+       addressed company-member turn), speaker lookup yields no addressed
+       member speaker — never inheriting a prior member's identity,
+       administrator status, admin-DM authority, or member credentials.
+  - **Lifecycle across reply and turn exit:** Queuing an explicit reply via
+    `instrukt company reply` does not clear the turn's active-speaker record,
+    so subsequent tool calls, MCP requests, admin-DM patches, and knowledge
+    commits within the same turn keep resolving that speaker. The active-speaker
+    record clears when the addressed turn reaches a terminal state
+    (`input-ready`, `failed`, or `gone`) or when a successor generation replaces
+    the session.
 
 ### Who is answered
 
@@ -243,209 +299,240 @@ fixed `'not_own'` reply in that conversation, worded by the connector; under
 administrator (whether a non-admin member or not one of the company's own) gets
 one fixed `'not_admin'` reply in that conversation, worded by the connector. In
 both cases no session is started or woken and nothing is delivered. Each fixed
-reply is sent once per sender, conversation and refusal reason. Such a person
-still appears in a context envelope as a speaker, by the name the connector
-gives.
+reply is deduplicated once per `(sender, conversation, refusal reason)` in
+process memory for the running runner lifetime (`sdlc/policy/state-storage`);
+after a runner restart, a refused sender who addresses the agent again receives
+the fixed refusal reply once in the new runner lifetime. Such a person still
+appears in a context envelope as a speaker, by the name the connector gives.
 
 ### The answer back
 
-- Under `reply_mode: turn_output` (the default), when a turn started by an
-  addressed message finishes, the agent's conversational output of that turn is
-  posted to the conversation exactly as the agent wrote it, in parts where the
-  connector's message size limit requires, in order. No secret value is
-  searched for or replaced in it. Tool calls, tool results, thinking and
-  control input are not posted. A bare `NOOP` posts nothing.
-- Under `reply_mode: explicit`, the runner suppresses automatic posting of raw
-  turn output (and suppresses relaying raw turn text to the connector's status
-  line, showing only the generic working or unavailable state) so internal
-  monologue and status lines never leak to the channel. Replies are posted only
-  when the agent explicitly queues them via
+- **Universal explicit frontstage:** Raw turn output is never scraped from a
+  runtime database or posted to any channel. Every company connector and role
+  replies exclusively via
   `instrukt company reply [--conversation <id>] --text <text>` (with `--text -`
-  reading the reply body from stdin).
-- `instrukt company reply` is admitted through caller assignment lookup: the
-  caller must be an active company conversation session bound in
-  `connected_conversations` (and pass its role's `company-reply` capability
-  check). Under `reply_mode: explicit`, it is the sole reply path; under
-  `reply_mode: turn_output`, an active conversation session may also invoke it
-  to queue an explicit reply through the same durable outbox in addition to
-  final turn output. Under `session_scope: conversation`, `--conversation`
-  defaults to the session's own bound conversation and refuses any other target;
-  under `session_scope: company`, `--conversation <id>` is required and must
-  name an admitted conversation (one with an admitted, non-refused message and
-  no conflicting conversation-scoped binding) of that `(company, connector)`.
-  The command takes the reply text exactly as the agent wrote it, searching for
-  and replacing no secret value in it, splits it to the connector kind's
-  declared message limit, and writes ordered pieces into
-  `conversation_answers`, so the runner's existing answer-posting relay
-  delivers them with full retry and recovery. Its own output is the queued
-  reply's summary (company, connector, conversation, turn and piece count),
-  never the reply text.
-- The turn relay `instrukt run` already hosts does this: the same durable
-  conversation source, completed-turn evidence and retained positions as
-  conversation links. The relay advances its position in the transaction
-  that retains the answers it reads. Posting settles each retained piece
-  separately through the protocol below. Retained answers can post while
-  the conversation source is unreadable.
-- Answers are retained as ordered pieces until a post call confirms acceptance.
-  The provider's returned message id, when present, is recorded with its posting
-  time or the time the successful response was observed. Success without an id
-  also confirms acceptance; no locally reserved id stands in for a provider id.
-  Confirmed pieces are skipped. Failed or uncertain posts remain pending for the
-  normal retry pass, without a provider receipt search or uncertainty expiry.
-  Later pieces wait for the preceding piece; another conversation proceeds
-  independently. While this process knows a post succeeded but could not record
-  it, only that record is retried. A restart without durable success can repeat
-  an already delivered piece. This accepted duplicate risk preserves delivery
-  of every retained answer, including unconfirmed attempts from older versions.
-- Completion comes only from the conversation source's whole-turn evidence.
-  A turn running however long is left to run. A recent-message listing supplies
-  neither completion nor missing answer content. If a completed turn's content
-  is missing or unstable, the relay keeps the message outstanding, opens its
-  no-work interval and reads again. The cause shows in status and raises an
-  anomaly past `ANSWER_OPERATOR_BOUND`. Nothing partial and nothing of another
-  message is posted.
-- An unsuccessful terminal turn leaves its message failed. Text written
-  during that turn is progress and supplies no answer.
-  The relay retries it after a growing delay, behind new messages, until it
-  receives an answer or a later-admitted settled message from the same member
-  supersedes it. Each send has a fresh boundary recorded before dispatch.
-  The opening request keeps its recorded boundary through reconciliation.
-  The relay applies an acknowledgement only to the attempt it identifies
-  while that attempt is outstanding. It discards stale acknowledgements and
-  records them for the operator.
-  It uses the bound session and the presence and operator recovery rules above.
-  Repeated failed turns are visible to the operator. What the failed turn
-  already did is the agent's to reconcile
-  (`general/procedure/company-assistance`). The company relay declares
-  `FAILED_RETRY_DELAY`, `FAILED_RETRY_LIMIT`, and `ANSWER_OPERATOR_BOUND`
-  in `crates/instrukt-company/src/conversations.rs`.
-- A bound conversation keeps its recorded native source identity. A different
-  current identity, or a missing identity on an existing binding, is an
-  operator-visible configuration error naming the conversation and recorded and
-  current identities. Native reads, observation results, retries and dispatch
-  stay blocked without changing its position or input disposition. Restore the
-  recorded source to resume. Initial binding and existing confirmed-replacement
-  recovery can establish an identity; a copied or moved source is never adopted
-  automatically. Retained answer pieces can still post while native work is
-  blocked. No implementation diagnostics are sent to the member.
-- A turn someone starts directly in the session's thread, a person or another
-  agent, posts no turn output. In such a turn the agent posts only an explicit
-  reply queued through `instrukt company reply`, under the admission above.
-- From the admission of an addressed message until it is complete — its
-  answer posted, or its turn completed successfully with a bare `NOOP` or blank
-  output — the connector shows the message's state where the provider supports
-  it. The state shows that the assistant is working on the request from its
-  admission, and that the assistant is temporarily unavailable and the message
-  is saved while its no-work interval is open, which happens only once a failure
-  shows the agent cannot work on it ("The minute", below). The indication and
-  the notice read the same interval, the relay-wide failure included, so the
-  indication never says working while the notice's minute runs. A slow but healthy
-  start shows the working text. While the message's turn runs, the indication
-  carries the newest message the agent has written in the running turn,
-  relayed as the runtime records it, and keeps it until the turn's answer is
-  posted; before the agent has written one it is the working text. The indication follows the message, not its turn: through a
-  failed turn awaiting redelivery and through an answer complete but not yet
-  posted, it stays, with the text its interval gives; it is a courtesy, and each connector states
-  how closely it follows the state.
-- `instrukt events status` shows each connector's connection state, the
-  conversations with pending messages or answers, and failures with their
-  cause, without conversation text or credentials. A connector that no running
-  runner hosts is shown as stopped. What automation cannot resolve — a message no
-  turn has taken past the operator bound, a turn that keeps failing, a start that
-  stays unresolved, a key conflict, an archived thread, a message whose turn cannot
-  be found — is listed there and raised once as an anomaly
-  (`project/instrukt/spec/feature/runner/anomaly-notification`), never told to
-  the person.
+  reading from stdin) and may optionally publish a short curated progress update
+  to the conversation's status line via
+  `instrukt company status [--conversation <id>] --text <text>`.
+- **Admission and direct delivery (`instrukt company reply`):** Admitted
+  through caller assignment lookup: the caller must be an active company
+  conversation session with a durable binding (and pass its role's
+  `company-reply` capability check). Under `session_scope: conversation`,
+  `--conversation` defaults to the session's own bound conversation and refuses
+  any other target; under `session_scope: company`, `--conversation <id>` is
+  required and must name an admitted conversation of that `(company, connector)`.
+  The command takes the reply text verbatim without searching for or replacing
+  secret values, splits it to the connector kind's declared message limit, and
+  posts ordered pieces directly through the connector without persisting
+  pre-effect local outbox rows. Its own output is the posted reply summary
+  (company, connector, conversation, turn, and piece count), never the reply
+  text.
+- **Optional curated progress (`instrukt company status`):** Admitted under the
+  same active-binding, scope, and capability checks as `instrukt company reply`
+  while an addressed turn is active — failing closed with a refusal or lookup
+  error when no addressed turn is active (including `input-ready`, `failed`,
+  `gone`, direct-operator turns, or live observation/durable-state lookup
+  errors). Under `session_scope: company`, `--conversation <id>` must match
+  both an admitted conversation of that `(company, connector)` and the
+  currently active addressed turn's conversation. Records a curated status line
+  for the conversation's active turn in instrukt-owned durable state, which the
+  connector displays in place of the default calm working line while the turn
+  runs. Raw turn output, tool calls, and internal monologue never enter the
+  status line.
+- **Direct answer posting and post-effect settlement:** Outbound pieces execute
+  directly through the connector (`sdlc/policy/state-storage`), passing native
+  provider idempotency keys where the provider offers one and tolerating rare
+  crash-window duplicates otherwise. A provider failure returns directly to the
+  caller without persisting a pre-effect local outbox row. Strictly after all
+  pieces of an explicit reply succeed, the active addressed turn is marked
+  answered while keeping active-turn speaker correlation intact until the turn
+  exits, clearing the turn's in-memory unavailable interval; success without a
+  provider id also confirms acceptance. Answering a later message does not
+  cancel an earlier failed message's independent retry lifecycle.
+- **Turn completion, bounded failed-turn retry, and terminal error replies:**
+  Turn lifecycle is observed strictly through the runtime adapter's live
+  `read_state` and turn-activity correlation alongside post-effect reply
+  settlement records in the state database — never by reading a runtime
+  database.
+  - **Answered turn:** When the active session posts an explicit reply via
+    `instrukt company reply` for the addressed message, posting all pieces and
+    committing post-effect settlement completes the message.
+  - **Bounded failed-turn retry:** When an addressed turn ends in failure
+    (`failed`) without having posted an explicit reply, NATS JetStream drives
+    bounded redelivery with backoff, releasing the binding key's active slot
+    during backoff so newer ready messages proceed normally, until an explicit
+    reply is posted or bounded retries are exhausted. Each redelivery uses a
+    fresh attempt boundary so stale acknowledgements are ignored. Each
+    addressed message completes or exhausts its own bounded retries
+    independently; a later completed answer from the same member does not
+    cancel an earlier failed message's pending JetStream retry.
+  - **Pre-start vs. post-turn idle distinction:** After send acceptance, a poll
+    that sees `input-ready` before the runtime has started the delivered turn
+    keeps the message in flight rather than treating it as finished idle. Only
+    once live turn correlation confirms the delivered turn started and reached
+    a terminal `input-ready` state without posting an explicit reply does
+    company treat the turn as finished idle without replying.
+  - **Unrecovered failure or idle-without-reply:** Once bounded JetStream
+    retries are exhausted without an explicit reply, or when a confirmed
+    addressed turn finishes `input-ready` without posting an explicit reply,
+    the keyed conversation consumer makes one best-effort direct post of a
+    standard user-facing error reply through the connector (never exposing
+    internal causes, stack traces, or runtime diagnostics), records the
+    unresolved failure cause (including any error-reply posting failure) for
+    operator status, raises operator anomaly alerting owned by
+    `project/instrukt/spec/feature/runner/anomaly-notification`, clears any
+    in-memory outage interval for that message, and settles the message
+    (dead-lettering the JetStream message when retries are exhausted). A failed
+    standard error reply post is not retried separately.
+- **Direct operator turns:** A turn started directly in the session's thread by
+  a person or another agent carries no addressed company-member speaker and
+  posts nothing unless the agent explicitly invokes `instrukt company reply`
+  under the admission rules above.
+- **Calm status line while waiting:** From admission of an addressed message
+  until its explicit reply or standard error reply is posted, the connector
+  shows the message's state where the provider supports it: the calm working
+  indication from admission, any curated update written via
+  `instrukt company status` while the turn runs, and the temporarily unavailable
+  indication while its no-work interval is open ("The minute", below). The
+  indication and the unavailable notice read the same interval.
+- **Operator status surface:** `instrukt events status` shows each connector's
+  connection state, conversations with pending messages, and failures with
+  their real cause, without conversation text or credentials. A connector
+  no running runner hosts is shown as stopped. While the state database cannot
+  be read, the connection state of a connector a running runner hosts, the
+  pending conversations and the failures are shown as unavailable, with the
+  state database's finding
+  (`project/instrukt/spec/feature/work/state-database`). Unresolved conditions — including
+  an addressed turn whose retries exhausted or that finished idle without
+  replying, a start that stays unresolved, a key conflict, or an archived
+  session — appear there, never disclosed to the member.
+
+### Direct outreach and target discovery
+
+Alongside `instrukt company reply` (which remains dedicated to explicit replies
+into conversations the session's binding already admits), an active company
+conversation session may discover reachable targets and send direct outreach
+messages directly through its bound connector within its own company and
+connector with no separate messaging queue or local outbox
+(`project/instrukt/principle/one-home-per-concern`,
+`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`):
+
+- **Reachable targets (`instrukt company targets`):** Lists on demand the
+  channels the caller's connector can reach and the company's full workspace
+  members with their canonical email addresses, strictly scoped to the calling
+  session's bound `(company, connector)`. Refused outside an active company
+  conversation binding.
+- **Direct outreach (`instrukt company message --to <email | #channel | conversation-id> --text <text>`):**
+  Sends a verbatim outreach message (with `--text -` reading from stdin) within
+  the calling session's bound `(company, connector)` to a workspace member
+  addressed by canonical email (resolved to a direct message with that member),
+  a reachable channel addressed by `#channel` name (resolved to that channel),
+  or an optional raw conversation identifier. Refused outside an active company
+  conversation binding, when the text is empty, when a target email does not
+  match a full workspace member of that connector, or when a `#channel` or
+  conversation target is not reachable by that connector; a refused call posts
+  nothing and names the unresolved target.
+- **Ordinary conversation continuity:** Unlike private platform notices such as
+  MCP sign-in links, an outreach message posted via `instrukt company message`
+  is an ordinary post from the company's agent in that direct message or
+  channel, so when a member addresses the agent in that conversation under the
+  connector's addressing rules (any reply in a direct message; a tagged message
+  in a channel), it reaches the agent as a normal addressed turn with the
+  outreach message visible as conversation context.
 
 ### What a person experiences
 
 A person in a conversation hears about their request and their own world, never
-about instrukt's internals (`project/instrukt/policy/checks-and-guards`: a person
-is told only what belongs to their world):
+about instrukt's internals:
 
 | Moment | What the person sees |
 | --- | --- |
-| Their message is admitted | The connector's indication of its state (above). |
-| The agent works on it, however long | The newest message the agent has written in the running turn, as the runtime records it; the indication that the assistant is working on the request until the agent has written one. |
+| Their message is admitted | The connector's calm working status indication. |
+| The agent works on it, however long | The calm working status indication, or a short curated progress update if the agent published one via `instrukt company status`. |
 | A failure shows the agent cannot work on it | The indication that the assistant is temporarily unavailable and the message is saved, from the next status pass after its no-work interval opens. |
 | The agent has been unable to work on it for one minute | One message, worded by the connector, beginning with the person's mention: "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again." One best-effort attempt per person and conversation outage. |
-| The work is done | The agent's answer; the person never repeats their message. |
-| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its answer (`general/procedure/company-assistance`). |
+| The agent answers | The agent's explicit reply; the person never repeats their message. |
+| The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
+| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
 | They are not one of the company's own | The fixed reply above. |
 
 Nothing else is posted: no part names, no causes inside instrukt or the runtime,
 no error codes.
 
-**The minute** is measured per waiting person. Each admitted message without an
-answer has its own interval, which opens only on a confirmed failure that keeps
-the agent from the work it waits on; admission and a wait that is merely slow
-open nothing. It starts, if not already open:
-
-- when a start, send or listing for it is refused or fails;
-- when a wait for the dispatch lock or the conversation's lock times out while it
-  waits;
-- when it has been handed to a turn: at the first failed observation of that turn
-  (session state unobservable, source unreadable) — loss of reachability for work
-  already handed over;
-- when its own turn is observed ended failed;
-- when its own turn ended with an answer that cannot be posted: a post of it
-  failed, or it is found unposted after a post of it was tried, a restart
-  included. The interval then starts at that turn's end. A turn that ended and
-  whose answer is being posted opens nothing: the unavailable indication shows
-  only while a failure keeps the agent's answer from the person.
-
-It ends, for that message only: when the runtime accepts its hand-over (a
-redelivery included); when its own turn is observed running again; when a turn it
-waits behind is observed running; when its answer is posted; or when its turn
-completes successfully with a bare `NOOP` or blank output. An answer to another
-person, a read showing an idle, archived or absent session, an empty read and a
-refused attempt end nothing. A person's interval is the earliest among their
-unanswered messages. While the relay cannot acquire the conversation source,
-every unanswered message counts from the later of its admission and the start
-of that failure, unless its own interval started earlier. Each connector
-evaluates notice eligibility from the state
-database and the clock alone at least once per intake interval while an admitted
-message of its company has no posted answer. A provider read for one member
-leaves the eligibility evaluation and other members' reads free to proceed.
-A retained message without a provider sender still has status and cannot
-produce an addressed notice.
+**The minute** is measured per waiting person in process memory while the
+runner runs (`sdlc/policy/state-storage`: transient outage timers stay
+ephemeral). Each admitted message without a posted reply opens an in-memory
+outage interval only on a confirmed failure that keeps the agent from the work
+it waits on (refused or failed start, send, context read, or turn observation;
+or a failed turn awaiting JetStream retry); admission and a wait that is merely
+slow open nothing. It ends when the runtime accepts hand-over, its turn is
+observed running again, its explicit reply posts, or the message settles as
+unrecovered or idle-without-reply. A person's interval is the earliest among
+their waiting messages. Each connector evaluates notice eligibility in memory
+against the clock at least once per intake interval while an admitted message
+is waiting.
 
 **The one notice** is one best-effort attempt per person and conversation
-outage, using that person's effective no-work interval above. Admission and a
-healthy wait create no outage. Confirmed work or answer recovery clears the
-attempt marker; a later failure can earn a new notice.
+outage within the running runner process, deduplicated in process memory.
+Admission and a healthy wait create no outage. Confirmed work or answer
+recovery clears the in-memory attempt marker so a later outage can earn a new
+notice. A failed post or lost response does not schedule a second attempt in
+the same outage, and notice ordering against an answer is best effort.
 
-The decision transaction rechecks eligibility and records the attempt timestamp
-before provider I/O. A failed post, a lost response or a crash after that record
-never schedules another notice attempt in the same outage. A failure remains
-visible to the operator. Notice delivery and ordering against an answer are best
-effort: a post already in flight can arrive after recovery. No provider read-back
-or shared notice/answer post lock establishes notice delivery.
+Outage intervals and notice markers reset on a runner process restart: after a
+restart during a prolonged outage, a fresh one-minute observation window begins
+and at most one additional best-effort unavailability notice can be posted in
+the new runner lifetime.
 
-The intake interval is declared with the conversation core. The read-back answering bound, reporting period and scan overlap are
-declared in `crates/instrukt-company/src/conversations/read_back.rs`.
+The intake interval, read-back answering bound, and reconnect scan overlap are
+code-owned constants declared with the company conversation core
+(`project/instrukt/spec/domain/company`).
 
 ### After the agent was offline
 
 A connector reads back what was written while it was not connected
-(`project/instrukt/spec/feature/company/slack-connector`). A message written
-within the answering bound that is addressed and not yet retained is admitted and
-answered like a live one. An older one is not answered and is named to the
-operator in `instrukt events status` for the reporting period, once per message
-(`project/instrukt/policy/checks-and-guards`: what instrukt cannot resolve goes to
-the operator).
+(`project/instrukt/spec/feature/company/slack-connector`), using a minimal
+per-connector reconnect watermark in the primary state database together with
+JetStream native message-ID deduplication (with no separate read-back database,
+per-page cursor persistence, or multi-table gap-repair store). A message
+written within the answering bound that is addressed and not yet delivered is
+published onto the runner's NATS JetStream conversation lane under its
+deterministic provider message identity and answered like a live one; JetStream
+native deduplication drops repeats across overlapping or restarted scans. An
+older addressed message discovered between a previously saved watermark and the
+start of the answering bound is not answered and is named to the operator
+through anomaly notification
+(`project/instrukt/spec/feature/runner/anomaly-notification`).
 
-Read-back runs alongside the connection and intake. A repeated read skips
-messages by provider identity. An admitted offline message uses the same
-delivery receipt rule for context as a live message: earlier messages absent
-from the durable receipt record supply context. A send to a retained session
-uses the same durable command identity and replay path as a live message.
-The saved window decides whether a recovered message is answered. The
-saved question waits until its required context can be read.
-An interrupted scan resumes its saved window and provider page before
-covering the interval since that window began. Scan failures and older
-missed messages are visible to the operator without posting a diagnostic in
-the conversation.
+Read-back runs alongside the connection and live intake. An admitted offline
+message fetches accompanying context and uses the same deterministic idempotent
+send boundary as a live message, retrying through JetStream until its required
+context can be read. Only a completed scan advances the connector's reconnect
+watermark; an interrupted scan restarts from the unadvanced watermark on the
+next reconnect pass. Scan failures and older missed messages are visible to the
+operator without posting a diagnostic in the conversation.
+
+When no prior reconnect scan has completed, the initial scan window starts one
+answering bound back (with no earlier pre-first-scan lookback). Older missed
+messages are surfaced through anomaly notification and are not retained in
+`instrukt events status` after the scan completes and advances the watermark;
+if a scan is interrupted before completing, an older missed message may be
+notified again on the next reconnect pass. No per-channel gap-repair spans or
+mid-scan provider page cursors are persisted.
+### Company knowledge source-format admission
+
+Knowledge-proposal admission uses the ordinary company project source model:
+company-owned taxonomy snippets, `docs/project/index.yaml` and the optional
+`docs/project/schema.yaml`. Publication supplies the knowledge-source
+classification; the company context retains the recorded-speaker, proposal
+and whole-head admission rules of `project/instrukt/spec/domain/company`.
+The root `AGENTS.md` remains the explicit rendered-entrypoint case of that
+contract. Source-format adaptation grants no additional settings, credential,
+runtime, generated-output or role authority.
+
+Independent review and integration remain the existing proposal route
+(`project/instrukt/spec/feature/runner/pull-request-review`), rather than a new
+path-based permission policy.
 
 ## Use cases
 
@@ -493,14 +580,13 @@ And no subscribed procedure is activated by that message
 
 ```gherkin
 Given a member addresses the agent and a failure shows the agent cannot work on it
-When a minute passes from that failure without the agent working on the message
+When a minute passes within a running runner without the agent working on the message
 Then the assistant makes one best-effort attempt to notify the member, beginning with their mention, that it is temporarily unavailable, that their message is saved and that they need not send it again
-And writing again during that outage brings no second attempt
+And writing again during that outage while the runner keeps running brings no second attempt
 And another member waiting in the same conversation can get their own notice
 And recovery allows a later outage to earn a new notice
 And the member's answer follows once the agent has done the work
 And a healthy wait does not earn an unavailable notice
-And a request completed successfully without a reply is complete without a post or an unavailable notice
 ```
 
 ### UC-CV19: Get an answer while another conversation is still opening
@@ -519,16 +605,11 @@ And a recovery command for a session with shell metacharacters can be retried in
 ```gherkin
 Scenario: The member receives the answer after a retry
   Given the assistant's work on a member's question ends in failure
-  When the assistant can work on the question again
-  Then the member receives the retained answer without sending the question again, allowing a repeat after an uncertain post
+  When the assistant can work on the question again within its bounded retry attempts
+  Then the member receives the explicit reply without sending the question again, allowing a repeat after an uncertain post
   And progress from the unsuccessful work is never posted as the answer
-  And another member can be answered while the failed question waits
-  And each outage that earns an unavailable notice gets at most one best-effort attempt
-  And a send with a lost response and no runtime record is retried with the same command identity once the runtime is idle
-  And if the original dispatch reaches T3 after a runner restart and its retry, only one turn takes the question
-  And an outage before dispatch keeps a saved question retryable even past the reconciliation bound
-  And later questions reach the assistant after the saved question without a duplicate delivery
-
+  And another member can be answered while the failed question waits in retry backoff
+  And a send retried with the same command identity after a lost response or runner restart starts at most one turn for that question
 ```
 
 ### UC-CV11: Onboard a company while the runner runs
@@ -544,16 +625,20 @@ When the operator removes the company home
 Then its connector disconnects
 ```
 
-### UC-CV12: Be answered while a project's event responses are not admitted
+### UC-CV12: Require local messaging transport for company conversations while isolating unrelated project findings
 
 ```gherkin
-Given a computer serves a company and a project that switches on event responses without the event transport they need
-When a member addresses the company's agent
-Then the agent's answer appears in that conversation
+Given a computer declares a company connector without local messaging transport configured
+When the runner admits configuration
+Then the company's conversations are withheld with an operator finding naming `instrukt install`
+When local messaging transport is configured while an unrelated project's module configuration is not admitted
+Then a member addressing the company's agent is answered normally in that conversation
 ```
 
 Which project layers are admitted for events, and how status names one that is
-not, is `project/instrukt/spec/feature/runner/work-dispatch`.
+not, is `project/instrukt/spec/feature/runner/work-dispatch`; plain non-runner
+CLI availability without messaging transport is
+`project/instrukt/spec/feature/runner/module-installation`.
 
 ### UC-CV13: Be answered for a message written while the assistant was offline
 
@@ -565,55 +650,38 @@ And a message that did not address it gets nothing
 But a message older than the answering bound is not answered and is named to the operator
 ```
 
-### UC-CV14: Avoid repeating confirmed answers
+### UC-CV14: Avoid repeating confirmed answers (retired)
 
-```gherkin
-Given a member's answer was accepted by the connector
-When recording acceptance fails or the runner restarts
-Then a recorded acceptance is not posted again
-And a success still known by the running process retries only its record
-And an acceptance lost across a restart may be posted again until delivery is recorded
-```
+Retired: outbound company replies execute directly through the connector without a local pre-effect outbox or in-memory receipt-retry map (`sdlc/policy/state-storage`); this id is not reused.
 
 ### UC-CV15: Follow the status of a question while waiting
 
 ```gherkin
 Given a member asks the assistant in a conversation that shows work status
 When the question waits, work begins, service becomes unavailable, or work resumes
-Then the member sees whether the assistant is working or temporarily unavailable
-And the member sees the assistant's newest update while the turn is working
-And the status clears once the answer arrives or the turn completes without a reply
+Then the member sees the calm working or temporarily unavailable status
+When the active conversation session publishes a curated progress update
+Then the member sees that curated status update while the turn is working without raw turn output leaking
+And the status clears once the explicit reply or standard error reply posts
 ```
 
-### UC-CV16: Get a saved answer after its delivery is interrupted
+### UC-CV16: Get a saved answer after its delivery is interrupted (retired)
 
-```gherkin
-Given the assistant has a retained answer for a member and its delivery is uncertain
-When the assistant recovers from the interruption
-Then it retries unconfirmed pieces until posting succeeds, even while the native source is unreadable
-And a possibly delivered piece may appear again
-And the member sees the unavailable status while delivery is blocked
-And the member can continue asking questions after the answer is delivered
-```
+Retired: outbound company replies execute directly through the connector without a background pre-effect outbox retry loop (`sdlc/policy/state-storage`); this id is not reused.
 
-### UC-CV17: Keep serving conversations after an upgrade
+### UC-CV17: Keep serving conversations after an upgrade (retired)
 
-```gherkin
-Given an operator upgrades a runner that stopped while an answer was being delivered
-When the operator resumes serving the conversation
-Then confirmed pieces remain confirmed
-And retained unconfirmed pieces are retried until posting succeeds, including attempts without a provider id
-And members can continue asking questions and receiving answers
-```
+Retired: every store starts from its baseline, so no upgrade crosses stored
+shapes; resuming an interrupted delivery is UC-CV16 and keeping confirmed
+pieces confirmed is UC-CV14; this id is not reused.
 
 ### UC-CV18: Keep asking questions after unsuccessful work
 
 ```gherkin
 Given a member is still waiting after the assistant failed to answer an earlier question
-When they ask another question and the assistant completes it
-Then the later question is served even while the earlier one remains unserved
-And its completion clears the earlier failure from the member's status
-And a subsequent outage can earn its own notice
+When they ask another question while the earlier question waits in retry backoff
+Then the later question is served and answered without waiting for the earlier question's retry backoff
+And the earlier failed question finishes or exhausts its own bounded retries independently
 ```
 
 ### UC-CV20: A member keeps their question after native terminal presence
@@ -626,20 +694,7 @@ And the member receives their answer normally
 And retained answers preserve their posting identities and state
 ```
 
-### UC-CV21: Keep an answer through an interruption at its source
-
-```gherkin
-Scenario Outline: Receive the complete answer when it can be read
-  Given a member has a question waiting for an answer
-  When <interruption>
-  Then the member receives the complete answer once it can be read, allowing a repeat after an uncertain post
-  And no partial answer is posted
-  And confirmed earlier answers are not repeated and the member does not need to ask again
-
-  Examples:
-    | interruption                                                  |
-    | the source temporarily holds only part of the completed answer |
-```
+### UC-CV21
 
 ### UC-CV22: Restrict a named connector to workspace administrators
 
@@ -662,38 +717,94 @@ And each turn's input tags its conversation ID, place context, thread and speake
 And each answer posts back to the conversation where its message was asked
 ```
 
-### UC-CV24: Suppress raw turn output and deliver explicit replies
+### UC-CV24: Deliver explicit replies universally without posting raw turn output
 
 ```gherkin
-Given a company home declares a named connector with reply_mode set to explicit
-When a member addresses that connector and the agent finishes its turn with raw output
-Then the raw turn output is not posted to the conversation
-When the active conversation session runs instrukt company reply for an admitted conversation
-Then the command outputs only the queued reply summary without the reply text
-And the connector posts the explicit reply to that conversation through the durable answer outbox exactly as the agent wrote it, without searching for or replacing any secret value
+Given a company home declares any named connector
+When a member addresses that connector and the agent writes raw turn output
+Then the raw turn output is never posted to the conversation
+When the active conversation session publishes an explicit reply for an admitted conversation
+Then the connector posts the explicit reply directly and verbatim, without searching for or replacing any secret value
+And the command confirms only the posted reply summary without echoing the reply text
+But when the connector refuses or fails the post
+Then the command returns the provider error directly without persisting a local outbox row
+```
+
+### UC-CV25: Change the company's knowledge by asking its agent
+
+```gherkin
+Given a workspace administrator asks the company's agent to change the company's knowledge
+When the agent commits the change to the company's documents in the company's repository
+Then the change is admitted to reach review and integration with no person moving it
+But when a member who is not an administrator asks for the change
+Then that change is not admitted and waits for a person
+But when the administrator's change also touches a file outside the company's knowledge
+Then that change is not admitted and waits for a person
+```
+
+### UC-CV26: Inform the member and record operator status when an addressed turn fails unrecovered or finishes idle without replying
+
+```gherkin
+Given a company member addresses the company's agent in a connected channel
+When the addressed turn exhausts retries on failure or finishes idle without publishing an explicit reply
+Then the member receives a standard user-facing error reply in that conversation without internal causes or runtime diagnostics
+And the unresolved failure cause is recorded on the operator status surface without disclosing conversation text
+```
+
+### UC-CV27: The operator sees which conversation facts are unknown while the state database cannot be read
+
+```gherkin
+Given a computer with declared company connectors, one of them hosted by the running runner, and a state database an earlier release left behind
+When the operator checks events status
+Then the hosted connector's connection state, the pending conversations and the failures are shown as unavailable, with the state database's finding
+And a connector that no running runner hosts is still shown as stopped
+```
+
+### UC-CV28: Identify each speaker by canonical email in conversation envelopes
+
+```gherkin
+Given company members with recorded email addresses speak in a connected channel
+When a member addresses the company's agent following earlier messages
+Then the addressed message delivered to the agent identifies its speaker by canonical email address
+And each earlier member message in the accompanying conversation context identifies its speaker by canonical email address when the provider supplies one
+```
+
+### UC-CV29: Discover reachable company channels and members on demand
+
+```gherkin
+Given an active company conversation session is bound to a company's connector
+When the agent lists reachable targets for that connector
+Then it sees the connector's reachable channels and the company's workspace members with their canonical email addresses
+But when a session outside an active company conversation binding requests company targets
+Then the command is refused
+```
+
+### UC-CV30: Send direct outreach to a company member or reachable channel
+
+```gherkin
+Given an active company conversation session is bound to a company's connector
+When the agent sends a direct outreach message addressed to a workspace member by canonical email or to a reachable channel by name
+Then the message is posted to that member's direct-message conversation or to that channel under the same company and connector
+And a member addressing the agent in that conversation under the connector's addressing rules reaches the company's agent as a normal turn with the outreach message visible as conversation context
+But when the target email does not belong to a member of that workspace or the target channel is not reachable by the connector
+Then the command is refused naming the unresolved target and nothing is posted
 ```
 
 ## Known caveats
 
-- An old unmatched-input finding from an automatically adopted source cannot
-  recover the original source identity. Migration preserves that finding and
-  holds the binding with an unavailable identity. The operator restores the
-  correct binding/source from retained evidence or uses existing confirmed
-  replacement recovery when its presence conditions permit it; migration
-  invents neither an identity nor a rebinding command.
-
-- If a thread is deleted after the relay checks readiness and before it
-  revalidates dispatch under lock, T3 can refuse the send, and the saved
-  question remains saved for automatic native succession on the next pass.
-
+- If a session is deleted after the relay checks readiness and before it
+  revalidates dispatch under lock, the runtime can refuse the send, and the
+  saved question remains saved for automatic native succession on the next
+  pass.
 - Read-back reads what the provider still serves; its retention, the app's
   access and rate limits are its only limits.
-- A turn that failed may already have acted; its message is delivered again and
-  the agent checks before acting again.
-- The agent cannot start a conversation. Outside the answer to an addressed
-  message it posts only an explicit reply, into a conversation its binding
-  already admits. The direct messages instrukt sends about a person's sign-ins
-  are instrukt's own, not the agent's.
+- A turn that failed may already have acted; its message is delivered again
+  within the retry bound and the agent checks before acting again.
+- `instrukt company reply` posts only explicit replies into a conversation its
+  binding already admits; direct outreach to another member or reachable channel
+  uses `instrukt company message` strictly within the session's own company and
+  connector. The direct messages instrukt sends about a person's sign-ins remain
+  instrukt's own, not the agent's.
 - A conversation session loads its procedure, and its agent program reads
   the company's knowledge from the home's committed `AGENTS.md`, when the
   session starts. A later change to either
@@ -705,19 +816,24 @@ And the connector posts the explicit reply to that conversation through the dura
   this contract does not provide.
 - Everyone the connector's provider knows as one of the company's own is
   served alike.
-- A conversation session runs in its company's container and reads what that
-  container holds, the home's secrets file among it, and nothing of another
-  company or the host
-  (`project/instrukt/spec/feature/runner/company-containers`). A company's
-  container is not confinement enough for an agent that answers people outside
-  the company, and no such agent exists here.
+- When multiple companies share one host OS user, each conversation session runs
+  in its company's home with folder separation only; hard OS and filesystem
+  confinement between companies comes from hosting each company in its own
+  isolated Linux guest (`project/instrukt/design/architecture/company-hosting`),
+  where the session reads what that company's guest holds (its secrets file
+  among it) and nothing of another company or the host. Neither mode is
+  confinement enough for an agent that answers people outside the company, and
+  no such agent exists here.
 
 ## See Also
 
 - [project/instrukt/spec/domain/company](../../domain/company.md)
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/feature/company/slack-connector](slack-connector.md)
-- [project/instrukt/spec/feature/runner/conversation-links](../runner/conversation-links.md)
+- [project/instrukt/design/architecture/company-hosting](../../../design/architecture/company-hosting.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runner/session-continuity](../runner/session-continuity.md)
 - [project/instrukt/spec/feature/runner/mcp-access](../runner/mcp-access.md)
 - [project/instrukt/spec/feature/configuration/company-homes](../configuration/company-homes.md)
+- [project/instrukt/adr/0003-two-store-sqlite-ceiling](../../../adr/0003-two-store-sqlite-ceiling.md)
+- [project/instrukt/adr/0004-nats-single-messaging-spine-for-runner](../../../adr/0004-nats-single-messaging-spine-for-runner.md)

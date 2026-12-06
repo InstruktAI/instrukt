@@ -7,12 +7,9 @@ use instrukt_core::{
 };
 
 fn standing_assignment(
-    home: &Home,
+    db: &StateRead,
     caller: &SessionRef,
 ) -> Result<Option<Assignment>, StateDbError> {
-    let Some(db) = StateRead::open(home)? else {
-        return Ok(None);
-    };
     // The third branch admits each start this runner recorded for the caller
     // before its responsibility records that start's session; distinct
     // standing assignments among all branches still conflict below.
@@ -105,15 +102,12 @@ pub struct RecordedStart {
 /// [`WorkLookup`] are exactly those the lost-assignment check counts. The
 /// standing and company lookups read their own state separately.
 fn recorded_starts(
-    home: &Home,
+    db: &StateRead,
     caller: &SessionRef,
 ) -> Result<(Vec<RecordedStart>, bool), StateDbError> {
-    let Some(db) = StateRead::open(home)? else {
-        return Ok((Vec::new(), false));
-    };
     let mut stmt = db
         .conn()
-        .prepare("SELECT semantic_key,replaced_session,worktree,kind IN ('todo','work','task','standing','review') FROM runtime_bindings WHERE runtime=?1 AND session=?2")
+        .prepare("SELECT semantic_key,replaced_session,worktree,kind IN ('todo','work','task','standing') FROM runtime_bindings WHERE runtime=?1 AND session=?2")
         .map_err(StateDbError::sqlite(db.path()))?;
     let rows = stmt
         .query_map(
@@ -136,56 +130,36 @@ fn recorded_starts(
     Ok((rows.into_iter().map(|(start, _)| start).collect(), known))
 }
 
-/// The requested reviewer's assignment for a start under a requested-review
-/// key: the runner's own record of the ask
-/// (`project/instrukt/spec/feature/runner/requested-review`).
-fn requested_review_assignment(
-    home: &Home,
-    starts: &[RecordedStart],
-) -> Result<Option<Assignment>, StateDbError> {
-    let mut found = None;
-    for start in starts
-        .iter()
-        .filter(|start| start.semantic_key.starts_with("instrukt:review:"))
-    {
-        let assignment = crate::requested_review::assignment(home, &start.semantic_key)
-            .map_err(|e| StateDbError::invalid(&home.requested_review_db_file(), e.to_string()))?;
-        let Some(assignment) = assignment else {
-            continue;
-        };
-        if found.as_ref().is_some_and(|a| a != &assignment) {
-            return Err(StateDbError::invalid(
-                &home.requested_review_db_file(),
-                "conflicting requested-review assignments; recover the requested reviewer's start key",
-            ));
-        }
-        found = Some(assignment);
-    }
-    Ok(found)
-}
-
 /// Work owns its bindings and the precedence among their attempts; runner
 /// composes those facts with its own standing/start records and supplies
-/// every start it recorded for the caller.
+/// every start it recorded for the caller, reading through the one reader
+/// resolution opened.
 pub type WorkLookup =
-    fn(&Home, &SessionRef, &[RecordedStart]) -> Result<Option<Assignment>, StateDbError>;
+    fn(&StateRead, &SessionRef, &[RecordedStart]) -> Result<Option<Assignment>, StateDbError>;
 /// The company owns its conversation sessions' bindings, as work owns its
 /// own: the assignment of a session one of its conversations bound.
-pub type CompanyLookup = fn(&Home, &SessionRef) -> Result<Option<Assignment>, StateDbError>;
+pub type CompanyLookup =
+    fn(&Home, &StateRead, &SessionRef) -> Result<Option<Assignment>, StateDbError>;
+
+/// The caller's recorded assignment. The state database is opened once, as
+/// found, whatever version from its baseline on it holds, with the store
+/// access of `home`'s opening; nothing is migrated and no lock is taken
+/// (`project/instrukt/spec/feature/work/state-database`). Every lookup reads
+/// only what every version from the baseline on holds unchanged.
 pub fn resolve(
     home: &Home,
     caller: &SessionRef,
     work: WorkLookup,
     company: CompanyLookup,
 ) -> Result<Option<Assignment>, StateDbError> {
-    let (starts, known) = recorded_starts(home, caller)?;
-    let work = work(home, caller, &starts)?;
-    let standing = match standing_assignment(home, caller)? {
+    let Some(db) = StateRead::open_as_found(home)? else {
+        return Ok(None);
+    };
+    let (starts, known) = recorded_starts(&db, caller)?;
+    let work = work(&db, caller, &starts)?;
+    let standing = match standing_assignment(&db, caller)? {
         Some(standing) => Some(standing),
-        None => match requested_review_assignment(home, &starts)? {
-            Some(requested) => Some(requested),
-            None => company(home, caller)?,
-        },
+        None => company(home, &db, caller)?,
     };
     if work.is_some() && standing.is_some() {
         return Err(StateDbError::invalid(

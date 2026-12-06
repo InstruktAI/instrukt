@@ -1,23 +1,17 @@
 //! History is exercised against fixture source stores in temporary homes.
 #![allow(clippy::unwrap_used, reason = "isolated CLI fixtures")]
 
-use crate::common;
-use crate::fixtures::history as fixture;
-use common::TestEnv;
-use serde_json::Value;
 use std::time::Duration;
 
-fn stable_sources(mut result: Value) -> Value {
-    for found in result["matches"].as_array_mut().unwrap() {
-        let kind = found["source"].as_str().unwrap().split_once(':').unwrap().0;
-        found["source"] = Value::String(format!("{kind}:[SOURCE]"));
-    }
-    result
-}
+use serde_json::Value;
+
+use instrukt_runner::history::Extraction;
+
+use crate::common::{self, TestEnv};
+use crate::fixtures::history as fixture;
 
 /// Removes the history store and its sidecars, so the next history operation
-/// finds only what the state database holds, as after upgrading from a build
-/// that kept history there.
+/// creates it.
 fn remove_history_store(env: &TestEnv) {
     for name in ["history.db", "history.db-wal", "history.db-shm"] {
         let file = env.instrukt_home().join("state").join(name);
@@ -27,13 +21,26 @@ fn remove_history_store(env: &TestEnv) {
     }
 }
 
-/// How many conversations one explicit extraction loaded.
-fn extracted(env: &TestEnv) -> u64 {
+/// Runs synchronous cold extraction and returns the decoded `Extraction` report.
+fn extraction(env: &TestEnv) -> Extraction {
     let out = env
         .run(env.home(), ["history", "extract", "--json"])
         .success();
-    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    report["loaded"].as_u64().unwrap()
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.db")
+            .exists()
+    );
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.lock")
+            .exists()
+    );
+    serde_json::from_slice(&out.get_output().stdout).unwrap()
+}
+
+fn extracted(env: &TestEnv) -> usize {
+    extraction(env).loaded
 }
 
 fn search(env: &TestEnv, query: &str) -> Value {
@@ -42,756 +49,744 @@ fn search(env: &TestEnv, query: &str) -> Value {
     serde_json::from_slice(&out.get_output().stdout).unwrap()
 }
 
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
+// Required schema-2 golden fixture for evidence-based selection migration (TQ-11).
 #[test]
-fn extracted_conversations_survive_restart_and_source_deletion() {
+fn dialogue_selection_preserves_imported_and_unknown_history_while_pruning_proven_a2a() {
+    use instrukt_core::state_db::rusqlite::Connection;
     let env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
-    // Other conversations beside the scenario's own, one still streaming.
-    let elsewhere = source.elsewhere(40, "Elsewheretoken chatter.");
-    let gate = source.gate();
-    // A conversation changes after discovery; its fresh read snapshot
-    // includes the edit without making the catch-up incomplete.
-    gate.hold();
-    let searching = env
-        .instrukt_process(env.home())
-        .args(["history", "search", "Elsewheretoken", "--json"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+    source.remove_threads();
+    let path = env.instrukt_home().join("state/history.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!(
+        "../fixtures/history-before-dialogue-selection.sql"
+    ))
+    .unwrap();
+    drop(db);
+    // Before `instrukt install`, behind schema refuses locally with the
+    // sanitized `instrukt install` door and writes no receipt or sidecar (L2).
+    let search_failures = || -> Value {
+        let out = env
+            .run(
+                env.home(),
+                ["history", "search", "Humangoldtoken", "--json"],
+            )
+            .failure();
+        serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap()["failures"].clone()
+    };
+    let fail_err = |args: &[&str]| {
+        String::from_utf8_lossy(&env.run(env.home(), args).failure().get_output().stderr)
+            .into_owned()
+    };
+    insta::assert_json_snapshot!(search_failures(), @r#"
+    [
+      {
+        "computer": "aaaaaaaaaaaaaaaa",
+        "operation": "local_search",
+        "detail": "history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it"
+      }
+    ]
+    "#);
+    insta::assert_snapshot!(fail_err(&["history", "show", "t3:former-source", "coached-alias"]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
+    insta::assert_snapshot!(fail_err(&["history", "extract"]), @"instrukt: history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it");
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.db")
+            .exists()
+    );
+    assert!(
+        !env.instrukt_home()
+            .join("state/history-requests.lock")
+            .exists()
+    );
+    // Upgrade boundary brings schema v2 -> v5 losslessly and drops the retired
+    // `history_maintenance_outcomes` table; dialogue-selection pruning stays
+    // owned by `instrukt history extract`.
+    env.upgrade().success();
+    let upgraded = Connection::open(&path).unwrap();
+    let version: u32 = upgraded
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    gate.admit();
-    gate.held();
-    source.message(
-        "elsewhere-0000",
-        "elsewhere-0000-message",
-        "Elsewheretoken changed.",
-        "2026-11-08T09:30:00.000Z",
-        false,
-    );
-    gate.open();
-    let searched = searching.wait_with_output().unwrap();
-    assert!(searched.status.success());
-    let complete: Value = serde_json::from_slice(&searched.stdout).unwrap();
-    assert_eq!(complete["matches"].as_array().unwrap().len(), 40);
-    assert_eq!(complete["failures"].as_array().unwrap().len(), 0);
-    // An unchanged catch-up retains the same conversations.
-    let settled = search(&env, "Elsewheretoken");
-    assert_eq!(settled["matches"].as_array().unwrap().len(), 40);
-    assert_eq!(settled["failures"].as_array().unwrap().len(), 0);
-    env.run(env.home(), ["history", "extract", "--json"])
-        .success();
-    let first = search(&env, "jewels");
-    assert_eq!(first["matches"].as_array().unwrap().len(), 2);
-    // The streaming answer, once finished, is extracted too.
-    drop(elsewhere);
-    assert_eq!(
-        search(&env, "Elsewheretoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        41
-    );
-    // A current state database without history tables, and no history store:
-    // creating the store, catching up and searching take no writer lock.
-    remove_history_store(&env);
-    {
-        let _writer = instrukt_core::fsx::LockGuard::acquire(
-            &env.instrukt_home().join("state/writer.lock"),
-            Duration::from_secs(5),
+    assert_eq!(version, 5);
+    let outcomes_tables: i64 = upgraded
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='history_maintenance_outcomes'",
+            [],
+            |row| row.get(0),
         )
         .unwrap();
-        assert_eq!(
-            search(&env, "jewels")["matches"].as_array().unwrap().len(),
-            2
-        );
-    }
-    source.remove_threads();
-    let retained = search(&env, "jewels");
-    assert_eq!(retained["matches"].as_array().unwrap().len(), 2);
-    insta::assert_json_snapshot!("extracted-history", stable_sources(retained));
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn search_refreshes_active_children_even_when_shell_transcript_events_are_suppressed() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    source.active_child(false);
-    assert_eq!(
-        search(&env, "jewels")["matches"].as_array().unwrap().len(),
-        2
-    );
-    source.active_child(true);
-    assert_eq!(
-        search(&env, "Unreported")["matches"]
+    assert_eq!(outcomes_tables, 0);
+    drop(upgraded);
+    insta::assert_json_snapshot!(search_failures(), @r#"
+    [
+      {
+        "computer": "aaaaaaaaaaaaaaaa",
+        "operation": "local_search",
+        "detail": "history needs owner maintenance; run `instrukt history extract`"
+      }
+    ]
+    "#);
+    insta::assert_snapshot!(fail_err(&["history", "show", "t3:former-source", "coached-alias"]), @"instrukt: history needs owner maintenance; run `instrukt history extract`");
+    extracted(&env);
+    let identities = |query: &str| {
+        search(&env, query)["matches"]
             .as_array()
             .unwrap()
-            .len(),
-        1
+            .iter()
+            .map(|m| m["conversation"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        identities("Automationonlytoken"),
+        vec!["imported", "unknown"]
     );
+    assert_eq!(identities("Humangoldtoken"), vec!["coached"]);
+    assert_eq!(identities("Unknowngoldtoken"), vec!["coached"]);
+    assert_eq!(identities("Legacygoldtoken"), vec!["legacy-key"]);
+    let document = |source: &str, id: &str| {
+        let result = env
+            .run(env.home(), ["history", "show", source, id])
+            .success();
+        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()
+    };
+    insta::assert_json_snapshot!(
+        "legacy-archive-after-selection",
+        document("mirror:legacy", "archive-alias")
+    );
+    let coached = document("t3:former-source", "coached-alias");
+    insta::assert_json_snapshot!("coached-dialogue-after-selection", coached);
+    // Resume committed selection progress with a still-pending reclamation marker.
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE history_selection_move SET after_id=2,complete=0;INSERT OR IGNORE INTO history_reclaim VALUES(1);").unwrap();
+    drop(db);
+    extracted(&env);
+    assert_eq!(document("t3:former-source", "coached-alias"), coached);
+    assert_eq!(identities("Legacygoldtoken"), vec!["legacy-key"]);
+    let db = Connection::open(&path).unwrap();
+    let progress: (bool, bool) = db
+        .query_row(
+            "SELECT complete,NOT EXISTS(SELECT 1 FROM history_reclaim) FROM history_selection_move",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(progress, (true, true));
 }
 
 // spec: project/instrukt/spec/feature/runner/history UC-HI1
 #[test]
-fn runner_database_notifications_keep_history_current_without_a_search_or_tick() {
-    let env = TestEnv::new();
+fn human_dialogue_survives_source_removal_and_disable() {
+    use instrukt_core::state_db::rusqlite::{Connection, params};
+    let mut env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
-    let found = search(&env, "jewels");
-    let source_id = found["matches"][0]["source"].as_str().unwrap();
-    let redis = common::redis::RedisServer::new(&env);
-    fixture::configure_cluster(&env, &redis.url);
-    source.message(
-        "child",
-        "startup-marker",
-        "Startup marker.",
-        "2026-11-08T10:30:00.000Z",
-        false,
+    source.native_records();
+    source.background_reports();
+    let native = Connection::open(&source.file).unwrap();
+    for (id, role, text, actor, origin) in [
+        (
+            "autonomous-input",
+            "user",
+            "Automationtoken request.",
+            "agent",
+            "mcp",
+        ),
+        (
+            "autonomous-reply",
+            "assistant",
+            "Automationtoken reply.",
+            "agent",
+            "provider",
+        ),
+    ] {
+        let payload = serde_json::json!({"id":id,"threadId":"child","role":role,"text":text,"createdBy":actor,"creationSource":origin,"runId":"autonomous-run","createdAt":"2026-11-08T11:00:00.000Z","updatedAt":"2026-11-08T11:00:00.000Z","streaming":false});
+        native.execute("INSERT INTO orchestration_v2_projection_messages VALUES(?1,'child',?2,0,'2026-11-08T11:00:00.000Z','2026-11-08T11:00:00.000Z',?3)",params![id,role,payload.to_string()]).unwrap();
+    }
+    assert!(
+        search(&env, "Useritemtoken")["matches"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
-    let _runner = fixture::runner(&env);
-    crate::common::wait_until(
-        "startup marker to be retained",
-        Duration::from_secs(10),
+    assert!(!env.instrukt_home().join("state/history.db").exists());
+    let history_log = env.log_dir().join("history.log");
+    let _ = std::fs::remove_file(&history_log);
+    env.run(env.home(), ["tick"]).success();
+    let mut retained = None;
+    common::wait_until(
+        "periodic cold capture arranged by the actual history-only tick",
+        Duration::from_secs(30),
         || {
-            let out = env
-                .run(env.home(), ["history", "show", source_id, "child"])
-                .success();
-            let document: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-            document["messages"].as_array().unwrap().len() == 2
+            let output = env.run(env.home(), ["history", "search", "Useritemtoken", "--json"]);
+            if !output.get_output().status.success() {
+                return false;
+            }
+            let found: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+            if found["matches"].as_array().unwrap().is_empty() {
+                return false;
+            }
+            retained = Some(found);
+            true
         },
     );
-    source.complete();
-    crate::common::wait_until(
-        "completion to be extracted",
+    assert!(
+        std::fs::metadata(&history_log)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false),
+        "private history maintain must write contracted tracing output to history.log"
+    );
+    let retained = retained.unwrap();
+    let source_id = retained["matches"][0]["source"].as_str().unwrap();
+    assert_eq!(
+        retained["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["conversation"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["child"]
+    );
+    for excluded in [
+        "Automationtoken",
+        "Toolitemtoken",
+        "Reasonitemtoken",
+        "Subagenttoken",
+        "Terminalonlytoken",
+        "Diffonlytoken",
+        "Htmlonlytoken",
+        "Delegatedresulttoken",
+    ] {
+        assert!(
+            search(&env, excluded)["matches"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{excluded}"
+        );
+    }
+    let clock = env.path("cold-clock");
+    std::fs::write(&clock, "2026-12-01T12:00:00Z").unwrap();
+    env.set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(env.instrukt_home().join("state/history.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut runner = fixture::local_runner(&env);
+    common::wait_until(
+        "the live runner to complete its initial wake-up",
         Duration::from_secs(10),
         || {
-            let out = env
-                .run(env.home(), ["history", "show", source_id, "child"])
-                .success();
-            let document: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-            document["messages"].as_array().unwrap().len() == 3
+            assert!(runner.running().is_some());
+            let result = env.run(env.home(), ["ticks", "status", "--json"]).success();
+            let status: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+            status["last_wakeup"] == "2026-12-01T12:00:00Z"
         },
     );
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI4
-#[test]
-fn history_follows_a_t3_database_that_appears_while_the_runner_is_running() {
-    let env = TestEnv::new();
-    let redis = common::redis::RedisServer::new(&env);
-    fixture::computer(&env, "aaaaaaaaaaaaaaaa");
-    fixture::configure_cluster(&env, &redis.url);
-    // The runner starts on a computer where T3's database does not exist.
-    let mut runner = fixture::runner(&env);
-    let pid = runner.running();
-    assert!(pid.is_some(), "the runner is running");
-    // The source's identity, read without a search: a search catches up by
-    // itself.
-    let home = instrukt_core::home::Home::at_user_home(env.home().into());
-    let source_env =
-        instrukt_core::config::Env::from_pairs([("HOME", env.home().display().to_string())]);
-    let source_id = instrukt_runner::runtime::adapter(instrukt_core::config::Runtime::T3)
-        .conversation_source(&home, &source_env)
-        .unwrap()
-        .identity()
-        .to_owned();
-    // How many of the conversation's messages history holds; a conversation
-    // it does not hold yet is refused.
-    let messages_of = |conversation: &str| {
-        let out = env.run(env.home(), ["history", "show", &source_id, conversation]);
-        let output = out.get_output();
-        if !output.status.success() {
-            return 0;
-        }
-        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
-        document["messages"].as_array().map_or(0, Vec::len)
-    };
-    let messages = || messages_of("child");
-    // T3 creates its database with a conversation, and history holds it.
-    let source = fixture::T3Store::create(&env);
-    crate::common::wait_until(
-        "the seeded conversation to be held",
-        Duration::from_secs(20),
-        || messages() == 1,
+    let mut payload:Value=serde_json::from_str(&native.query_row("SELECT payload_json FROM orchestration_v2_projection_messages WHERE message_id='native-user-message'",[],|r|r.get::<_,String>(0)).unwrap()).unwrap();
+    payload["text"] = Value::String("Updatedhumantoken request.".into());
+    native.execute("UPDATE orchestration_v2_projection_messages SET payload_json=?1 WHERE message_id='native-user-message'",[payload.to_string()]).unwrap();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let settings_path = env.instrukt_home().join("instrukt.yaml");
+    let settings = std::fs::read_to_string(&settings_path).unwrap();
+    let mut off: Value = serde_yaml_ng::from_str(&settings).unwrap();
+    off["modules"]["history"] = Value::Bool(false);
+    std::fs::write(&settings_path, serde_yaml_ng::to_string(&off).unwrap()).unwrap();
+    std::fs::write(&clock, "2026-12-01T12:01:00Z").unwrap();
+    common::wait_until(
+        "the live runner to wake while stopped cold maintenance still waits on its lock",
+        Duration::from_secs(8),
+        || {
+            assert!(runner.running().is_some());
+            let result = env.run(env.home(), ["ticks", "status", "--json"]).success();
+            let status: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+            status["last_wakeup"] == "2026-12-01T12:01:00Z"
+        },
     );
-    // Only then the developer completes the conversation, and history holds
-    // the completion without a search or a tick.
-    source.complete();
-    crate::common::wait_until("the completion to be held", Duration::from_secs(20), || {
-        messages() == 2
-    });
-    // T3's database is removed and created again while the runner runs; a
-    // conversation begun after that is held, read without a search or a
-    // tick, by the same runner process.
+    std::fs::write(&settings_path, settings).unwrap();
+    std::fs::write(&clock, "2026-12-01T12:02:00Z").unwrap();
+    drop(lock);
+    drop(runner);
+    env.remove_env("INSTRUKT_NOW");
+    let synced = extraction(&env);
+    assert!(synced.loaded >= 1, "{synced:?}");
+    // Private `history maintain` stays independent of any broken project layer in `cwd` (L1).
+    let broken = env.git_repo("broken-cwd");
+    broken.write("instrukt.yaml", "invalid: [unclosed\n");
+    env.run(broken.path(), ["history", "maintain"]).success();
+    drop(native);
     source.remove();
-    let recreated = fixture::T3Store::create(&env);
-    recreated.thread("later", None, None, "2026-11-08T12:00:00.000Z");
-    recreated.message(
-        "later",
-        "message-later",
-        "Begun after the database came back.",
-        "2026-11-08T12:00:00.000Z",
-        false,
+    assert_eq!(
+        search(&env, "Updatedhumantoken")["matches"][0]["conversation"],
+        "child"
     );
-    crate::common::wait_until(
-        "the later conversation to be held",
-        Duration::from_secs(20),
-        || messages_of("later") == 1,
-    );
-    assert_eq!(runner.running(), pid, "the same runner process");
-    // T3's database becomes unreadable for history while the runner runs: the
-    // extraction worker shows its failure in status and goes on trying.
-    let failing = || -> Vec<String> {
+    let result = env
+        .run(env.home(), ["history", "show", source_id, "child"])
+        .success();
+    let document: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    // The retained human and agent text is what remains readable without its source.
+    insta::assert_json_snapshot!("retained-after-source-removal", document);
+    // A failed extraction stays visibly failed in `events status` across a
+    // backoff-window `tick` and clears only when extraction actually succeeds.
+    let extraction_failure = |env: &TestEnv| -> bool {
         let out = env
             .run(env.home(), ["events", "status", "--json"])
             .success();
         let status: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-        status["workers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["worker"].as_str().unwrap().to_owned())
-            .collect()
+        status["workers"].as_array().unwrap().iter().any(|worker| {
+            worker["worker"] == "history-extraction"
+                && worker["failure"]
+                    .as_str()
+                    .is_some_and(|detail| !detail.is_empty())
+        })
     };
-    let extraction = || failing().contains(&"history-extraction".to_owned());
-    recreated.break_shape();
-    crate::common::wait_until(
-        "the extraction failure in status",
-        Duration::from_secs(20),
-        extraction,
+    env.set_env("INSTRUKT_NOW", "2026-12-01T13:00:00Z");
+    let failed_out = env
+        .run(env.home(), ["history", "extract", "--json"])
+        .failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&failed_out.get_output().stderr),
+        @"
+    instrukt: clock overridden to 2026-12-01T13:00:00Z
+    instrukt: history source or operation is unavailable or incompatible; inspect this computer's history logs
+    "
     );
-    // Meanwhile the machine layer is broken by hand, which stops every
-    // command, status among them. T3's database reads again and a
-    // conversation begins while it is broken; the runner holds on with the
-    // configuration it admitted. Once the layer is mended, the same worker
-    // has cleared its failure and holds what was begun.
-    let machine = env.instrukt_home().join("instrukt.yaml");
-    let admitted = std::fs::read_to_string(&machine).unwrap();
-    std::fs::write(&machine, format!("{admitted}modules: [\n")).unwrap();
-    env.run(env.home(), ["events", "status", "--json"])
-        .failure()
-        .code(1);
-    recreated.restore_shape();
-    recreated.thread("repaired", None, None, "2026-11-08T13:00:00.000Z");
-    recreated.message(
-        "repaired",
-        "message-repaired",
-        "Begun while the runner held on.",
-        "2026-11-08T13:00:00.000Z",
-        false,
+    assert!(extraction_failure(&env));
+    env.set_env("INSTRUKT_NOW", "2026-12-01T13:00:05Z");
+    env.run(env.home(), ["tick"]).success();
+    env.run(env.home(), ["history", "maintain"]).success();
+    assert!(extraction_failure(&env));
+    let recovered = fixture::T3Store::create(&env);
+    recovered.remove_threads();
+    env.set_env("INSTRUKT_NOW", "2026-12-01T13:01:05Z");
+    env.run(env.home(), ["history", "maintain"]).success();
+    assert!(!extraction_failure(&env));
+    env.remove_env("INSTRUKT_NOW");
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    let agents = env.instrukt_home().join("agents.yaml");
+    let requests_db = env.instrukt_home().join("state/history-requests.db");
+    let requests_lock = env.instrukt_home().join("state/history-requests.lock");
+    // Older global config refuses private `history maintain` with `instrukt install`
+    // without touching `agents.yaml` (C-3).
+    let _ = std::fs::remove_file(&agents);
+    std::fs::write(
+        &config,
+        "schema_version: 9\nrunner: {runtime: t3}\nmodules: {history: true}\n",
+    )
+    .unwrap();
+    let older_maintain = env.run(broken.path(), ["history", "maintain"]).failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&older_maintain.get_output().stderr)
+            .replace(config.to_str().unwrap(), "[GLOBAL]"),
+        @"instrukt: [GLOBAL] has schema_version 9, older than the current 13; migrate it with `instrukt install`"
     );
-    std::fs::write(&machine, &admitted).unwrap();
-    crate::common::wait_until(
-        "the extraction failure to clear",
-        Duration::from_secs(20),
-        || !extraction(),
-    );
-    crate::common::wait_until(
-        "the repaired conversation to be held",
-        Duration::from_secs(20),
-        || messages_of("repaired") == 1,
-    );
-    assert_eq!(runner.running(), pid, "the same runner process");
-    // A failure one runner process recorded is cleared by the next one's
-    // worker once it extracts.
-    recreated.break_shape();
-    crate::common::wait_until(
-        "the extraction failure in status",
-        Duration::from_secs(20),
-        extraction,
-    );
-    drop(runner);
-    recreated.restore_shape();
-    let _next = fixture::runner(&env);
-    crate::common::wait_until(
-        "the earlier runner's failure to clear",
-        Duration::from_secs(20),
-        || !extraction(),
+    assert!(!agents.exists());
+    // Disabled `modules.history` refuses before turning writing (no `agents.yaml` or request DB).
+    let mut disabled: Value = serde_yaml_ng::from_str(&original).unwrap();
+    disabled["modules"]["history"] = Value::Bool(false);
+    std::fs::write(&config, serde_yaml_ng::to_string(&disabled).unwrap()).unwrap();
+    for args in [
+        vec!["history", "search", "Updatedhumantoken"],
+        vec!["history", "extract"],
+    ] {
+        let failure = env.run(env.home(), args).failure();
+        insta::assert_snapshot!(
+            "module-off-refusal",
+            String::from_utf8_lossy(&failure.get_output().stderr)
+        );
+    }
+    assert!(!agents.exists() && !requests_db.exists() && !requests_lock.exists());
+    std::fs::write(&config, original).unwrap();
+    assert_eq!(
+        search(&env, "Updatedhumantoken")["matches"][0]["conversation"],
+        "child"
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/history UC-HI3
 #[test]
-fn merged_search_identifies_each_computer_and_reports_an_unreachable_one() {
+fn operator_nodes_merge_retained_dialogue() {
     let local = TestEnv::new();
     let remote = TestEnv::new();
-    let _local_source = fixture::T3Store::new(&local);
-    let _remote_source = fixture::T3Store::new(&remote);
-    let redis = common::redis::RedisServer::new(&local);
-    fixture::configure_cluster(&local, &redis.url);
-    fixture::configure_cluster(&remote, &redis.url);
+    let local_source = fixture::T3Store::new(&local);
+    let remote_source = fixture::T3Store::new(&remote);
+    local_source.dialogue(
+        "child",
+        "local",
+        "Localnodetoken question.",
+        "Localnodetoken answer.",
+    );
+    remote_source.dialogue(
+        "child",
+        "remote",
+        "Remotenodetoken question.",
+        "Remotenodetoken answer.",
+    );
     fixture::computer(&remote, "bbbbbbbbbbbbbbbb");
-    let worker = fixture::runner(&remote);
-    let out = local
+    extracted(&local);
+    extracted(&remote);
+    local_source.remove();
+    remote_source.remove();
+    let cluster = common::nats::NatsServer::new();
+    fixture::configure_cluster(&local, &cluster);
+    fixture::configure_cluster(&remote, &cluster);
+    let runner = fixture::runner(&remote);
+    let local_writer = instrukt_core::fsx::LockGuard::acquire(
+        &local.instrukt_home().join("state/history.lock"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let remote_writer = instrukt_core::fsx::LockGuard::acquire(
+        &remote.instrukt_home().join("state/history.lock"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let result = local
         .run(
             local.home(),
             [
                 "history",
                 "search",
-                "jewels",
+                "Localnodetoken OR Remotenodetoken",
                 "--computer",
                 "bbbbbbbbbbbbbbbb",
                 "--computer",
                 "cccccccccccccccc",
+                "--timeout",
+                "1",
                 "--json",
             ],
         )
         .failure();
-    let found: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert_eq!(found["matches"].as_array().unwrap().len(), 4);
-    assert_eq!(found["failures"].as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!("merged-history", stable_sources(found));
-    drop(worker);
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn older_messages_survive_a_later_conversation_refresh() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    for index in 0..257 {
-        source.message(
-            "child",
-            &format!("older-padding-{index:03}"),
-            "Retained older entry.",
-            "2025-01-01T00:00:00.000Z",
-            false,
-        );
-    }
-    source.message(
-        "child",
-        "older-message",
-        "Ancienttoken retained.",
-        "2025-01-01T00:00:00.000Z",
-        false,
-    );
+    let value: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     assert_eq!(
-        search(&env, "Ancienttoken")["matches"]
+        value["matches"]
             .as_array()
             .unwrap()
-            .len(),
-        1
-    );
-    source.complete();
-    assert_eq!(
-        search(&env, "Finished")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        search(&env, "Ancienttoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn catch_up_keeps_threads_archived_during_an_extraction_gap() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    search(&env, "jewels");
-    source.archived_after_gap();
-    assert_eq!(
-        search(&env, "Archivedgap")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn streaming_messages_are_picked_up_after_completion_even_behind_the_cursor() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    source.message(
-        "child",
-        "streaming",
-        "Drafttoken text.",
-        "2026-11-08T10:00:00.000Z",
-        true,
-    );
-    source.complete();
-    assert_eq!(
-        search(&env, "Drafttoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
-    source.message(
-        "child",
-        "streaming",
-        "Drafttoken text.",
-        "2026-11-08T10:00:00.000Z",
-        false,
+            .iter()
+            .map(|m| (
+                m["store_computer"].as_str().unwrap(),
+                m["computer"].as_str().unwrap(),
+                m["conversation"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("aaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaa", "child"),
+            ("bbbbbbbbbbbbbbbb", "bbbbbbbbbbbbbbbb", "child")
+        ]
     );
     assert_eq!(
-        search(&env, "Drafttoken")["matches"]
+        value["failures"]
             .as_array()
             .unwrap()
-            .len(),
-        1
+            .iter()
+            .map(|f| f["computer"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["cccccccccccccccc"]
     );
-}
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn source_shape_refusal_does_not_consume_new_rows_and_release_numbers_are_diagnostics() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    source.release_and_migration();
-    search(&env, "jewels");
-    source.message(
-        "child",
-        "recoverable",
-        "Recoverabletoken text.",
-        "2026-11-08T12:00:00.000Z",
-        false,
-    );
-    source.break_shape();
-    env.run(env.home(), ["history", "extract", "--json"])
-        .failure();
-    let failed = env
-        .run(env.home(), ["history", "search", "jewels", "--json"])
-        .failure();
-    let failed: Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
-    insta::assert_json_snapshot!("safe-source-failure", stable_sources(failed));
-    source.restore_shape();
-    assert_eq!(
-        search(&env, "Recoverabletoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn development_history_reads_the_machine_runtime_instead_of_its_output_home() {
-    let mut env = TestEnv::new();
-    let _source = fixture::T3Store::new(&env);
-    let development = env.home().join("development");
-    std::fs::create_dir_all(&development).unwrap();
-    std::fs::write(
-        development.join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\n",
+    // An owner-maintenance refusal on the caller's old store remains partial:
+    // the other operator node can still answer from its retained data.
+    remove_history_store(&local);
+    instrukt_core::state_db::rusqlite::Connection::open(
+        local.instrukt_home().join("state/history.db"),
     )
+    .unwrap()
+    .execute_batch(include_str!(
+        "../fixtures/history-before-dialogue-selection.sql"
+    ))
     .unwrap();
-    env.set_env("INSTRUKT_HOME", development.to_str().unwrap())
-        .set_env("INSTRUKT_DEVELOPMENT", "1");
-    assert_eq!(
-        search(&env, "jewels")["matches"].as_array().unwrap().len(),
-        2
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn upgrading_history_preserves_previously_retained_text_absent_from_the_runtime() {
-    let env = TestEnv::new();
-    let _source = fixture::T3Store::new(&env);
-    let found = search(&env, "jewels");
-    let source_id = found["matches"][0]["source"].as_str().unwrap().to_owned();
-    let file = env.instrukt_home().join("state/instrukt.db");
-    std::fs::remove_file(&file).unwrap();
-    remove_history_store(&env);
-    let db = instrukt_core::state_db::rusqlite::Connection::open(&file).unwrap();
-    db.execute_batch(include_str!("../fixtures/state-v6.sql"))
-        .unwrap();
-    db.execute_batch(include_str!("../fixtures/history-v7.sql"))
-        .unwrap();
-    let document = serde_json::json!({"thread":{"id":"child","title":"Retained child","lineage":{"parentThreadId":"parent"}},"messages":[{"id":"pre-upgrade","threadId":"child","role":"assistant","text":"Upgradetoken retained only in history."}],"turnItems":[{"id":"retained-tool","threadId":"child","type":"command_execution","text":"Textonlytoken","input":"Inputonlytoken","output":"Outputonlytoken","markdown":"Markdownonlytoken","diffStr":"Diffonlytoken"}]});
-    db.execute("INSERT INTO history_conversations(source,native_id,computer,title,parent,aliases,document,body,limitations) VALUES(?1,'child','aaaaaaaaaaaaaaaa','Retained child','parent','[]',?2,'Upgradetoken retained only in history. Textonlytoken Inputonlytoken Outputonlytoken Markdownonlytoken Diffonlytoken','[]')",instrukt_core::state_db::rusqlite::params![source_id,document.to_string()]).unwrap();
-    // A conversation an earlier import retained from a source instrukt no
-    // longer reads, under an alias that differs from its native id.
-    let retired = "archive:retired";
-    db.execute("INSERT INTO history_conversations(source,native_id,computer,title,parent,aliases,document,body,limitations) VALUES(?1,'archive-session','old-computer','Retained archive',NULL,'[\"source-alias\"]','{}','Archivedtoken kept from the archive.','[]')",[retired]).unwrap();
-    db.execute(
-        "INSERT INTO history_sources(source,position,imported) VALUES(?1,1,1)",
-        [retired],
-    )
-    .unwrap();
-    drop(db);
-    // The retained conversation keeps its thread and its message, its text
-    // once, and nothing its tool records held.
-    let out = env
-        .run(env.home(), ["history", "show", &source_id, "child"])
-        .success();
-    let document: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    insta::assert_json_snapshot!("upgraded-document", document);
-    assert_eq!(
-        search(&env, "Upgradetoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    // The moved tables and the pages they freed have left the state database.
-    let length = std::fs::metadata(&file).unwrap().len();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(&file).unwrap();
-    let (tables, free, pages, page): (i64, i64, u64, u64) = db
-        .query_row(
-            "SELECT (SELECT count(*) FROM sqlite_master WHERE name IN ('history_conversations','history_fts','history_projection_records','history_source_positions','history_sources')),(SELECT freelist_count FROM pragma_freelist_count),(SELECT page_count FROM pragma_page_count),(SELECT page_size FROM pragma_page_size)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    let result = local
+        .run(
+            local.home(),
+            [
+                "history",
+                "search",
+                "Remotenodetoken",
+                "--computer",
+                "bbbbbbbbbbbbbbbb",
+                "--timeout",
+                "1",
+                "--json",
+            ],
         )
-        .unwrap();
-    drop(db);
-    assert_eq!((tables, free, pages * page), (0, 0, length));
-    // The retained conversation is found, and its alias reads the same
-    // conversation its native id does.
+        .failure();
+    let partial: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     assert_eq!(
-        search(&env, "Archivedtoken")["matches"]
+        partial["matches"]
             .as_array()
             .unwrap()
-            .len(),
-        1
+            .iter()
+            .map(|m| m["store_computer"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["bbbbbbbbbbbbbbbb"]
     );
-    let shown = |conversation: &str| {
-        env.run(env.home(), ["history", "show", retired, conversation])
-            .success()
-            .get_output()
-            .stdout
-            .clone()
-    };
-    assert_eq!(shown("source-alias"), shown("archive-session"));
-    assert_eq!(
-        search(
-            &env,
-            "Textonlytoken OR Inputonlytoken OR Outputonlytoken OR Markdownonlytoken OR Diffonlytoken"
-        )["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
-    assert_eq!(
-        search(&env, "jewels")["matches"].as_array().unwrap().len(),
-        2
-    );
+    insta::assert_json_snapshot!("partial-local-search-failure", partial["failures"]);
+    drop(local_writer);
+    drop(remote_writer);
+    drop(runner);
 }
 
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
+// Required old source-position shapes replay without replacing retained dialogue.
 #[test]
-fn later_hydrated_older_messages_and_tied_pages_are_discovered() {
+fn an_earlier_position_replays_current_dialogue_without_losing_retained_history() {
+    use instrukt_core::state_db::rusqlite::Connection;
     let env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
-    search(&env, "jewels");
-    for index in 0..259 {
-        source.message(
-            "child",
-            &format!("late-{index:03}"),
-            &format!("Latetoken{index:03} hydrated."),
-            "2025-01-01T00:00:00.000Z",
-            false,
-        );
-    }
-    assert_eq!(
-        search(&env, "Latetoken000")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        search(&env, "Latetoken258")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn same_time_lower_ids_and_in_place_edits_change_the_conversation_fingerprint() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    let at = "2026-11-08T12:00:00.000Z";
-    source.message("child", "z-seen", "Firsttoken value.", at, false);
-    search(&env, "Firsttoken");
-    source.message("child", "a-late", "Tiedtoken value.", at, false);
-    assert_eq!(
-        search(&env, "Tiedtoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    source.message("child", "z-seen", "Editedtoken value.", at, false);
-    assert_eq!(
-        search(&env, "Editedtoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn only_conversation_records_and_messages_are_read_and_retained() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    source.native_records();
-    source.background_reports();
-    // The messages and a delegated task's report are found; what a
-    // background command's report, a tool call, a reasoning trace, a
-    // run, a subagent or captured terminal, diff and page context held is not.
-    for said in [
-        "Useritemtoken",
-        "Assistantitemtoken",
-        "Delegatedresulttoken",
-    ] {
-        assert_eq!(search(&env, said)["matches"].as_array().unwrap().len(), 1);
-    }
-    let result = search(
-        &env,
-        "Toolitemtoken OR Reasonitemtoken OR Subagenttoken OR Terminalonlytoken OR Diffonlytoken OR Htmlonlytoken OR Shelloutputtoken",
-    );
-    assert_eq!(result["matches"].as_array().unwrap().len(), 0);
-    let source_id = search(&env, "Useritemtoken")["matches"][0]["source"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let out = env
-        .run(env.home(), ["history", "show", &source_id, "child"])
-        .success();
-    let document: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    insta::assert_json_snapshot!("text-only-document", document);
-    // A change to a run, a subagent or a turn item is no change to history.
-    source.rewrite_runs_subagents_and_turn_items();
-    assert_eq!(extracted(&env), 0);
-    // Nor is the loss of their tables: no part of the read consumes them.
-    source.remove_runs_subagents_and_turn_items();
-    assert_eq!(extracted(&env), 0);
-    // A new message is read, without them.
-    source.complete();
-    assert_eq!(extracted(&env), 1);
-    assert_eq!(
-        search(&env, "Finished")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn a_delivered_timestamp_position_migrates_to_complete_conversation_detection() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
-    let found = search(&env, "jewels");
-    let source_id = found["matches"][0]["source"].as_str().unwrap();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        env.instrukt_home().join("state/history.db"),
-    )
-    .unwrap();
-    db.execute("UPDATE history_source_positions SET position_json=?2 WHERE source=?1",instrukt_core::state_db::rusqlite::params![source_id,serde_json::json!({"version":1,"cursors":{"messages":{"updated_at":"2099-01-01T00:00:00.000Z","native_id":"z-seen"}},"pending":[],"pending_after":null}).to_string()]).unwrap();
-    drop(db);
-    source.message(
+    source.dialogue(
         "child",
-        "hydrated-after-upgrade",
-        "Checkpointtoken restored.",
-        "2025-01-01T00:00:00.000Z",
-        false,
+        "current",
+        "Currentgoldtoken question.",
+        "Currentgoldtoken answer.",
     );
-    assert_eq!(
-        search(&env, "Checkpointtoken")["matches"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
-#[test]
-fn a_baseline_v2_position_preserves_loaded_observations_when_adding_the_current_field() {
-    let env = TestEnv::new();
-    let source = fixture::T3Store::new(&env);
     source.thread("retired", None, None, "2026-11-08T10:00:00.000Z");
-    source.message(
+    source.dialogue(
         "retired",
-        "retired-message",
-        "Retained historical content.",
-        "2026-11-08T10:00:00.000Z",
-        false,
+        "retired",
+        "Retiredgoldtoken question.",
+        "Retiredgoldtoken answer.",
     );
-    env.run(env.home(), ["history", "extract", "--json"])
-        .success();
-    let native = instrukt_core::state_db::rusqlite::Connection::open(&source.file).unwrap();
+    extracted(&env);
+    let native = Connection::open(&source.file).unwrap();
     native.execute_batch("DELETE FROM orchestration_v2_projection_messages WHERE thread_id='retired';DELETE FROM orchestration_v2_projection_threads WHERE thread_id='retired';").unwrap();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        env.instrukt_home().join("state/history.db"),
-    )
-    .unwrap();
-    let old: Value =
-        serde_json::from_str(include_str!("../fixtures/history-source-v2.json")).unwrap();
-    db.execute(
-        "UPDATE history_source_positions SET position_json=?1",
-        [old.to_string()],
-    )
-    .unwrap();
-    let result = env
-        .run(env.home(), ["history", "extract", "--json"])
-        .success();
-    let result: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(result["loaded"], 0);
-    assert_eq!(result["position"]["loaded"], old["loaded"]);
-    let current: String = db
-        .query_row(
-            "SELECT position_json FROM history_source_positions",
-            [],
-            |row| row.get(0),
+    for old in [
+        serde_json::json!({"version":1,"cursors":{"messages":{"updated_at":"2099-01-01T00:00:00.000Z","native_id":"z-seen"}},"pending":[],"pending_after":null}),
+        serde_json::from_str(include_str!("../fixtures/history-source-v2.json")).unwrap(),
+    ] {
+        let db = Connection::open(env.instrukt_home().join("state/history.db")).unwrap();
+        db.execute(
+            "UPDATE history_source_positions SET position_json=?1",
+            [old.to_string()],
         )
         .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&current).unwrap(),
-        result["position"]
-    );
-    insta::assert_json_snapshot!("upgraded-baseline-v2-position", result["position"]);
-    assert_eq!(
-        search(&env, "jewels")["matches"].as_array().unwrap().len(),
-        3
-    );
+        drop(db);
+        assert!(extracted(&env) > 0);
+        assert_eq!(extracted(&env), 0);
+        for (token, id) in [
+            ("Retiredgoldtoken", "retired"),
+            ("Currentgoldtoken", "child"),
+        ] {
+            assert_eq!(
+                search(&env, token)["matches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m["conversation"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                vec![id]
+            );
+        }
+    }
 }
 
-// spec: project/instrukt/spec/feature/runner/history UC-HI1
+fn retained_files(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, (u64, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+    fn collect(
+        root: &std::path::Path,
+        at: &std::path::Path,
+        files: &mut std::collections::BTreeMap<std::path::PathBuf, (u64, String)>,
+    ) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = std::fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                collect(root, &path, files);
+            } else {
+                let mut hash = Sha256::new();
+                let mut file = std::fs::File::open(&path).unwrap();
+                let mut buffer = [0_u8; 8192];
+                loop {
+                    let count = file.read(&mut buffer).unwrap();
+                    if count == 0 {
+                        break;
+                    }
+                    hash.update(&buffer[..count]);
+                }
+                files.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    (metadata.len(), hex::encode(hash.finalize())),
+                );
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    collect(root, root, &mut files);
+    files
+}
+
+// spec: project/instrukt/spec/feature/runner/history UC-HI5
 #[test]
-fn disabled_history_search_preserves_retained_conversations() {
-    let env = TestEnv::new();
+fn host_search_attributes_companies_without_writes() {
+    use instrukt_core::state_db::rusqlite::{Connection, MAIN_DB};
+    let mut env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
+    source.dialogue(
+        "child",
+        "human",
+        "Tenantgoldtoken question.",
+        "Tenantgoldtoken answer.",
+    );
+    extracted(&env);
+    source.remove();
+    let catalog = env.instrukt_home().join("companies");
+    for company in ["acme", "beta", "earlier", "large", "unpruned"] {
+        let root = catalog.join(company);
+        std::fs::create_dir_all(root.join(".instrukt/state")).unwrap();
+        std::fs::write(
+            root.join("company.yaml"),
+            format!(
+                "schema_version: {}\ncompany: {company}\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".instrukt/instrukt.yaml"),
+            format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true}}\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let destination = root.join(".instrukt/state/history.db");
+        if company == "earlier" {
+            Connection::open(&destination)
+                .unwrap()
+                .execute_batch(include_str!(
+                    "../fixtures/history-before-dialogue-selection.sql"
+                ))
+                .unwrap();
+        } else {
+            let db = Connection::open(env.instrukt_home().join("state/history.db")).unwrap();
+            db.backup(
+                MAIN_DB,
+                &destination,
+                None::<fn(instrukt_core::state_db::rusqlite::backup::Progress)>,
+            )
+            .unwrap();
+            if company == "large" {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&destination)
+                    .unwrap()
+                    .set_len(256 * 1024 * 1024 + 4096)
+                    .unwrap();
+            } else if company == "unpruned" {
+                Connection::open(&destination)
+                    .unwrap()
+                    .execute_batch("UPDATE history_selection_move SET complete=0;")
+                    .unwrap();
+            }
+        }
+    }
+    let before = retained_files(&catalog);
+    env.fence(&catalog);
+    let result = env
+        .run(
+            env.home(),
+            [
+                "history",
+                "search",
+                "Tenantgoldtoken",
+                "--hosted-companies",
+                "--json",
+            ],
+        )
+        .failure();
+    let value: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     assert_eq!(
-        search(&env, "jewels")["matches"].as_array().unwrap().len(),
-        2
+        value["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (
+                m["company"].as_str().unwrap(),
+                m["conversation"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        vec![("acme", "child"), ("beta", "child")]
     );
-    let config = env.instrukt_home().join("instrukt.yaml");
-    let original = std::fs::read_to_string(&config).unwrap().replacen(
-        "schema_version: 1",
-        &format!(
-            "schema_version: {}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-        1,
+    assert_eq!(
+        value["failures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["company"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["earlier", "large", "unpruned"]
     );
-    std::fs::write(
-        &config,
-        format!("{original}\nmodules: {{history: false}}\n"),
+    insta::assert_json_snapshot!("hosted-search-failures", value["failures"]);
+    assert_eq!(retained_files(&catalog), before);
+
+    // A company home whose machine layer names a shared cluster NATS server.
+    let cluster = common::nats::NatsServer::new();
+    let acme = catalog.join("acme");
+    let seed = nkeys::KeyPair::new_user().seed().unwrap();
+    instrukt_core::config::set_secret(
+        &instrukt_core::home::Home::at_user_home(acme.clone()),
+        "INSTRUKT_NATS_SEED",
+        &seed,
     )
     .unwrap();
-    let result = env
-        .run(env.home(), ["history", "search", "jewels"])
-        .failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&result.get_output().stderr), @"instrukt: the history module is off; switch it on with `modules.history: true` in instrukt.yaml");
-    source.remove_threads();
-    std::fs::write(&config, original).unwrap();
-    assert_eq!(
-        search(&env, "jewels")["matches"].as_array().unwrap().len(),
-        2
+    std::fs::write(acme.join(".instrukt/instrukt.yaml"),format!("schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true}}\nnats:\n  local: {{url: '{url}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n  cluster: {{url: '{url}'}}\n",instrukt_core::config::GLOBAL_SCHEMA_VERSION,url=cluster.url)).unwrap();
+    let server = common::nats::client(&cluster.url);
+    for option in ["--computer", "--hosted-companies"] {
+        let mut command = env.instrukt(&acme);
+        command.env("INSTRUKT_HOME", acme.join(".instrukt")).args([
+            "history",
+            "search",
+            "Tenantgoldtoken",
+            option,
+        ]);
+        if option == "--computer" {
+            command.arg("bbbbbbbbbbbbbbbb");
+        }
+        let result = command.assert().failure();
+        insta::assert_snapshot!(
+            format!("tenant-{}-refusal", option.trim_start_matches("--")),
+            String::from_utf8_lossy(&result.get_output().stderr)
+        );
+    }
+    // Neither refusal reached the cluster endpoint's fleet query.
+    assert!(server.stream_info("INSTRUKT_FLEET").unwrap().is_none());
+    // A company owner may keep other fleet traffic; history itself never joins.
+    let mut tenant = TestEnv::new();
+    tenant.set_env(
+        "INSTRUKT_HOME",
+        &acme.join(".instrukt").display().to_string(),
     );
+    let mut runner = fixture::local_runner(&tenant);
+    let mut identity = None;
+    common::wait_until(
+        "the company runner's permitted fleet membership",
+        Duration::from_secs(20),
+        || {
+            assert!(
+                runner.running().is_some(),
+                "company runner stopped before advertising its membership"
+            );
+            let Ok(id) = std::fs::read_to_string(acme.join(".instrukt/state/machine-id")) else {
+                return false;
+            };
+            let members = server.entries("instrukt_fleet_members").unwrap_or_default();
+            if !members.iter().any(|(key, _)| key == id.trim()) {
+                return false;
+            }
+            identity = Some(id.trim().to_owned());
+            true
+        },
+    );
+    let id = identity.unwrap();
+    assert!(
+        server
+            .consumer_info("INSTRUKT_FLEET", &format!("fleet-history-{id}"))
+            .unwrap()
+            .is_none()
+    );
+    drop(runner);
 }

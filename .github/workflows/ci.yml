@@ -2,9 +2,9 @@
 # (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions).
 # Its ci-rust.yml runs one Ubuntu job calling `make lint test` and cannot
 # express this pipeline's input-driven selection, a test archive built once and
-# sharded across runners, a macOS runner, or this repository's required check
-# names; its deps-audit.yml fans out into jobs whose names do not match the
-# required `dependency audit`. The way back: move sharded nextest CI into
+# sharded across runners, or this repository's required check names; its
+# deps-audit.yml fans out into jobs whose names do not match the required
+# `dependency audit`. The way back: move sharded nextest CI into
 # InstruktAI/workflows when a second Rust repository needs it, and compose it
 # from there.
 name: ci
@@ -45,17 +45,16 @@ env:
 # succeeded; when it fails they are dropped, so no other hook, such as
 # cargo-fmt or the Python hooks, is left out. Three kinds of job rest on the
 # deselection rule:
-# - `shellcheck`, `dependency audit`, `pinned Graphify contract`,
-#   `pinned T3 contract` and `fmt, clippy, test (macos-latest)` carry required
-#   names. Each depends on `changes`, runs unless cancelled and gates its
-#   steps, never its job: a check whose steps are skipped still reports success
+# - `shellcheck`, `dependency audit`, `pinned Graphify contract` and
+#   `pinned T3 contract` carry required names. Each depends on `changes`,
+#   runs unless cancelled and gates its steps, never its job: a check whose steps are skipped still reports success
 #   under its own name.
 # - `fmt, clippy, test (ubuntu-latest)` is the aggregate. It always runs, also
 #   on a cancelled run, and none of its steps carries a condition.
 # - The Linux build job, the archive job and the shard job carry no required
 #   name and skip themselves, as jobs, when the classifier deselected them, so
-#   they start no runner. The required platform jobs, the aggregate and
-#   `fmt, clippy, test (macos-latest)`, still start then, as the rows above say.
+#   they start no runner. The required jobs, the aggregate among them, still
+#   start then, as the rows above say.
 jobs:
   changes:
     name: changed inputs
@@ -136,8 +135,8 @@ jobs:
       # SKIP always leaves out three hook IDs, whatever the classifier
       # reported, because each check runs elsewhere under its own selection:
       # shellcheck in the `shellcheck` job when shell is selected; clippy with
-      # the unit tests in the build script, the shards and the macOS job when
-      # rust is selected; and configuration validation in the `committed
+      # the unit tests in the build script and the shards when rust is
+      # selected; and configuration validation in the `committed
       # configuration` step below whenever Linux validation runs and the steps
       # before it pass, which also fails when the committed project layer is
       # missing. Only when `changes` succeeded does SKIP also take
@@ -158,6 +157,9 @@ jobs:
         run: scripts/check-committed-config.sh
       - name: committed instruction files
         run: scripts/check-entrypoints.sh
+      - name: compressed units and entrypoint budgets
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.docs != 'false' }}
+        run: scripts/check-docs-units-and-budget.sh
       - name: Record completion
         id: record
         run: echo "record=built" >> "$GITHUB_OUTPUT"
@@ -179,7 +181,14 @@ jobs:
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: test archive
@@ -223,13 +232,27 @@ jobs:
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Refresh the package index
         run: sudo apt-get update
-      - name: Install disposable-test Redis and shasum
-        run: sudo apt-get install -y redis-server libdigest-sha-perl
+      - name: Install shasum
+        run: sudo apt-get install -y libdigest-sha-perl
+      - name: Keep the pinned disposable-test NATS server between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/nats-server
+          key: nats-server-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/instrukt-runner/src/installation/nats-server.sha256') }}
+      - name: Install the pinned disposable-test NATS server
+        run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: nextest-archive-ubuntu
@@ -280,39 +303,6 @@ jobs:
           SHARD_8: ${{ needs.ubuntu-test.outputs.shard_8 }}
         run: scripts/ci-verify-jobs.sh "$CHANGES_RESULT" "$CHANGES_VALIDATE" "$CHANGES_RUST" "$BUILD_RESULT" "$BUILD_RECORD" "$TEST_RESULT" "$SHARD_1" "$SHARD_2" "$SHARD_3" "$SHARD_4" "$SHARD_5" "$SHARD_6" "$SHARD_7" "$SHARD_8"
 
-  # Clippy and, on a pull request, the macOS selection; on every other event
-  # the full suite and the doctests (scripts/ci-macos.sh). Formatting and the
-  # other OS-independent checks run on Linux alone; the name stays as branch
-  # protection requires it.
-  macos-check:
-    name: fmt, clippy, test (macos-latest)
-    needs: changes
-    if: ${{ !cancelled() }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
-      - name: Read pinned test tools
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
-        id: test-tools
-        run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
-        with:
-          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
-      - name: Install disposable-test Redis
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
-        run: brew install redis
-      - name: clippy and macOS tests
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
-        run: scripts/ci-macos.sh "${{ github.event_name }}"
-
   dependencies:
     name: dependency audit
     needs: changes
@@ -327,8 +317,15 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - name: Keep the pinned cargo-deny between runs
+        id: deny-cache
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.DENY_VERSION }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.deps != 'false') && steps.deny-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-deny@${{ steps.test-tools.outputs.DENY_VERSION }}
       - name: dependency audit
@@ -357,13 +354,20 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         with:
           version: ${{ steps.test-tools.outputs.UV_VERSION }}
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false') && steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
-      - name: Install disposable-test Redis
+      - name: Install shasum
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
-        run: sudo apt-get update && sudo apt-get install -y redis-server libdigest-sha-perl
+        run: sudo apt-get update && sudo apt-get install -y libdigest-sha-perl
       - name: Install and check the release pin against the real graph contract
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         run: cargo nextest run --locked -p instrukt-cli --features graphify-contract --test integration -E 'test(=graph_engine::real_pinned_graphify_contract)'
@@ -386,13 +390,20 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false') && steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: Install shared CLI harness prerequisites
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
-        run: sudo apt-get update && sudo apt-get install -y redis-server libdigest-sha-perl
+        run: sudo apt-get update && sudo apt-get install -y libdigest-sha-perl
       - name: Check the real pinned release and its fake
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
         env:

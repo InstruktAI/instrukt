@@ -15,11 +15,16 @@ npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
 
 Or tell any coding agent **"install instrukt"**. It runs those two commands, then the cockpit skill ([`skills/instrukt/SKILL.md`](skills/instrukt/SKILL.md)) inspects your machine and asks only what it cannot discover itself.
 
-- The installer verifies `SHA256SUMS` and writes only the `instrukt` binary, to `$INSTRUKT_INSTALL_DIR`, `$XDG_BIN_HOME` or `~/.local/bin`. It ends by printing the pinned skill command for the release it installed.
-- Prebuilt for `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
+- The installer verifies `SHA256SUMS` and writes only the `instrukt` binary, to `$INSTRUKT_INSTALL_DIR`, `$XDG_BIN_HOME` or `~/.local/bin`. A `stable` or pinned (`--version <tag>`) install ends by printing the pinned skill command for the release it installed; an `edge` install prints `instrukt -h` only.
+- Releases come on two channels: `stable` (SemVer releases, the default) and `edge`, a rolling build of the latest green `main` commit (one every check has passed on, macOS included), refreshed about once a night:
+
+  ```sh
+  curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
+  ```
+- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 and ARM64). Linux binaries statically link musl.
 - `instrukt -h` lists every command. `instrukt status` shows what instrukt sees on this machine and in this repository.
 
-[![Rust 2024 · MSRV 1.89](https://img.shields.io/badge/rust-2024%20%7C%20MSRV%201.89-orange.svg)](Cargo.toml)
+[![Rust 2024 · MSRV 1.94.1](https://img.shields.io/badge/rust-2024%20%7C%20MSRV%201.94.1-orange.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](Cargo.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe__code-forbid-brightgreen.svg)](Cargo.toml)
 
@@ -42,12 +47,12 @@ The whole design fits in one line: **mechanisms in Rust, doctrine in git, adapte
 You do not adopt all of instrukt at once. Start by running `instrukt init` in one repository to turn messy prompts into versioned, on-demand docs. When you want more, enable each capability in turn:
 
 - **Docs on demand** — structured documentation, a generated `AGENTS.md`, trigger-based retrieval, schema validation, and reusable doctrine repositories you adopt with git.
-- **Shared agent setup, history and blast radius** — connect [T3](https://github.com/pingdotgg/t3code) so every coding agent shares one synced global doctrine and searchable conversation history, and add `blueprint` so agents map real code dependencies before editing.
-- **Autonomous software delivery** — turn on `todos` for tracked work, prose-routed orchestration, digest-bound independent review, and CI-gated merges to `main` (launched on demand or automatically with `runner.autostart`).
-- **Event-driven standing procedures** — turn on `events` so signed external webhooks and real-world triggers (ERPNext, billing, Sentry, CRMs, or custom systems) wake continuing standing agents that run your git-tracked procedures.
+- **Shared agent setup, history and blast radius** — connect [T3](https://github.com/pingdotgg/t3code) so every coding agent shares one synced global doctrine and searchable conversation history, with automatic blueprint dependency graphs on projects where `todos` is active.
+- **Autonomous software delivery** — enabled by default on adopted projects (`modules.todos`, opt out per project with `modules.todos: false`) for tracked work, prose-routed orchestration, digest-bound independent review, and CI-gated merges to `main` (launched on demand or automatically with `runner.autostart`).
+- **Event-driven standing procedures** — configure `runner.runtime` so event delivery is active automatically, letting signed external webhooks and real-world triggers (ERPNext, billing, Sentry, CRMs, or custom systems) wake continuing standing agents that run your git-tracked procedures.
 - **Business in a box** — create a company folder to give a small or medium business its own AI workspace in Slack, wired to its ERP and tools with per-user sign-in and strict per-company isolation.
 
-You do not have to edit configuration files by hand. Tell your agent "turn on blueprint" or "set up a company", and the cockpit skill patches the settings, converges the setup with `instrukt install`, and verifies it with `instrukt install --check`.
+You do not have to edit configuration files by hand. Tell your agent "configure the runner runtime" or "set up a company", and the cockpit skill patches the settings, converges the setup with `instrukt install`, and verifies it with `instrukt install --check`.
 
 ---
 
@@ -124,7 +129,7 @@ $ instrukt sync    # publishes its committed docs/domain/erpnext/ to ~/.instrukt
 
 From that moment every project and every company on your machine can retrieve `erpnext/…`. The domain appears in each agent's instruction file as one line plus its triggered procedures, and `git pull` on `main` republishes updates automatically. Each domain has one owner per machine: a second repository claiming `erpnext` is refused, and the error names the current owner.
 
-This repository publishes our own doctrine: `general` (working principles for agents) and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/Morriz/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
+This repository publishes our own doctrine: `general` (working principles for agents) and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/InstruktAI/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
 
 ---
 
@@ -132,9 +137,24 @@ This repository publishes our own doctrine: `general` (working principles for ag
 
 When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
 
-T3 also records every agent session, and `instrukt history search "why did we drop the cache"` searches across all of them — locally or across your machines when connected to a shared Redis.
+Cold history keeps human–agent dialogue for long-term search. Business chat
+stays in its own applications; current work, tool detail and automated
+coordination stay in the runtime. `instrukt history search "why did we drop the
+cache"` reads locally retained dialogue without refreshing the runtime.
+`instrukt history extract --json` requests a refresh and returns its completion
+or a receipt; `instrukt history extraction <receipt> --json` reads the outcome.
+Operator nodes that share a NATS server merge results over its cluster
+endpoint. Platform Admin uses `instrukt history search <query>
+--hosted-companies` to read separate company stores from the host, with company
+attribution and individual failures.
+Company history joins no shared search bus.
 
-Turn on `blueprint` and instrukt maintains a structural graph of your codebase as `main` advances:
+Runtime retention requires explicit destructive enablement and current capture
+for human dialogue. [Thread retention](docs/project/spec/feature/runner/thread-retention.md)
+owns its eligibility and protection rules; [the upgrade guide](UPGRADING.md)
+explains conversion, preservation and compatibility requirements.
+
+Whenever `modules.todos` is active on an adopted project, instrukt maintains a structural blueprint graph of your codebase as `main` advances:
 
 ```console
 $ instrukt blueprint affected src/parser.rs
@@ -151,7 +171,7 @@ instrukt does not reimplement an agent harness — it pairs cleanly with T3. ins
 Here is how a piece of work moves from idea to `main`:
 
 1. **You ask in plain words.** In any session, tell your agent what you want built. It answers instrukt's admission questions and files the todo: `instrukt todo create rate-limit-api "…" --kind feature --approved`. The work is stored locally and mirrored to a GitHub issue.
-2. **Launch manually, or let the runner pick it up on its tick.** Git and GitHub delivery run on periodic runner ticks — checking git refs, todo state, and GitHub CI with conditional requests and no inbound webhooks required. By default you start work deliberately with `instrukt todo work <slug>`; enable `runner.autostart: true` (globally, per project, or per todo kind) for hands-off pickup. Either way, work launches a `todo-orchestrator` thread in T3 inside its own `<slug>/work` worktree.
+2. **Launch manually, or let the runner pick it up on its tick.** Git and GitHub delivery run on periodic runner ticks — checking git refs, todo state, and GitHub CI with conditional requests and no inbound webhooks required. By default you start work deliberately with `instrukt todo work <slug>`; enable `runner.autostart.enabled: true` (globally or per project, with separate `prep` and `work` phase and kind switches) for hands-off pickup — for example, preparing automatically while pausing on `on-hold` before build. Either way, work launches a `todo-orchestrator` thread in T3 inside its own `<slug>/work` worktree.
 3. **Prose routing, not a hard-coded state machine.** The orchestrator reads your published `sdlc` procedures and chooses only the steps the scope earns — fast-tracking a bounded 5-minute bug straight to diagnosis, build, and review, or routing a larger feature through PRD, architecture, and planning first. Every worker runs as a child thread in that worktree.
 4. **Independent, digest-bound review.** Each review verdict is stamped against the exact commit SHA and findings report. Edit one line afterwards and the old approval no longer covers the head. Authoring and review act under separate GitHub App identities, so GitHub's own rule against approving your own work applies to agents too.
 5. **CI-gated merge.** The standing integrator pushes the reviewed candidate to `integrate`, waits for CI, and fast-forwards `main` to that exact commit only when checks pass.
@@ -159,7 +179,8 @@ Here is how a piece of work moves from idea to `main`:
 You can let it run hands-off or step in at any point:
 
 - **Open any thread.** Every orchestrator, builder and reviewer is a live T3 thread — watch it think, or type straight into it to steer.
-- **Control when work starts.** Pickup stays manual (`instrukt todo work <slug>`) until you opt in with `runner.autostart: true`.
+- **Collaborate on GitHub by `@mention`.** Mention the configured author GitHub App handle (such as `@instruktai-author`) on a todo's reflected issue, linked pull request, PR review, or inline review thread to ask questions, steer the work, or respond to an approval gate in plain language. Repository admins and listed `github.approvers` with write access can approve or request changes on a waiting PRD or task plan in plain language (the orchestrator records the verified GitHub comment directly, with the author and complete edit history verified live). Add or remove the `on-hold` label on the issue to pause or resume work; mentions from non-collaborators or on non-waking states (held, iceboxed, waiting on prerequisites, withheld by `runner.autostart`, approved scheduled tasks, finalized, or structural holders) receive a fixed project-App reply without waking an agent.
+- **Control when work starts.** Pickup stays manual (`instrukt todo work <slug>`) until you opt in with `runner.autostart.enabled: true` (and you can gate `prep` and `work` independently per kind).
 - **Evolve the process in git.** Want a new review check or a different workflow? Edit the markdown procedure; nothing is hard-coded into the binary.
 
 ---
@@ -168,7 +189,7 @@ You can let it run hands-off or step in at any point:
 
 Git and software delivery do not need inbound events — periodic runner ticks already handle git refs, todos, and GitHub CI polling cleanly.
 
-The **`events`** module unlocks a completely different capability: **standing agents that wake up in real time when the outside world pushes a signal** — business events from your ERP, a failed payment in your billing system, a Sentry production alert, a CRM update, or any external tool that sends a signed webhook.
+Once `runner.runtime` is configured, instrukt automatically activates **standing agents that wake up in real time when the outside world pushes a signal** — business events from your ERP, a failed payment in your billing system, a Sentry production alert, a CRM update, or any external tool that sends a signed webhook.
 
 Instead of building a separate webhook service or wiring brittle Zapier/n8n workflows, you declare the inbound sources in your company's `company.yaml` or your project's `instrukt.yaml` (behind your own HTTPS edge terminating TLS in front of the local receiver):
 
@@ -202,7 +223,7 @@ Here is what happens when an outside event arrives — say, your billing system 
 
 Adding a new reactive business or operations workflow takes one `webhooks:` entry and secret in the company's `company.yaml` or the project's `instrukt.yaml` plus one committed markdown procedure. And because every standing agent is a real T3 thread, you can open it anytime to inspect what it did or step in directly.
 
-Internal engineering automations ride the exact same standing-procedure primitive too — for example, [`upstream-watch`](docs/general/procedure/upstream-watch.md) wakes when a watched upstream git ref moves (`runner.upstream_changed`) to assess whether a fork needs action, and [`lifecycle/integrate`](docs/domain/sdlc/procedure/lifecycle/integrate.md) wakes when `main` goes red (`runner.main_failing`) to restore the baseline before repairing the cause. [Inbound webhook framework →](docs/project/spec/feature/runner/inbound-webhook-endpoint-framework.md)
+Internal engineering automations ride the exact same standing-procedure primitive too — for example, [`upstream-watch`](docs/domain/sdlc/procedure/upstream-watch.md) wakes when a watched upstream git ref moves (`runner.upstream_changed`) to assess whether a fork needs action, and [`lifecycle/integrate`](docs/domain/sdlc/procedure/lifecycle/integrate.md) wakes when `main` goes red (`runner.main_failing`) to restore the baseline before repairing the cause. [Inbound webhook framework →](docs/project/spec/feature/runner/inbound-webhook-endpoint-framework.md)
 
 ---
 
@@ -218,17 +239,18 @@ With `github.org` declared once in the machine's settings, this creates Acme's p
 
 ```text
 ~/.instrukt/companies/acme/          # a checkout of Acme's own git repository
-├── AGENTS.md                        # generated from docs/index.yaml              (committed)
-├── docs/                            # who Acme is, its procedures and memory      (committed)
-│   └── index.yaml                   # which documents load in full, and which as one line
-├── skills/acme/                     # Acme's skill, rendered from its documents   (committed)
-├── .claude-plugin/marketplace.json  # the catalog that lists Acme's skill         (committed)
+├── AGENTS.md                        # generated from docs/project/index.yaml      (committed)
+├── docs/project/                    # who Acme is, its procedures and memory      (committed)
+│   ├── index.yaml                   # which snippets load in full, and which as one line
+│   └── concept/company.md           # the overview every new company starts with
+├── skills/acme/                     # Acme's skill, written by the repository's CI publication
+├── .claude-plugin/marketplace.json  # the catalog that lists it, written by that CI publication
 ├── instrukt.yaml                    # the repository's project layer              (committed)
 ├── company.yaml                     # members, connectors, webhooks, MCP servers (this machine only)
 └── secrets.env                      # company-scoped tokens and secrets          (this machine only)
 ```
 
-A company exists wherever a home folder carries a valid `company.yaml`. Because `docs/` and its `index.yaml` live in Acme's own git repo, agents working for Acme can update company procedures and commit them, giving you full git history of everything the business has taught its assistant. The index selects which documents every agent starts with in full and which it reads by one line when the work calls for them. Acme's documents stay Acme's: they are never published to the rest of the computer.
+A company exists wherever a home folder carries a valid `company.yaml`. Acme's knowledge is ordinary project snippets under `docs/project/`, in Acme's own git repo, so agents working for Acme can update company procedures and commit them, giving you full git history of everything the business has taught its assistant. The project index selects which snippets every agent starts with in full and which it reads by one line when the work calls for them, and Acme's home publishes that knowledge on the computer as any project's is. Creating the home writes no skill and no catalog: `skills/acme/` and `.claude-plugin/marketplace.json` are written only by the repository's CI publication, which carries Acme's knowledge to people who work with Claude.
 
 **Strict separation by construction.** Each company has its own folder and docs, its own settings, its own `secrets.env` (`${NAME}` references resolve exclusively from that company's file, never falling back to the host or another company), its own members and per-user logins, its own chat connections, its own agent threads, and its own MCP servers. (OS-level Linux container isolation per company is [coming next](#built-to-be-pluggable-and-what-comes-next).)
 
@@ -263,9 +285,8 @@ The same flow handles bookkeeping and finance: *"The bank kept a €12 fee on th
 
 ### What else a company gets
 
-- **Multiple named roles in chat.** Declare more than one named connector in the same company — for example, a general `@agent` for everyday team work alongside a dedicated `@coder` (`kind: slack`) acting as the company's in-house technical builder and coordinator. Each has its own admission policy, session scope (`conversation` or shared `company`), and reply mode (`turn_output` or `explicit` via `instrukt company reply`), so internal reasoning never leaks into customer or team channels.
+- **Multiple named roles in chat.** Declare more than one named connector in the same company — for example, a general `@agent` for everyday team work alongside a dedicated `@coder` (`kind: slack`) acting as the company's in-house technical builder and coordinator. Each has its own admission policy and session scope (`conversation` or shared `company`), and every role communicates over a unified explicit frontstage (`instrukt company reply`, plus optional curated active-turn progress via `instrukt company status`), so raw turn output and internal reasoning never leak into customer or team channels.
 - **Connect new tools by asking.** A workspace admin can DM the assistant *"connect our CRM"*. The agent probes the MCP endpoint live with `instrukt mcp discover <url>`, reads its OAuth/OIDC metadata, and wires it into the company's config — restricted strictly to admins, in direct messages, for that company alone.
-- **Sign-in without running Keycloak.** `instrukt mcp issuer init --company acme` gives the company a lightweight built-in OIDC issuer. Register its discovery URL once with a service supporting enterprise-managed authorization and team members sign in seamlessly without a separate identity server.
 - **Full visibility for admins.** Every company conversation and standing agent is a real T3 thread you can inspect, guide, or jump into directly.
 
 ---
@@ -274,10 +295,10 @@ The same flow handles bookkeeping and finance: *"The bank kept a €12 fee on th
 
 Everything above keeps working when the infrastructure around it changes, because your doctrine and procedures never hard-code a vendor. A procedure says *"the reviewer role reviews this commit"* or *"handle `billing.payment_failed`"* — never which session runtime runs the agent, which model answers, or which chat app delivered the message. Those live behind adapters at the edges:
 
-- **Agent runtimes:** [T3](https://github.com/pingdotgg/t3code) is the first runtime adapter (`runner.runtime`), connected through a single adapter trait and configurable instruction templates. **Next:** additional session hosts such as **Herdr** drop in behind the same interface while your docs, todos, events and procedures stay untouched.
+- **Agent runtimes:** [T3](https://github.com/pingdotgg/t3code) is the first runtime adapter (`runner.runtime`), isolated in its own `runtime` bounded context behind a runtime-neutral facade trait and configurable instruction templates wired solely at the CLI composition root. **Next:** additional session hosts such as **Herdr** drop in behind the same interface while your docs, todos, events and procedures stay untouched.
 - **Chat connectors and webhook providers:** Slack over outbound Socket Mode is the first chat connector on the shared company connector interface, and raw-body HMAC-SHA256 / GitHub webhooks are the first inbound event schemes. **Next:** **Microsoft Teams** for organizations living in Microsoft 365, **Mattermost** for self-hosted, privacy-first teams, and additional provider adapters such as **WhatsApp** or timestamp-signed webhooks — sharing the exact same company folder, members, procedures and MCP tools.
 - **Models:** Roles map cleanly to model profiles in `agents.yaml` while the runtime supplies the providers. **Next:** first-class routing for **local and self-hosted models** alongside cloud frontier models, so roles touching sensitive business or financial data can stay on your own hardware while other roles optimize for capability or cost.
-- **Company isolation:** Today each company has strict separation of files, git history, secrets, members, logins, connectors, webhooks and MCP servers. **Next:** **per-company Linux containers** ([spec](docs/project/spec/feature/runner/company-containers.md)), allowing many companies to share one host with full OS-level isolation.
+- **Company isolation:** Each company can run in its own isolated Linux guest on a host box (Lima VM with zero host mounts on Apple Silicon macOS, Incus VM on bare-metal/nested-KVM Linux, or a qualified Incus unprivileged system container on a non-nested cloud VPS — [architecture](docs/project/design/architecture/company-hosting.md)), keeping OS/filesystem isolation, native Docker for software building, and quiesced host-to-host migration.
 - **Doctrine and code graphs:** Both are pluggable from day one — `general` and `sdlc` are ordinary git docs you can fork or replace, and `blueprint`'s graph engine sits behind its own adapter.
 
 ---
@@ -297,7 +318,7 @@ This repository is documentation-first, written using the exact system it publis
 
 ## Development
 
-One Cargo workspace ([`Cargo.toml`](Cargo.toml)), Rust 2024, MSRV 1.89, `unsafe` code forbidden, one binary.
+One Cargo workspace ([`Cargo.toml`](Cargo.toml)), Rust 2024, MSRV 1.94.1, `unsafe` code forbidden, one binary.
 
 ```sh
 make hooks          # once per clone: pre-commit runs the checks the staged files need

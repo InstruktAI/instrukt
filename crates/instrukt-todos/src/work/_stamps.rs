@@ -8,12 +8,11 @@ use std::path::Path;
 
 use instrukt_core::git;
 use instrukt_core::ids::{CommitSha, SessionRef, TodoSlug};
-use instrukt_runner::dispatch::TASK_RUNNER_ROLE;
-use instrukt_runner::interfaces::TodoKind;
+use instrukt_runner::interfaces::{AssignmentKind, TodoKind};
 use jiff::Timestamp;
 
 use super::_error::WorkError;
-use super::_model::{TodoRecord, TodoRef};
+use super::_model::{Binding, TodoRecord, TodoRef};
 use crate::evidence::{
     Actor, ApprovalGate, ApprovedBy, ArtifactName, BuildVerdict, ContentDigest, DriftClass,
     Grounding, PreparationReview, ReviewVerdict, StampFact, TaskResult, VerificationDisposition,
@@ -30,20 +29,18 @@ pub enum StampRequest {
     },
     /// `--verdict approve|changes_requested --phase build_review`.
     BuildVerdict { verdict: BuildVerdict },
-    /// `--prd-approved|--task-approved --by human|peer [--session
-    /// <runtime:id>] [--reason <text>]`; a peer approval names its
-    /// session and reason.
+    /// `--prd-approved|--task-approved --by human [--session
+    /// <runtime:id>]`: a human's approval, which states no reason.
     Approval {
         gate: ApprovalGate,
-        by: ApprovedBy,
         session: Option<SessionRef>,
         reasoning: Option<String>,
     },
     /// `--prd-approved|--task-approved --carry-from <stamp-id>`: an earlier
     /// approval carried to the current evidence (`approvals`).
     CarriedApproval { gate: ApprovalGate, from: u64 },
-    /// `--intent-checked`.
-    IntentChecked,
+    /// `--intent-checked [--conversation <runtime:id>]`.
+    IntentChecked { conversation: Option<SessionRef> },
     /// `--kickback --reason <text>`.
     Kickback { reason: String },
     /// `--architecture-skipped <reason>`.
@@ -62,7 +59,7 @@ pub enum StampRequest {
     BuildStarted,
     /// `--build-complete`.
     BuildComplete,
-    /// Setup, finalizer or preparation-writer completion and atomic attempt release.
+    /// Completion and release of the caller's bound attempt, when present.
     RoleComplete,
     /// `--deferrals-processed`.
     DeferralsProcessed,
@@ -96,6 +93,9 @@ pub(crate) struct StampInputs<'a> {
     /// The acting session, when the caller runs in one.
     pub session: Option<&'a SessionRef>,
     pub now: Timestamp,
+    pub completion: Option<&'a Binding>,
+    /// A head already validated for attempt release or finalize readiness.
+    pub workspace_head: Option<&'a CommitSha>,
     /// The open todo a verification disposition's `--follow-up` names, as
     /// the work session resolved it: `None` when none was named, or when
     /// the slug names no todo of the project that is neither delivered nor
@@ -117,6 +117,14 @@ pub(crate) struct Resolved {
     /// The outcome ends the execution that holds the claim: the claim is
     /// released (a claim covers one occurrence's run).
     pub releases_claim: bool,
+}
+
+impl StampInputs<'_> {
+    fn commit(&self) -> Result<CommitSha, WorkError> {
+        self.workspace_head
+            .cloned()
+            .map_or_else(|| head(self.cwd), Ok)
+    }
 }
 
 pub(crate) fn resolve(
@@ -143,47 +151,31 @@ pub(crate) fn resolve(
         }
         StampRequest::BuildVerdict { verdict } => plain(StampFact::BuildVerdict {
             verdict: *verdict,
-            target: head(inputs.cwd)?,
+            target: inputs.commit()?,
             report: current(record, artifact_names::REVIEW_FINDINGS)?,
         }),
         StampRequest::Approval {
             gate,
-            by,
             session,
             reasoning,
         } => {
             let target = approval_target(record, *gate)?;
-            let reasoning = reasoning
-                .as_deref()
-                .map(str::trim)
-                .filter(|r| !r.is_empty())
-                .map(str::to_owned);
             let session = session.clone().or_else(|| inputs.session.cloned());
-            if *by == ApprovedBy::Peer {
-                // A peer approval is the peer session's judgment, with its
-                // reasoning, of the evidence it approved.
-                if session.is_none() {
-                    return Err(WorkError::refused(
-                        "a peer approval names the peer session that judged it: run it in that session, or pass `--session <runtime:id>`",
-                    ));
-                }
-                if reasoning.is_none() {
-                    return Err(WorkError::refused(
-                        "a peer approval states the peer's reason with `--reason <text>`",
-                    ));
-                }
-            } else if reasoning.is_some() {
+            if reasoning.as_deref().is_some_and(|r| !r.trim().is_empty()) {
                 return Err(WorkError::refused(
-                    "a human approval states no reason; `--reason` records a peer's judgment",
+                    "an approval is a human's decision and states no reason",
                 ));
             }
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
-                    by: *by,
+                    by: ApprovedBy::Human,
                     target,
                     carried_from: None,
-                    reasoning,
+                    reasoning: None,
+                    decision_words: None,
+                    source_comment_url: None,
+                    writers: None,
                 },
                 branch: None,
                 actor: session.map(Actor::Session),
@@ -206,7 +198,6 @@ pub(crate) fn resolve(
                 gate: earlier_gate,
                 by,
                 target: earlier_target,
-                reasoning,
                 ..
             } = &earlier.fact
             else {
@@ -217,6 +208,13 @@ pub(crate) fn resolve(
             if earlier_gate != gate {
                 return Err(WorkError::refused(format!(
                     "stamp #{from} approves another gate"
+                )));
+            }
+            // Only a human's approval is carried: a peer approval recorded
+            // earlier is history and satisfies no gate.
+            if *by != ApprovedBy::Human {
+                return Err(WorkError::refused(format!(
+                    "stamp #{from} is an earlier peer approval, which satisfies no gate and is not carried; a human approves the current evidence with `--by human`"
                 )));
             }
             // Carry is accepted only under an independent review's approval
@@ -238,10 +236,13 @@ pub(crate) fn resolve(
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
-                    by: *by,
+                    by: ApprovedBy::Human,
                     target,
                     carried_from: Some(earlier_target.clone()),
-                    reasoning: reasoning.clone(),
+                    reasoning: None,
+                    decision_words: None,
+                    source_comment_url: None,
+                    writers: None,
                 },
                 branch: None,
                 // The original approver stays attributed.
@@ -250,31 +251,10 @@ pub(crate) fn resolve(
                 releases_claim: false,
             }
         }
-        StampRequest::IntentChecked => {
-            let input = record
-                .artifact(artifact_names::INPUT)
-                .and_then(|a| a.versions.last())
-                .ok_or_else(|| missing(artifact_names::INPUT))?;
-            let Actor::Session(conversation) = &input.writer else {
-                return Err(WorkError::refused(
-                    "the current `input` version names no originating conversation to check it against; record a new `input` version from that conversation",
-                ));
-            };
-            let Some(checker) = inputs.session else {
-                return Err(WorkError::refused(
-                    "an intent check is recorded by the checking agent's session; no agent session is active",
-                ));
-            };
-            if checker == conversation {
-                return Err(WorkError::refused(
-                    "the author of this `input` version cannot check it; its first other recipient does",
-                ));
-            }
-            plain(StampFact::IntentChecked {
-                input: input.digest.clone(),
-                conversation: conversation.clone(),
-            })
-        }
+        StampRequest::IntentChecked { conversation } => plain(StampFact::IntentChecked {
+            input: current(record, artifact_names::INPUT)?,
+            conversation: conversation.clone(),
+        }),
         StampRequest::Kickback { reason } => plain(StampFact::Kickback {
             reason: required(reason, "--reason")?,
             input: current(record, artifact_names::INPUT)?,
@@ -315,8 +295,7 @@ pub(crate) fn resolve(
                 None => match record
                     .bindings
                     .iter()
-                    .find(|b| b.role.as_str() == "setup")
-                    .and_then(|b| b.attempt.base_head.clone())
+                    .find_map(|b| b.worktree.as_ref().and(b.attempt.base_head.clone()))
                 {
                     Some(base) => base,
                     None => merge_base(inputs.cwd, inputs.base_branch)?,
@@ -331,54 +310,46 @@ pub(crate) fn resolve(
             }
         }
         StampRequest::RoleComplete => {
-            let binding = record
-                .bindings
-                .iter()
-                .find(|b| b.session.as_ref() == inputs.session && b.attempt.released_at.is_none())
-                .ok_or_else(|| WorkError::refused("no active role attempt"))?;
-            let current_head = head(inputs.cwd)?;
-            let is_worktreeless_task = binding.worktree.is_none()
-                && record.kind == instrukt_runner::interfaces::TodoKind::Task;
-            let base = match binding.attempt.base_head.clone() {
-                Some(base) => base,
-                None if is_worktreeless_task => current_head.clone(),
-                None => return Err(WorkError::refused("role base is absent")),
-            };
-            let artifacts = super::_attempts::writer_artifact(binding.role.as_str())
-                .into_iter()
-                .map(|name| Ok((ArtifactName::new(name), current(record, name)?)))
-                .collect::<Result<Vec<_>, WorkError>>()?;
-            let commits = if is_worktreeless_task {
-                Vec::new()
-            } else {
+            let binding = inputs.completion;
+            let head = inputs.workspace_head;
+            let base = binding.and_then(|binding| binding.attempt.base_head.as_ref());
+            let commits = if let (Some(base), Some(head)) = (base, head) {
                 git::run(
                     inputs.cwd,
-                    ["log", "--format=%H", &format!("{}..HEAD", base)],
+                    ["log", "--format=%H", &format!("{base}..{head}")],
                 )?
                 .lines()
-                .map(|sha| CommitSha::parse(sha).map_err(|e| WorkError::refused(e.to_string())))
+                .map(|sha| CommitSha::parse(sha).map_err(|err| WorkError::refused(err.to_string())))
                 .collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
             };
             plain(StampFact::RoleComplete {
-                artifacts,
+                head: head.cloned(),
+                role: binding.map(|binding| binding.role.clone()),
+                attempt: binding.map(|binding| binding.attempt.number),
+                base: base.cloned(),
+                artifacts: Vec::new(),
                 commits,
-                head: current_head,
-                role: binding.role.clone(),
-                attempt: binding.attempt.number,
-                base,
             })
         }
         StampRequest::BuildComplete => Resolved {
-            branch: record.branch.clone().or_else(|| branch(inputs.cwd).ok()),
+            branch: if record.branch.is_none() {
+                inputs
+                    .completion
+                    .and_then(|binding| binding.attempt.branch.clone())
+            } else {
+                None
+            },
             ..plain(StampFact::BuildComplete {
-                head: head(inputs.cwd)?,
+                head: inputs.commit()?,
             })
         },
         StampRequest::DeferralsProcessed => plain(StampFact::DeferralsProcessed {
             deferrals: current(record, artifact_names::DEFERRALS)?,
         }),
         StampRequest::FinalizeReady => {
-            let commit = head(inputs.cwd)?;
+            let commit = inputs.commit()?;
             let already_recorded = record
                 .stamps
                 .iter()
@@ -404,7 +375,7 @@ pub(crate) fn resolve(
             let follow_up = follow_up_of(record, *disposition, follow_up.as_ref(), inputs)?;
             plain(StampFact::VerificationDisposition {
                 disposition: *disposition,
-                commit: head(inputs.cwd)?,
+                commit: inputs.commit()?,
                 report: current(record, artifact_names::VERIFICATION_FINDINGS)?,
                 follow_up,
             })
@@ -481,7 +452,10 @@ pub(crate) fn resolve(
                 .is_some_and(|claim| match &claim.session {
                     Some(holder) => holder == caller,
                     None => record.bindings.iter().any(|b| {
-                        b.session.as_ref() == Some(caller) && b.role.as_str() == TASK_RUNNER_ROLE
+                        b.session.as_ref() == Some(caller)
+                            && b.attempt.assignment == AssignmentKind::Task
+                            && b.attempt.occurrence == Some(mine.occurrence)
+                            && b.attempt.released_at.is_none()
                     }),
                 });
             let occurrence = mine.occurrence;
@@ -545,7 +519,10 @@ fn follow_up_of(
 }
 
 /// The evidence gate `gate` approves: the current prd, or a task's plan.
-fn approval_target(record: &TodoRecord, gate: ApprovalGate) -> Result<ContentDigest, WorkError> {
+pub(super) fn approval_target(
+    record: &TodoRecord,
+    gate: ApprovalGate,
+) -> Result<ContentDigest, WorkError> {
     match gate {
         ApprovalGate::Prd => current(record, artifact_names::PRD),
         ApprovalGate::Task => {
@@ -806,12 +783,117 @@ mod tests {
             session: None,
             now: Timestamp::from_second(9).unwrap(),
             follow_up: found,
+            completion: None,
+            workspace_head: None,
         };
         resolve(&request, record, &inputs).map(|resolved| resolved.fact)
     }
 
     fn refused(result: Result<StampFact, WorkError>) -> bool {
         matches!(result, Err(WorkError::Refused(_)))
+    }
+
+    /// One version of `name` holding `text`, pushed onto `record`.
+    fn artifact(record: &mut TodoRecord, name: &str, text: &str, sequence: u64) -> ContentDigest {
+        let digest = ContentDigest::of(text);
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(name),
+            address: None,
+            versions: vec![Version {
+                digest: digest.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: Timestamp::from_second(6).unwrap(),
+                derived_from: Vec::new(),
+                sequence,
+                grounding: Grounding::default(),
+                remote: None,
+                content: None,
+            }],
+        });
+        digest
+    }
+
+    fn stamp(record: &mut TodoRecord, sequence: u64, fact: StampFact) {
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact,
+            at: Timestamp::from_second(7).unwrap(),
+            actor: Actor::Person { name: "dev".into() },
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence,
+            model_provenance: Default::default(),
+        });
+    }
+
+    #[test]
+    fn a_human_approval_is_carried_and_an_earlier_peer_approval_is_not() {
+        // A revised PRD under a standing review approval: everything a carry
+        // needs, so the two carries below differ only in who approved.
+        let mut record = record();
+        let prd = artifact(&mut record, artifact_names::PRD, "The revised PRD.", 2);
+        let findings = artifact(
+            &mut record,
+            artifact_names::PRD_REVIEW_FINDINGS,
+            "No findings.",
+            3,
+        );
+        let earlier = ContentDigest::of("The PRD as first approved.");
+        let approval = |by| StampFact::Approval {
+            gate: ApprovalGate::Prd,
+            by,
+            target: earlier.clone(),
+            carried_from: None,
+            reasoning: None,
+            decision_words: None,
+            source_comment_url: None,
+            writers: None,
+        };
+        stamp(&mut record, 4, approval(ApprovedBy::Human));
+        stamp(&mut record, 5, approval(ApprovedBy::Peer));
+        stamp(
+            &mut record,
+            6,
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: prd.clone(),
+                report: findings,
+            },
+        );
+        let carry = |from| {
+            let request = StampRequest::CarriedApproval {
+                gate: ApprovalGate::Prd,
+                from,
+            };
+            let inputs = StampInputs {
+                cwd: Path::new("."),
+                base_branch: "main",
+                session: None,
+                now: Timestamp::from_second(9).unwrap(),
+                follow_up: None,
+                completion: None,
+                workspace_head: None,
+            };
+            resolve(&request, &record, &inputs).map(|resolved| resolved.fact)
+        };
+
+        assert_eq!(
+            carry(4).ok(),
+            Some(StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: prd,
+                carried_from: Some(earlier.clone()),
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+            })
+        );
+        assert!(refused(carry(5)));
     }
 
     #[test]
@@ -902,5 +984,47 @@ mod tests {
             None,
             None,
         )));
+    }
+
+    #[test]
+    fn intent_checked_without_conversation_records_no_origin() {
+        let mut record = record();
+        let digest = ContentDigest::of("Preserve literal intent.");
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::INPUT),
+            address: None,
+            versions: vec![Version {
+                digest: digest.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: Timestamp::from_second(5).unwrap(),
+                derived_from: Vec::new(),
+                sequence: 1,
+                grounding: Grounding::default(),
+                remote: None,
+                content: None,
+            }],
+        });
+        let inputs = StampInputs {
+            cwd: Path::new(NOWHERE),
+            base_branch: "main",
+            session: None,
+            now: Timestamp::from_second(9).unwrap(),
+            follow_up: None,
+            completion: None,
+            workspace_head: None,
+        };
+        let resolved = resolve(
+            &StampRequest::IntentChecked { conversation: None },
+            &record,
+            &inputs,
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.fact,
+            StampFact::IntentChecked {
+                input: digest,
+                conversation: None,
+            }
+        );
     }
 }

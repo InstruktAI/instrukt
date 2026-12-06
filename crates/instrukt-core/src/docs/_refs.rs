@@ -19,6 +19,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::_identity::{Placement, place, published_origin};
+use super::_position::{GENERAL, Position};
 use super::_text;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
 
@@ -89,6 +90,106 @@ pub(super) fn link(raw: &str) -> Option<(&str, &str)> {
     Some((text, target.strip_suffix(')')?))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotSection {
+    Required,
+    SeeAlso,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Slot {
+    pub span: Range<usize>,
+    pub reference: Reference,
+    pub section: SlotSection,
+}
+
+/// One entry of a `## Required reads` or `## See Also` section: a line
+/// outside fenced code that holds text once HTML comments are removed. The
+/// one definition of a structured reference entry, which reading required
+/// reads, checking links and See Also, and rewriting slots all walk.
+pub(super) struct Entry {
+    /// The line's index.
+    pub line: usize,
+    pub section: SlotSection,
+    /// The line's visible text, trimmed.
+    pub text: String,
+    /// The list item after its bullet, trimmed; `None` for a line that is
+    /// no list item.
+    pub item: Option<String>,
+}
+
+/// Every structured reference entry of `lines`, in order.
+pub(super) fn entries(lines: &[_text::Line<'_>]) -> Vec<Entry> {
+    let headings = _text::headings(lines);
+    let mut section = None;
+    let mut out = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(heading) = headings.iter().find(|h| h.line == index && h.level <= 2) {
+            section = match (
+                heading.level,
+                _text::normalize_title(&heading.title).as_str(),
+            ) {
+                (2, "required reads") => Some(SlotSection::Required),
+                (2, "see also") => Some(SlotSection::SeeAlso),
+                _ => None,
+            };
+            continue;
+        }
+        let Some(section) = section.filter(|_| !line.fenced) else {
+            continue;
+        };
+        let visible = _text::without_comments(line.text);
+        let text = visible.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let item = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|bullet| text.strip_prefix(bullet))
+            .map(|item| item.trim().to_owned());
+        out.push(Entry {
+            line: index,
+            section,
+            text: text.to_owned(),
+            item,
+        });
+    }
+    out
+}
+
+/// The byte span of `raw` in the line `line` of `lines`, from the start of
+/// the text.
+fn span_in(lines: &[_text::Line<'_>], line: usize, raw: &str) -> Option<Range<usize>> {
+    let line = lines.get(line)?;
+    let start = line.span.start + line.text.find(raw)?;
+    Some(start..start + raw.len())
+}
+
+/// Structured reference entries before any output-specific transformation.
+pub(super) fn slots(body: &str) -> Vec<Slot> {
+    let lines = _text::lines(body);
+    entries(&lines)
+        .into_iter()
+        .filter_map(|entry| {
+            let item = entry.item.as_deref()?;
+            let raw = match entry.section {
+                SlotSection::Required => item,
+                SlotSection::SeeAlso => item.split_whitespace().next().unwrap_or(""),
+            };
+            let reference = self::entry(raw.trim_matches('`'));
+            // Non-document external links in See Also retain their original form.
+            if entry.section == SlotSection::SeeAlso && reference.target.is_none() {
+                return None;
+            }
+            Some(Slot {
+                span: span_in(&lines, entry.line, raw)?,
+                reference,
+                section: entry.section,
+            })
+        })
+        .collect()
+}
+
 /// A link occupying a Required reads or See Also list entry. Its span
 /// covers only the markup, so rendering preserves the rest of the line.
 pub(super) struct ReferenceLink {
@@ -99,43 +200,101 @@ pub(super) struct ReferenceLink {
 }
 
 pub(super) fn links(lines: &[_text::Line<'_>]) -> Vec<ReferenceLink> {
-    let headings = _text::headings(lines);
-    let mut in_references = false;
-    let mut out = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if let Some(heading) = headings.iter().find(|h| h.line == index && h.level <= 2) {
-            in_references = heading.level == 2
-                && matches!(
-                    _text::normalize_title(&heading.title).as_str(),
-                    "required reads" | "see also"
-                );
+    entries(lines)
+        .into_iter()
+        .filter_map(|entry| {
+            let item = entry.item.as_deref()?;
+            let (text, target) = link(item)?;
+            Some(ReferenceLink {
+                line: entry.line,
+                span: span_in(lines, entry.line, item)?,
+                text: text.to_owned(),
+                target: target.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// How a See Also entry names its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SeeAlsoForm {
+    /// The entry opens with the plain id.
+    Plain,
+    /// The entry opens with a link whose text is the id; the link's
+    /// target is checked as a reference link.
+    Linked,
+}
+
+/// The id a `See Also` entry names, and how it names it.
+pub(super) struct SeeAlso {
+    pub id: SnippetId,
+    pub form: SeeAlsoForm,
+}
+
+/// The ids the `See Also` entries of `lines` open with, plain or as the
+/// text of a link.
+pub(super) fn see_also(lines: &[_text::Line<'_>]) -> Vec<SeeAlso> {
+    entries(lines)
+        .into_iter()
+        .filter(|entry| entry.section == SlotSection::SeeAlso)
+        .filter_map(|entry| {
+            let item = entry.item?;
+            let first = item.split_whitespace().next()?.trim_matches('`');
+            let (raw, form) = match link(first) {
+                Some((text, _)) => (text, SeeAlsoForm::Linked),
+                None => (first, SeeAlsoForm::Plain),
+            };
+            let id = SnippetId::parse(raw).ok()?;
+            Some(SeeAlso { id, form })
+        })
+        .collect()
+}
+
+/// Whether a reference standing in `from` may name `target`. References
+/// run upward only, from a specific body toward the generic one
+/// (`general/policy/referencing-doc-snippets`): `general` names only
+/// `general`; a domain names only itself and `general`; the project names
+/// itself, `general` and any domain. `project` is the slug the validated
+/// repository declares, the only project its snippets name.
+pub(super) fn runs_upward(
+    from: &Position,
+    target: &RefTarget,
+    project: Option<&ProjectSlug>,
+) -> bool {
+    let domain = match target {
+        RefTarget::Snippet(id) if id.is_project() => {
+            return *from == Position::Project
+                && project.is_some_and(|own| project_of(id) == Some(own.as_str()));
         }
-        if !in_references || line.fenced {
-            continue;
-        }
-        let visible = _text::without_comments(line.text);
-        let Some(item) = ["- ", "* ", "+ "]
-            .iter()
-            .find_map(|bullet| visible.trim().strip_prefix(bullet))
-            .map(str::trim)
-        else {
-            continue;
-        };
-        let Some((text, target)) = link(item) else {
-            continue;
-        };
-        let Some(offset) = line.text.find(item) else {
-            continue;
-        };
-        let start = line.span.start + offset;
-        out.push(ReferenceLink {
-            line: index,
-            span: start..start + item.len(),
-            text: text.to_owned(),
-            target: target.to_owned(),
-        });
+        RefTarget::LocalFile(_) => return *from == Position::Project,
+        RefTarget::Snippet(id) => match id.domain() {
+            Some(domain) => domain,
+            None => return false,
+        },
+        RefTarget::Domain(domain) | RefTarget::Bundle(domain) => domain.clone(),
+    };
+    match from {
+        Position::General => domain.as_str() == GENERAL,
+        Position::Domain(own) => domain.as_str() == GENERAL || domain == *own,
+        Position::Project => true,
     }
-    out
+}
+
+/// What a reference standing in `from` may name, as a direction finding
+/// states it after the reference.
+pub(super) fn upward_from(from: &Position) -> String {
+    match from {
+        Position::General => format!("{GENERAL} references only {GENERAL}"),
+        Position::Domain(domain) => format!("{domain} references only {domain} and {GENERAL}"),
+        Position::Project => {
+            format!("project references only its own project, {GENERAL} and domains")
+        }
+    }
+}
+
+/// The slug a project snippet's id names (`project/<slug>/…`).
+fn project_of(id: &SnippetId) -> Option<&str> {
+    id.as_str().strip_prefix("project/")?.split('/').next()
 }
 
 /// Whether `token` names a snippet file by its path: an `@` reference, or
@@ -258,6 +417,58 @@ mod tests {
         let reference = entry("[sdlc/policy/x](a-stale-path.md)");
         assert_eq!(reference.target, snippet("sdlc/policy/x"));
         assert_eq!(reference.raw, "sdlc/policy/x");
+    }
+
+    #[test]
+    fn references_run_upward_only() {
+        let project = ProjectSlug::parse("demo").unwrap();
+        let acme = Position::of_domain(&DomainName::parse("acme").unwrap());
+        let named = |from: &Position, raw: &str| {
+            let target = entry(raw).target.unwrap();
+            runs_upward(from, &target, Some(&project))
+        };
+        let general = Position::General;
+        assert!(named(&general, "general/policy/x"));
+        assert!(named(&general, "general"));
+        for raw in ["acme/policy/x", "acme", "project/demo/spec/a"] {
+            assert!(!named(&general, raw), "general -> {raw}");
+        }
+        for raw in ["acme/policy/x", "acme", "general/policy/x", "general"] {
+            assert!(named(&acme, raw), "acme -> {raw}");
+        }
+        for raw in ["ops/policy/x", "ops", "project/demo/spec/a"] {
+            assert!(!named(&acme, raw), "acme -> {raw}");
+        }
+        for raw in [
+            "project/demo/spec/a",
+            "general/policy/x",
+            "acme",
+            "ops/policy/x",
+        ] {
+            assert!(named(&Position::Project, raw), "project -> {raw}");
+        }
+        assert!(!named(&Position::Project, "project/other/spec/a"));
+        let manifest = RefTarget::LocalFile("docs/project/baseline.md".to_owned());
+        assert!(runs_upward(&Position::Project, &manifest, Some(&project)));
+        assert!(!runs_upward(&acme, &manifest, Some(&project)));
+    }
+
+    #[test]
+    fn a_see_also_entry_names_its_id_plain_or_linked() {
+        let body =
+            "# T\n\n## See Also\n\n- sdlc/policy/x — why\n- [ops/policy/y](../y.md)\n- prose\n";
+        let lines = _text::lines(body);
+        let entries: Vec<_> = see_also(&lines)
+            .into_iter()
+            .map(|e| (e.id.to_string(), e.form))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("sdlc/policy/x".to_owned(), SeeAlsoForm::Plain),
+                ("ops/policy/y".to_owned(), SeeAlsoForm::Linked),
+            ]
+        );
     }
 
     #[test]

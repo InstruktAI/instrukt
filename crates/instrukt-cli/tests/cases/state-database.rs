@@ -17,7 +17,6 @@ use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::Connection;
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 
-use crate::common;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow;
 use workflow::Crew;
@@ -25,7 +24,6 @@ use workflow::Crew;
 // spec: project/instrukt/spec/feature/work/state-database UC-SD2
 #[test]
 fn a_documentation_transfer_failure_leaves_the_last_completed_state() {
-    an_owned_v1_database_keeps_its_existing_binding_when_attempt_records_are_introduced();
     let crew = Crew::new();
     let project = &crew.project;
     project.repo.write(
@@ -43,7 +41,6 @@ fn a_documentation_transfer_failure_leaves_the_last_completed_state() {
         "Lists keep their depth everywhere.",
     );
     let before = project.ok(["show", "list-depth"]);
-    let retained = retain_historical_starts(&project.env);
 
     // Grouping saves the parent and child in one transaction, then transfers
     // pending documentation before committing. An existing destination stops
@@ -74,7 +71,6 @@ fn a_documentation_transfer_failure_leaves_the_last_completed_state() {
     );
 
     let after = project.ok(["show", "list-depth"]);
-    assert_retained_starts(&project.env, &retained);
     let absent = project.todo(["show", "nested-lists"]).failure();
     insta::assert_snapshot!(
         String::from_utf8_lossy(&absent.get_output().stderr),
@@ -84,112 +80,58 @@ fn a_documentation_transfer_failure_leaves_the_last_completed_state() {
         after, before,
         "list-depth is as the last completed change left it"
     );
-}
 
-fn an_owned_v1_database_keeps_its_existing_binding_when_attempt_records_are_introduced() {
-    let project = support::Project::new();
-    let file = project.env.instrukt_home().join("state/instrukt.db");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let db = Connection::open(&file).unwrap();
-    db.execute_batch(include_str!("../fixtures/state-v1.sql"))
+    // A writer in rollback-journal mode stops part-way through a change
+    // spanning several records: the database file already holds part of it
+    // and the journal what it replaced. Its files are taken mid-change and
+    // put back once its connection has gone.
+    let state = project.env.instrukt_home().join("state");
+    let file = state.join("instrukt.db");
+    let journal = state.join("instrukt.db-journal");
+    let taken = project.env.path("interrupted");
+    std::fs::create_dir_all(&taken).unwrap();
+    {
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             PRAGMA cache_size=1;
+             BEGIN IMMEDIATE;
+             DELETE FROM todos;
+             CREATE TABLE interrupted(b BLOB);",
+        )
         .unwrap();
-    let id = "11111111111111111111111111111111";
-    db.execute("INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,sequence) VALUES (?1,'demo','legacy','change','active','2026-01-01T00:00:00Z','{\"person\":\"Test Developer\"}',1,'once',1)",[id]).unwrap();
-    db.execute(
-        "UPDATE todos SET agent='codex',thinking='slow' WHERE id=?1",
-        [id],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO artifacts(todo_id,name) VALUES (?1,'input')",
-        [id],
-    )
-    .unwrap();
-    let content = "Preserve the existing work record.";
-    db.execute("INSERT INTO artifact_versions(todo_id,name,sequence,digest,writer,created_at,content,derived_from,grounding) VALUES (?1,'input',1,?2,'{\"person\":\"Test Developer\"}','2026-01-01T00:00:00Z',?3,'[]',?4)",instrukt_core::state_db::rusqlite::params![id,instrukt_todos::evidence::ContentDigest::of(content).to_string(),content,serde_json::to_string(&instrukt_todos::evidence::Grounding::default()).unwrap()]).unwrap();
-    db.execute("INSERT INTO session_bindings(todo_id,role,session) VALUES (?1,'prepare-orchestrator','t3:legacy-driver')",[id]).unwrap();
-    drop(db);
-    let shown = project.ok(["show", "legacy"]);
-    insta::assert_snapshot!("migrated-v1-binding", support::redact(&shown));
-    let db = Connection::open(&file).unwrap();
-    let version: u32 = db
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, instrukt_core::state_db::schema_version());
-}
+        for _ in 0..64 {
+            db.execute("INSERT INTO interrupted VALUES (zeroblob(65536))", [])
+                .unwrap();
+        }
+        std::fs::copy(&file, taken.join("instrukt.db")).unwrap();
+        std::fs::copy(&journal, taken.join("instrukt.db-journal")).unwrap();
+    }
+    std::fs::copy(taken.join("instrukt.db"), &file).unwrap();
+    std::fs::copy(taken.join("instrukt.db-journal"), &journal).unwrap();
 
-// Historical completed records belong to UC-SD2's last completed state.
-fn retain_historical_starts(env: &common::TestEnv) -> serde_json::Value {
-    let file = env.instrukt_home().join("state/instrukt.db");
+    // The next command rolls it back and finds the work as the last
+    // completed change left it; nothing of the interrupted change remains.
+    assert_eq!(
+        project.ok(["show", "list-depth"]),
+        before,
+        "list-depth is as the last completed change left it"
+    );
+    assert!(!journal.exists());
     let db = Connection::open(&file).unwrap();
-    db.execute_batch("DROP TABLE agent_quota; DROP TABLE conversation_relay_positions; DROP TABLE conversation_links; ALTER TABLE poll_deferrals DROP COLUMN cause; CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations; PRAGMA user_version=4;")
-        .unwrap();
-    crate::common::recreate_pre_v40_listing_copies(&db);
-    let checkout = env.git_repo("retained");
-    let old = serde_json::json!({"key":"retained-key","brief":"retained-input","checkout":checkout.path(),"worktree":null,"selection":{"family":"gemini","provider":"account-two","model":"chosen-model","effort":"high","options":{"thinking_level":"high"}},"preferences":[{"agent":"gemini","tier":"strong"}]});
-    db.execute("INSERT INTO runtime_starts(runtime,semantic_key,project,kind,subject,checkout,brief,request,begun_at,reported,state) VALUES('t3','retained-key','p','run','s',?1,'retained-input',?2,'2030-01-01T00:00:00Z',0,'retry_allowed')",instrukt_core::state_db::rusqlite::params![checkout.path().to_str().unwrap(),old.to_string()]).unwrap();
-    let cursor = serde_json::json!({"key":"cursor-key","brief":"cursor-input","checkout":checkout.path(),"selection":{"family":"cursor","provider":"cursor-account","model":"open-model","effort":"high","options":{"effort":"high","reasoning":"medium","fastMode":true}}});
-    db.execute("INSERT INTO runtime_starts(runtime,semantic_key,project,kind,subject,checkout,brief,request,begun_at,reported,state) VALUES('t3','cursor-key','p','run','s',?1,'cursor-input',?2,'2030-01-01T00:00:00Z',0,'retry_allowed')",instrukt_core::state_db::rusqlite::params![checkout.path().to_str().unwrap(),cursor.to_string()]).unwrap();
-    drop(db);
-    old
-}
-
-fn assert_retained_starts(env: &common::TestEnv, old: &serde_json::Value) {
-    let file = env.instrukt_home().join("state/instrukt.db");
-    let db = Connection::open(file).unwrap();
-    let (encoded, unresolved): (String, bool) = db
-        .query_row(
-            "SELECT request,accepted=0 FROM runtime_bindings WHERE semantic_key='retained-key'",
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='interrupted'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |row| row.get::<_, i64>(0)
         )
-        .unwrap();
-    let current: instrukt_runner::runtime::RuntimeStart = serde_json::from_str(&encoded).unwrap();
-    assert!(unresolved);
-    assert_eq!(current.key, old["key"].as_str().unwrap());
-    assert_eq!(current.brief, old["brief"].as_str().unwrap());
-    assert_eq!(
-        current.checkout,
-        std::path::Path::new(old["checkout"].as_str().unwrap())
-    );
-    assert!(current.worktree.is_none());
-    let selection = current.selection.unwrap();
-    assert_eq!(
-        selection.profile,
-        instrukt_core::ids::ProfileName::parse("antigravity").unwrap()
+        .unwrap(),
+        0
     );
     assert_eq!(
-        selection.kind,
-        instrukt_core::config::HarnessKind::Antigravity
-    );
-    assert_eq!(
-        selection.instance,
-        instrukt_core::ids::ProviderInstanceId::parse(
-            old["selection"]["provider"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert_eq!(selection.model, old["selection"]["model"].as_str().unwrap());
-    assert_eq!(selection.effort, Some(instrukt_core::config::Effort::High));
-    assert!(selection.options.is_empty());
-    assert_eq!(current.preferences[0].agent, selection.profile);
-    assert_eq!(
-        current.preferences[0].tier,
-        Some(instrukt_core::config::Tier::Strong)
-    );
-    let encoded: String = db
-        .query_row(
-            "SELECT request FROM runtime_bindings WHERE semantic_key='cursor-key'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let cursor: instrukt_runner::runtime::RuntimeStart = serde_json::from_str(&encoded).unwrap();
-    let cursor = cursor.selection.unwrap();
-    assert_eq!(cursor.effort, Some(instrukt_core::config::Effort::High));
-    assert_eq!(
-        cursor.options,
-        [("fastMode".into(), serde_json::json!(true))].into()
+        db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "ok"
     );
 }
 
@@ -299,66 +241,396 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD4
 #[test]
-fn status_reports_older_and_newer_state_without_writing_it() {
+fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let project = support::Project::new();
     let env = &project.env;
     let state = env.instrukt_home().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let file = state.join("instrukt.db");
+    for name in ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"] {
+        let path = state.join(name);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    // A database an earlier release left behind at the baseline, holding a
+    // retained record and a standing agent session's assignment.
     let db = Connection::open(&file).unwrap();
-    db.execute_batch(include_str!("../fixtures/state-v1.sql"))
-        .unwrap();
+    db.execute_batch(include_str!(
+        "../../../instrukt-core/src/state_db/schema-v45.sql"
+    ))
+    .unwrap();
     db.execute_batch(
-        "PRAGMA journal_mode=WAL;
+        "PRAGMA user_version=45;
+         PRAGMA journal_mode=WAL;
          PRAGMA wal_autocheckpoint=0;
-         INSERT INTO events(seq,id,name,payload,envelope,logged_at)
-             VALUES(1,'retained-event','fixture','{}','{}','2026-01-01T00:00:00Z');
-         INSERT INTO procedure_activations(event_id,procedure,exact_home,envelope,declaration,accepted_at,state,failure)
-             VALUES('retained-event','fixture','fixture','{}','{}','2026-01-01T00:00:00Z','failed','retained activation failure');"
-    ).unwrap();
+         CREATE TABLE retained(row INTEGER);
+         INSERT INTO retained VALUES(1);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('coordinator','sdlc/procedure/handler','platform',1,'coordinator',?1,'{\"role\":\"sdlc-coordinator\"}','{}','t3:older-state-writer')",
+        [project.repo.path().to_str().unwrap()],
+    )
+    .unwrap();
     let bytes = || {
         ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"]
-            .map(|name| std::fs::read(state.join(name)).unwrap())
+            .map(|name| std::fs::read(state.join(name)).ok())
     };
     let status = |args: &[&str]| {
         let out = env.run(project.repo.path(), args).success();
         serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()
     };
-    let scan_store = state.join("connector-read-back.sqlite");
-    {
-        let scans = Connection::open(&scan_store).unwrap();
-        scans.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE scans(company TEXT, connector TEXT, failure TEXT, retry_at INTEGER);
-             CREATE TABLE seen(company TEXT, connector TEXT, conversation TEXT, message TEXT, written_us INTEGER, missed_link TEXT);
-             INSERT INTO scans VALUES('fixture','slack','retained scan failure',NULL);"
-        ).unwrap();
-    }
-    let scan_bytes = std::fs::read(&scan_store).unwrap();
-    let scan_sidecars =
-        ["sqlite-wal", "sqlite-shm"].map(|suffix| scan_store.with_extension(suffix));
-    assert!(scan_sidecars.iter().all(|path| !path.exists()));
-    let older = bytes();
-    assert!(status(&["status", "--json"])["machine"]["state_database"].is_null());
-    let events = status(&["events", "status", "--json"]);
-    assert!(events["state_database"].is_null());
-    assert_eq!(
-        events["activation_failures"][0]["failure"],
-        "retained activation failure"
-    );
-    assert_eq!(
-        events["conversations"]["read_back_failures"][0]["cause"],
-        "retained scan failure"
-    );
-    assert_eq!(std::fs::read(scan_store).unwrap(), scan_bytes);
-    assert!(scan_sidecars.iter().all(|path| !path.exists()));
-    assert_eq!(bytes(), older);
     let current = instrukt_core::state_db::schema_version();
+    let shown = |text: &str| {
+        text.replace(file.to_str().unwrap(), "[DB]")
+            .replace(&current.to_string(), "[CURRENT]")
+    };
+
+    // Status reports it with the door; the other sections are still shown;
+    // nothing on disk changes.
+    let older = bytes();
+    let machine = status(&["status", "--json"])["machine"].clone();
+    insta::assert_snapshot!(shown(machine["state_database"]["reason"].as_str().unwrap()), @"the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    let events = status(&["events", "status", "--json"]);
+    assert_eq!(events["state_database"], machine["state_database"]);
+    assert!(events["admission"].is_object());
+    assert_eq!(bytes(), older);
+
+    // An ordinary read and write are refused with the door, without waiting
+    // for the writer lock or changing the database.
+    project.todo(["list"]).failure();
+    let lock =
+        instrukt_core::fsx::LockGuard::acquire(&state.join("writer.lock"), Duration::from_secs(2))
+            .unwrap();
+    let mut create = project.env.command(
+        std::path::Path::new(env!("CARGO_BIN_EXE_instrukt")),
+        project.repo.path(),
+    );
+    create.args([
+        "todo",
+        "create",
+        "older-state",
+        "Write work.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    let refused = finished_within(create, UNBLOCKED).expect("the write waited for the writer lock");
+    assert!(!refused.status.success());
+    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    assert_eq!(bytes(), older);
+    // So is the same write by a recognized standing agent session, whose
+    // caller resolution has already read the database as found.
+    let mut session = project.env.command(
+        std::path::Path::new(env!("CARGO_BIN_EXE_instrukt")),
+        project.repo.path(),
+    );
+    session.env("T3CODE_THREAD_ID", "older-state-writer").args([
+        "todo",
+        "create",
+        "older-state",
+        "Write work.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    let refused = finished_within(session, UNBLOCKED)
+        .expect("the session's write waited for the writer lock");
+    drop(lock);
+    assert!(!refused.status.success());
+    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    // The database and its log are as found. Caller resolution read them
+    // live through SQLite, whose shared-memory index records that read.
+    assert_eq!(bytes()[..2], older[..2]);
+
+    // The upgrade boundary brings it current with every retained record.
+    env.upgrade().success();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        current
+    );
+    assert_eq!(current, 51);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM retained", [], |row| row
+            .get::<_, u32>(0))
+            .unwrap(),
+        1
+    );
+
+    // Golden forward migration from v48 through v49, v50, and v51: a pre-v49
+    // reader refuses with `instrukt install`, and the upgrade boundary runs the
+    // full chain through schema v51 (also dropping retired conversation tables).
+    drop(db);
+    let db = Connection::open(&file).unwrap();
+    db.execute_batch(
+        "DROP TABLE IF EXISTS conversation_turns;
+         DROP TABLE IF EXISTS connector_watermarks;
+         ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
+         CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
+         CREATE TABLE conversation_answers (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, piece INTEGER NOT NULL, source_message TEXT, posted_at TEXT, provider_post_id TEXT, PRIMARY KEY (company, connector, conversation, turn, piece));
+         CREATE TABLE conversation_refusals (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_context_receipts (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_relay (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_missed_identities (id INTEGER PRIMARY KEY);
+         CREATE TABLE connector_read_back_seed (company TEXT NOT NULL, connector TEXT NOT NULL, first_seen INTEGER, PRIMARY KEY (company, connector));
+         DROP TABLE IF EXISTS review_versions;
+         DROP TABLE IF EXISTS review_settlements;
+         DROP TABLE IF EXISTS review_exemptions;
+         DROP TABLE IF EXISTS review_derived_approvals;
+         DROP INDEX IF EXISTS events_name_project;
+         CREATE TABLE review_asks (project TEXT NOT NULL, commit_sha TEXT NOT NULL, session TEXT NOT NULL, candidate TEXT NOT NULL, attempt INTEGER NOT NULL, input_id TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('queued','asked','undelivered')), cause TEXT, queued_at TEXT NOT NULL, changed_at TEXT NOT NULL, PRIMARY KEY (project, commit_sha, session));
+         DROP TABLE IF EXISTS github_mention_cursors;
+         DROP INDEX IF EXISTS runtime_inputs_github_mention_id;
+         DROP INDEX IF EXISTS runtime_inputs_dispatch_command;
+         ALTER TABLE runtime_inputs DROP COLUMN dispatch_command_id;
+         ALTER TABLE reflections ADD COLUMN comments_since TEXT;
+         CREATE TABLE inbound_commands (todo_id TEXT NOT NULL, comment_id INTEGER NOT NULL, reply TEXT, reply_pending INTEGER NOT NULL DEFAULT 0, commanded_at TEXT, PRIMARY KEY (todo_id, comment_id));
+         DROP INDEX IF EXISTS stamps_decision_source_key;
+         ALTER TABLE stamps ADD COLUMN source_comment INTEGER;
+         ALTER TABLE stamps DROP COLUMN source_comment_key;
+         CREATE UNIQUE INDEX stamps_decision_source ON stamps(todo_id, source_comment) WHERE source_comment IS NOT NULL;
+         PRAGMA user_version=48;",
+    )
+    .unwrap();
+    let refused_v48 = project.todo(["list"]).failure();
+    insta::assert_snapshot!(
+        shown(&String::from_utf8_lossy(&refused_v48.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 48, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
+    );
+    env.upgrade().success();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        51
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'inbound_commands'",
+            [],
+            |row| row.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'review_asks'",
+            [],
+            |row| row.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+    let review_objects_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN (
+                'review_settlements',
+                'review_versions',
+                'review_exemptions',
+                'review_derived_approvals',
+                'events_name_project'
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        review_objects_present, 5,
+        "v50 migration must create consolidated review tables and events_name_project inside state/instrukt.db"
+    );
+    let cursors_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_mention_cursors'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cursors_present, 1,
+        "v49 migration must create github_mention_cursors inside state/instrukt.db"
+    );
+    let mention_index_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'runtime_inputs_github_mention_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mention_index_present, 1,
+        "v49 migration must create runtime_inputs_github_mention_id inside state/instrukt.db"
+    );
+    for removed in [
+        "github_mention_surfaces",
+        "github_mentions_seen",
+        "github_mention_dedupe",
+    ] {
+        let present: u32 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [removed],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            present, 0,
+            "v49 migration must not create collapsed table {removed}"
+        );
+    }
+    assert!(
+        !env.instrukt_home()
+            .join("state/github-mentions.db")
+            .exists(),
+        "mention state lives in state/instrukt.db, never a satellite github-mentions.db"
+    );
+    assert!(
+        !env.instrukt_home().join("state/effect-intents.db").exists(),
+        "effect-intents.db must not be created"
+    );
+
+    // Golden forward migration v50 -> v51 through the real upgrade boundary:
+    // preserves unsettled cutoffs, seeds settled watermarks from legacy
+    // `state/connector-read-back.sqlite`, backfills `conversation_turns`,
+    // drops the 7 retired conversation tables, unlinks regular legacy files
+    // post-commit, and refuses symlinked legacy files.
+    drop(db);
+    let legacy_rb = state.join("connector-read-back.sqlite");
+    let legacy_rb_wal = state.join("connector-read-back.sqlite-wal");
+    {
+        let rb = Connection::open(&legacy_rb).unwrap();
+        rb.execute_batch(
+            "CREATE TABLE scans(company TEXT NOT NULL, connector TEXT NOT NULL, retained_until INTEGER, PRIMARY KEY(company, connector));
+             INSERT INTO scans VALUES ('acme', 'settled-conn', 1700000000000000);
+             INSERT INTO scans VALUES ('acme', 'unsettled-conn', 1700000000000000);
+             INSERT INTO scans VALUES ('acme', 'never-scanned', NULL);",
+        )
+        .unwrap();
+    }
+    std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
+    let db = Connection::open(&file).unwrap();
+    db.execute_batch(
+        "DROP TABLE IF EXISTS conversation_turns;
+         DROP TABLE IF EXISTS connector_watermarks;
+         ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
+         CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
+         CREATE TABLE conversation_answers (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, piece INTEGER NOT NULL, source_message TEXT, posted_at TEXT, provider_post_id TEXT, PRIMARY KEY (company, connector, conversation, turn, piece));
+         CREATE TABLE conversation_refusals (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_context_receipts (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_relay (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_missed_identities (id INTEGER PRIMARY KEY);
+         CREATE TABLE connector_read_back_seed (company TEXT NOT NULL, connector TEXT NOT NULL, first_seen INTEGER, PRIMARY KEY (company, connector));
+         INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, boundary, dispatch_command_id, failed_turns)
+         VALUES ('acme', 'settled-conn', 'D1', 'm1', 'USTEVEN', 'Steven', 'steven@example.com', 1, 1, 1699999000000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'answered', 'Done', 'b1', 'cmd-1', 0);
+         INSERT INTO conversation_answers(company, connector, conversation, turn, piece, source_message, posted_at, provider_post_id) VALUES ('acme', 'settled-conn', 'D1', 't1', 0, 'm1', '2026-11-18T00:01:00Z', 'p1');
+         INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, failed_turns)
+         VALUES ('acme', 'unsettled-conn', 'D2', 'm2', 'USTEVEN', 'Steven', 'steven@example.com', 0, 1, 1699999500000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'pending', 'Still waiting', 1);
+         PRAGMA user_version=50;",
+    )
+    .unwrap();
+    drop(db);
+    let refused_v50 = project.todo(["list"]).failure();
+    insta::assert_snapshot!(
+        shown(&String::from_utf8_lossy(&refused_v50.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 50, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
+    );
+    // Symlinked legacy connector-read-back.sqlite is refused during v50->v51
+    // pre-migration read without touching target.
+    let outside_target = env.path("outside-read-back-target");
+    std::fs::write(&outside_target, "do not touch").unwrap();
+    let saved_rb = env.path("saved-connector-read-back.sqlite");
+    std::fs::rename(&legacy_rb, &saved_rb).unwrap();
+    std::os::unix::fs::symlink(&outside_target, &legacy_rb).unwrap();
+    env.upgrade().failure();
+    assert_eq!(
+        std::fs::read_to_string(&outside_target).unwrap(),
+        "do not touch"
+    );
+    std::fs::remove_file(&legacy_rb).unwrap();
+    std::fs::rename(&saved_rb, &legacy_rb).unwrap();
+
+    env.upgrade().success();
+    assert!(
+        !legacy_rb.exists(),
+        "legacy connector-read-back.sqlite must be unlinked post-commit"
+    );
+    assert!(
+        !legacy_rb_wal.exists(),
+        "legacy connector-read-back.sqlite-wal must be unlinked post-commit"
+    );
+    let db = Connection::open(&file).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        51
+    );
+    for retired in [
+        "conversation_messages",
+        "conversation_answers",
+        "conversation_refusals",
+        "conversation_context_receipts",
+        "conversation_relay",
+        "conversation_missed_identities",
+        "connector_read_back_seed",
+    ] {
+        let present: u32 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [retired],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(present, 0, "v51 must drop retired table {retired}");
+    }
+    let settled_wm: Option<i64> = db
+        .query_row(
+            "SELECT watermark_us FROM connector_watermarks WHERE company='acme' AND connector='settled-conn'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(settled_wm, Some(1_700_000_000_000_000));
+    let unsettled_wm: Option<i64> = db
+        .query_row(
+            "SELECT watermark_us FROM connector_watermarks WHERE company='acme' AND connector='unsettled-conn'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        unsettled_wm,
+        Some(1_699_999_500_000_000),
+        "unsettled connector watermark must clamp to oldest unsettled written_us"
+    );
+    let backfilled_status: String = db
+        .query_row(
+            "SELECT attempt_status FROM conversation_turns WHERE company='acme' AND connector='settled-conn' AND message='m1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(backfilled_status, "settled");
+
+    // Once already at v51, post-upgrade satellite cleanup skips symlinks
+    // without touching their targets.
+    std::os::unix::fs::symlink(&outside_target, &legacy_rb).unwrap();
+    env.upgrade().success();
+    assert_eq!(
+        std::fs::read_to_string(&outside_target).unwrap(),
+        "do not touch"
+    );
+    assert!(std::fs::symlink_metadata(&legacy_rb).is_ok());
+    std::fs::remove_file(&legacy_rb).unwrap();
+
+    // A database from a newer release is reported with the installer
+    // command, configuration still shown, and a write against it refused.
+    drop(db);
+    let db = Connection::open(&file).unwrap();
     db.pragma_update(None, "user_version", current + 1).unwrap();
     let newer = bytes();
     let machine = status(&["status", "--json"])["machine"].clone();
     let reason = machine["state_database"]["reason"].as_str().unwrap();
-    assert!(reason.contains(instrukt_core::INSTALLER_COMMAND));
     insta::assert_snapshot!(format!("configured: {}\nstate: {}", machine["configured"], reason.replace(file.to_str().unwrap(), "[DB]").replace(&(current + 1).to_string(), "[NEWER]").replace(&current.to_string(), "[CURRENT]")), @r"
     configured: true
     state: the state database at [DB] is at schema version [NEWER], newer than the [CURRENT] this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
@@ -377,10 +649,7 @@ fn status_reports_older_and_newer_state_without_writing_it() {
             "--approved",
         ])
         .failure();
-    assert!(
-        String::from_utf8_lossy(&refused.get_output().stderr)
-            .contains(instrukt_core::INSTALLER_COMMAND)
-    );
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[DB]").replace(&(current + 1).to_string(), "[NEWER]").replace(&current.to_string(), "[CURRENT]"), @"instrukt: the state database at [DB] is at schema version [NEWER], newer than the [CURRENT] this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`");
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
@@ -428,6 +697,7 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
         "feature",
         "Lists keep their depth everywhere.",
     );
+    project.tick();
     let todo = |args: &[&str]| {
         let mut command = project.env.instrukt_process(project.repo.path());
         command.arg("todo").args(args);
@@ -435,21 +705,32 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     };
     let read = || finished_within(todo(&["artifacts", "read", "list-depth", "log"]), UNBLOCKED);
 
-    // The coming reflection stops at its artifact upload, and again at the
-    // issue fields once GitHub holds the artifact version.
+    // Record the first local change; it returns locally without contacting GitHub.
+    let requests_before = project.github.requests().len();
+    project.ok(["artifacts", "write", "list-depth", "log", FIRST]);
+    assert_eq!(
+        project.github.requests().len(),
+        requests_before,
+        "artifacts write must not contact GitHub"
+    );
+
+    // The runner's reflection pass stops at its artifact upload, and again at
+    // the issue fields once GitHub holds the artifact version.
     let upload = project.github.pause_once("POST", "/issues/1/artifacts");
     let fields = project.github.pause_once("PATCH", "/issues/1");
-    let first = todo(&["artifacts", "write", "list-depth", "log", FIRST])
+    let first = project
+        .tick_command()
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     assert!(
         upload.wait_until_received(Duration::from_secs(30)),
-        "the first command's reflection never reached GitHub"
+        "the runner's reflection never reached GitHub"
     );
 
-    // Reads complete while a local write holds the writer lock.
+    // Reads (list, show, artifacts read) complete while a local write holds
+    // the writer lock and a reflection holds the reflection lock.
     let writer = instrukt_core::fsx::LockGuard::acquire(
         &project.env.instrukt_home().join("state/writer.lock"),
         Duration::from_secs(5),
@@ -459,6 +740,12 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
         .expect("listing the work waited on the writer lock or on GitHub");
     assert!(listing.status.success(), "{listing:?}");
     let listing = String::from_utf8(listing.stdout).unwrap();
+    let shown_while_locked = finished_within(todo(&["show", "list-depth"]), UNBLOCKED)
+        .expect("showing the todo waited on the writer lock or on GitHub");
+    assert!(
+        shown_while_locked.status.success(),
+        "{shown_while_locked:?}"
+    );
     let current = read().expect("reading an artifact waited on the writer lock or on GitHub");
     assert!(current.status.success(), "{current:?}");
     let current = String::from_utf8(current.stdout).unwrap();
@@ -470,7 +757,7 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     drop(upload);
     assert!(
         fields.wait_until_received(Duration::from_secs(30)),
-        "the first command's issue update never reached GitHub"
+        "the runner's issue update never reached GitHub"
     );
 
     // A local change to the same todo commits while the reflection is in
@@ -506,9 +793,52 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     drop(fields);
     let first = first.wait_with_output().unwrap();
     assert!(first.status.success(), "{first:?}");
-    // The next reflection that takes the lock — here a command that changes
-    // nothing — reflects what the second command left pending.
-    project.ok(["update", "list-depth"]);
+    // The next runner tick reflects what the second command left pending.
+    project.tick();
+
+    // Even when an expired withdrawn todo is present in SQLite, `todo show`
+    // stays read-only and never acquires `writer.lock` to purge it.
+    let expired = |args: &[&str]| {
+        let mut command = project.env.instrukt_process(project.repo.path());
+        command
+            .env("INSTRUKT_NOW", "2029-12-20T09:00:00Z")
+            .arg("todo")
+            .args(args);
+        command
+    };
+    assert!(
+        expired(&[
+            "create",
+            "expired-withdrawn",
+            "Withdrawn past recovery window.",
+            "--kind",
+            "change",
+            "--approved",
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    );
+    assert!(
+        expired(&["remove", "expired-withdrawn"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let writer = instrukt_core::fsx::LockGuard::acquire(
+        &project.env.instrukt_home().join("state/writer.lock"),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let show_with_expired = finished_within(todo(&["show", "list-depth"]), UNBLOCKED)
+        .expect("todo show waited on writer.lock when an expired withdrawn todo existed");
+    assert!(show_with_expired.status.success(), "{show_with_expired:?}");
+    let list_with_expired = finished_within(todo(&["list"]), UNBLOCKED)
+        .expect("todo list waited on writer.lock when an expired withdrawn todo existed");
+    assert!(list_with_expired.status.success(), "{list_with_expired:?}");
+    drop(writer);
 
     // Both changes reached GitHub intact.
     let listed = project.ok(["artifacts", "list", "list-depth"]);
@@ -560,7 +890,9 @@ fn a_process_holding_the_database_keeps_its_lock_while_it_inspects_it() {
     assert_eq!(todos(held.conn()), 1);
 
     // It reads the database for inspection, as the runner's workers do.
-    let inspected = StateRead::open(&home.for_inspection()).unwrap().unwrap();
+    let inspected = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))
+        .unwrap()
+        .unwrap();
     assert_eq!(todos(inspected.conn()), 1);
     drop(inspected);
 
@@ -635,280 +967,4 @@ fn observe_lock(file: &std::path::Path) -> String {
     };
     fcntl(&database, FcntlArg::F_GETLK(&mut lock)).unwrap();
     format!("{} {}", lock.l_type, lock.l_pid)
-}
-
-#[test]
-fn golden_v33_database_upgrades_cleanly_to_v34_preserving_conversations_and_refusals() {
-    let env = common::TestEnv::new();
-    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf()).for_writing();
-    let state = env.instrukt_home().join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    let file = state.join("instrukt.db");
-    {
-        let db = Connection::open(&file).unwrap();
-        db.execute_batch(include_str!("../fixtures/state-v33.sql"))
-            .unwrap();
-        db.execute_batch(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,opening,session,source_identity,display_title)
-             VALUES ('acme','slack','C1/1700.1','instrukt:conversation:acme:slack:C1%2F1700.1','1700.1','t3:legacy-conv','src-legacy','acme — #general');
-             INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,sender_email,written_us,written_at,arrived_at,state,text,admission_position)
-             VALUES ('acme','slack','C1/1700.1','1700.1','U1','Steven','steven@example.com',1,'2026-11-20T10:00:00Z','2026-11-20T10:00:01Z','answered','Ship date?',1);
-             INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,posted_at,admission_position)
-             VALUES ('acme','slack','C1/1700.1','turn-1',0,'Friday.','2026-11-20T10:00:02Z',1);
-             INSERT INTO conversation_refusals(company,connector,conversation,sender,reason,received_at,replied_at)
-             VALUES ('acme','slack','C1/1700.1','UGUEST','not_own','2026-11-20T10:00:00Z','2026-11-20T10:00:01Z'),
-                    ('acme','slack','C1/1700.1','U1','unavailable','2026-11-20T10:00:30Z',NULL);",
-        )
-        .unwrap();
-        let version: u32 = db
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 33);
-    }
-
-    // Opening the database through StateDb applies v34 forward migration cleanly.
-    let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
-    drop(db);
-
-    let session = instrukt_core::ids::SessionRef::parse("t3:legacy-conv").unwrap();
-    let assignment = instrukt_company::conversations::conversation_assignment(&home, &session)
-        .unwrap()
-        .unwrap();
-    assert_eq!(assignment.role.as_str(), "company-agent");
-    assert_eq!(
-        assignment.company.as_ref().map(|slug| slug.as_str()),
-        Some("acme")
-    );
-    let binding = instrukt_company::conversations::conversation_binding(&home, &session)
-        .unwrap()
-        .unwrap();
-    assert_eq!(binding.connector, "slack");
-    assert_eq!(binding.conversation, "C1/1700.1");
-    assert_eq!(binding.role.as_str(), "company-agent");
-    assert_eq!(
-        binding.session_scope,
-        instrukt_core::config::SessionScope::Conversation
-    );
-    assert_eq!(
-        binding.reply_mode,
-        instrukt_core::config::ReplyMode::TurnOutput
-    );
-
-    // Existing refusals survive verbatim and `not_admin` is now accepted.
-    let raw = Connection::open(&file).unwrap();
-    let version: u32 = raw
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, instrukt_core::state_db::schema_version());
-    raw.execute(
-        "INSERT INTO conversation_refusals(company,connector,conversation,sender,reason,received_at)
-         VALUES ('acme','slack','C1/1700.1','U2','not_admin','2026-11-20T10:05:00Z')",
-        [],
-    )
-    .unwrap();
-    let reasons: Vec<String> = raw
-        .prepare("SELECT reason FROM conversation_refusals ORDER BY reason")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(reasons, vec!["not_admin", "not_own", "unavailable"]);
-}
-
-/// The work tables' rows of `db`, each row as its columns' text, in key
-/// order: what a migration must leave as it found it.
-fn work_rows(db: &Connection) -> Vec<Vec<Option<String>>> {
-    let mut rows = Vec::new();
-    for query in [
-        "SELECT * FROM todos ORDER BY id",
-        "SELECT * FROM artifacts ORDER BY todo_id, name",
-        "SELECT * FROM artifact_versions ORDER BY todo_id, sequence",
-        "SELECT * FROM stamps ORDER BY todo_id, sequence",
-        "SELECT * FROM holds ORDER BY todo_id, set_at",
-    ] {
-        let mut statement = db.prepare(query).unwrap();
-        let columns = statement.column_count();
-        let found = statement
-            .query_map([], |row| {
-                (0..columns)
-                    .map(|i| {
-                        row.get::<_, instrukt_core::state_db::rusqlite::types::Value>(i)
-                            .map(|value| match value {
-                                instrukt_core::state_db::rusqlite::types::Value::Null => None,
-                                other => Some(format!("{other:?}")),
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        rows.extend(found);
-    }
-    rows
-}
-
-/// Work as the shipped v35 writer (main 8bf7d63) stored it: a todo held for
-/// review with its input and plan, a build-started stamp, the hold, and its
-/// reflection to issue #1 and the project board. The claim columns, which
-/// only a dispatch fills, carry a claim in the form that writer stores.
-const V35_WORK: &str = r#"
-INSERT INTO todos VALUES('d34b9b4b157da44424c3630d9592445e','demo','list-depth','change','active','2026-11-23T08:04:23.212917Z','{"session":"t3:lead-1"}',NULL,4,NULL,NULL,NULL,'once',NULL,NULL,'a1b2c3d4e5f60718293a4b5c6d7e8f90','t3:lead-1','2026-11-23T08:04:23.9Z','list-depth',NULL,NULL,NULL,NULL,NULL,NULL,3,'2026-11-23T08:04:24.979941Z');
-INSERT INTO reflections VALUES('d34b9b4b157da44424c3630d9592445e',1,4,0,0,NULL,NULL,1013,1023,'W/"276c6835aac1d463"','the pull request waits for branch `list-depth` on GitHub',0,0,'acme/1','PVTI_1016','held',NULL);
-INSERT INTO artifacts VALUES('d34b9b4b157da44424c3630d9592445e','input',1);
-INSERT INTO artifacts VALUES('d34b9b4b157da44424c3630d9592445e','implementation-plan',2);
-INSERT INTO artifact_versions VALUES('d34b9b4b157da44424c3630d9592445e','input',1,'sha256:c5c8a5c4312ab4a773f36943b2b451017b19e6f97e3cfd2b59ce2b5c38345ab4','{"session":"t3:lead-1"}','2026-11-23T08:04:23.212917Z','Lists keep their depth everywhere.','[]','{}',1);
-INSERT INTO artifact_versions VALUES('d34b9b4b157da44424c3630d9592445e','implementation-plan',2,'sha256:ccbc8c07e0bbd0e6186a4c2778e51b3c0c90d989235ff97db55f5d6636548965','{"session":"t3:lead-1"}','2026-11-23T08:04:23.49263Z','1. Track depth in the parser.','[{"artifact":"input","digest":"sha256:c5c8a5c4312ab4a773f36943b2b451017b19e6f97e3cfd2b59ce2b5c38345ab4"},{"artifact":"prd","digest":null},{"artifact":"architecture","digest":null},{"artifact":"diagnosis","digest":null}]','{"head":"0bd0da14f58b73097505de14cf7e2ada3f78e478"}',1);
-INSERT INTO stamps VALUES('d34b9b4b157da44424c3630d9592445e',3,'build_started','2026-11-23T08:04:24.347203Z','{"session":"t3:lead-1"}',NULL,NULL,NULL,'unknown','sha256:62343d00ad6e9b8485b7e99c926c0979d2198f38e7ad6659ad97065fee998299',NULL,'{"plan":"sha256:ccbc8c07e0bbd0e6186a4c2778e51b3c0c90d989235ff97db55f5d6636548965","base":"0bd0da14f58b73097505de14cf7e2ada3f78e478"}',NULL);
-INSERT INTO holds VALUES('d34b9b4b157da44424c3630d9592445e','manual','Waits for the parser review.','{"session":"t3:lead-1"}','2026-11-23T08:04:24.097141Z',NULL,NULL);
-"#;
-
-#[test]
-fn golden_v35_database_upgrades_to_v36_keeping_its_work_and_gaining_empty_withdrawal_intents() {
-    let mut project = support::Project::new();
-    // One application clock, so the listing's age of the record is fixed.
-    project.env.set_env("INSTRUKT_NOW", "2026-11-23T09:00:00Z");
-    // GitHub cannot be read: the commands answer from the migrated database.
-    project.github.stop();
-    let state = project.env.instrukt_home().join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    let file = state.join("instrukt.db");
-    let before = {
-        let db = Connection::open(&file).unwrap();
-        db.execute_batch(include_str!("../fixtures/state-v35.sql"))
-            .unwrap();
-        db.execute_batch(V35_WORK).unwrap();
-        let version: u32 = db
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 35);
-        work_rows(&db)
-    };
-
-    // The real CLI migrates the database to v36 and reads the work through
-    // the current work model: the todo, its claim and hold, its artifacts and
-    // their versions, its stamp and its reflection.
-    let listed = project.ok(["list"]);
-    let raw = Connection::open(&file).unwrap();
-    let version: u32 = raw
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, instrukt_core::state_db::schema_version());
-    assert_eq!(work_rows(&raw), before);
-    let intents: u32 = raw
-        .query_row("SELECT COUNT(*) FROM withdrawal_intents", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(intents, 0);
-    let shown = project.ok(["show", "list-depth"]);
-    let artifacts = project.ok(["artifacts", "list", "list-depth"]);
-    let plan = project.ok(["artifacts", "read", "list-depth", "implementation-plan"]);
-    insta::assert_snapshot!(
-        "golden-v35-work",
-        support::redact(&format!("{listed}---\n{shown}---\n{artifacts}---\n{plan}"))
-    );
-
-    // The new table holds an intent of an existing todo, refuses one of a
-    // todo that does not exist, and goes with its todo.
-    raw.execute_batch("PRAGMA foreign_keys = ON").unwrap();
-    raw.execute(
-        "INSERT INTO withdrawal_intents(todo_id,branch,branch_head,worktrees,workspace_path,workspace,branch_state,started_at)
-         VALUES ('d34b9b4b157da44424c3630d9592445e','list-depth',?1,'[]','/project/workspace/list-depth','present','pending','2026-11-21T09:00:00Z')",
-        [&"e".repeat(40)],
-    )
-    .unwrap();
-    let orphan = raw.execute(
-        "INSERT INTO withdrawal_intents(todo_id,worktrees,workspace_path,workspace,started_at) VALUES ('ffffffffffffffffffffffffffffffff','[]','/project/workspace/gone','absent','2026-11-21T09:00:00Z')",
-        [],
-    );
-    assert!(matches!(
-        orphan,
-        Err(instrukt_core::state_db::rusqlite::Error::SqliteFailure(
-            instrukt_core::state_db::rusqlite::ffi::Error {
-                code: instrukt_core::state_db::rusqlite::ErrorCode::ConstraintViolation,
-                ..
-            },
-            _
-        ))
-    ));
-    raw.execute(
-        "DELETE FROM todos WHERE id = 'd34b9b4b157da44424c3630d9592445e'",
-        [],
-    )
-    .unwrap();
-    let left: u32 = raw
-        .query_row("SELECT COUNT(*) FROM withdrawal_intents", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 0);
-}
-
-#[test]
-fn golden_v37_database_upgrades_to_v38_keeping_its_work_and_gaining_its_lookups() {
-    let mut project = support::Project::new();
-    project.env.set_env("INSTRUKT_NOW", "2026-11-23T09:00:00Z");
-    // GitHub cannot be read: the command answers from the migrated database.
-    project.github.stop();
-    let state = project.env.instrukt_home().join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    let file = state.join("instrukt.db");
-    let before = {
-        let db = Connection::open(&file).unwrap();
-        db.execute_batch(include_str!("../fixtures/state-v37.sql"))
-            .unwrap();
-        // The v35 work rows: no shipped migration since changed their shape.
-        db.execute_batch(V35_WORK).unwrap();
-        let version: u32 = db
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 37);
-        work_rows(&db)
-    };
-
-    // The real CLI migrates the database and reads the work through it.
-    project.ok(["list"]);
-    let raw = Connection::open(&file).unwrap();
-    let version: u32 = raw
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, instrukt_core::state_db::schema_version());
-    assert_eq!(work_rows(&raw), before);
-
-    // Unrelated records of every kind a standing lookup reads.
-    raw.execute_batch(
-        "CREATE TEMP TABLE other AS SELECT * FROM todos;
-         UPDATE other SET id = 'e' || substr(id, 2), slug = 'other-a', branch = 'other-a/work';
-         INSERT INTO todos SELECT * FROM other;
-         UPDATE other SET id = 'f' || substr(id, 2), slug = 'other-b', branch = 'other-b/work';
-         INSERT INTO todos SELECT * FROM other;
-         INSERT INTO holds SELECT 'e' || substr(todo_id, 2), source, reason, set_by, set_at, released_at, released_by FROM holds;
-         INSERT INTO holds SELECT 'f' || substr(todo_id, 2), source, reason, set_by, set_at, released_at, released_by FROM holds WHERE todo_id LIKE 'd%';
-         INSERT INTO session_bindings(todo_id, role, attempt, semantic_key, worktree, branch, evidence) VALUES
-             ('e34b9b4b157da44424c3630d9592445e', 'builder', 1, 'k-a', '/work/other-a', 'other-a/work', '{}'),
-             ('f34b9b4b157da44424c3630d9592445e', 'builder', 1, 'k-b', '/work/other-b', 'other-b/work', '{}'),
-             ('d34b9b4b157da44424c3630d9592445e', 'builder', 1, 'k-c', '/work/list-depth', 'list-depth', '{}');
-         INSERT INTO github_label_actions VALUES
-             ('demo', 1, 1, 'd34b9b4b157da44424c3630d9592445e', 'held', 'dev', '2026-11-23T08:00:00Z', 'accepted'),
-             ('demo', 2, 2, 'e34b9b4b157da44424c3630d9592445e', 'held', 'dev', '2026-11-23T08:00:00Z', 'accepted'),
-             ('demo', 3, 3, 'f34b9b4b157da44424c3630d9592445e', 'held', 'dev', '2026-11-23T08:00:00Z', 'accepted');",
-    )
-    .unwrap();
-
-    // Each lookup worktree standing makes reaches its rows by a search,
-    // never by stepping through the others.
-    for lookup in [
-        "SELECT todo_id FROM session_bindings WHERE worktree = ?1",
-        "SELECT todo_id FROM session_bindings WHERE branch = ?1",
-        "SELECT id FROM todos WHERE branch = ?1",
-        "SELECT reason FROM holds WHERE todo_id = ?1",
-        "SELECT action FROM github_label_actions WHERE todo_id = ?1",
-    ] {
-        let mut statement = raw.prepare(lookup).unwrap();
-        let found = statement.query_map(["absent"], |_| Ok(())).unwrap().count();
-        assert_eq!(found, 0);
-        assert_eq!(
-            statement.get_status(instrukt_core::state_db::rusqlite::StatementStatus::FullscanStep),
-            0,
-            "{lookup}"
-        );
-    }
 }

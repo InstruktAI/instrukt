@@ -15,7 +15,8 @@ use instrukt_core::publication::{
 use instrukt_core::repository::{
     self, CommitRequest, GENERATED_FILE, GenerationOutcome, Hook, HookChange, HookInvocation,
     HookRunRecord, HooksDir, HooksReport, InitPart, KEPT_INSTRUCTIONS, KeptInstructions,
-    NotWritten, PROJECT_DOCS, PartOutcome, SectionChange, SectionStatus, SyncOutcome,
+    NotWritten, PROJECT_DOCS, PartOutcome, RepositoryError, ReviewRouting, SectionChange,
+    SectionStatus, SyncOutcome,
 };
 
 use crate::context::Ctx;
@@ -37,7 +38,7 @@ pub struct InitArgs {
     /// The name people write the company by; needed only when its
     /// repository is created.
     #[arg(long, value_name = "NAME", requires = "company")]
-    name: Option<instrukt_core::publication::CompanyName>,
+    name: Option<instrukt_core::config::CompanyName>,
     /// The company's GitHub administrator, a person's GitHub account; needed
     /// only when its repository is created.
     #[arg(long, value_name = "LOGIN", requires = "company")]
@@ -162,7 +163,7 @@ fn run_init_company(args: InitArgs, key: ProjectSlug, ctx: &mut Ctx) -> anyhow::
     }
     // What keeps automatic review from the home is reported, never failed.
     let layer = instrukt_core::config::Layer::Project(report.home.clone());
-    let inspection = ctx.home.for_inspection();
+    let inspection = ctx.home.clone();
     let mut review: Vec<instrukt_core::config::Finding> =
         instrukt_core::config::validate(&inspection, &layer)?
             .into_iter()
@@ -258,7 +259,7 @@ fn claims_lines(claims: &ClaimsPreview) -> Vec<String> {
     }
     for dir in &claims.reserved {
         lines.push(format!(
-            "  {dir}: refused: a reserved name; no domain may be called `general`, `project` or `third-party`"
+            "  {dir}: refused: a reserved name; no domain may be called `general` or `project`"
         ));
     }
     match &claims.global_files {
@@ -433,7 +434,7 @@ fn status(ctx: &mut Ctx) -> anyhow::Result<()> {
     ))?;
     if let Some(reason) = &status.blueprint_unknown {
         ctx.out.line(&format!(
-            "pre-push: not shown; whether the blueprint module is on cannot be told: {reason}"
+            "pre-push: not shown; whether blueprint (`modules.todos`) is on cannot be told: {reason}"
         ))?;
     }
     for hook in &status.hooks {
@@ -565,7 +566,9 @@ fn hook_change_line(change: &HookChange) -> String {
         (SectionChange::Written, None) => "written".to_owned(),
         (SectionChange::Updated, _) => "updated".to_owned(),
         (SectionChange::AlreadyCurrent, _) => "already current".to_owned(),
-        (SectionChange::Removed, _) => "removed (blueprint is off)".to_owned(),
+        (SectionChange::Removed, _) => {
+            "removed (blueprint is off because `modules.todos` is off)".to_owned()
+        }
         (SectionChange::Absent, _) => "absent".to_owned(),
         (SectionChange::NotShell { interpreter }, _) => format!(
             "not written: {} runs with {interpreter}; add this line to it: {}",
@@ -590,12 +593,20 @@ enum RepoCommand {
     /// Commit as the acting agent: its configured git author, a `Session:`
     /// trailer when a runtime's session variable is set, `Human-Involved:`
     /// always, and `Todo:` or `Planned-Todo:` with --todo. Outside an agent
-    /// session the commit is the git user's own. Prints the commit's id.
+    /// session the commit is the git user's own. In an adopted project it
+    /// takes the author's review-routing choice (`general/policy/commits`):
+    /// --review, or --exempt <BASIS>, which records the commit's exemption
+    /// once it exists. Prints the commit's id.
     Commit(CommitArgs),
     /// Reclaim the declared regenerable output of the worktree this
     /// session's todo assignment records; it takes no location. Prints each
     /// path removed and each declared path left with why.
     Reclaim,
+    /// Submit this clean, non-canonical linked ad-hoc worktree head for
+    /// integration (`project/instrukt/spec/feature/runner/worktree-submission`).
+    /// Takes no location argument; verifies Git and worktree-ownership facts,
+    /// records a durable submission, and emits `runner.worktree_submitted`.
+    Submit,
 }
 
 #[derive(Debug, clap::Args)]
@@ -619,17 +630,42 @@ struct CommitArgs {
     /// The work item this commit belongs to.
     #[arg(long, value_name = "SLUG")]
     todo: Option<String>,
-    /// Commit exactly these paths as they are in the working tree, new
-    /// files included; everything else in the index stays as it was.
-    #[arg(long, num_args = 1.., value_name = "PATH")]
-    only: Vec<PathBuf>,
+    /// The commit goes to the independent review of a head that contains
+    /// it: a requested review, or its todo's build review.
+    #[arg(long)]
+    review: bool,
+    /// The commit owes no independent review, for this basis; recorded as
+    /// its exemption once the commit exists.
+    #[arg(long, value_name = "BASIS")]
+    exempt: Option<String>,
 }
 
 pub fn run_repo(args: RepoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         RepoCommand::Commit(args) => commit(args, ctx),
         RepoCommand::Reclaim => reclaim(ctx),
+        RepoCommand::Submit => submit(ctx),
     }
+}
+
+/// `instrukt repo submit`: neutral ad-hoc worktree submission to the standing
+/// integrator (`project/instrukt/spec/feature/runner/worktree-submission`).
+fn submit(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let env = crate::wiring::environment(ctx)?;
+    let ownership = crate::wiring::todo_ownership(ctx)?;
+    let submitted = instrukt_runner::worktree_submission::submit(
+        &ctx.home,
+        &ctx.cwd,
+        &env,
+        ownership.as_ref(),
+        ctx.clock.now(),
+    )?;
+    instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
+    ctx.out.line(&format!(
+        "submitted {} {} {} ({})",
+        submitted.project, submitted.branch, submitted.head, submitted.submission_id
+    ))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What would let a caller reclaim a todo worktree, by what its assignment
@@ -661,8 +697,7 @@ pub(crate) fn reclaim_door(
 fn reclaim(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     use instrukt_runner::reclamation::{OnRequest, Request, on_request};
     let env = crate::wiring::environment(ctx)?;
-    let session = instrukt_core::config::Configuration::load_global(&ctx.home.for_inspection())?
-        .caller(&env)?;
+    let session = instrukt_core::config::Configuration::load_global(&ctx.home)?.caller(&env)?;
     let assignment = crate::authorization::caller(ctx)?.map(|(assignment, _)| assignment);
     let (Some(session), Some(assignment)) = (session, assignment) else {
         anyhow::bail!(
@@ -740,17 +775,35 @@ fn commit(args: CommitArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         message,
         human_involved: args.human_involved,
         todo: args.todo.as_deref().map(TodoSlug::parse).transpose()?,
-        only: args.only,
+        routing: ReviewRouting::from_options(args.review, args.exempt)?,
     };
-    let sha = repository::commit(
+    match repository::commit(
         &ctx.home,
         &ctx.cwd,
         &crate::wiring::environment(ctx)?,
-        &core_wiring(ctx)?,
+        &crate::wiring::commit_wiring(ctx)?,
         &request,
-    )?;
-    ctx.out.line(sha.as_str())?;
-    Ok(ExitCode::SUCCESS)
+    ) {
+        Ok(sha) => {
+            ctx.out.line(sha.as_str())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        // The commit stands: its id comes first, then the refusal's door.
+        Err(RepositoryError::ExemptionNotRecorded {
+            commit,
+            basis,
+            cause,
+        }) => {
+            ctx.out.line(commit.as_str())?;
+            Err(RepositoryError::ExemptionNotRecorded {
+                commit,
+                basis,
+                cause,
+            }
+            .into())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn read_text(path: &Path, what: &str) -> anyhow::Result<String> {

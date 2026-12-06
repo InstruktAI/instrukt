@@ -32,12 +32,13 @@ use crate::context::Ctx;
 pub fn caller_lookup(
     ctx: &Ctx,
 ) -> anyhow::Result<Option<Arc<dyn instrukt_core::interfaces::CallerIdentityLookup>>> {
-    let inspection = ctx.home.for_inspection();
+    // Read as caller resolution reads it (`authorization::caller_identity`).
+    let inspection = ctx.home.opened(instrukt_core::home::Opening::Diagnostic);
+    let process_env = instrukt_core::config::Env::from_process();
     let config = instrukt_core::config::Configuration::load_global(&inspection)?;
     match config.runner_runtime() {
         Ok(runtime) => {
-            let adapter: Arc<dyn instrukt_runner::runtime::RuntimeAdapter> =
-                Arc::from(instrukt_runner::runtime::adapter(runtime));
+            let adapter = crate::runtimes::adapter(runtime.name(), &process_env)?;
             let caller: Arc<dyn instrukt_core::interfaces::CallerIdentityLookup> = adapter;
             Ok(Some(caller))
         }
@@ -56,9 +57,9 @@ pub fn configured_runtimes(
 ) -> anyhow::Result<Option<Arc<dyn instrukt_core::interfaces::ConfiguredAgentRuntimes>>> {
     let config = instrukt_core::config::Configuration::load_global(&ctx.home)?;
     match config.runner_runtime() {
-        Ok(runtime) => Ok(Some(Arc::new(ConfiguredRuntimes(Arc::from(
-            instrukt_runner::runtime::adapter(runtime),
-        ))))),
+        Ok(runtime) => Ok(Some(Arc::new(ConfiguredRuntimes(
+            crate::runtimes::adapter(runtime.name(), &instrukt_core::config::Env::from_process())?,
+        )))),
         Err(error) => {
             tracing::debug!(event = "configured_runtimes_unavailable", error = %error);
             Ok(None)
@@ -78,7 +79,7 @@ impl instrukt_core::interfaces::ConfiguredAgentRuntimes for ConfiguredRuntimes {
         match self.0.configured_agent_runtimes(home, env) {
             Ok(instances) => instrukt_core::interfaces::Answer::Reported(instances),
             Err(error) => instrukt_core::interfaces::Answer::Unreachable {
-                runtime: self.0.runtime().name().to_owned(),
+                runtime: self.0.runtime_name().to_owned(),
                 cause: error.to_string(),
             },
         }
@@ -103,10 +104,34 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         github_actors: Some(ctx.github.clone()),
         session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
         todo_existence: _work::todo_existence(ctx)?,
+        commit_exemption: _work::commit_exemption(ctx)?,
         flavor_roles: _workflow::flavor_roles(ctx)?,
         flavor_schema: Some(Arc::new(WorkflowSchema)),
         graph_generation: _blueprint::graph_generation(ctx)?,
         configured_runtimes: None,
+        proposal_recording: Some(Arc::new(instrukt_company::proposals::Recording::new(
+            ctx.clock.shared(),
+            crate::runtimes::registry(),
+        ))),
+    })
+}
+
+/// The optional-module implementations `instrukt repo commit` may apply:
+/// `todo_existence` and `flavor_roles` wired unconditionally so the
+/// staged-docs gate follows the staged `instrukt.yaml`'s `modules.todos`
+/// switch, while preserving `commit_exemption` and the remaining core slots.
+pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
+    Ok(CoreWiring {
+        caller_identity: caller_lookup(ctx)?,
+        github_actors: Some(ctx.github.clone()),
+        session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
+        todo_existence: _work::available_todo_existence(ctx)?,
+        commit_exemption: _work::commit_exemption(ctx)?,
+        flavor_roles: Some(_workflow::available_flavor_roles(ctx)),
+        flavor_schema: Some(Arc::new(WorkflowSchema)),
+        graph_generation: _blueprint::graph_generation(ctx)?,
+        configured_runtimes: None,
+        proposal_recording: None,
     })
 }
 
@@ -119,27 +144,41 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         github_actors: Some(ctx.github.clone()),
         session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
         todo_existence: _work::available_todo_existence(ctx)?,
+        commit_exemption: None,
         flavor_roles: Some(_workflow::available_flavor_roles(ctx)),
         flavor_schema: Some(Arc::new(WorkflowSchema)),
         graph_generation: _blueprint::graph_generation(ctx)?,
         configured_runtimes: configured_runtimes(ctx)?,
+        proposal_recording: None,
     })
 }
 
 /// The work and workflow implementations the runner dispatches todos
 /// through. The runner decides per project whether `modules.todos` is on;
 /// an empty slot means the implementation is not available in this build.
-#[allow(dead_code, reason = "consumed by the runner commands in wave 3")]
 pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
     Ok(RunnerWiring {
+        behavioral_extraction: instrukt_runner::interfaces::BehavioralExtractionPort::Unavailable,
+        runtimes: crate::runtimes::registry(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
         work: _work::ports(ctx)?,
+        todo_ownership: Some(_work::todo_ownership(ctx)?),
         workflow: _workflow::assignments(ctx, evidence.clone())?,
         standings: _workflow::standings(ctx, evidence)?,
         company: Some(company()),
+        evaluation: Some(_work::evaluation(ctx)?),
     })
+}
+
+/// The SQLite stores of the contexts outside the runner: none remain outside
+/// `state/instrukt.db` and `state/history.db`, as all satellite review and
+/// company SQLite stores have been retired.
+pub fn module_stores(
+    _home: &instrukt_core::home::Home,
+) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
+    Ok(Vec::new())
 }
 
 /// The company the runner hosts, built with the binary's connector
@@ -150,9 +189,16 @@ pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts
     ))
 }
 
+/// Work's lock-free todo workspace/branch ownership lookup, wired
+/// unconditionally for ad-hoc submission and reclamation.
+pub fn todo_ownership(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::TodoWorkspaceOwnership>> {
+    _work::todo_ownership(ctx)
+}
+
 /// Work's command contract, for `instrukt todo work`'s deliberate
 /// pickup claim (workflow) and for work's own commands.
-#[allow(dead_code, reason = "consumed by the todo commands in wave 3")]
 pub fn work_ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
     _work::ports(ctx)
 }
@@ -172,16 +218,11 @@ pub fn head_verdicts(ctx: &Ctx) -> Arc<dyn instrukt_runner::interfaces::HeadVerd
 }
 
 /// Work's evidence read contract, for workflow's fact provider.
-#[allow(dead_code, reason = "consumed by the todo commands in wave 3")]
 pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
     _work::evidence(ctx)
 }
 
 /// The runner's event log, for work's finalize-ready stamp.
-#[allow(
-    dead_code,
-    reason = "consumed by `todo stamp --finalize-ready` in wave 3"
-)]
 pub fn event_log(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn EventLog>>> {
     _runner::event_log(ctx)
 }

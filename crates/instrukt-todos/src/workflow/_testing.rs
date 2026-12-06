@@ -122,7 +122,7 @@ impl EvidenceBuilder {
     pub(crate) fn stamped(mut self, fact: crate::evidence::StampFact) -> Self {
         let at = self.next();
         self.evidence.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at,
             actor: crate::evidence::Actor::Session(session("reviewer")),

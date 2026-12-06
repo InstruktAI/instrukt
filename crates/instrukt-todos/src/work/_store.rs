@@ -64,15 +64,11 @@ pub(crate) struct ReflectionState {
     /// id means nothing on another board. A membership recorded without
     /// it is owed again.
     pub board: Option<String>,
-    /// The `Record status` the board item was last set to.
+    /// The values the board item was last set to: its `Record status`, and
+    /// whether `Needs you` was set. Compared for equality only.
     pub board_status: Option<String>,
     /// Why board reflection is still owed; retried on its own.
     pub board_failure: Option<String>,
-    /// Comment ids of inbound `/instrukt` commands already answered.
-    pub commands_seen: Vec<u64>,
-    /// `/instrukt` command comments the last pull found and no command has
-    /// answered yet; never stored.
-    pub inbound: Vec<serde_json::Value>,
     /// Local changes not yet reflected.
     pub pending: bool,
     /// The linked pull request's number.
@@ -84,10 +80,6 @@ pub(crate) struct ReflectionState {
     pub pull_closed: bool,
     /// The last reflection failure that left the item pending.
     pub failure: Option<String>,
-    /// Where the next read of the issue's comments starts: the latest update
-    /// time among the comments read before the first control still
-    /// outstanding (all of them when none is).
-    pub comments_since: Option<String>,
     /// Where the next read of the issue's events starts: the page holding
     /// the last event read before the first control still outstanding (the
     /// last event read when none is), and that event's identity.
@@ -162,12 +154,6 @@ impl ReflectionLock {
         Ok(Self {
             _guard: LockGuard::acquire(&path, REFLECTION_LOCK_TIMEOUT)?,
         })
-    }
-
-    /// Takes the lock only when no reflection holds it; never waits.
-    pub fn try_acquire(home: &Home) -> Result<Option<Self>, WorkError> {
-        let path = Self::path(home)?;
-        Ok(LockGuard::try_acquire(&path)?.map(|guard| Self { _guard: guard }))
     }
 
     fn path(home: &Home) -> Result<PathBuf, WorkError> {
@@ -499,9 +485,7 @@ impl Store {
         })
     }
 
-    /// The sessions bound to, or holding the execution claim of, the
-    /// project's todos that are neither delivered nor removed, whatever the
-    /// state of each binding's attempt, in text order.
+    /// Recorded creator, bound and claimed sessions of non-terminal work, in text order.
     pub fn open_work_sessions(&self) -> Result<Vec<SessionRef>, WorkError> {
         let delivered = text_of(&TodoStatus::Delivered);
         let removed = text_of(&TodoStatus::Removed);
@@ -509,31 +493,105 @@ impl Store {
             let sql = StateDbError::sqlite(path);
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT b.session FROM todos AS t
+                    "SELECT b.session,0 FROM todos AS t
                      JOIN session_bindings AS b ON b.todo_id = t.id
                      WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
                        AND b.session IS NOT NULL
                      UNION
-                     SELECT t.claim_session FROM todos AS t
+                     SELECT t.claim_session,0 FROM todos AS t
                      WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
                        AND t.claim_session IS NOT NULL
-                     ORDER BY 1",
+                     UNION
+                     SELECT t.created_by,1 FROM todos AS t
+                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                     ORDER BY 1,2",
                 )
                 .map_err(&sql)?;
             let sessions = statement
                 .query_map(params![project.as_str(), delivered, removed], |row| {
-                    row.get::<_, String>(0)
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
                 })
                 .map_err(&sql)?
-                .collect::<Result<Vec<String>, _>>()
+                .collect::<Result<Vec<_>, _>>()
                 .map_err(&sql)?;
-            sessions.iter().map(|text| session(path, text)).collect()
+            let mut protected = std::collections::BTreeMap::new();
+            for (text, creator) in sessions {
+                let recorded = if creator {
+                    match actor(path, &text)? {
+                        Actor::Session(session) => Some(session),
+                        Actor::GitHub { .. } | Actor::Person { .. } => None,
+                    }
+                } else {
+                    Some(session(path, &text)?)
+                };
+                if let Some(recorded) = recorded {
+                    protected.insert(recorded.to_string(), recorded);
+                }
+            }
+            Ok(protected.into_values().collect())
         })
     }
 
     /// Every local item of the project, in identity order.
     pub fn items(&self) -> Result<Vec<LocalItem>, WorkError> {
         self.read(Vec::new(), load_items)
+    }
+
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
+    /// records `worktree` (compared canonically) in its session bindings.
+    /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
+    pub fn owns_worktree(&self, worktree: &Path) -> Result<bool, WorkError> {
+        let target = instrukt_core::git::canonical_path(worktree);
+        self.read(false, |conn, path, project| {
+            let sql = StateDbError::sqlite(path);
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT sb.worktree FROM session_bindings AS sb
+                     JOIN todos AS t ON t.id = sb.todo_id
+                     WHERE t.project = ?1
+                       AND t.status IN ('active', 'iceboxed', 'delivered')
+                       AND sb.worktree IS NOT NULL",
+                )
+                .map_err(&sql)?;
+            let rows = stmt
+                .query_map(params![project.as_str()], |row| row.get::<_, String>(0))
+                .map_err(&sql)?;
+            for recorded in rows {
+                let recorded = recorded.map_err(&sql)?;
+                if instrukt_core::git::canonical_path(Path::new(&recorded)) == target {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
+    /// owns `branch` on its todo row or in its session bindings.
+    /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
+    pub fn owns_branch(&self, branch: &str) -> Result<bool, WorkError> {
+        self.read(false, |conn, path, project| {
+            let sql = StateDbError::sqlite(path);
+            let found: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM todos
+                     WHERE project = ?1
+                       AND status IN ('active', 'iceboxed', 'delivered')
+                       AND branch = ?2
+                     UNION ALL
+                     SELECT 1 FROM session_bindings AS sb
+                     JOIN todos AS t ON t.id = sb.todo_id
+                     WHERE t.project = ?1
+                       AND t.status IN ('active', 'iceboxed', 'delivered')
+                       AND sb.branch = ?2
+                     LIMIT 1",
+                    params![project.as_str(), branch],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(&sql)?;
+            Ok(found.is_some())
+        })
     }
 
     /// Every local item and the provider state of the project, from one
@@ -558,64 +616,6 @@ impl Store {
         })
     }
 
-    /// The replies of `todo` still to be posted, as (command comment, the
-    /// command's time when recorded, reply), oldest first.
-    pub fn pending_replies(
-        &self,
-        todo: &str,
-    ) -> Result<Vec<(u64, Option<String>, String)>, WorkError> {
-        self.read(Vec::new(), |conn, path, _| {
-            query(
-                conn,
-                path,
-                "SELECT comment_id,commanded_at,reply FROM inbound_commands WHERE todo_id=?1 AND reply_pending=1 ORDER BY comment_id",
-                todo,
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-        })
-    }
-
-    pub fn reply_sent(&self, todo: &str, comment: u64) -> Result<(), WorkError> {
-        self.write(|tx, path, _| {
-            tx.execute(
-                "UPDATE inbound_commands SET reply_pending=0 WHERE todo_id=?1 AND comment_id=?2",
-                params![todo, comment],
-            )
-            .map_err(StateDbError::sqlite(path))?;
-            Ok(())
-        })
-    }
-
-    /// Records the answered command `comment` of the todo whose record
-    /// `decided_on` the answer was decided on, and its fixed reply, without
-    /// saving the item. `false`, with nothing recorded, while the todo's
-    /// withdrawal is open (`withdrawal_intents`) or once its live record is
-    /// no longer `decided_on`: the command stays outstanding for a pull
-    /// that decides it on the committed record, and the issue's `ETag` is
-    /// dropped so that pull reads the command again ([`may_record_inbound`]).
-    pub fn retain_reply(
-        &self,
-        decided_on: &TodoRecord,
-        comment: u64,
-        commanded_at: Option<&str>,
-        answer: &str,
-    ) -> Result<bool, WorkError> {
-        self.write(|tx, path, project| {
-            if !may_record_inbound(tx, path, project, decided_on)? {
-                return Ok(false);
-            }
-            retain_reply(
-                tx,
-                path,
-                decided_on.id.as_str(),
-                comment,
-                commanded_at,
-                answer,
-            )?;
-            Ok(true)
-        })
-    }
-
     /// Records label action `action` on `issue` of the todo whose record
     /// `decided_on` the action was judged on as ignored. `false`, with
     /// nothing recorded, while the todo's withdrawal is open or once its
@@ -637,12 +637,6 @@ impl Store {
             tx.execute("INSERT INTO github_label_actions(project,issue_number,action_id,todo_id,action,login,at,outcome) VALUES (?1,?2,?3,?4,?5,?6,?7,'ignored') ON CONFLICT DO NOTHING",params![project.as_str(),issue,action,decided_on.id.as_str(),kind,login,at]).map_err(StateDbError::sqlite(path))?;
             Ok(true)
         })
-    }
-
-    /// Drops the stored `ETag` of `id`'s issue: a command its last pull
-    /// found was not recorded, and the next pull reads it again.
-    pub fn forget_etag(&self, id: &TodoId) -> Result<(), WorkError> {
-        self.write(|tx, path, _| forget_etag(tx, path, id))
     }
 
     pub fn label_seen(&self, issue: u64, action: u64) -> Result<bool, WorkError> {
@@ -688,6 +682,7 @@ impl Store {
         self.write(|tx, path, project| match load_own(tx, path, project, id)? {
             Some(live) if expired(&live) => {
                 delete_in(tx, path, id)?;
+                super::_mentions_db::clear_surface_etags_in_tx(tx, project, id.as_str())?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -871,7 +866,7 @@ impl Store {
                         params![id.as_str()],
                     )
                     .map_err(StateDbError::sqlite(path))?;
-                    forget_etag(tx, path, id)?;
+                    forget_etag(tx, path, project, id)?;
                     Ok(true)
                 }
                 None => Ok(true),
@@ -905,7 +900,7 @@ impl Store {
             // Commands and label actions found while the intent was open
             // were left outstanding; the issue may not change again before
             // the next pull, so that pull reads it unconditionally.
-            forget_etag(tx, path, id)?;
+            forget_etag(tx, path, project, id)?;
             if !live.record.is_live() {
                 return Ok(Completed::NotLive(Box::new(written(tx, path, id)?)));
             }
@@ -915,6 +910,7 @@ impl Store {
             live.record.revision += 1;
             live.reflection.pending = true;
             save_in(tx, path, &live)?;
+            super::_mentions_db::prune_todo_mentions_in_tx(tx, path, project, id.as_str())?;
             fleet_record(
                 tx,
                 path,
@@ -1253,16 +1249,11 @@ fn learn(record: &mut TodoRecord, from: &TodoRecord) {
     }
 }
 
-/// A local change `mine` rebased on the `live` row: the carrying step,
-/// pending reflection, and every command either has answered.
+/// A local change `mine` rebased on the `live` row: the carrying step and
+/// pending reflection.
 pub(crate) fn rebase_local(live: &LocalItem, mine: &LocalItem) -> LocalItem {
     let mut next = carry(live, mine);
     next.reflection.pending = true;
-    for comment in &mine.reflection.commands_seen {
-        if !next.reflection.commands_seen.contains(comment) {
-            next.reflection.commands_seen.push(*comment);
-        }
-    }
     next
 }
 
@@ -1303,7 +1294,6 @@ pub(crate) fn merge_reflection(
         pending,
         pull,
         reviews,
-        comments_since,
         events_page,
         events_last,
         published_head,
@@ -1312,11 +1302,6 @@ pub(crate) fn merge_reflection(
         pull_closed,
         failure
     );
-    for comment in &from.commands_seen {
-        if !to.commands_seen.contains(comment) {
-            to.commands_seen.push(*comment);
-        }
-    }
     if !live.record.same_as(&loaded.record) {
         to.pending = true;
         to.etag = None;
@@ -1324,32 +1309,15 @@ pub(crate) fn merge_reflection(
     next
 }
 
-/// `item` as its row stores it: commands found on the last pull are never
-/// stored.
+/// `item` as its row stores it.
 pub(crate) fn stored(item: &LocalItem) -> LocalItem {
-    let mut row = item.clone();
-    row.reflection.inbound = Vec::new();
-    row
+    item.clone()
 }
 
 /// The row of `id` as `tx` holds it now, once written.
 fn written(tx: &Connection, path: &Path, id: &TodoId) -> Result<LocalItem, WorkError> {
     load_one(tx, path, id)?
         .ok_or_else(|| invalid(path, format!("todo {id} vanished as it was written")))
-}
-
-/// Retains the reply `answer` to command `comment` of `todo`, created at
-/// `commanded_at` as GitHub gave it, pending until it is posted.
-pub(crate) fn retain_reply(
-    tx: &Connection,
-    path: &Path,
-    todo: &str,
-    comment: u64,
-    commanded_at: Option<&str>,
-    answer: &str,
-) -> Result<(), WorkError> {
-    tx.execute("INSERT INTO inbound_commands(todo_id,comment_id,reply,reply_pending,commanded_at) VALUES (?1,?2,?3,1,?4) ON CONFLICT(todo_id,comment_id) DO UPDATE SET reply=COALESCE(inbound_commands.reply,excluded.reply),reply_pending=CASE WHEN inbound_commands.reply IS NULL THEN 1 ELSE inbound_commands.reply_pending END,commanded_at=COALESCE(inbound_commands.commanded_at,excluded.commanded_at)",params![todo,comment,answer,commanded_at]).map_err(StateDbError::sqlite(path))?;
-    Ok(())
 }
 
 /// Whether an inbound command or label action decided on `decided_on`
@@ -1359,7 +1327,7 @@ pub(crate) fn retain_reply(
 /// reads the issue's commands and actions again rather than being told
 /// nothing changed, and decides them on the committed record.
 fn may_record_inbound(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     path: &Path,
     project: &ProjectSlug,
     decided_on: &TodoRecord,
@@ -1372,19 +1340,26 @@ fn may_record_inbound(
         None => false,
     };
     if !current {
-        forget_etag(tx, path, id)?;
+        forget_etag(tx, path, project, id)?;
     }
     Ok(current)
 }
 
-/// Drops the stored `ETag` of `id`'s issue, so its next pull reads the
-/// issue unconditionally.
-fn forget_etag(tx: &Connection, path: &Path, id: &TodoId) -> Result<(), WorkError> {
+/// Drops the stored `ETag` of `id`'s issue and its per-surface mention
+/// validators in Runner's `request_validators` home in the same transaction,
+/// so its next pull reads them unconditionally.
+fn forget_etag(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+    id: &TodoId,
+) -> Result<(), WorkError> {
     tx.execute(
         "UPDATE reflections SET etag = NULL WHERE todo_id = ?1",
         params![id.as_str()],
     )
     .map_err(StateDbError::sqlite(path))?;
+    super::_mentions_db::clear_surface_etags_in_tx(tx, project, id.as_str())?;
     Ok(())
 }
 
@@ -1475,7 +1450,7 @@ pub(crate) fn read_existence_state(
     home: &Home,
     project: &ProjectSlug,
 ) -> Result<(Vec<LocalItem>, ProviderState), WorkError> {
-    Store::new(&home.for_inspection(), project).existence()
+    Store::new(&home.opened(instrukt_core::home::Opening::Quiet), project).existence()
 }
 
 /// Writes every row of `item` inside `tx`: the `todos` row first, then the
@@ -1577,7 +1552,9 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         if matches!(
             stamp.fact,
             StampFact::Approval { .. } | StampFact::ChangesRequested { .. }
-        ) {
+        ) && stamp.source_comment_key.is_none()
+            && !matches!(stamp.actor, Actor::GitHub { .. })
+        {
             let gate = match &stamp.fact {
                 StampFact::Approval { gate, .. } | StampFact::ChangesRequested { gate, .. } => {
                     match gate {
@@ -1587,7 +1564,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
                 }
                 _ => unreachable!(),
             };
-            let content = serde_json::json!({"gate":gate,"decision":stamp.fact,"actor":stamp.actor,"evidence":stamp.fact,"at":stamp.at.to_string(),"source_at":stamp.at.to_string(),"arrived_at":stamp.at.to_string(),"source_comment":stamp.source_comment}).to_string();
+            let content = serde_json::json!({"gate":gate,"decision":stamp.fact,"actor":stamp.actor,"evidence":stamp.fact,"at":stamp.at.to_string(),"source_at":stamp.at.to_string(),"arrived_at":stamp.at.to_string(),"source_comment_key":stamp.source_comment_key}).to_string();
             tx.execute("INSERT INTO approval_attention(todo_id,decision_sequence,content,state) VALUES (?1,?2,?3,'pending') ON CONFLICT DO NOTHING",params![id,stamp.sequence,content]).map_err(&sql)?;
         }
     }
@@ -1603,7 +1580,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         let (fact, evidence) = split_fact(&stamp.fact)?;
         tx.execute(
             "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model, model_version,
-                model_provenance, eval_fingerprint, human_involved, evidence, source_comment)
+                model_provenance, eval_fingerprint, human_involved, evidence, source_comment_key)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
@@ -1618,7 +1595,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
                 stamp.eval_fingerprint,
                 stamp.human_involved,
                 evidence,
-                stamp.source_comment,
+                stamp.source_comment_key,
             ],
         )
         .map_err(&sql)?;
@@ -1647,17 +1624,17 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         let a = &binding.attempt;
         tx.execute(
             "INSERT INTO session_bindings (todo_id,role,attempt,runtime,semantic_key,session,worktree,branch,base_head,completion_sequence,completed_head,failure_reason,failure_head,failure_workspace,failed_at,released_at,evidence,display_title) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-            params![id,binding.role.as_str(),a.number,a.runtime.map(|r|r.name()).or_else(||binding.session.as_ref().map(|s|s.runtime.as_str())),a.semantic_key,binding.session.as_ref().map(ToString::to_string),binding.worktree.as_ref().map(|p|p.to_string_lossy()),a.branch,a.base_head.as_ref().map(ToString::to_string),a.completion_sequence,a.completed_head.as_ref().map(ToString::to_string),a.failure_reason,a.failure_head.as_ref().map(ToString::to_string),a.failure_workspace,a.failed_at.map(|t|t.to_string()),a.released_at.map(|t|t.to_string()),serde_json::to_string(binding).map_err(|e|invalid(path,e.to_string()))?,a.native_placement.as_ref().map(|p|p.title.as_str()).or_else(||a.native_assignment.as_ref().map(|a|a.title.as_str()))],
+            params![id,binding.role.as_str(),a.number,a.runtime.as_ref().map(|r|r.as_str()).or_else(||binding.session.as_ref().map(|s|s.runtime.as_str())),a.semantic_key,binding.session.as_ref().map(ToString::to_string),binding.worktree.as_ref().map(|p|p.to_string_lossy()),a.branch,a.base_head.as_ref().map(ToString::to_string),a.completion_sequence,a.completed_head.as_ref().map(ToString::to_string),a.failure_reason,a.failure_head.as_ref().map(ToString::to_string),a.failure_workspace,a.failed_at.map(|t|t.to_string()),a.released_at.map(|t|t.to_string()),serde_json::to_string(binding).map_err(|e|invalid(path,e.to_string()))?,a.native_placement.as_ref().map(|p|p.title.as_str()).or_else(||a.native_assignment.as_ref().map(|a|a.title.as_str()))],
         ).map_err(&sql)?;
     }
     let f = &item.reflection;
     tx.execute(
         "INSERT OR REPLACE INTO reflections (todo_id, issue_number, remote_revision, pending,
             failure, pull_number, issue_id, etag, pull_outstanding, reviews, pull_closed, board,
-            board_item, board_status, board_failure, comments_since, events_page, events_last,
+            board_item, board_status, board_failure, events_page, events_last,
             published_head, publication_outstanding, refusals)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21)",
+            ?18, ?19, ?20)",
         params![
             id,
             f.issue.map(|i| i.number),
@@ -1674,7 +1651,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             f.board_item,
             f.board_status,
             f.board_failure,
-            f.comments_since,
             f.events_page,
             f.events_last,
             f.published_head.as_ref().map(CommitSha::as_str),
@@ -1683,13 +1659,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         ],
     )
     .map_err(&sql)?;
-    for comment in &f.commands_seen {
-        tx.execute(
-            "INSERT OR IGNORE INTO inbound_commands (todo_id, comment_id) VALUES (?1, ?2)",
-            params![id, comment],
-        )
-        .map_err(&sql)?;
-    }
     Ok(())
 }
 
@@ -2034,7 +2003,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
             _ => record.hold = Some(hold),
         }
     }
-    record.number_unsequenced();
     let mut reflection = load_reflection(conn, path, &id)?;
     let refreshed: Option<String> = conn
         .query_row("SELECT refreshed_at FROM todos WHERE id=?1", [&id], |r| {
@@ -2113,7 +2081,7 @@ fn load_stamps(conn: &Connection, path: &Path, id: &str) -> Result<Vec<StampReco
         conn,
         path,
         "SELECT sequence, fact, at, actor, role, model, model_version, model_provenance,
-            eval_fingerprint, human_involved, evidence,source_comment
+            eval_fingerprint, human_involved, evidence, source_comment_key
          FROM stamps WHERE todo_id = ?1 ORDER BY rowid",
         id,
         |row| {
@@ -2129,7 +2097,7 @@ fn load_stamps(conn: &Connection, path: &Path, id: &str) -> Result<Vec<StampReco
                 row.get::<_, Option<String>>(8)?,
                 row.get::<_, Option<bool>>(9)?,
                 row.get::<_, String>(10)?,
-                row.get::<_, Option<u64>>(11)?,
+                row.get::<_, Option<String>>(11)?,
             ))
         },
     )?;
@@ -2147,10 +2115,10 @@ fn load_stamps(conn: &Connection, path: &Path, id: &str) -> Result<Vec<StampReco
                 eval_fingerprint,
                 human_involved,
                 evidence,
-                source_comment,
+                source_comment_key,
             )| {
                 Ok(StampRecord {
-                    source_comment,
+                    source_comment_key,
                     fact: join_fact(path, &fact, &evidence)?,
                     at: time(path, &at)?,
                     actor: actor(path, &by)?,
@@ -2191,7 +2159,7 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
         .query_row(
             "SELECT issue_number, remote_revision, pending, failure, pull_number, issue_id, etag,
                 pull_outstanding, reviews, pull_closed, board, board_item, board_status,
-                board_failure, comments_since, events_page, events_last, published_head,
+                board_failure, events_page, events_last, published_head,
                 publication_outstanding, refusals
              FROM reflections WHERE todo_id = ?1",
             params![id],
@@ -2216,24 +2184,21 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
                         board_item: row.get(11)?,
                         board_status: row.get(12)?,
                         board_failure: row.get(13)?,
-                        comments_since: row.get(14)?,
-                        events_page: row.get(15)?,
-                        events_last: row.get(16)?,
+                        events_page: row.get(14)?,
+                        events_last: row.get(15)?,
                         published_head: None,
-                        publication_outstanding: row.get(18)?,
+                        publication_outstanding: row.get(17)?,
                         refusals: Vec::new(),
-                        commands_seen: Vec::new(),
-                        inbound: Vec::new(),
                     },
                     row.get(8)?,
-                    row.get(19)?,
-                    row.get(17)?,
+                    row.get(18)?,
+                    row.get(16)?,
                 ))
             },
         )
         .optional()
         .map_err(&sql)?;
-    let mut reflection = match row {
+    let reflection = match row {
         Some((mut reflection, reviews, refusals, published)) => {
             reflection.reviews = parse_json(path, &reviews)?;
             reflection.refusals = parse_json(path, &refusals)?;
@@ -2244,13 +2209,6 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
         }
         None => ReflectionState::default(),
     };
-    reflection.commands_seen = query(
-        conn,
-        path,
-        "SELECT comment_id FROM inbound_commands WHERE todo_id = ?1 ORDER BY rowid",
-        id,
-        |row| row.get::<_, u64>(0),
-    )?;
     Ok(reflection)
 }
 
@@ -2495,12 +2453,10 @@ mod tests {
         let mut mine = read.clone();
         mine.record.revision = 2;
         mine.record.artifacts[0].versions.push(version(2, "joined"));
-        mine.reflection.commands_seen.push(40);
         let next = rebase_local(&live, &mine);
         assert_eq!(next.record.revision, 2);
         assert_eq!(next.reflection.remote_revision, Some(1));
         assert!(next.reflection.pending);
-        assert_eq!(next.reflection.commands_seen, vec![40]);
         let versions = &next.record.artifacts[0].versions;
         assert_eq!(next.record.artifacts[0].address, Some(7));
         assert_eq!(
@@ -2546,5 +2502,239 @@ mod tests {
             .map(|v| v.remote)
             .collect();
         assert_eq!(remotes, vec![Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn v48_golden_fixture_migrates_deserializes_and_github_stamps_skip_approval_attention() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let db_path = home.state_db_file();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(include_str!(
+            "../../../instrukt-core/src/state_db/schema-v45.sql"
+        ))
+        .unwrap();
+        conn.execute_batch(
+            "DROP TABLE company_issuers;
+             DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('11111111111111111111111111111111', 'demo', 'migrated', 'feature', 'active',
+                     '2026-11-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 2);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment)
+             VALUES
+               ('11111111111111111111111111111111', 1, 'approval', '2026-11-01T00:01:00Z',
+                '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null}', 555),
+               ('11111111111111111111111111111111', 2, 'changes_requested', '2026-11-01T00:02:00Z',
+                '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"target\":\"sha256:aaa\",\"reason\":\"Need detail\"}', 556);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed, comments_since)
+             VALUES ('11111111111111111111111111111111', 9, 900, 0, 0, '2026-11-01T00:02:00Z');
+             INSERT INTO inbound_commands (todo_id, comment_id, reply, reply_pending, commanded_at)
+             VALUES ('11111111111111111111111111111111', 555, 'Recorded', 0, '2026-11-01T00:01:00Z');
+             PRAGMA user_version = 48;",
+        )
+        .unwrap();
+        drop(conn);
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(
+            &instrukt_core::state_db::Store::state(&home),
+        )
+        .unwrap();
+
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        let migrated = &items[0];
+        assert_eq!(migrated.record.stamps.len(), 2);
+        assert_eq!(
+            migrated.record.stamps[0].source_comment_key.as_deref(),
+            Some("issue-comment:555")
+        );
+        assert!(matches!(
+            &migrated.record.stamps[0].fact,
+            StampFact::Approval {
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            migrated.record.stamps[1].source_comment_key.as_deref(),
+            Some("issue-comment:556")
+        );
+        assert!(matches!(
+            &migrated.record.stamps[1].fact,
+            StampFact::ChangesRequested {
+                reason,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                ..
+            } if reason == "Need detail"
+        ));
+
+        // Saving a todo carrying a GitHub-attributed decision stamp inserts zero approval_attention rows.
+        let mut updated = migrated.clone();
+        updated.record.revision += 1;
+        let seq = updated.record.next_sequence();
+        updated.record.stamps.push(StampRecord {
+            source_comment_key: Some("issue-comment:777".into()),
+            fact: StampFact::Approval {
+                gate: crate::evidence::ApprovalGate::Prd,
+                by: crate::evidence::ApprovedBy::Human,
+                target: ContentDigest::of("prd-v2"),
+                carried_from: None,
+                reasoning: None,
+                decision_words: Some("Looks good, approved".into()),
+                source_comment_url: Some(
+                    "https://github.com/acme/demo/issues/9#issuecomment-777".into(),
+                ),
+                writers: Some(vec!["alice".into()]),
+            },
+            at: Timestamp::from_second(1_800_000_000).unwrap(),
+            actor: Actor::GitHub {
+                login: "alice".into(),
+            },
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence: seq,
+            model_provenance: ModelProvenance::OutsideSession,
+        });
+        store
+            .write(|tx, path, _| {
+                save_in(tx, path, &updated)?;
+                Ok(())
+            })
+            .unwrap();
+        let check = rusqlite::Connection::open(&db_path).unwrap();
+        let attention_count: i64 = check
+            .query_row("SELECT count(*) FROM approval_attention", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            attention_count, 0,
+            "GitHub-attributed decision stamps must insert zero approval_attention rows"
+        );
+
+        // Verify transactional `forget_etag`, `complete_withdrawal` pruning, and `delete_if`
+        // `ON DELETE CASCADE` + `request_validators` cleanup in `state/instrukt.db`.
+        let todo_id = updated.record.id.clone();
+        let validator_key =
+            crate::work::_mentions_db::mention_validator_key(todo_id.as_str(), "issue_comments", 9);
+        let seed_mentions = |store: &Store| {
+            store
+                .write(|tx, path, project| {
+                    tx.execute(
+                        "UPDATE reflections SET etag = '\"ref-etag\"' WHERE todo_id = ?1",
+                        params![todo_id.as_str()],
+                    )
+                    .map_err(StateDbError::sqlite(path))?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO github_mention_cursors
+                            (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
+                         VALUES (?1, 'surface:issue_comments', 9, 'issue-comment:777', '2026-11-01T00:01:00Z')",
+                        params![todo_id.as_str()],
+                    )
+                    .map_err(StateDbError::sqlite(path))?;
+                    instrukt_runner::validators::RequestValidators::put_etag_in_tx(
+                        tx,
+                        project,
+                        &validator_key,
+                        "\"surf-etag\"",
+                    )
+                    .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        };
+        let count_cursors = || -> i64 {
+            check
+                .query_row(
+                    "SELECT count(*) FROM github_mention_cursors WHERE todo_id = ?1",
+                    params![todo_id.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let count_validators = || -> i64 {
+            check
+                .query_row(
+                    "SELECT count(*) FROM request_validators WHERE request = ?1",
+                    params![validator_key.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        seed_mentions(&store);
+        assert_eq!(count_cursors(), 1);
+        assert_eq!(count_validators(), 1);
+        store
+            .write(|tx, path, project| forget_etag(tx, path, project, &todo_id))
+            .unwrap();
+        let ref_etag: Option<String> = check
+            .query_row(
+                "SELECT etag FROM reflections WHERE todo_id = ?1",
+                params![todo_id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ref_etag, None);
+        assert_eq!(
+            count_validators(),
+            0,
+            "forget_etag must clear mentions:<todo_id>:% rows in request_validators"
+        );
+        assert_eq!(
+            count_cursors(),
+            1,
+            "forget_etag must preserve github_mention_cursors"
+        );
+
+        let completed = store
+            .complete_withdrawal(
+                &todo_id,
+                Timestamp::from_second(1_800_000_100).unwrap(),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(matches!(completed, Completed::Withdrawn(_)));
+        assert_eq!(
+            count_cursors(),
+            0,
+            "complete_withdrawal must prune github_mention_cursors atomically"
+        );
+        assert_eq!(
+            count_validators(),
+            0,
+            "complete_withdrawal must prune request_validators atomically"
+        );
+
+        seed_mentions(&store);
+        assert_eq!(count_cursors(), 1);
+        assert_eq!(count_validators(), 1);
+        let deleted = store.delete_if(&todo_id, |_| true).unwrap();
+        assert!(deleted);
+        assert_eq!(
+            count_cursors(),
+            0,
+            "Store::delete_if must cascade deletion of github_mention_cursors"
+        );
+        assert_eq!(
+            count_validators(),
+            0,
+            "Store::delete_if must prune mentions:<todo_id>:% rows in request_validators"
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! it is written, reloaded or withdrawn by that name, under whichever service
 //! manager present holds it. Nothing records what was written, and anything
 //! under another name is never read or touched
-//! (`project/instrukt/policy/checks-and-guards`).
+//! (`project/instrukt/spec/feature/runner/module-installation`).
 use super::{Disposition, Report, Request, ResourceKind};
 use crate::install::{Scheduler, systemd_assignments};
 use crate::process::Invocation;
@@ -26,9 +26,9 @@ pub(super) struct Definition {
     /// when it is withdrawn.
     pub files: BTreeMap<PathBuf, String>,
     /// Files written with the definition and kept when it is withdrawn: the
-    /// private Redis's configuration and ACL.
+    /// local NATS server's configuration.
     pub kept: BTreeMap<PathBuf, String>,
-    probe: Option<(u16, String)>,
+    pub(super) probe: Option<(u16, String)>,
 }
 impl Definition {
     fn port(&self) -> Option<u16> {
@@ -343,8 +343,8 @@ fn unknown_notice(definition: &Definition) -> anyhow::Result<String> {
 pub(super) fn report_unknown(request: &Request<'_>, report: &mut Report) -> anyhow::Result<()> {
     for kind in [
         ResourceKind::WakeUp,
+        ResourceKind::BackupTimer,
         ResourceKind::Runner,
-        ResourceKind::Redis,
         ResourceKind::Receiver,
     ] {
         // A crontab line names its home itself; only a manager's report of a
@@ -390,8 +390,10 @@ fn discover_under(
 ) -> anyhow::Result<Vec<Definition>> {
     let mut found = Vec::new();
     for &scheduler in under {
-        // Cron keeps only the wake-up.
-        if scheduler == Scheduler::Crontab && kind != ResourceKind::WakeUp {
+        // Cron keeps only the wake-up and daily backup timer.
+        if scheduler == Scheduler::Crontab
+            && !matches!(kind, ResourceKind::WakeUp | ResourceKind::BackupTimer)
+        {
             continue;
         }
         let request = Request {
@@ -400,16 +402,15 @@ fn discover_under(
         };
         let candidates = match kind {
             ResourceKind::WakeUp => vec![tick(&request)],
+            ResourceKind::BackupTimer => vec![super::_backup::identity(&request)],
             ResourceKind::Runner => vec![runner(&request)],
-            ResourceKind::Redis => vec![native(&request, "redis", &[], None)],
+            ResourceKind::Nats => vec![native(&request, NATS, &[], None)],
             ResourceKind::Receiver => receiver_ports(&request)?
                 .into_iter()
                 .map(|port| receiver_unit(&request, port))
                 .collect(),
             // A runtime project is no service of any scheduler.
-            ResourceKind::LocalRedis | ResourceKind::Graphify | ResourceKind::RuntimeProject => {
-                vec![]
-            }
+            ResourceKind::Graphify | ResourceKind::RuntimeProject => vec![],
         };
         for candidate in candidates {
             if candidate.present()? {
@@ -538,9 +539,27 @@ pub(super) fn reconcile(
     let paths = desired.files.keys().cloned().collect::<Vec<_>>();
     if desired.scheduler == Scheduler::Crontab && desired.locations.crontab_file.is_some() {
         if !request.check {
-            crate::install::register(request.scheduler, &request.wake)?;
+            if desired.name == ResourceKind::WakeUp {
+                crate::install::register(request.scheduler, &request.wake)?;
+            } else {
+                crate::install::register_crontab_line(
+                    desired.locations.crontab_file.as_deref(),
+                    marker(&desired.unit),
+                    &desired.unit,
+                )?;
+            }
         }
-        report.finding(desired.name, "file_only: cron table is materialized but not registered; configure native scheduling for wake-up");
+        let subject = if desired.name == ResourceKind::BackupTimer {
+            "backup timer"
+        } else {
+            "wake-up"
+        };
+        report.finding(
+            desired.name,
+            format!(
+                "file_only: cron table is materialized but not registered; configure native scheduling for {subject}"
+            ),
+        );
         report.resource(
             desired.name,
             Disposition::Unmet,
@@ -589,9 +608,11 @@ pub(super) fn reconcile(
     desired.write(request.home)?;
     if desired.name == ResourceKind::WakeUp {
         crate::install::register(request.scheduler, &request.wake)?;
+    } else if desired.name == ResourceKind::BackupTimer && desired.scheduler == Scheduler::Crontab {
+        crate::install::register_crontab_line(None, marker(&desired.unit), &desired.unit)?;
     } else {
-        // A changed Redis or runner service restarts, so the written
-        // configuration is the one running.
+        // A changed NATS server, runner, or backup timer registration reloads so
+        // the written configuration is the one active.
         if active {
             stop(desired)?;
         }
@@ -778,6 +799,17 @@ pub(super) fn runner_service(
         }
         return Ok(cause);
     }
+    if request.defer_runner_restart {
+        return reconcile_runner_deferred(
+            request.home,
+            desired,
+            changed,
+            &others,
+            paths,
+            projects,
+            report,
+        );
+    }
     replace_others(&others, complete, report)?;
     let existed = desired.present()?;
     desired.write(request.home)?;
@@ -815,6 +847,57 @@ pub(super) fn runner_service(
         ),
     );
     Ok(None)
+}
+
+/// Non-destructive runner-service convergence for `--self-update-from-service`:
+/// never invokes `stop(desired)` against the active runner service.
+fn reconcile_runner_deferred(
+    home: &Home,
+    desired: &Definition,
+    changed: bool,
+    others: &[Definition],
+    paths: Vec<PathBuf>,
+    projects: &[String],
+    report: &mut Report,
+) -> anyhow::Result<Option<String>> {
+    if !changed && others.is_empty() {
+        report.resource(
+            desired.name,
+            Disposition::Reused,
+            paths,
+            projects,
+            format!(
+                "{}: definition unchanged; restart deferred to runner service",
+                desired.label()
+            ),
+        );
+        return Ok(None);
+    }
+    if changed && others.is_empty() && desired.scheduler == Scheduler::SystemdUser {
+        desired.locations.verify_systemd()?;
+        desired.write(home)?;
+        required(&["systemctl", "--user", "daemon-reload"])?;
+        required(&["systemctl", "--user", "enable", &desired.unit])?;
+        report.resource(
+            desired.name,
+            Disposition::Repaired,
+            paths,
+            projects,
+            format!(
+                "{}: unit updated and enabled; restart deferred to runner service",
+                desired.label()
+            ),
+        );
+        return Ok(None);
+    }
+    let cause = if !others.is_empty() {
+        "another service manager holds it; run instrukt install"
+    } else {
+        "runner service definition changed under launchd; run instrukt install"
+    };
+    report.resource(desired.name, Disposition::Unmet, paths, projects, cause);
+    report.finding(desired.name, cause);
+    Ok(Some(cause.to_owned()))
 }
 
 /// Withdraws this home's definitions of `name` under every manager present.
@@ -878,8 +961,8 @@ pub(super) fn withdraw_legacy(
     };
     for kind in [
         ResourceKind::WakeUp,
+        ResourceKind::BackupTimer,
         ResourceKind::Runner,
-        ResourceKind::Redis,
         ResourceKind::Receiver,
     ] {
         for definition in discover_named(&legacy, kind)? {
@@ -972,10 +1055,17 @@ fn named_home(text: &str) -> Option<String> {
 }
 
 /// The marker a crontab definition's line ends with: this home's
-/// `# instrukt-tick` marker.
+/// `# instrukt-tick` or `# instrukt-backup` marker.
 fn marker(unit: &str) -> &str {
-    unit.rfind(crate::install::CRON_MARKER)
-        .map_or(unit, |at| &unit[at..])
+    for prefix in [
+        crate::install::BACKUP_CRON_MARKER,
+        crate::install::CRON_MARKER,
+    ] {
+        if let Some(at) = unit.rfind(prefix) {
+            return &unit[at..];
+        }
+    }
+    unit
 }
 /// The line of `table` marked with `marker`.
 fn marked_line(table: &str, marker: &str) -> Option<String> {
@@ -1126,13 +1216,7 @@ fn stop(d: &Definition) -> anyhow::Result<()> {
         }
         Scheduler::Crontab => {
             let current = crate::install::read_crontab(d.locations.crontab_file.as_deref())?;
-            let marker = marker(&d.unit);
-            let text = current
-                .lines()
-                .filter(|line| !line.trim_end().ends_with(marker))
-                .collect::<Vec<_>>()
-                .join("\n")
-                + "\n";
+            let text = crate::install::remove_marked_line(&current, marker(&d.unit));
             crate::install::write_crontab(d.locations.crontab_file.as_deref(), &text)?;
         }
     }
@@ -1248,7 +1332,7 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
         } else if name == RUNNER {
             ResourceKind::Runner
         } else {
-            ResourceKind::Redis
+            ResourceKind::Nats
         },
         unit,
         scheduler: request.scheduler,
@@ -1262,6 +1346,10 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
 /// launchd, `instrukt-runner.service` under systemd, with the home's suffix
 /// for a home other than `~/.instrukt`.
 const RUNNER: &str = "runner";
+
+/// The local NATS server's name in its unit: `ai.instrukt.nats` under
+/// launchd, `instrukt-nats.service` under systemd, with the home's suffix.
+const NATS: &str = "nats";
 
 /// The seconds between two starts of a runner service that exited.
 const RETRY_SECONDS: u32 = 5;
@@ -1355,12 +1443,14 @@ pub(super) fn runner(request: &Request<'_>) -> Definition {
     )
 }
 
-pub(super) fn redis(request: &Request<'_>, executable: &Path, config: &Path) -> Definition {
+/// The local NATS server running `executable` with `config`.
+pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> Definition {
     native(
         request,
-        "redis",
+        NATS,
         &[
             executable.display().to_string(),
+            "-c".into(),
             config.display().to_string(),
         ],
         None,
@@ -1428,5 +1518,51 @@ mod tests {
         ] {
             assert!(systemd_assignments(printed).is_err(), "{printed}");
         }
+    }
+
+    #[test]
+    fn deferred_runner_reconcile_reuses_unchanged_and_reports_changed_launchd_without_stopping() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let locations = crate::install::SchedulerLocations {
+            launch_agents: dir.path().join("LaunchAgents"),
+            systemd: dir.path().join("systemd"),
+            crontab_file: None,
+            environment: BTreeMap::new(),
+        };
+        let plist = locations.launch_agents.join("ai.instrukt.runner.plist");
+        let mut files = BTreeMap::new();
+        files.insert(plist.clone(), "<plist/>".into());
+        let desired = Definition {
+            name: ResourceKind::Runner,
+            unit: "ai.instrukt.runner".into(),
+            scheduler: Scheduler::Launchd,
+            locations,
+            files,
+            kept: BTreeMap::new(),
+            probe: None,
+        };
+        let paths = vec![plist];
+
+        // Unchanged definition -> Reused, zero findings, no service-manager stop call.
+        let mut reused = Report::default();
+        assert!(
+            reconcile_runner_deferred(&home, &desired, false, &[], paths.clone(), &[], &mut reused)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reused.resources[0].disposition, Disposition::Reused);
+        assert!(reused.findings.is_empty());
+
+        // Changed launchd plist -> Unmet finding naming `instrukt install`, no stop call.
+        let mut unmet = Report::default();
+        assert!(
+            reconcile_runner_deferred(&home, &desired, true, &[], paths, &[], &mut unmet)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(unmet.resources[0].disposition, Disposition::Unmet);
+        assert_eq!(unmet.findings.len(), 1);
     }
 }

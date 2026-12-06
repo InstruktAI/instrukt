@@ -59,6 +59,9 @@ impl FakeRuntime {
     pub fn consume(&self, id: &str) {
         self.fake.consume(id);
     }
+    pub fn archive(&self, id: &str) {
+        self.fake.archive(id);
+    }
     pub fn notifications(&self) -> Vec<String> {
         std::fs::read_to_string(self.state_dir().join("notifications"))
             .unwrap_or_default()
@@ -86,6 +89,15 @@ impl FakeRuntime {
     pub fn opening(&self, id: &str) -> String {
         self.fake.message(id, 0)
     }
+    pub fn folder(&self, id: &str) -> std::path::PathBuf {
+        self.fake.folder(id)
+    }
+    pub fn worktree(&self, id: &str) -> Option<std::path::PathBuf> {
+        self.fake.worktree_if_present(id)
+    }
+    pub fn branch(&self, id: &str) -> Option<String> {
+        self.fake.branch(id)
+    }
     pub fn started_count(&self) -> usize {
         self.fake.threads().len()
     }
@@ -98,11 +110,31 @@ impl FakeRuntime {
     pub fn state_dir(&self) -> &Path {
         self.fake.state_dir()
     }
+    pub fn fake(&self) -> &FakeT3 {
+        &self.fake
+    }
 }
 pub fn global_layer(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]) {
     global_layer_with(env, modules, runtimes, "");
 }
 pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime], extra: &str) {
+    write_global_layer(env, modules, runtimes, extra, true);
+}
+pub fn global_layer_without_nats(
+    env: &TestEnv,
+    modules: &str,
+    runtimes: &[&FakeRuntime],
+    extra: &str,
+) {
+    write_global_layer(env, modules, runtimes, extra, false);
+}
+fn write_global_layer(
+    env: &TestEnv,
+    modules: &str,
+    runtimes: &[&FakeRuntime],
+    extra: &str,
+    with_nats: bool,
+) {
     let file = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let notify = runtimes
@@ -114,15 +146,26 @@ pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]
             )
         })
         .unwrap_or_default();
-    let redis = if modules.contains("events: true") {
-        format!("redis:\n  cluster:\n    url: '{}'\n", env.redis_url())
+    let nats = if with_nats && !extra.contains("nats:") {
+        env.nats_declaration()
     } else {
         String::new()
+    };
+    let llm = if !extra.contains("llm:") {
+        "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+    } else {
+        ""
+    };
+    let modules_line = if modules.trim().is_empty() {
+        String::new()
+    } else {
+        format!("modules: {{{modules}}}\n")
     };
     std::fs::write(
         file,
         format!(
-            "schema_version: 1\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{redis}{extra}"
+            "schema_version: {}\n{modules_line}runner:\n  runtime: t3\n{notify}{nats}{llm}{extra}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
     .unwrap();

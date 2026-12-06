@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use super::PublicationError;
+use super::{_company_base, PublicationError};
 use crate::config::{self, CONFIG_FILE_NAME};
 use crate::docs::SourceFile;
 use crate::fsx::atomic_write;
@@ -47,23 +47,6 @@ pub(super) fn root_document_on_disk(root: &Path) -> Result<Option<Vec<u8>>, std:
         Err(err) if gone(&err) => Ok(None),
         Err(err) => Err(err),
     }
-}
-
-/// Whether the working tree at `root` holds nothing at `rel`, the place of an
-/// entry index: no file there and no link at or above it, as
-/// [`EntryIndex::Absent`] states for a view.
-pub(super) fn entry_index_absent_on_disk(root: &Path, rel: &str) -> Result<bool, std::io::Error> {
-    let mut at = root.to_path_buf();
-    for part in rel.split('/') {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.file_type().is_symlink() => return Ok(false),
-            Ok(_) => {}
-            Err(err) if gone(&err) => return Ok(true),
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(!std::fs::symlink_metadata(&at)?.is_file())
 }
 
 /// The project a sync publishes.
@@ -143,10 +126,10 @@ pub(super) fn canonical_main(primary: &Path) -> Result<(String, CommitSha), Publ
     Ok((branch, commit))
 }
 
-/// The files of one view of a repository that publication reads: every
-/// file below `docs/`, by its place and whatever its name, the root
-/// `instrukt.yaml`, and every `AGENTS.md` and `AGENTS.override.md`. Regular files only; symbolic links
-/// and submodules are never followed. A symbolic link is recorded by its
+/// The ordinary files of one view of a repository that publication reads:
+/// admitted files below `docs/`, the root `instrukt.yaml`, and admitted
+/// `AGENTS.md` and `AGENTS.override.md` files. Regular files only; symbolic
+/// links and submodules are never followed. An admitted link is recorded by its
 /// path and nothing is read through it, itself or a folder above a file,
 /// so what names a file through one can say so.
 #[derive(Debug, Clone, Default)]
@@ -155,7 +138,53 @@ pub(super) struct Committed {
     links: BTreeSet<String>,
 }
 
+pub(super) struct ReadIssue {
+    pub path: String,
+    pub reason: String,
+}
+
+enum ReadIssues<'a> {
+    Refuse,
+    Collect(&'a mut Vec<ReadIssue>),
+}
+
+impl ReadIssues<'_> {
+    fn note(&mut self, path: &str, error: PublicationError) -> Result<(), PublicationError> {
+        match self {
+            Self::Refuse => Err(error),
+            Self::Collect(issues) => {
+                issues.push(ReadIssue {
+                    path: path.to_owned(),
+                    reason: error.to_string(),
+                });
+                Ok(())
+            }
+        }
+    }
+}
+
 impl Committed {
+    /// Skill inputs plus output state — the skills folder, the catalog and
+    /// each earlier rendering's manifest whose version an entry carries
+    /// forward — with ignored source links still confined.
+    pub(super) fn working_tree_skills(root: &Path) -> Result<Self, PublicationError> {
+        let mut tree = Self::working_tree_places(
+            root,
+            Places {
+                folder: super::_plugin::SKILLS,
+                files: &[super::_plugin::CATALOG],
+                earlier_manifests: true,
+            },
+        )?;
+        for boundary in [CONFIG_FILE_NAME, "docs"] {
+            let above = links_at_or_above(root, boundary)?;
+            if above.is_empty() {
+                tree.links.extend(links_inside(root, boundary)?);
+            }
+            tree.links.extend(above);
+        }
+        Ok(tree)
+    }
     /// Reads the files of `commit` in the repository at `repo`.
     pub(super) fn read(repo: &Path, commit: &CommitSha) -> Result<Self, PublicationError> {
         let listing = git::run_bytes(
@@ -174,7 +203,7 @@ impl Committed {
             else {
                 continue;
             };
-            if kind == "blob" && mode == LINK_MODE {
+            if kind == "blob" && mode == LINK_MODE && ordinary_source(path) {
                 links.insert(path.to_owned());
             }
             if kind != "blob" || !matches!(mode, "100644" | "100755") || !is_read(path) {
@@ -207,7 +236,7 @@ impl Committed {
             else {
                 continue;
             };
-            if stage == "0" && mode == LINK_MODE {
+            if stage == "0" && mode == LINK_MODE && ordinary_source(path) {
                 links.insert(path.to_owned());
             }
             if stage != "0" || !matches!(mode, "100644" | "100755") || !is_read(path) {
@@ -237,7 +266,7 @@ impl Committed {
         let mut rest = output.as_slice();
         for (object, path) in wanted {
             let (contents, after) =
-                next_blob(rest).ok_or_else(|| PublicationError::UnreadableObject {
+                git::next_batch_blob(rest).ok_or_else(|| PublicationError::UnreadableObject {
                     object: object.clone(),
                     path: path.clone(),
                 })?;
@@ -250,13 +279,13 @@ impl Committed {
         })
     }
 
-    /// The files of the working tree whose root is `root`: in a git
+    /// The admitted files of the working tree whose root is `root`: in a git
     /// working tree, the tracked files and the untracked ones git does not
     /// ignore, with the root `instrukt.yaml` and every `AGENTS.md` and
     /// `AGENTS.override.md` read whether ignored or not; elsewhere every
     /// file below `root`.
     pub(super) fn working_tree(root: &Path) -> Result<Self, PublicationError> {
-        Self::working_tree_with(root, None)
+        Self::working_tree_with(root, None, &mut ReadIssues::Refuse, is_read)
     }
 
     /// The files of the working tree whose root is `root`, as
@@ -270,14 +299,51 @@ impl Committed {
         root: &Path,
         places: Places<'_>,
     ) -> Result<Self, PublicationError> {
-        Self::working_tree_with(root, Some(places))
+        Self::working_tree_with(root, Some(places), &mut ReadIssues::Refuse, is_read)
+    }
+
+    /// A checkout view that also records ignored links on every budget input
+    /// surface, without following any of them.
+    pub(super) fn working_tree_confined_docs(
+        root: &Path,
+    ) -> Result<(Self, Vec<ReadIssue>), PublicationError> {
+        let above = links_at_or_above(root, "docs/general")?;
+        if above.is_empty() && !root.join("docs/general").is_dir() {
+            return Ok((Self::default(), Vec::new()));
+        }
+        let mut failures = Vec::new();
+        let mut issues = ReadIssues::Collect(&mut failures);
+        let mut view = Self::working_tree_with(root, None, &mut issues, is_budget_read)?;
+        for relative in [
+            CONFIG_FILE_NAME,
+            "docs",
+            "docs/general",
+            "docs/domain",
+            super::_units::PLACE,
+        ] {
+            match links_at_or_above(root, relative) {
+                Ok(above) => {
+                    if above.is_empty() {
+                        match links_inside(root, relative) {
+                            Ok(links) => view.links.extend(links),
+                            Err(error) => issues.note(relative, error)?,
+                        }
+                    }
+                    view.links.extend(above);
+                }
+                Err(error) => issues.note(relative, error)?,
+            }
+        }
+        Ok((view, failures))
     }
 
     fn working_tree_with(
         root: &Path,
         places: Option<Places<'_>>,
+        issues: &mut ReadIssues<'_>,
+        source: fn(&str) -> bool,
     ) -> Result<Self, PublicationError> {
-        let read = |path: &str| is_read(path) || places.is_some_and(|places| places.holds(path));
+        let read = |path: &str| source(path) || places.is_some_and(|places| places.holds(path));
         let mut paths: BTreeSet<String> = BTreeSet::new();
         if git::worktree_root(root)?.is_some() {
             let listed = |args: &[&str]| -> Result<Vec<String>, PublicationError> {
@@ -303,12 +369,29 @@ impl Committed {
             for entry in walkdir::WalkDir::new(root)
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| e.file_name() != ".git")
+                .filter_entry(|entry| {
+                    entry.file_name() != ".git" && ordinary_entry(root, entry.path())
+                })
             {
-                let entry = entry.map_err(|err| PublicationError::Io {
-                    path: err.path().unwrap_or(root).to_path_buf(),
-                    source: err.into(),
-                })?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        let path = error.path().unwrap_or(root).to_path_buf();
+                        let relative = path
+                            .strip_prefix(root)
+                            .unwrap_or(&path)
+                            .display()
+                            .to_string();
+                        issues.note(
+                            &relative,
+                            PublicationError::Io {
+                                path,
+                                source: error.into(),
+                            },
+                        )?;
+                        continue;
+                    }
+                };
                 if let Ok(rel) = entry.path().strip_prefix(root)
                     && let Some(rel) = rel.to_str()
                 {
@@ -319,6 +402,9 @@ impl Committed {
         let mut files = BTreeMap::new();
         let mut links = BTreeSet::new();
         for path in paths {
+            if !ordinary_source(&path) {
+                continue;
+            }
             // A link is recorded wherever it stands, a linked `docs` folder
             // included, so a read through it can say so.
             if !read(&path) {
@@ -333,9 +419,16 @@ impl Committed {
                 }
                 continue;
             }
-            if let Some(link) = linked_folder(root, &path)? {
-                links.insert(link);
-                continue;
+            match linked_folder(root, &path) {
+                Ok(Some(link)) => {
+                    links.insert(link);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    issues.note(&path, error)?;
+                    continue;
+                }
             }
             let full = root.join(safe_relative(&path)?);
             match std::fs::symlink_metadata(&full) {
@@ -346,19 +439,32 @@ impl Committed {
                 }
                 Ok(_) => continue,
                 Err(err) if gone(&err) => continue,
-                Err(source) => return Err(PublicationError::Io { path: full, source }),
+                Err(source) => {
+                    issues.note(&path, PublicationError::Io { path: full, source })?;
+                    continue;
+                }
             }
-            let bytes = std::fs::read(&full)
-                .map_err(|source| PublicationError::Io { path: full, source })?;
-            files.insert(path, bytes);
+            match std::fs::read(&full) {
+                Ok(bytes) => {
+                    files.insert(path, bytes);
+                }
+                Err(source) => issues.note(&path, PublicationError::Io { path: full, source })?,
+            }
         }
         // The place for units is read only where no link stands at, above
         // or inside it, whether git ignores the link or not.
-        let units_above = links_at_or_above(root, super::_units::PLACE)?;
-        if units_above.is_empty() {
-            links.extend(links_inside(root, super::_units::PLACE)?);
+        match links_at_or_above(root, super::_units::PLACE) {
+            Ok(above) => {
+                if above.is_empty() {
+                    match links_inside(root, super::_units::PLACE) {
+                        Ok(found) => links.extend(found),
+                        Err(error) => issues.note(super::_units::PLACE, error)?,
+                    }
+                }
+                links.extend(above);
+            }
+            Err(error) => issues.note(super::_units::PLACE, error)?,
         }
-        links.extend(units_above);
         if let Some(places) = places {
             for file in places.files {
                 links.extend(links_at_or_above(root, file)?);
@@ -480,12 +586,16 @@ pub(super) struct Places<'a> {
     /// The folder, without a trailing `/`.
     pub folder: &'a str,
     pub files: &'a [&'a str],
+    /// Whether every earlier rendering's plugin manifest is read too.
+    pub earlier_manifests: bool,
 }
 
 impl Places<'_> {
-    /// Whether `path` is the file, or lies inside the folder.
+    /// Whether `path` is one of the files, an earlier rendering's manifest
+    /// where those are read, or lies inside the folder.
     fn holds(&self, path: &str) -> bool {
         self.files.contains(&path)
+            || (self.earlier_manifests && super::_plugin::is_earlier_manifest(path))
             || path
                 .strip_prefix(self.folder)
                 .is_some_and(|rest| rest.starts_with('/'))
@@ -517,9 +627,17 @@ fn links_at_or_above(root: &Path, place: &str) -> Result<Vec<String>, Publicatio
     Ok(links)
 }
 
-/// Each symbolic link anywhere inside the folder `folder` below `root`, by
-/// its repository-relative path; none when the folder is absent or is
-/// itself no folder.
+fn is_budget_read(path: &str) -> bool {
+    ordinary_source(path)
+        && (path == CONFIG_FILE_NAME
+            || path.starts_with("docs/general/")
+            || path.starts_with("docs/domain/")
+            || path.starts_with("docs/_compressed/general/")
+            || path.starts_with("docs/_compressed/domain/"))
+}
+
+/// Each admitted symbolic link inside `folder`, by repository-relative path;
+/// none when the folder is absent or is itself no folder.
 fn links_inside(root: &Path, folder: &str) -> Result<Vec<String>, PublicationError> {
     let dir = root.join(safe_relative(folder)?);
     match std::fs::symlink_metadata(&dir) {
@@ -529,7 +647,12 @@ fn links_inside(root: &Path, folder: &str) -> Result<Vec<String>, PublicationErr
         Err(source) => return Err(PublicationError::Io { path: dir, source }),
     }
     let mut links = Vec::new();
-    for entry in walkdir::WalkDir::new(&dir).follow_links(false).min_depth(1) {
+    for entry in walkdir::WalkDir::new(&dir)
+        .follow_links(false)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| ordinary_entry(root, entry.path()))
+    {
         let entry = entry.map_err(|err| PublicationError::Io {
             path: err.path().unwrap_or(&dir).to_path_buf(),
             source: err.into(),
@@ -595,39 +718,40 @@ pub(super) fn safe_relative(path: &str) -> Result<PathBuf, PublicationError> {
 }
 
 fn is_read(path: &str) -> bool {
-    path == CONFIG_FILE_NAME
-        || path.starts_with("docs/")
-        || path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| ENTRYPOINT_FILE_NAMES.contains(&name))
+    ordinary_source(path)
+        && (path == CONFIG_FILE_NAME
+            || path.starts_with("docs/")
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| ENTRYPOINT_FILE_NAMES.contains(&name)))
 }
 
-/// Splits one `cat-file --batch` record off `output`: its contents and
-/// what follows it.
-fn next_blob(output: &[u8]) -> Option<(&[u8], &[u8])> {
-    let newline = output.iter().position(|b| *b == b'\n')?;
-    let header = std::str::from_utf8(output.get(..newline)?).ok()?;
-    let size: usize = header.rsplit(' ').next()?.parse().ok()?;
-    let start = newline + 1;
-    let contents = output.get(start..start + size)?;
-    let after = output.get(start + size + 1..)?;
-    Some((contents, after))
+/// Release-only company knowledge is supplied by its explicit compiler source.
+fn ordinary_source(path: &str) -> bool {
+    ![_company_base::ROOT, _company_base::UNIT_ROOT]
+        .iter()
+        .any(|root| {
+            path == *root
+                || path
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
+pub(super) fn ordinary_entry(root: &Path, path: &Path) -> bool {
+    ordinary_source(
+        &path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn batch_output_splits_into_blobs() {
-        let output = b"aaa blob 3\nabc\nbbb blob 0\n\n";
-        let (first, rest) = next_blob(output).unwrap();
-        assert_eq!(first, b"abc");
-        let (second, rest) = next_blob(rest).unwrap();
-        assert_eq!(second, b"");
-        assert!(rest.is_empty());
-    }
 
     #[test]
     fn a_link_above_the_folder_is_recorded_and_nothing_behind_it_is_walked() {
@@ -644,6 +768,7 @@ mod tests {
             Places {
                 folder: "plugins/acme",
                 files: &[".claude-plugin/marketplace.json"],
+                earlier_manifests: false,
             },
         )
         .unwrap();

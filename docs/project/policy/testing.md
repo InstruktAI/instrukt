@@ -1,46 +1,39 @@
 ---
-description: Instrukt opts into test authorship with isolated real-binary CLI tests and spec-bound behavior.
+description: Instrukt applies the SDLC testing policy with isolated real-binary CLI tests and spec-bound behavior.
 ---
 # Testing — Policy
 
 ## Rules
 
-### Project opt-in and scope
+### Project scope
 
-This repository authors new tests under the opt-in doctrine in
-`sdlc/policy/testing`. It adapts the generic Rust discipline in
-`sdlc/policy/rust/testing` to instrukt's CLI and repository boundaries.
+This repository applies `sdlc/policy/testing` and adapts the generic Rust
+discipline in `sdlc/policy/rust/testing` to instrukt's CLI and repository
+boundaries.
 
-- Pure logic has colocated unit tests: frontmatter, interpolation, runtime
-  selection, index patching and configuration-layer validation. These are the
-  Rust unit-test exception and do not require use-case bindings.
-- Feature-spec behavior has integration tests that run the real `instrukt`
-  binary, following the command-line rules of `sdlc/policy/rust/testing`.
-  They use the CLI crate's single `crates/instrukt-cli/tests/integration.rs`
-  target, with feature cases in `crates/instrukt-cli/tests/cases/<feature>.rs`;
-  only that package's tests can locate the built binary. Live configuration,
-  agent entrypoints and settings are never test destinations.
+- Put fast value decisions and deterministic in-memory interactions in the owning Rust module. Use `crates/<owner>/tests/` for focused integration through a crate's public interface, including tests needing an isolated store, loopback service or subprocess. Keep these out of the fast commit checks. Shared process state and test fixtures must be isolated under parallel execution.
+- Bind each use case at the smallest real caller surface that shows every promised outcome. At a crate's public surface use its spec-mirrored test file. When the outcome depends on the real command, runner, restart or their assembly, use the CLI crate's `crates/instrukt-cli/tests/integration.rs` target and `crates/instrukt-cli/tests/cases/<feature>.rs`. Only that package's tests can locate the built binary. Use isolated tool locations for every such test. Live configuration, agent entrypoints and settings are never test destinations.
 - Logging is isolated through the library's production `INSTRUKT_LOG_DIR`
   variable, set to a per-test directory and shared by subprocesses, hooks,
   background runners and log readers. The logger creates it when writing;
   inspection leaves it absent. Log isolation changes neither `HOME` nor XDG
   bases (`sdlc/policy/testing`).
-- CLI behavior uses no in-process mocks. For GitHub, the only legitimate fake
+- Real-binary tests use no in-process mocks. For GitHub, the only legitimate fake
   is a local HTTP server standing in for GitHub's API at the network line;
   the client remains real (`sdlc/concept/functional-test-boundary`). The GitHub
   API address is configurable (`github.api_url`, global layer) so tests and
   self-hosted GitHub can point it elsewhere.
-- Tests bind feature-spec use cases authored before the build by someone other
+- Acceptance tests bind feature-spec use cases authored before the build by someone other
   than the builder. Rust bindings use `// spec: <spec_id> <UC-id>`.
-  `instrukt specs coverage --check` checks them in CI once the command exists;
-  until then, review checks them by hand.
-- `insta` is limited to CLI text output, the contract agents read. `proptest`
-  exercises invariants such as patch idempotence. There is no coverage gate.
+  `instrukt specs coverage --check` enforces the binding ratchet. Review establishes whether the test actually proves its claimed scenario.
+- `insta` records CLI text output and the output boundaries listed under Exceptions. `proptest`
+  exercises invariants such as patch idempotence. The binding ratchet measures scenario coverage separately from source-code coverage.
 
 ### Checks and release
 
 The T3 release-contract suite is a bounded external-system check under
-`project/instrukt/spec/feature/runner/t3-contract`. Its dedicated CI jobs run
+`project/instrukt/spec/feature/runtime/t3-contract` (pinned at
+`crates/instrukt-runtime-t3/t3.version`). Its dedicated CI jobs run
 the real headless release and verify the existing T3 fake on the exercised
 surfaces, with provider-dependent exclusions reported explicitly. CLI-facing
 checks use the real binaries; adapter-only checks use existing public interfaces
@@ -48,7 +41,8 @@ without implementation visibility changes. The `t3-contract` feature selects
 this suite; missing prerequisites fail a selected run. The pre-commit hook and the
 default test commands run without a T3 release or provider.
 Each feature use case is realized by exactly one named test checking its
-complete situation and outcomes (`sdlc/policy/testing`, rule 8).
+complete situation and outcomes (`sdlc/policy/testing`, rule 8). The binding
+allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal failure belongs at its owner without that ID.
 
 
 - This repository's pre-commit check runs what the content of the commit
@@ -63,12 +57,18 @@ complete situation and outcomes (`sdlc/policy/testing`, rule 8).
   and the colocated unit tests for
   everything a crate is built from and everything its unit tests read: its
   sources and manifests, the files compiled into the program, the unit tests'
-  snapshots, and the two inputs that live outside the crates' folders: the
+  snapshots, and the inputs that live outside the crates' folders: the
   shared test support under `tests/support/`, which is compiled into unit
   tests, and the workflow flavor under `docs/domain/sdlc/workflow/`, which the
-  `instrukt-todos` unit tests run against. No commit runs the functional
+  `instrukt-todos` unit tests run against, and the release-authored source
+  assets consumed by `instrukt-core` under
+  `project/instrukt/spec/domain/publication` and
+  `project/instrukt/spec/domain/configuration`. The Rust check patterns and
+  `scripts/rust-crates.py` reader map include those source assets; the CI
+  classification includes them as Rust inputs too. No commit runs the functional
   tests. These are project tooling, not quality hooks installed by instrukt in
   adopting repositories.
+
 - A commit's checks take under ten seconds once what the commit changed is
   built. The budget counts running the validators, the linter and the unit
   tests; it does not count the compiler rebuilding changed crates. That
@@ -85,27 +85,34 @@ complete situation and outcomes (`sdlc/policy/testing`, rule 8).
   or repeating OS-independent checks across platforms:
   - On every pull request, Linux runs the OS-independent checks once,
     doctests and the full workspace test suite (built once and sharded across
-    parallel runners); macOS runs workspace clippy across all targets and the
-    macOS-specific test suite (launchd, module installation, Darwin
-    process-group cleanup, kqueue notifications, hooks and write-fence paths).
-    `main` requires these pull-request checks: a failing Linux test or scoped
-    macOS test blocks a pull request, not a commit.
-  - On every `main` push and tagged release, macOS runs workspace clippy
-    across all targets, the full workspace test suite and doctests; a failure
-    in a non-platform-specific test that manifests only on macOS is detected
-    by the full macOS job on `main` pushes and tagged releases and blocks
-    tagged release publication, not pull requests.
-  - A pull request runs, of the checks above, only those its changed files
-    reach, as `scripts/ci-changes.sh` classifies them; a `main` push or tagged
-    release runs every check. A shipped document or configuration file a
+    parallel runners). `main` requires these pull-request checks: a failing
+    Linux test blocks a pull request, not a commit. No macOS job runs on a
+    pull request or on a `main` push.
+  - Every night, on the head of `main`, and on every tagged release, macOS
+    runs workspace clippy across all targets, the full workspace test suite
+    and doctests. A failure that shows only on macOS is detected by that
+    job: a red nightly run marks `main` as failing, and a red run on a tagged
+    revision blocks that release's publication. Neither blocks a pull
+    request. A nightly run that was cancelled before its job ran, for want
+    of a hosted runner, says nothing about `main`: it is started again.
+  - A pull request runs, of the Linux checks above, only those its changed
+    files reach, as `scripts/ci-changes.sh` classifies them; a `main` push or
+    tagged release runs all of them. A shipped document or configuration file a
     workspace test reads is a Rust input, and a change to it runs the Rust
     checks alongside the document checks. A change confined to documents and
     configuration that no Rust check or test reads, root `instrukt.yaml`
     among them, reaches no Rust input:
     Linux builds the CLI binary and runs the document, configuration,
-    use-case coverage and instruction-file checks with it,
-    without the workspace test suite, doctests, macOS, the dependency audit,
+    use-case coverage, instruction-file, compressed-unit (`instrukt docs units`),
+    and runtime entrypoint budget (`instrukt docs budget`) checks with it,
+    without the workspace test suite, doctests, the dependency audit,
     the pinned contracts, or the commit checks whose inputs did not change.
+    On a `pull_request` run whose head branch is a pre-fold todo work branch
+    (`<slug>/work`, where `<slug>` matches the todo-slug grammar), CI passes
+    `--target <slug>` to both `instrukt docs units` and `instrukt docs budget`
+    so pending documentation owned by that todo is evaluated as delivered;
+    `main` pushes, tagged releases, `integrate` candidates, and non-todo
+    branches always run both checks against the current contract.
     Among the commit checks, fmt, clippy and the unit tests run when a Rust
     input changes, shellcheck when a script or a hook file changes, the
     size and suppression ratchet when a Rust, Python or shell file, a hook
@@ -119,8 +126,11 @@ complete situation and outcomes (`sdlc/policy/testing`, rule 8).
     run every check. Every check `main` requires reports on every pull request,
     skipping its steps rather than itself. CI runs for a branch only through
     its pull request.
-- A version tag produces release binaries for macOS arm64 and Linux
-  x86_64/arm64, and only from a revision that passed those checks.
+- A version tag produces `stable` release binaries for macOS arm64 and Linux
+  x86_64/arm64, and a green `main` commit, one on which every check above has
+  passed, macOS suite included, refreshes the `edge` release binaries for the
+  same targets (`project/instrukt/spec/domain/distribution`). No release
+  binary is built from a revision that did not pass those checks.
 - Code is synchronous by default; a crate that needs concurrent network I/O
   keeps it behind its own interface. Clippy runs with `-D warnings`, denying
   `dbg_macro` and `print_stdout` outside the command output writer.
@@ -180,19 +190,23 @@ so a missing record fails the test as a written one does. Two refusals leave
 no trace in the record: one by a process stopped between refusing a write and
 recording it, and one whose record can be neither appended to nor removed. In
 both the write that was attempted did not land. Independently authored use cases supply the expected outcomes;
-pure-logic units and property tests cover the Rust exception without replacing
-feature-level evidence.
+owner-level tests exercise internal decisions and interactions. Starting the runner for each variation adds cost while a test of a helper alone can miss a broken handoff.
 
 A missing tool is installed, not asked for: installing it is idempotent, and
 a refusal would only make a developer run the command the check could have
 run itself.
 
-Running OS-independent checks once on Linux, compiling the Linux test archive
-once for parallel shards, and scoping macOS pull-request runs to
-platform-specific surfaces keeps pull-request feedback fast while preserving
-full cross-platform verification on `main` and every tagged release.
+Running OS-independent checks once on Linux and compiling the Linux test
+archive once for parallel shards keeps pull-request feedback fast. Linux is
+the platform no author runs locally, so pull requests are gated there. The
+commit checks run the colocated unit tests on the author's own computer,
+which is macOS, so a macOS job on every pull request mostly repeats them and
+makes landing depend on a hosted macOS runner being available. Running the
+full macOS suite every night and on every tagged release keeps
+cross-platform verification: a failure that shows only on macOS is found
+within a day, among that day's merges, and never reaches a release.
 Running, of those checks, only the ones a pull request's files reach spares a
-change to documents no test reads the workspace test suite, macOS and every
+change to documents no test reads the workspace test suite and every
 check its files do not reach. A document a test reads is that test's input:
 sparing its change the suite would let a pull request pass that then turns
 `main` red. An unnamed, unreadable or unclassified change runs everything, so a
@@ -214,5 +228,5 @@ isolation, network-boundary fakes and scenario provenance.
 - In pure colocated unit tests, equality between a whole returned identifier, path or node id and the expected value is a value assertion, not a `TQ-07` string-content assertion. Substring, prefix, suffix or pattern assertions on such values remain `TQ-07` findings, and rendered text and messages stay governed by `TQ-07` and the CLI snapshot rule.
 - In CLI-crate integration tests, an `insta` snapshot may record the GitHub state the local GitHub fake holds after a command (issues, comments, project board fields and items), because that state is the outcome a developer sees on GitHub. It never records the requests themselves, never replaces assertions on CLI output, and never snapshots instrukt's internal state.
 - In CLI-crate integration tests, an `insta` snapshot may record a file a command writes for a developer to read, such as the evaluation report, because that file is the command's output. The test makes the file deterministic (a controlled clock and fixed inputs), and the snapshot never records instrukt's internal state.
-- In CLI-crate integration tests, an `insta` snapshot may record the input a conversation delivered to the runtime fake, because that input is what the company's agent reads. The test makes it deterministic (fixed message times and names, the delivery's boundary token replaced by a placeholder). The snapshot never records the requests to a provider, the messages a provider fake holds or instrukt's internal state.
-- In CLI-crate integration tests, an `insta` snapshot may record the messages the Slack fake received in a conversation, because those posts are what a person sees. The test makes them deterministic; the snapshot never records the requests themselves or instrukt's internal state.
+- At the actual runtime delivery boundary, an `insta` snapshot may record the input a conversation delivered to the runtime fake, because that input is what the company's agent reads. The test makes it deterministic (fixed message times and names, the delivery's boundary token replaced by a placeholder). The snapshot never records the requests to a provider, the messages a provider fake holds or instrukt's internal state.
+- At the actual Slack posting boundary, an `insta` snapshot may record the messages the Slack fake received in a conversation, because those posts are what a person sees. The test makes them deterministic; the snapshot never records the requests themselves or instrukt's internal state.

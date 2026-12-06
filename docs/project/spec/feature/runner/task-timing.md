@@ -63,9 +63,10 @@ that occurrence; completion/error still requires the matching outcome stamp.
 
 ### Wake-up installation and visibility
 
-`instrukt install` converges a single shared minute wake-up only when an
-adopted project's effective todos or events module needs it and `ticks: on`.
-Core-only adoption installs none. The native scheduler or tick-only cron
+`instrukt install` converges a single shared minute wake-up only when a
+configured `runner.runtime`, an adopted project's effective todos or history
+module, or a receive-only ingress needs it and `ticks: on`. Core-only adoption
+without `runner.runtime` installs none. The native scheduler or tick-only cron
 fallback calls `instrukt tick` every minute; no task has its own external
 registration. Installation, checks, repair and shared-resource withdrawal follow
 `project/instrukt/spec/feature/runner/module-installation`.
@@ -177,6 +178,7 @@ And the task supplies no timezone override
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runner/session-continuity](session-continuity.md)
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md)
 - [project/instrukt/spec/feature/runner/module-installation](module-installation.md)

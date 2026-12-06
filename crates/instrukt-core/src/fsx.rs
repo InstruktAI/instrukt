@@ -27,11 +27,37 @@ pub use _fence::{
 };
 
 /// Fences the locations the startup environment names in
-/// [`FENCE_VARIABLE`] for the rest of this process. Called once, first, by
-/// the binary; a record it names that cannot be opened stops the binary
-/// before it does anything.
+/// [`FENCE_VARIABLE`], together with the automatic development-build fence on
+/// `$HOME/.instrukt` and `$HOME/.local/bin/instrukt` for non-release builds,
+/// for the rest of this process. Called once, first, by the binary; a record
+/// it names that cannot be opened stops the binary before it does anything.
 pub fn fence(env: &crate::config::Env) -> Result<(), FenceRecordUnavailable> {
-    _fence::install(&env.write_fence())
+    let dev_roots = dev_build_fence_roots(crate::BUILD, env);
+    _fence::install_with_dev_roots(&env.write_fence(), &dev_roots)
+}
+
+fn dev_build_fence_roots(build: crate::BuildIdentity, env: &crate::config::Env) -> Vec<PathBuf> {
+    if build == crate::BuildIdentity::Release {
+        return Vec::new();
+    }
+    let Some(home) = env.get("HOME").filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    vec![
+        home.join(crate::home::HOME_DIR_NAME),
+        home.join(".local").join("bin").join("instrukt"),
+    ]
+}
+
+/// Whether `candidate` itself or what it resolves to (following symbolic links,
+/// resolving existing ancestors, and accounting for case-folding volumes) lies
+/// at or under `root`.
+pub(crate) fn path_under(candidate: &Path, root: &Path) -> bool {
+    _fence::path_under(candidate, root)
 }
 
 /// Whether this process refused a write at its fence: the binary then ends
@@ -59,7 +85,7 @@ pub fn fence_active() -> bool {
 /// [`std::fs::write`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::write(path, contents)
 }
 
@@ -113,14 +139,14 @@ pub fn set_permissions(
     path: impl AsRef<Path>,
     permissions: std::fs::Permissions,
 ) -> io::Result<()> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     std::fs::set_permissions(path, permissions)
 }
 
 /// [`File::create`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     File::create(path)
 }
 
@@ -128,7 +154,7 @@ pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
 /// no admission: [`File::open`] reads.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn open(options: &OpenOptions, path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit(path.as_ref())?;
+    _fence::admit_in_place(path.as_ref())?;
     options.open(path)
 }
 
@@ -287,7 +313,7 @@ fn admit_database(path: &Path, flags: rusqlite::OpenFlags) -> rusqlite::Result<(
         touched.extend([sidecar("-wal"), sidecar("-shm")]);
     }
     for file in touched {
-        _fence::admit(&file).map_err(|error| {
+        _fence::admit_in_place(&file).map_err(|error| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
                 Some(error.to_string()),
@@ -313,12 +339,90 @@ fn keeps_write_ahead_log(path: &Path, wal: &Path) -> bool {
 pub enum FsError {
     #[error("cannot write {path}: {source}")]
     Write { path: PathBuf, source: io::Error },
+    #[error("cannot read {path}: {source}")]
+    Read { path: PathBuf, source: io::Error },
+    #[error("{} is a symbolic link or escapes its owning root", path.display())]
+    Unconfined { path: PathBuf },
     #[error("cannot lock {path}: {source}")]
     Lock { path: PathBuf, source: io::Error },
     #[error("{path} is held by another instrukt process; gave up after {} s", crate::process::whole_seconds(*waited))]
     LockTimeout { path: PathBuf, waited: Duration },
     #[error("{path} has no parent directory")]
     NoParent { path: PathBuf },
+}
+
+/// The path `root/rel` with `root` resolved and every component of `rel` —
+/// including the leaf — confined below `root`.
+///
+/// Refused when `root` is a dangling symbolic link, when `rel` contains any
+/// non-normal component (`.`, `..`, root or prefix), or when any existing
+/// component below `root` (including the leaf itself) is a symbolic link.
+/// A `root` that itself resolves through a symbolic link to an existing
+/// directory (for example a symlinked `INSTRUKT_HOME` or `state/`) is
+/// accepted once resolved.
+pub fn confined(root: &Path, rel: &Path) -> Result<PathBuf, FsError> {
+    let base = match root.canonicalize() {
+        Ok(base) => base,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            match std::fs::symlink_metadata(root) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(FsError::Unconfined {
+                        path: root.to_path_buf(),
+                    });
+                }
+                Ok(_) => root.to_path_buf(),
+                Err(meta_err) if meta_err.kind() == io::ErrorKind::NotFound => root.to_path_buf(),
+                Err(source) => {
+                    return Err(FsError::Read {
+                        path: root.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+        }
+        Err(source) => {
+            return Err(FsError::Read {
+                path: root.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut path = base;
+    let mut exists = true;
+    for component in rel.components() {
+        let std::path::Component::Normal(part) = component else {
+            return Err(FsError::Unconfined {
+                path: root.join(rel),
+            });
+        };
+        path.push(part);
+        if !exists {
+            continue;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(FsError::Unconfined { path }),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => exists = false,
+            Err(source) => return Err(FsError::Read { path, source }),
+        }
+    }
+    Ok(path)
+}
+
+/// Whether a directory at `path` (or the nearest existing ancestor when `path`
+/// does not exist yet) is writable and searchable, asked of the file system
+/// with `access(2)` alone without opening a descriptor or creating directories.
+pub fn dir_writable(path: &Path) -> bool {
+    use rustix::fs::{Access, access};
+    let folder = Access::WRITE_OK | Access::EXEC_OK;
+    let mut at = Some(path);
+    while let Some(dir) = at {
+        if dir.exists() {
+            return dir.is_dir() && access(dir, folder).is_ok();
+        }
+        at = dir.parent();
+    }
+    false
 }
 
 /// Writes `contents` to `path` atomically: a temporary file in the same
@@ -368,7 +472,7 @@ pub fn atomic_write_with_permissions(
 /// An exclusive advisory lock on a lock file, held until dropped.
 #[derive(Debug)]
 pub struct LockGuard {
-    // Held only for its lock; the OS releases it when the file closes.
+    // Held only for its lock, which dropping the guard releases ([`release`]).
     _file: File,
     path: PathBuf,
 }
@@ -423,12 +527,18 @@ impl LockGuard {
     }
 }
 
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        release(&self._file, &self.path);
+    }
+}
+
 /// A shared advisory lock on a lock file, held until dropped. Any number
 /// of shared guards coexist; none coexists with a [`LockGuard`] on the same
 /// file.
 #[derive(Debug)]
 pub struct SharedLockGuard {
-    // Held only for its lock; the OS releases it when the file closes.
+    // Held only for its lock, which dropping the guard releases ([`release`]).
     _file: File,
     path: PathBuf,
 }
@@ -461,6 +571,24 @@ impl SharedLockGuard {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for SharedLockGuard {
+    fn drop(&mut self) {
+        release(&self._file, &self.path);
+    }
+}
+
+/// Releases the lock `file` holds, at once. The lock belongs to the open
+/// file description, which a child another thread is starting shares
+/// through its copy of the descriptor until it execs; closing only this
+/// descriptor would leave the lock held for that child's lifetime, while
+/// unlocking releases it for every copy. A failed unlock leaves the lock to
+/// go when the last copy closes.
+fn release(file: &File, path: &Path) {
+    if let Err(error) = file.unlock() {
+        tracing::warn!(event = "lock_release_failed", path = %path.display(), error = %error);
     }
 }
 
@@ -534,9 +662,50 @@ mod tests {
             "{refused:?}"
         );
         drop(held);
-        // A child forked by another thread may hold a copy of the lock's
-        // descriptor until it execs, so freeing is observed with a bound.
-        assert!(LockGuard::acquire(&lock, Duration::from_secs(5)).is_ok());
+        assert!(LockGuard::try_acquire(&lock).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_at_once_while_other_threads_start_programs() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("locks/key.lock");
+        let stop = Arc::new(AtomicBool::new(false));
+        // Each route std takes to start a program: `posix_spawn` for a
+        // program named by path, `fork` and `exec` once `PATH` is changed.
+        let starters: Vec<_> = [false, true]
+            .into_iter()
+            .map(|forks| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut command = if forks {
+                            let mut command = std::process::Command::new("true");
+                            command.env("PATH", "/usr/bin:/bin");
+                            command
+                        } else {
+                            std::process::Command::new("/usr/bin/true")
+                        };
+                        command.status().unwrap();
+                    }
+                })
+            })
+            .collect();
+        let refused = (0..300)
+            .filter(|_| {
+                let held = LockGuard::acquire(&lock, Duration::from_secs(5)).unwrap();
+                std::thread::sleep(Duration::from_micros(300));
+                drop(held);
+                LockGuard::try_acquire(&lock).unwrap().is_none()
+            })
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        for starter in starters {
+            starter.join().unwrap();
+        }
+        assert_eq!(refused, 0, "a released lock was still held");
     }
 
     #[test]
@@ -557,5 +726,90 @@ mod tests {
         );
         drop(held);
         assert!(SharedLockGuard::acquire(&lock, Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn confined_enforces_root_resolution_and_leaf_inclusive_symlink_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let real_root = dir.path().join("real-root");
+        std::fs::create_dir_all(real_root.join("sub")).unwrap();
+        std::fs::write(real_root.join("sub/file.txt"), b"ok").unwrap();
+        let canonical_root = real_root.canonicalize().unwrap();
+
+        // Normal existing and absent paths succeed under real root.
+        assert_eq!(
+            confined(&real_root, Path::new("sub/file.txt")).unwrap(),
+            canonical_root.join("sub/file.txt")
+        );
+        assert_eq!(
+            confined(&real_root, Path::new("sub/new/child.txt")).unwrap(),
+            canonical_root.join("sub/new/child.txt")
+        );
+
+        // Resolved symlinked root (e.g. symlinked INSTRUKT_HOME or state/) is accepted.
+        let linked_root = dir.path().join("linked-root");
+        std::os::unix::fs::symlink(&real_root, &linked_root).unwrap();
+        assert_eq!(
+            confined(&linked_root, Path::new("sub/file.txt")).unwrap(),
+            canonical_root.join("sub/file.txt")
+        );
+
+        // Dangling symlink root is refused.
+        let dangling_root = dir.path().join("dangling-root");
+        std::os::unix::fs::symlink(outside.path().join("missing"), &dangling_root).unwrap();
+        assert!(matches!(
+            confined(&dangling_root, Path::new("file.txt")),
+            Err(FsError::Unconfined { .. })
+        ));
+
+        // Non-normal components (`..`, absolute) are refused.
+        assert!(matches!(
+            confined(&real_root, Path::new("../escape")),
+            Err(FsError::Unconfined { .. })
+        ));
+        assert!(matches!(
+            confined(&real_root, Path::new("/etc/passwd")),
+            Err(FsError::Unconfined { .. })
+        ));
+
+        // Intermediate symlink is refused.
+        std::os::unix::fs::symlink(outside.path(), real_root.join("escape-dir")).unwrap();
+        assert!(matches!(
+            confined(&real_root, Path::new("escape-dir/file.txt")),
+            Err(FsError::Unconfined { .. })
+        ));
+
+        // Leaf symlink is refused.
+        let target = outside.path().join("secret.txt");
+        std::fs::write(&target, b"secret").unwrap();
+        std::os::unix::fs::symlink(&target, real_root.join("sub/leaf-link")).unwrap();
+        assert!(matches!(
+            confined(&real_root, Path::new("sub/leaf-link")),
+            Err(FsError::Unconfined { .. })
+        ));
+    }
+
+    #[test]
+    fn dir_writable_walks_to_nearest_existing_ancestor_without_creating_dirs() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a/b/c");
+        assert!(dir_writable(&nested));
+        assert!(!dir.path().join("a").exists());
+
+        let readonly = dir.path().join("ro");
+        std::fs::create_dir(&readonly).unwrap();
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = readonly.join("missing/child");
+        let writable_under_ro = dir_writable(&blocked);
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!writable_under_ro);
+        assert!(!readonly.join("missing").exists());
+
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!dir_writable(&file.join("child")));
     }
 }

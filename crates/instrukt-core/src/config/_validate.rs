@@ -12,7 +12,7 @@ use super::_features::{Feature, availability};
 use super::_interpolate::{Interpolator, Mode, join, key_text};
 use super::_layer::{Layer, read_usable};
 use super::_module::Module;
-use super::_runtime::Runtime;
+use super::_runtime::{RuntimeDeclaration, resolve_runtime};
 use super::_schema::{self, DEFAULT_GITHUB_API_URL, KeyFinding, LayerKind};
 use crate::home::Home;
 
@@ -74,14 +74,14 @@ fn findings_in_scope(
             // is this company's finding.
             let declared = match given.agents {
                 Some(agents) => Ok(agents.clone()),
-                None => super::Agents::load(&home.for_inspection()),
+                None => super::Agents::load(home),
             };
             super::_company::check_profiles(name, profiles, &declared, &mut found);
         }
         if value.get("connectors").is_some() {
             let declared = match given.agents {
                 Some(agents) => Ok(agents.clone()),
-                None => super::Agents::load(&home.for_inspection()),
+                None => super::Agents::load(home),
             };
             found.extend(connector_roles(home, name, value, declared.as_ref().ok()));
         }
@@ -107,8 +107,11 @@ fn findings_in_scope(
     }
     if let Layer::Project(root) = layer {
         found.extend(code_on_github(root, value, global.as_ref())?);
+        if todos_on(value, global.as_ref())? {
+            found.extend(super::_llm::todos_screening_finding(home, global.as_ref()));
+        }
         found.extend(super::_review::findings(
-            &home.for_inspection(),
+            home,
             root,
             value,
             global.as_ref(),
@@ -122,6 +125,24 @@ fn findings_in_scope(
             value,
             &super::SecretSource::Machine,
         ));
+    }
+    if layer.kind() == LayerKind::Global {
+        let backup = value
+            .get(super::_backup::BACKUP_KEY)
+            .filter(|v| !v.is_null());
+        let llm = value
+            .get(super::_llm::LLM_KEY)
+            .filter(|v| !v.is_null() && super::_llm::needs_secret_snapshot(v));
+        if backup.is_some() || llm.is_some() {
+            let machine_secrets =
+                super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine);
+            if let Some(backup) = backup {
+                super::_backup::check_secrets(backup, &machine_secrets, &mut found);
+            }
+            if let Some(llm) = llm {
+                super::_llm::check_secrets(llm, &machine_secrets, &mut found);
+            }
+        }
     }
     if layer.kind() == LayerKind::Global
         && let Some(ingress) = value.get("ingress")
@@ -152,7 +173,7 @@ fn findings_in_scope(
         // is invalid leaves them unchecked.
         let declared = match given.agents {
             Some(agents) => Some(agents.clone()),
-            None => super::Agents::load(&home.for_inspection()).ok(),
+            None => super::Agents::load(home).ok(),
         };
         if let Some(agents) = declared {
             for (role, selection) in agents.roles {
@@ -178,42 +199,30 @@ fn findings_in_scope(
     if layer.kind() != LayerKind::Company {
         workflow_capabilities(home, &effective, &mut found);
     }
-    if other_projects
-        && layer.kind() == LayerKind::Global
-        && effective
-            .get("modules")
-            .and_then(|m| m.get("todos"))
-            .and_then(Value::as_bool)
-            == Some(true)
-    {
-        let projects: Vec<Option<Value>> = match given.projects {
-            Some(projects) => projects.iter().map(|(_, value)| value.clone()).collect(),
-            None => {
-                let records =
-                    crate::publication::PublishedRecord::load_all(home).map_err(|error| {
-                        ConfigError::InvalidValue {
-                            key: "modules.todos".into(),
-                            message: error.to_string(),
-                        }
-                    })?;
-                records
-                    .into_iter()
-                    .filter(|p| p.checkout.is_dir())
-                    .map(|p| read_usable(home, &Layer::Project(p.checkout)))
-                    .collect::<Result<_, _>>()?
+    if layer.kind() == LayerKind::Global {
+        let mut any_project_todos = false;
+        if other_projects {
+            let projects: Vec<Option<Value>> = match given.projects {
+                Some(projects) => projects.iter().map(|(_, value)| value.clone()).collect(),
+                None => super::_llm::published_project_layers(home, value)?,
+            };
+            for project_value in projects {
+                let selected = effective_value(Some(value), project_value.as_ref())?;
+                if effective_todos_on(&selected) {
+                    any_project_todos = true;
+                    if selected
+                        .get("workflow")
+                        .and_then(|w| w.get("domain"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|domain| domain != "sdlc")
+                    {
+                        workflow_capabilities(home, &selected, &mut found);
+                    }
+                }
             }
-        };
-        for project_value in projects {
-            let selected = effective_value(Some(value), project_value.as_ref())?;
-            // The default flow was checked above; project-specific selections join admission too.
-            if selected
-                .get("workflow")
-                .and_then(|w| w.get("domain"))
-                .and_then(Value::as_str)
-                .is_some_and(|domain| domain != "sdlc")
-            {
-                workflow_capabilities(home, &selected, &mut found);
-            }
+        }
+        if any_project_todos {
+            found.extend(super::_llm::todos_screening_finding(home, Some(value)));
         }
     }
     Ok(found
@@ -360,14 +369,19 @@ pub(crate) fn company_identity(
     }
 }
 
-/// Whether `modules.todos` is on in the configuration project layer
-/// `value` takes part in, judged with the machine's `global` layer.
-pub(crate) fn todos_on(value: &Value, global: Option<&Value>) -> Result<bool, ConfigError> {
-    Ok(effective_value(global, Some(value))?
+/// Whether `modules.todos` is on in an already-computed effective value.
+pub(crate) fn effective_todos_on(effective: &Value) -> bool {
+    effective
         .get("modules")
         .and_then(|m| m.get(Module::Todos.key()))
         .and_then(Value::as_bool)
-        .unwrap_or(false))
+        .unwrap_or(false)
+}
+
+/// Whether `modules.todos` is on in the configuration project layer
+/// `value` takes part in, judged with the machine's `global` layer.
+pub(crate) fn todos_on(value: &Value, global: Option<&Value>) -> Result<bool, ConfigError> {
+    Ok(effective_todos_on(&effective_value(global, Some(value))?))
 }
 
 /// Todos on in the effective configuration of the project rooted at
@@ -407,7 +421,7 @@ pub(super) fn role_procedure_available(home: &Home, role_name: &str) -> bool {
     crate::ids::RoleName::parse(role_name)
         .ok()
         .is_some_and(|role| {
-            GlobalIndex::load_readable(&home.for_inspection())
+            GlobalIndex::load_readable(home)
                 .ok()
                 .flatten()
                 .is_some_and(|index| {
@@ -434,7 +448,7 @@ pub(super) fn missing_role_procedure(
         _ => "connectors".into(),
     };
     Finding {
-        document: Layer::Company(company.clone()).located(home),
+        document: Layer::Company(company.clone()).path(home),
         key,
         kind: FindingKind::InvalidValue,
         message: format!(
@@ -486,6 +500,26 @@ pub fn connector_procedure_finding(
         .then(|| missing_role_procedure(home, company, None, super::COMPANY_AGENT_ROLE))
 }
 
+/// Global `nats` prerequisite for declared company connectors; omitted from
+/// `findings_in_scope` so `config patch --company` avoids onboarding deadlock.
+pub fn connector_nats_finding(
+    home: &Home,
+    company: &crate::ids::ProjectSlug,
+    global: Option<&Value>,
+) -> Option<Finding> {
+    if global.and_then(|v| v.get(super::NATS_KEY)).is_some() {
+        return None;
+    }
+    Some(Finding {
+        document: home.company_dir(company).join(super::COMPANY_DOCUMENT),
+        key: "connectors".into(),
+        kind: FindingKind::ConnectorsNeedTransport,
+        message: format!(
+            "company `{company}` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
+        ),
+    })
+}
+
 /// `instrukt config validate`: the findings of `layer`. A missing layer,
 /// or one of a newer schema version, is refused rather than judged. A
 /// project layer is judged as converted in memory; one committed at an
@@ -493,8 +527,17 @@ pub fn connector_procedure_finding(
 /// the inspection notice, and the next commit brings it current
 /// (`docs/project/spec/feature/configuration/owned-files.md`).
 pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    super::_layer::migrate_if_needed(home, layer)?;
-    let view = super::_layer::inspect_layer(home, layer)?;
+    let global = if matches!(layer.kind(), LayerKind::Project | LayerKind::Company) {
+        super::_layer::inspect_layer(home, &Layer::Global)
+            .ok()
+            .and_then(|view| view.value)
+    } else {
+        None
+    };
+    let inspect_global = (layer.kind() == LayerKind::Project)
+        .then_some(global.as_ref())
+        .flatten();
+    let view = super::_layer::inspect_layer_over(home, layer, inspect_global)?;
     let path = view.path;
     let Some(value) = view.value else {
         return Err(ConfigError::NoLayer {
@@ -504,11 +547,14 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
     };
     let mut findings = findings_for(home, layer, &path, &value)?;
     if let Layer::Company(name) = layer {
-        findings.extend(super::_company_document::local_material(home, name, &path)?);
+        findings.extend(super::_company_document::local_material(home, name)?);
         if let Some(entries) = value.get("connectors").and_then(Value::as_mapping)
             && !entries.is_empty()
         {
-            let agents = super::Agents::load(&home.for_inspection()).ok();
+            if let Some(finding) = connector_nats_finding(home, name, global.as_ref()) {
+                findings.push(finding);
+            }
+            let agents = super::Agents::load(home).ok();
             let mut reported_default = false;
             for (key, entry) in entries {
                 let Some(connector_name) = key.as_str() else {
@@ -551,7 +597,14 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
 
 /// Validate the addressed layer using machine records, without other checkout reads.
 pub fn validate_local(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    let view = super::_layer::inspect_layer(home, layer)?;
+    let global = if layer.kind() == LayerKind::Project {
+        super::_layer::inspect_layer(home, &Layer::Global)
+            .ok()
+            .and_then(|view| view.value)
+    } else {
+        None
+    };
+    let view = super::_layer::inspect_layer_over(home, layer, global.as_ref())?;
     let Some(value) = view.value else {
         return Err(ConfigError::NoLayer {
             path: view.path,
@@ -560,7 +613,7 @@ pub fn validate_local(home: &Home, layer: &Layer) -> Result<Vec<Finding>, Config
     };
     let mut found = findings_in_scope(home, layer, &view.path, &value, false, Given::default())?;
     if layer.kind() == LayerKind::Global
-        && let Err(error) = super::Agents::load(&home.for_inspection())
+        && let Err(error) = super::Agents::load(home)
     {
         found.push(Finding {
             document: home.agents_file(),
@@ -623,33 +676,18 @@ pub(crate) fn judge(
     match kind {
         LayerKind::Project => {
             required_modules(value, &effective, &mut found);
-            event_transport(&effective, &mut found);
+            found.extend(super::_identity::findings(value));
         }
         LayerKind::Global => {
             runner_runtime(value, &effective, &mut found);
-            event_transport(&effective, &mut found);
             found.extend(thread_retention_unavailable(&effective));
         }
         LayerKind::Company => {
             super::_mcp::check_company_cross_refs(value, global, &mut found);
         }
     }
-    feature_capabilities(value, &effective, this, &mut found);
+    feature_capabilities(value, kind, &effective, this, &mut found);
     references(value, kind, &effective, &mut found);
-    if let Some(sources) = value.get("webhooks").and_then(Value::as_mapping)
-        && !sources.is_empty()
-        && effective
-            .get("modules")
-            .and_then(|m| m.get("events"))
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
-        found.push(KeyFinding::new(
-            "webhooks",
-            FindingKind::ModuleSwitchedOff,
-            "webhook sources require modules.events enabled",
-        ));
-    }
     if kind == LayerKind::Company
         && value
             .get("connectors")
@@ -692,33 +730,30 @@ pub(super) fn thread_retention_unavailable(effective: &Value) -> Option<KeyFindi
     let features = &[Feature::ThreadRetention];
     let unavailable = availability(chosen, features)?;
     Some(KeyFinding::new(
-        super::_thread_retention::ARCHIVE_FINISHED_AFTER_KEY,
+        super::_thread_retention::PURGE_FINISHED_AFTER_KEY,
         FindingKind::RuntimeCapabilityMissing,
         unavailable.describe(features),
     ))
 }
 
-/// The runtime the effective document `effective` chooses: the compiled
-/// one when `runner.runtime` is unset; `None` when it names no compiled
-/// runtime, which is its own finding.
-fn chosen_runtime(effective: &Value) -> Option<Runtime> {
-    match effective
+/// The runtime the effective document `effective` chooses: the sole compiled
+/// one when `runner.runtime` is unset; `None` when resolution fails, which
+/// is its own finding.
+fn chosen_runtime(effective: &Value) -> Option<&'static RuntimeDeclaration> {
+    let configured = effective
         .get("runner")
         .and_then(|r| r.get("runtime"))
-        .and_then(Value::as_str)
-    {
-        Some(name) => Runtime::named(name),
-        None => Some(Runtime::COMPILED),
-    }
+        .and_then(Value::as_str);
+    resolve_runtime(configured).ok()
 }
 
-/// A module switch this layer turns on whose features the chosen runtime
-/// cannot carry: no runtime is chosen, or it leaves verbs those features
-/// need empty (`session-continuity`, "Verb-gated features"). A
-/// `runner.runtime` naming no entry is its own finding and is not judged
-/// again here.
+/// A module switch or global `runner.runtime` this layer turns on whose
+/// features the chosen runtime cannot carry (`session-continuity`,
+/// "Verb-gated features"). A `runner.runtime` naming no entry is its own
+/// finding and is not judged again here.
 fn feature_capabilities(
     value: &Value,
+    kind: LayerKind,
     effective: &Value,
     this: Option<&crate::machine::MachineId>,
     out: &mut Vec<KeyFinding>,
@@ -728,29 +763,36 @@ fn feature_capabilities(
     let Some(chosen) = chosen_runtime(effective) else {
         return;
     };
-    for module in ["events", "todos"] {
-        let on = value
+    if kind == LayerKind::Project
+        && value
             .get("modules")
-            .and_then(|m| m.get(module))
+            .and_then(|m| m.get(Module::Todos.key()))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let features = Feature::switched_on_by(module);
-        if !on || features.is_empty() {
-            continue;
+            .unwrap_or(false)
+    {
+        let features = Feature::switched_on_by(Module::Todos.key());
+        if let Some(unavailable) = availability(chosen, features) {
+            out.push(KeyFinding::new(
+                "modules.todos",
+                FindingKind::RuntimeCapabilityMissing,
+                unavailable.describe(features),
+            ));
         }
-        // Receiving and publishing need no agent: events on the ingress that
-        // is not the reacting computer need no runtime.
-        if module == "events" && receiving_only(effective, this) {
-            continue;
+    }
+    // Receiving and publishing need no agent: events on the ingress that is
+    // not the reacting computer need no runtime.
+    if kind == LayerKind::Global
+        && runner_runtime_configured(value)
+        && !receiving_only(effective, this)
+    {
+        let features = &[Feature::StandingAgents];
+        if let Some(unavailable) = availability(chosen, features) {
+            out.push(KeyFinding::new(
+                "runner.runtime",
+                FindingKind::RuntimeCapabilityMissing,
+                unavailable.describe(features),
+            ));
         }
-        let Some(unavailable) = availability(chosen, features) else {
-            continue;
-        };
-        out.push(KeyFinding::new(
-            &join("modules", module),
-            FindingKind::RuntimeCapabilityMissing,
-            unavailable.describe(features),
-        ));
     }
 }
 
@@ -796,37 +838,13 @@ fn required_modules(value: &Value, effective: &Value, out: &mut Vec<KeyFinding>)
     }
 }
 
-/// Whether event responses are on in `effective`.
-pub(crate) fn events_on(effective: &Value) -> bool {
+/// Whether `runner.runtime` is explicitly configured in `effective`.
+pub(crate) fn runner_runtime_configured(effective: &Value) -> bool {
     effective
-        .get("modules")
-        .and_then(|m| m.get(Module::Events.key()))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// Event responses need the event transport they are carried on: a finding
-/// at `modules.events` while it is on and `redis.cluster.url` is not set.
-/// Whether `effective` switches event responses on without naming the
-/// event transport they are carried on.
-pub(crate) fn needs_transport(effective: &Value) -> bool {
-    let url = effective
-        .get("redis")
-        .and_then(|r| r.get("cluster"))
-        .and_then(|c| c.get("url"))
+        .get("runner")
+        .and_then(|r| r.get("runtime"))
         .and_then(Value::as_str)
-        .filter(|url| !url.trim().is_empty());
-    events_on(effective) && url.is_none()
-}
-
-fn event_transport(effective: &Value, out: &mut Vec<KeyFinding>) {
-    if needs_transport(effective) {
-        out.push(KeyFinding::new(
-            "modules.events",
-            FindingKind::EventsNeedTransport,
-            "event responses need the event transport, and `redis.cluster.url` is not set; set it in the global layer first (`instrukt config patch --global`)",
-        ));
-    }
+        .is_some()
 }
 
 fn runner_runtime(value: &Value, _effective: &Value, out: &mut Vec<KeyFinding>) {
@@ -834,12 +852,16 @@ fn runner_runtime(value: &Value, _effective: &Value, out: &mut Vec<KeyFinding>) 
         .get("runner")
         .and_then(|r| r.get("runtime"))
         .and_then(Value::as_str)
-        && Runtime::named(name).is_none()
+        && let Err(error) = resolve_runtime(Some(name))
     {
+        let message = match error {
+            ConfigError::InvalidValue { message, .. } => message,
+            other => other.to_string(),
+        };
         out.push(KeyFinding::new(
             "runner.runtime",
             FindingKind::UnknownRuntime,
-            format!("unknown compiled runtime adapter `{name}`; available: t3"),
+            message,
         ));
     }
 }
@@ -850,18 +872,7 @@ fn references(value: &Value, kind: LayerKind, effective: &Value, out: &mut Vec<K
     let mut strings = Vec::new();
     collect_strings(&_schema::permitted(value, kind), "", &mut strings);
     for (path, text) in strings {
-        if [
-            "webhooks",
-            "github.apps",
-            "members",
-            "connectors",
-            "mcp",
-            "mcp_clients",
-            "issuer",
-        ]
-        .iter()
-        .any(|root| path == *root || path.starts_with(&format!("{root}.")))
-        {
+        if super::_interpolate::stored_reference(&path) {
             continue;
         }
         let error = Interpolator::new(effective, Mode::Check)
@@ -903,12 +914,7 @@ fn workflow_capabilities(home: &Home, effective: &Value, out: &mut Vec<KeyFindin
     {
         return;
     }
-    let Some(runtime) = effective
-        .get("runner")
-        .and_then(|r| r.get("runtime"))
-        .and_then(Value::as_str)
-        .and_then(Runtime::named)
-    else {
+    let Some(runtime) = chosen_runtime(effective) else {
         return;
     };
     let domain = effective
@@ -992,16 +998,19 @@ mod tests {
     }
     #[test]
     fn t3_supports_todos_and_queued_event_delivery() {
-        let doc = current_document(
-            LayerKind::Global,
-            "runner: {runtime: t3}\nmodules: {todos: true, events: true}\nredis: {cluster: {url: 'redis://127.0.0.1:6379'}}",
+        crate::config::_runtime::install_fixture();
+        let global = current_document(LayerKind::Global, "runner: {runtime: t3}\nnats: {}");
+        assert!(judge(&global, LayerKind::Global, None, None).is_empty());
+        let project = current_document(
+            LayerKind::Project,
+            "project: demo\nmodules: {todos: true}\n",
         );
-        let found = judge(&doc, LayerKind::Global, None, None);
-        assert!(found.is_empty());
+        assert!(judge(&project, LayerKind::Project, Some(&global), None).is_empty());
     }
     #[test]
     fn a_declared_connector_needs_a_chosen_runtime_that_carries_conversations() {
         crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
         let company = current_document(
             LayerKind::Company,
             "company: acme\nconnectors: {slack: {app_token: '${A}', bot_token: '${B}'}}",
@@ -1035,6 +1044,7 @@ mod tests {
     #[test]
     fn named_connectors_default_kind_and_validate_settings() {
         crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
         let global = current_document(LayerKind::Global, "runner: {runtime: t3}");
 
         // Multiple named Slack connectors with explicit kind and policy settings.
@@ -1050,7 +1060,6 @@ connectors:
     role: company-agent
     admit: admins_only
     session_scope: company
-    reply_mode: explicit
     app_token: '${APP_B}'
     bot_token: '${BOT_B}'
 "#,
@@ -1068,16 +1077,14 @@ connectors:
             first.session_scope,
             super::super::SessionScope::Conversation
         );
-        assert_eq!(first.reply_mode, super::super::ReplyMode::TurnOutput);
 
         let second = parsed.iter().find(|c| c.key == "second").unwrap();
         assert_eq!(second.kind, "slack");
         assert_eq!(second.role.as_str(), "company-agent");
         assert_eq!(second.admit, super::super::ConnectorAdmit::AdminsOnly);
         assert_eq!(second.session_scope, super::super::SessionScope::Company);
-        assert_eq!(second.reply_mode, super::super::ReplyMode::Explicit);
 
-        // Unknown kind, invalid admit/session_scope/reply_mode are all reported at their paths.
+        // Unknown kind, invalid admit/session_scope, and retired reply_mode are reported at their paths.
         let invalid = current_document(
             LayerKind::Company,
             r#"company: acme
@@ -1088,7 +1095,7 @@ connectors:
     kind: slack
     admit: everyone
     session_scope: global
-    reply_mode: silent
+    reply_mode: explicit
     app_token: '${APP}'
     bot_token: '${BOT}'
 "#,
@@ -1119,7 +1126,7 @@ connectors:
         assert!(
             keys.contains(&(
                 "connectors.bad-opts.reply_mode".into(),
-                FindingKind::InvalidValue
+                FindingKind::UnknownKey
             )),
             "{keys:?}"
         );
@@ -1128,8 +1135,9 @@ connectors:
     #[test]
     fn named_connector_secrets_and_roles_validate_against_home() {
         crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf()).for_writing();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.root()).unwrap();
         std::fs::write(
             home.global_config(),
@@ -1140,7 +1148,7 @@ connectors:
         let company_dir = home.company_dir(&company);
         std::fs::create_dir_all(&company_dir).unwrap();
         std::fs::write(
-            company_dir.join(super::super::CONFIG_FILE_NAME),
+            company_dir.join(super::super::COMPANY_DOCUMENT),
             format!(
                 r#"schema_version: {COMPANY_SCHEMA_VERSION}
 company: acme
@@ -1167,6 +1175,172 @@ connectors:
         assert!(
             keys.contains(&"connectors.second.role"),
             "expected unknown role finding at connectors.second.role, got {keys:?}"
+        );
+    }
+
+    #[test]
+    fn todos_need_screening_validates_secret_and_refused_findings_matrix() {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+        )
+        .unwrap();
+
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let project_yaml = repo.join(super::super::CONFIG_FILE_NAME);
+        std::fs::write(
+            &project_yaml,
+            format!(
+                "schema_version: {}\nproject: demo\ngithub: {{repository: acme/demo}}\nmodules: {{todos: false}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let project_layer = Layer::Project(repo.clone());
+
+        // Enabling project modules.todos without global llm.screening is refused.
+        let rev = super::super::revision(&home, &project_layer).unwrap();
+        let err = super::super::patch(
+            &home,
+            &project_layer,
+            &rev,
+            &serde_yaml_ng::from_str("modules: {todos: true}\n").unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
+
+        // Publish a project with pre-existing modules.todos: true and no llm.screening.
+        std::fs::write(
+            &project_yaml,
+            format!(
+                "schema_version: {}\nproject: demo\ngithub: {{repository: acme/demo}}\nmodules: {{todos: true}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let record = crate::publication::PublishedRecord {
+            project: crate::ids::ProjectSlug::parse("demo").unwrap(),
+            checkout: repo.clone(),
+            commit: crate::ids::CommitSha::parse("0123456789abcdef0123456789abcdef01234567")
+                .unwrap(),
+            remote: None,
+        };
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        std::fs::write(
+            home.publication_state_dir().join("demo.yaml"),
+            serde_yaml_ng::to_string(&record).unwrap(),
+        )
+        .unwrap();
+
+        // Pre-existing published project todos without llm.screening still allows unrelated global patch (`ticks`).
+        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        super::super::patch(
+            &home,
+            &Layer::Global,
+            &rev,
+            &serde_yaml_ng::from_str("ticks: 'on'\n").unwrap(),
+        )
+        .unwrap();
+
+        // Configuring valid llm.screening with resolved secret passes validation.
+        super::super::set_secret(&home, "TEST_SCR", "secret-val").unwrap();
+        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        super::super::patch(
+            &home,
+            &Layer::Global,
+            &rev,
+            &serde_yaml_ng::from_str(
+                "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: m\n    api_key: '${TEST_SCR}'\n",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(validate(&home, &Layer::Global).unwrap().is_empty());
+
+        // Removing llm.screening while a published project has modules.todos on is refused.
+        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        let err = super::super::patch(
+            &home,
+            &Layer::Global,
+            &rev,
+            &serde_yaml_ng::from_str("llm: null\n").unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn company_connector_patch_succeeds_without_nats_while_validate_reports_transport_finding() {
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+        )
+        .unwrap();
+        let company = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        std::fs::write(
+            company_dir.join(super::super::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {}\ncompany: acme\n",
+                super::super::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let connector_yaml = "connectors:\n  slack:\n    kind: slack\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n";
+        let layer = Layer::Company(company.clone());
+
+        // `config patch --company` succeeds without global `nats` (deadlock-free onboarding).
+        let rev = super::super::revision(&home, &layer).unwrap();
+        let secrets = home.company_secrets_file(&company);
+        std::fs::write(&secrets, "SLACK_APP=xapp-1\nSLACK_BOT=xoxb-1\n").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::super::patch(
+            &home,
+            &layer,
+            &rev,
+            &serde_yaml_ng::from_str(connector_yaml).unwrap(),
+        )
+        .unwrap();
+
+        // `config validate --company` reports missing global `nats` with `instrukt install` door.
+        let findings = validate(&home, &layer).unwrap();
+        let transport_finding = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::ConnectorsNeedTransport && f.key == "connectors")
+            .unwrap_or_else(|| {
+                panic!("expected ConnectorsNeedTransport finding, got: {findings:?}")
+            });
+        insta::assert_snapshot!(
+            transport_finding.message,
+            @"company `acme` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
+        );
+
+        // Once global `nats` is declared, the transport finding clears.
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+            ),
+        )
+        .unwrap();
+        let findings = validate(&home, &layer).unwrap();
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.kind == FindingKind::ConnectorsNeedTransport),
+            "unexpected transport finding after adding nats: {findings:?}"
         );
     }
 }

@@ -5,12 +5,19 @@ description: Published subscriptions deterministically accept one activation per
 
 ## What it is
 
-One independent procedure-activation consumer per computer reads the
-known-origin events that computer emitted that are not external facts and, on
-the reacting computer alone, external facts
-(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). It matches the current published subscription set
-and durably accepts each matched responsibility in the local SQLite store.
-Routing chooses no session and performs no runtime start, wake or domain effect.
+One independent procedure-activation consumer per computer reads only the
+domain event streams (`INSTRUKT_LOCAL` and `INSTRUKT_EVENTS`) for known-origin
+events that computer emitted that are not external facts and, on the reacting
+computer alone, external facts
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). It
+never attaches to the local conversation stream (`INSTRUKT_CONVERSATIONS`), so
+company conversation messages structurally never reach routing or activate any
+subscribed procedure, including wildcard `*` subscriptions
+(`project/instrukt/spec/feature/runner/event-transport`,
+`project/instrukt/spec/feature/company/conversations`). It matches the current
+published subscription set and durably accepts each matched responsibility in
+the local SQLite store. Routing chooses no session and performs no runtime
+start, wake or domain effect.
 
 ## Canonical fields
 
@@ -95,8 +102,8 @@ All matched activations are submitted even if another submission fails. Repeated
 submission of an existing key finds its durable accepted record. A failed
 submission fails that consumer's event handling; bounded retry resubmits only
 missing acceptance, and persistent failure follows normal consumer dead-lettering.
-Durable keyed acceptance is established before the consumer's handled mark,
-settled local cursor and Redis ACK. Accepted records exist before the successful local consumer-outcome transaction; newly accepted rows may join that transaction. No runtime call is held
+Durable keyed acceptance is established before the consumer's acknowledgement
+on the stream; a repeated message finds its keyed records already accepted. No runtime call is held
 inside that write section. Successful acceptance does not claim a started agent,
 delivered event or completed domain mutation.
 

@@ -26,7 +26,10 @@ and changes nothing on GitHub. Nothing about a company is customised: two
 companies' homes differ only where each company's identity enters them. A
 company's repository is also a project like any other adopted on the computer,
 one whose documentation is the company's knowledge alone, so everything an
-adopted project receives works for it from the moment its home exists.
+adopted project receives works for it from the moment its home exists. For
+hard OS, filesystem, and credential isolation between companies, each company
+runs in its own isolated Linux guest on a host box under
+`project/instrukt/design/architecture/company-hosting`.
 
 ## Canonical fields
 
@@ -36,9 +39,9 @@ adopted project receives works for it from the moment its home exists.
 | --- | --- | --- |
 | Home folder | `~/.instrukt/companies/<name>/` | `<name>` is the company's identity on this computer and follows the grammar of a project slug. |
 | Settings document | `company.yaml` in the home folder | Carries `schema_version`, `company: <name>` equal to the folder name, and the company-home keys of `project/instrukt/spec/feature/configuration/layered-configuration`. |
-| Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton (Generation): the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository, with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+| Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton: the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository and the company identity with `company_name` (`project/instrukt/spec/domain/configuration`), with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 | Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
-| Company knowledge | The company's documents in the home's `docs/` folder, and the index `docs/index.yaml` that selects from them | Optional. What every agent working for the company starts with, rendered into the home's committed `AGENTS.md` and, on request, into the company's skill, which also holds a document's `visibility` to its rules. It references only the company's own documents (`project/instrukt/spec/feature/publication/agent-entrypoints`, `project/instrukt/spec/feature/publication/company-plugin`), and it is never published to the computer's documentation (`project/instrukt/spec/feature/publication/project-publication`). |
+| Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; only the CI company skill consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
 | Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
 
 - A folder under `companies/` without a valid settings document is not a
@@ -46,16 +49,16 @@ adopted project receives works for it from the moment its home exists.
   and the finding. A settings document whose `company` differs from its folder
   name is such a finding.
 - The settings document is read on its own. It is no layer of a project's
-  effective configuration, and no project layer names a company.
+  effective configuration, and no project layer selects a company's settings
+  document or home.
 - What the settings document declares follows the machine's global layer's
   module switches; the settings document carries no module switches. The
   home's project layer switches the repository's modules as every project
   layer does.
-- **The settings document has its own name.** A home whose settings are still
-  the root `instrukt.yaml` declaring `company` has that file converted to
-  `company.yaml` with every setting it holds, as every owned shape is
-  converted (`project/instrukt/spec/feature/configuration/owned-files`). Where
-  the home holds both, neither is changed and validation names both.
+- **The settings document has its own name.** A company's settings are read
+  only from `company.yaml`. A `company.yaml` that is a symbolic link is
+  refused before it is read, naming the path, as `.gitignore` is refused
+  below.
 - instrukt never deletes a company home.
 
 
@@ -68,7 +71,7 @@ adopted project receives works for it from the moment its home exists.
 | Repository | `company-<name>` in the owning organisation, private, where `<name>` is the company's key. |
 | Home | The repository's checkout at `~/.instrukt/companies/<name>/`. |
 | Administrator | The company's GitHub administrator, named when the repository is created, is made an administrator of it. |
-| Identity | The company's key, the name people write the company by, and its GitHub administrator. Generation takes nothing else. |
+| Identity | The company's key, the name people write the company by, and its GitHub administrator. Generation takes nothing else. The key and the name enter the skeleton's project layer as the company identity (`project/instrukt/spec/domain/configuration`). |
 
 - **The repository by contract.** Where `company-<name>` does not exist in
   the owning organisation, it is created with the skeleton and the
@@ -79,17 +82,15 @@ adopted project receives works for it from the moment its home exists.
   adding the company is refused, naming the folder; nothing in it, and nothing
   on GitHub, is changed.
 
-- **One skeleton.** The repository is created holding the company skeleton:
-  the home's committed project layer and the ignore file of this spec (The
-  home), the company's knowledge index with its documents folder, the
-  committed `AGENTS.md` rendered from them
-  (`project/instrukt/spec/feature/publication/agent-entrypoints`), and the
-  company's skill with the catalog that lists it, rendered from them
-  (`project/instrukt/spec/feature/publication/company-plugin`). The skeleton
-  comes from one source and is the same for every company except where the
-  company's identity enters it. It holds nothing that writes the repository's
-  default branch on its own: that branch has one writer
-  (`general/policy/commits`).
+- **One skeleton.** A NEW repository receives the prepared company-owned
+  overview through the ordinary project source/index/schema, committed identity,
+  ignores and rendered root entrypoint. Configuration owns the prepared overview;
+  repository generation performs identity substitution and placement. Shared
+  base instructions stay release-owned, never seeded as company copies.
+  Generation writes no skill or catalog and starts no publication workflow;
+  those follow `project/instrukt/spec/domain/publication` and
+  `project/instrukt/policy/shared-workflows`. Existing creation intent/resumption,
+  administrator and GitHub sequencing remain the generation contract.
 - **Ready when it ends.** Whether the repository was created or checked out
   by contract, the home holds a valid settings document naming the company
   and instrukt's hook sections, and the computer has published it as the
@@ -100,12 +101,11 @@ adopted project receives works for it from the moment its home exists.
   the home out of the box; on one that does not, the home is added all the
   same, automatic review is withheld there and reported as every project
   layer's is (`project/instrukt/spec/feature/configuration/layered-configuration`,
-  Automatic review enablement;
   `project/instrukt/spec/feature/runner/pull-request-review`).
-- **The company's knowledge stays the company's.** Publishing the home
-  publishes none of the company's documents to the computer's documentation,
-  so no agent working elsewhere on the computer reads them
-  (`project/instrukt/spec/feature/publication/project-publication`).
+- **Ordinary company publication.** Company-owned project knowledge follows
+  `project/instrukt/spec/feature/publication/project-publication`. The release
+  base remains separate read-only source data; configuration grants no extra
+  publication claim or cross-company access.
 - **From anywhere.** The operator, and an agent session acting for the
   operator whose role grants adding a company, add one with the same result
   from any working directory on the computer, a company's home included; the
@@ -120,6 +120,18 @@ adopted project receives works for it from the moment its home exists.
   settings stay as they were. Adding a company on a computer whose `github.org`
   is not declared, or names no organisation, is refused, naming the key and the
   prerequisite; no repository and no home is created.
+
+### Ordinary company source preparation
+
+The company-owned overview prepared for an ordinary project source follows
+`project/instrukt/spec/domain/docs`. Its baseline selection belongs to that
+project source; shared reading, routing and knowledge-maintenance
+instructions come from the authored base defined in
+`project/instrukt/spec/feature/publication/company-plugin`.
+
+Preparing those sources changes no generation decision or serving home.
+Generation places the ordinary company source through publication's company-output consumer contract; it uses the same
+shared base and seeds no independently maintained copy of its instructions.
 
 ### What stays out of the repository
 
@@ -180,9 +192,20 @@ there. A missing prerequisite withholds the connector and is reported to the
 operator. `instrukt config validate --company <name>` reports local
 prerequisites. `instrukt events status` reports the runner's
 admission findings, including provider permission checks
-(`project/instrukt/policy/checks-and-guards`: a prerequisite is checked where it
-enters, never discovered by the running runner):
+(`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked at
+entry rather than discovered by the running runner):
 
+- a `nats` declaration in the machine's global configuration layer so the local
+  NATS server carries the connector's inbound conversation stream
+  (`project/instrukt/spec/feature/configuration/layered-configuration`,
+  `project/instrukt/spec/feature/runner/module-installation`). To avoid an
+  onboarding deadlock (since `instrukt install` writes `nats` once a company
+  home declares a connector), `instrukt config patch --company <name>` permits
+  declaring a connector before `nats` is written in the global layer;
+  `instrukt config validate --company <name>` reports missing global `nats` as
+  a local prerequisite finding naming `instrukt install` as the repair door,
+  and runner configuration admission withholds the connector with that finding
+  without affecting unrelated modules or non-runner commands;
 - a valid `role` (default `company-agent`) that is configured in `agents.yaml`
   or declared by a delivered published procedure on that computer, together with
   a delivered published procedure declaring that role (or declaring
@@ -242,11 +265,17 @@ profiles: [sunfield-claude, sunfield-codex]
 `profiles` is an ordered list of profile names the machine's `agents.yaml`
 declares. Every session that runs in the company's home is started on that
 order in place of the machine-wide one, under the selection rule of
-`project/instrukt/spec/feature/configuration/agent-selection`. A company home
-declares no profile, provider instance or credential of its own. A name the
-machine's `agents.yaml` does not declare is a validation finding naming the
-company and the profile; an empty list is a finding naming the company. A home
-without `profiles` uses the machine-wide mapping.
+`project/instrukt/spec/feature/configuration/agent-selection`. On a shared host,
+`profiles` binds a company home to its own BYOS provider account through the
+runtime's optional multi-account provider isolation capability
+(`project/instrukt/spec/feature/runtime/adapter`); inside a dedicated
+per-company Linux guest (`project/instrukt/design/architecture/company-hosting`),
+the guest's own `agents.yaml` and provider logins belong exclusively to that
+company. A company home declares no
+profile, provider instance, or credential of its own. A name the machine's
+`agents.yaml` does not declare is a validation finding naming the company and
+the profile; an empty list is a finding naming the company. A home without
+`profiles` uses the machine-wide mapping.
 
 ## Use cases
 
@@ -304,7 +333,6 @@ Then no repository and no home is created, and the operator is told the organisa
 But when the company already has a home on the computer
 Then nothing of it is changed, and the operator is told the home exists
 ```
-
 ### UC-CH6: Give another computer an existing company's home
 
 ```gherkin
@@ -329,25 +357,26 @@ But a folder that holds no valid company settings is not listed as a company
 
 ## Known caveats
 
-- A company home publishes no documentation of its own. An agent working
-  there starts with the global agent files, the home's rendered `AGENTS.md`
-  and the assignment it is given.
+- A company agent starts with the committed entrypoint and its assignment.
+  Ordinary company-owned project publication and reads follow their
+  publication/docs owners without company-base; settings and secrets remain local.
 - instrukt reads a company home as it stands. A company's repository is
   created, and its home checked out, when the company is added (Generation);
   from then on the home is kept current as every adopted project's checkout
   is.
 - A home folder that exists is never adopted: a home made by hand, or one that
   is not a checkout, stays as it is.
-- Company homes on one computer are separate folders of one operating-system
-  user. What keeps a session working for one company from reading another
-  company's home is that company's container
-  (`project/instrukt/spec/feature/runner/company-containers`), not the
-  folders.
+- Multiple company homes on one shared OS user have folder separation only,
+  with per-company BYOS account selection via `profiles`. Hard OS and
+  filesystem confinement between companies belongs to per-company isolated
+  Linux guests (`project/instrukt/design/architecture/company-hosting`), not
+  the folders.
 - There are no person homes.
 
 ## See Also
 
 - [project/instrukt/spec/domain/configuration](../../domain/configuration.md)
+- [project/instrukt/design/architecture/company-hosting](../../../design/architecture/company-hosting.md)
 - [project/instrukt/spec/feature/configuration/layered-configuration](layered-configuration.md)
 - [project/instrukt/spec/feature/configuration/owned-files](owned-files.md)
 - [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](../runner/inbound-webhook-endpoint-framework.md)

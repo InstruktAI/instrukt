@@ -6,6 +6,8 @@ use instrukt_core::ids::SessionRef;
 use instrukt_core::process::{Limit, Look};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use jiff::Timestamp;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart, Thread};
@@ -15,16 +17,15 @@ use crate::sessions::SessionsError;
 use crate::state::{self, RunnerState, StateError};
 pub(crate) use _findings::note;
 
+/// The ASCII bytes `encode` escapes: all but letters, digits and `-_.~`.
+pub(crate) const ENCODED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 pub fn encode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    utf8_percent_encode(value, ENCODED).to_string()
 }
 pub fn request_id() -> Result<String, SessionsError> {
     instrukt_core::machine::random_hex(16)
@@ -44,11 +45,6 @@ pub fn todo_key(project: &str, slug: &str, role: &str, attempt: u64) -> String {
         encode(slug),
         encode(role)
     )
-}
-/// The requested reviewer's start key for `head` of `project`
-/// (`session-continuity`, Start keys and locks).
-pub fn review_key(project: &str, head: &str) -> String {
-    format!("instrukt:review:{}:{}", encode(project), encode(head))
 }
 pub fn task_key(project: &str, slug: &str, occurrence: Timestamp) -> String {
     format!(
@@ -109,7 +105,7 @@ impl KeyGuard {
         now: Timestamp,
     ) -> Result<Self, SessionsError> {
         use sha2::{Digest, Sha256};
-        let runtime = adapter.runtime().name().to_owned();
+        let runtime = adapter.runtime_name().to_owned();
         let name = Sha256::digest(format!("{runtime}:{key}").as_bytes());
         let path = invocation
             .home()
@@ -205,11 +201,12 @@ fn native_identity(
     adapter: &dyn RuntimeAdapter,
     request: &RuntimeStart,
     generation: u64,
+    existing_worktree: Option<&Path>,
 ) -> Result<crate::runtime::NativeLaunch, SessionsError> {
     use sha2::{Digest, Sha256};
     // JSON preserves component boundaries, including exact home and checkout scope.
     let scope = serde_json::to_vec(&(
-        adapter.runtime().name(),
+        adapter.runtime_name(),
         home.root(),
         &request.checkout,
         &request.key,
@@ -224,7 +221,7 @@ fn native_identity(
         thread_id: command_id.clone(),
         command_id,
         project_id: String::new(),
-        existing_worktree: None,
+        existing_worktree: existing_worktree.map(Path::to_path_buf),
     })
 }
 
@@ -259,21 +256,19 @@ fn persist_in(
 
 pub(crate) fn remember_manual(
     tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
-    runtime: instrukt_core::config::Runtime,
+    runtime: &str,
     input: &RuntimeStart,
     thread: &Thread,
     project: Option<&str>,
 ) -> Result<(), StateError> {
     let path = state::db_path(tx);
     let generation = tx
-        .query_row(
-            OWNER_GENERATION,
-            params![runtime.name(), input.key],
-            |row| row.get::<_, u64>(0),
-        )
+        .query_row(OWNER_GENERATION, params![runtime, input.key], |row| {
+            row.get::<_, u64>(0)
+        })
         .map_err(state::sql(&path))?;
     let request = serde_json::to_string(input).map_err(|e| state::invalid(&path, e))?;
-    tx.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,project_id,checkout,worktree,branch,base_head,accepted,request,display_title,generation) VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,1,?11,?12,?13) ON CONFLICT(runtime,semantic_key) DO UPDATE SET project_id=coalesce(excluded.project_id,runtime_bindings.project_id),accepted=1,worktree=excluded.worktree",params![runtime.name(),input.key,kind(&input.key),project,thread.session.to_string(),thread.project_id,input.checkout.to_string_lossy(),thread.worktree.as_ref().map(|p|p.to_string_lossy()),thread.branch,input.worktree.as_ref().map(|w|&w.base),request,thread.title,generation]).map_err(state::sql(&path))?;
+    tx.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,project_id,checkout,worktree,branch,base_head,accepted,request,display_title,generation) VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,1,?11,?12,?13) ON CONFLICT(runtime,semantic_key) DO UPDATE SET project_id=coalesce(excluded.project_id,runtime_bindings.project_id),accepted=1,worktree=excluded.worktree",params![runtime,input.key,kind(&input.key),project,thread.session.to_string(),thread.project_id,input.checkout.to_string_lossy(),thread.worktree.as_ref().map(|p|p.to_string_lossy()),thread.branch,input.worktree.as_ref().map(|w|&w.base),request,thread.title,generation]).map_err(state::sql(&path))?;
     Ok(())
 }
 
@@ -292,7 +287,7 @@ pub(crate) fn retire_in(
     Ok(())
 }
 
-pub(crate) fn start(
+pub fn start(
     adapter: &dyn RuntimeAdapter,
     assignment: &RuntimeAssignment<'_>,
 ) -> Result<Thread, SessionsError> {
@@ -306,7 +301,7 @@ pub(crate) fn start(
     let result = start_owned(adapter, assignment, &guard);
     note(
         &guard.state,
-        adapter.runtime(),
+        adapter.runtime_name(),
         &assignment.request.key,
         assignment.now,
         result.as_ref().map(|_| ()),
@@ -333,7 +328,7 @@ fn start_with_work(
             .as_ref()
             .ok_or_else(|| SessionsError::Refused("accepted binding missing native ID".into()))?;
         let thread = adapter.read_state(session)?;
-        if thread.presence != Presence::Present {
+        if thread.presence() != Presence::Present {
             return Err(SessionsError::Gone(session.clone()));
         }
         let input = recorded.request.as_ref().unwrap_or(assignment.request);
@@ -351,7 +346,7 @@ fn start_with_work(
         && !session.id.as_str().starts_with("instrukt:unstarted:")
     {
         let thread = adapter.read_state(session)?;
-        if thread.presence == Presence::Present {
+        if thread.presence() == Presence::Present {
             capture_legacy(adapter, guard, input, &recorded, &thread)?;
             adapter.verify_placement(input, &thread)?;
             if adapter
@@ -368,11 +363,11 @@ fn start_with_work(
             return succeed_claimed(
                 assignment.invocation,
                 adapter,
-                &input.key,
                 assignment.now,
                 work,
                 guard,
-                Some(assignment.request),
+                Some((assignment.request, assignment.existing_worktree)),
+                false,
             );
         }
     }
@@ -384,13 +379,13 @@ fn start_with_work(
         // than its checkout's own, is succeeded: launching the retained
         // request again would only replay its project. A misplaced thread
         // that is not idle keeps the start pending until it is.
-        let succeed = if thread.presence == Presence::Present {
+        let succeed = if thread.presence() == Presence::Present {
             match adapter.verify_thread_project(&input.checkout, &thread, Some(&input.key)) {
                 Ok(()) => false,
-                Err(SessionsError::ThreadMisplaced { idle: true, .. }) => {
+                Err(crate::runtime::RuntimeError::ThreadMisplaced { idle: true, .. }) => {
                     adapter.accepted_start(input)?
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         } else {
             adapter.accepted_start(input)?
@@ -399,11 +394,11 @@ fn start_with_work(
             return succeed_claimed(
                 assignment.invocation,
                 adapter,
-                &input.key,
                 assignment.now,
                 work,
                 guard,
                 None,
+                false,
             );
         }
     }
@@ -443,6 +438,7 @@ fn start_with_work(
             adapter,
             &input,
             generation,
+            assignment.existing_worktree,
         )?);
     }
     input = adapter.resolve_launch(&input, None)?;
@@ -481,13 +477,13 @@ fn observe_launch(
         verify_recorded_project(&guard.state, &input.key, &thread)?;
         match adapter.verify_start(input, &thread) {
             Ok(()) => return Ok(thread),
-            Err(pending @ SessionsError::PlacementPreparing(_)) => {
+            Err(pending @ crate::runtime::RuntimeError::PlacementPreparing(_)) => {
                 std::thread::sleep(PLACEMENT_PAUSE.min(window.remaining()));
                 if window.judge(None::<()>) == Look::Passed {
-                    return Err(pending);
+                    return Err(pending.into());
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -501,7 +497,13 @@ fn accept_thread(
     work: Option<&dyn crate::interfaces::SessionBindings>,
 ) -> Result<(), SessionsError> {
     let mut accept = |tx: &instrukt_core::state_db::rusqlite::Transaction<'_>| {
-        remember_manual(tx, adapter.runtime(), input, thread, assignment.project)?;
+        remember_manual(
+            tx,
+            adapter.runtime_name(),
+            input,
+            thread,
+            assignment.project,
+        )?;
         crate::inputs::record_initial_in(
             tx,
             &thread.session,
@@ -527,9 +529,6 @@ fn accept_thread(
         };
         work.replace_dispatch(&project, &binding, original, &mut accept)
             .map_err(|e| SessionsError::Refused(e.to_string()))?;
-        if let Err(error) = work.reflect_dispatch_replacement(&project, &input.key) {
-            tracing::warn!(event="dispatch_reflection_pending",%error);
-        }
     } else {
         guard.state.write(accept)?;
     }
@@ -571,13 +570,27 @@ fn capture_legacy(
     Ok(())
 }
 
-fn retired_binding(
-    state: &RunnerState,
-    runtime: &str,
-    key: &str,
-    session: &SessionRef,
-) -> Result<bool, StateError> {
-    state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_generations WHERE runtime=?1 AND semantic_key=?2 AND session=?3 AND generation>0)",params![runtime,key,session.to_string()],|row|row.get::<_,bool>(0)).map_err(state::sql(path)))?.ok_or_else(||state::invalid(&state.home().state_db_file(),"runtime state disappeared during key ownership"))
+/// Keys whose prior generations held this session. Consumers use these facts
+/// without interpreting generation storage or retirement predicates.
+pub fn retired_binding_keys(home: &Home, session: &SessionRef) -> Result<Vec<String>, StateError> {
+    RunnerState::new(home)
+        .read(|conn, path| {
+            let mut query = conn
+                .prepare(
+                    "SELECT DISTINCT semantic_key FROM runtime_generations
+                 WHERE runtime=?1 AND session=?2 AND generation>0",
+                )
+                .map_err(state::sql(path))?;
+            query
+                .query_map(
+                    params![session.runtime.as_str(), session.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(state::sql(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(state::sql(path))
+        })
+        .map(Option::unwrap_or_default)
 }
 
 /// Adopt an ID already retained by its owning work/standing record, never by title discovery.
@@ -596,12 +609,8 @@ pub(crate) fn recover_binding(
     {
         return Err(conflict(&assignment.request.key, [&thread.session]));
     }
-    if retired_binding(
-        &guard.state,
-        &guard.runtime,
-        &assignment.request.key,
-        &thread.session,
-    )? {
+    if retired_binding_keys(guard.state.home(), &thread.session)?.contains(&assignment.request.key)
+    {
         return Err(SessionsError::Refused("the owner record names a retired native generation; restore its current binding before dispatch".into()));
     }
     adapter.verify_placement(assignment.request, thread)?;
@@ -623,7 +632,7 @@ pub(crate) fn recover_binding(
     let modes = serde_json::to_string(&input.launch_modes)
         .map_err(|e| SessionsError::Refused(e.to_string()))?;
     guard.state.write::<_,StateError>(|tx|{
-        remember_manual(tx,adapter.runtime(),&input,thread,assignment.project)?;
+        remember_manual(tx,adapter.runtime_name(),&input,thread,assignment.project)?;
         tx.execute("UPDATE runtime_bindings SET project_id=?3,request=CASE WHEN ?4 THEN request ELSE NULL END,legacy_modes=CASE WHEN ?4 THEN NULL ELSE ?5 END WHERE runtime=?1 AND semantic_key=?2",params![guard.runtime,assignment.request.key,project,known_request,modes]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })?;
     Ok(())
@@ -640,14 +649,17 @@ pub fn succeed(
     let now = assignment.now;
     let guard = KeyGuard::claim(invocation, adapter, key, assignment.project, now)?;
     if record(&guard.state, &guard.runtime, key)?.bound.is_none() {
-        if retired_binding(&guard.state, &guard.runtime, key, assignment.session)? {
+        if retired_binding_keys(guard.state.home(), assignment.session)?
+            .iter()
+            .any(|retired| retired == key)
+        {
             return Err(SessionsError::Refused("the owner record names a retired native generation; restore its current binding before dispatch".into()));
         }
         let mut thread = adapter.read_state(assignment.session)?;
         let source = assignment.original_request.unwrap_or(assignment.request);
         // An idle thread in another project retires like a terminal one; a
         // present thread in its own project is adopted.
-        if thread.presence == Presence::Present
+        if thread.presence() == Presence::Present
             && !idle_misplaced(adapter, &source.checkout, &thread, Some(key))?
         {
             recover_binding(
@@ -658,6 +670,7 @@ pub fn succeed(
                     invocation,
                     project: assignment.project,
                     request: source,
+                    existing_worktree: None,
                     now,
                 },
                 &thread,
@@ -668,7 +681,7 @@ pub fn succeed(
                 .worktree
                 .or_else(|| assignment.worktree_path.map(Into::into));
             guard.state.write::<_,StateError>(|tx|{
-                remember_manual(tx,adapter.runtime(),source,&thread,assignment.project)?;
+                remember_manual(tx,adapter.runtime_name(),source,&thread,assignment.project)?;
                 if assignment.original_request.is_none() {tx.execute("UPDATE runtime_bindings SET request=NULL WHERE runtime=?1 AND semantic_key=?2",params![guard.runtime,key]).map_err(state::sql(&state::db_path(tx)))?;}
                 Ok(())
             })?;
@@ -677,58 +690,147 @@ pub fn succeed(
     let result = succeed_claimed(
         invocation,
         adapter,
-        key,
         now,
         assignment.bindings,
         &guard,
-        Some(assignment.request),
+        Some((assignment.request, assignment.worktree_path)),
+        assignment.replace_brief,
     );
     note(
         &guard.state,
-        adapter.runtime(),
+        adapter.runtime_name(),
         key,
         now,
         result.as_ref().map(|_| ()),
     );
     result
 }
-/// Succeeds the generation of `key` under the `guard` its caller already
-/// holds, from `replacement`, after confirmed native terminal presence.
-pub(crate) fn succeed_owned(
-    guard: &KeyGuard,
+
+/// Retires a present, idle runtime binding into `runtime_generations` and
+/// launches one successor generation with `assignment.request`'s newly rendered
+/// opening brief (never copying `conversation_assignment_prefix` from the
+/// prior generation). Refuses if the session is absent/archived or has an
+/// active turn (`active_turn.is_some()` or `Running`/`NeedsInput`).
+pub fn rollover_present_idle(
+    adapter: &dyn RuntimeAdapter,
+    assignment: &crate::runtime::FollowupAssignment<'_>,
+) -> Result<Thread, SessionsError> {
+    let invocation = assignment.invocation;
+    let key = &assignment.request.key;
+    let now = assignment.now;
+    let guard = KeyGuard::claim(invocation, adapter, key, assignment.project, now)?;
+    let result = rollover_present_idle_claimed(invocation, adapter, assignment, &guard);
+    note(
+        &guard.state,
+        adapter.runtime_name(),
+        key,
+        now,
+        result.as_ref().map(|_| ()),
+    );
+    result
+}
+
+fn rollover_present_idle_claimed(
     invocation: &RuntimeInvocation,
     adapter: &dyn RuntimeAdapter,
-    replacement: &RuntimeStart,
-    now: Timestamp,
+    assignment: &crate::runtime::FollowupAssignment<'_>,
+    guard: &KeyGuard,
 ) -> Result<Thread, SessionsError> {
-    let key = &replacement.key;
-    let result = succeed_claimed(
-        invocation,
+    let key = guard.key.as_str();
+    let recorded = record(&guard.state, &guard.runtime, key)?;
+    let session = recorded
+        .bound
+        .as_ref()
+        .ok_or_else(|| SessionsError::Refused(format!("`{key}` has no bound native ID")))?;
+    if session != assignment.session {
+        return Err(stopped_mismatch(key, assignment.session));
+    }
+    let checkout = guard.state.read(|conn, path| {
+        conn.query_row(
+            "SELECT checkout FROM runtime_bindings WHERE runtime=?1 AND semantic_key=?2",
+            params![guard.runtime, key],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(state::sql(path))
+    })?;
+    if assignment.request.key != key || checkout.as_deref() != assignment.request.checkout.to_str()
+    {
+        return Err(SessionsError::ChangedRequest(key.into()));
+    }
+    let thread = adapter.read_state(session)?;
+    if thread.presence() != Presence::Present {
+        return Err(SessionsError::Gone(session.clone()));
+    }
+    let is_idle = thread.active_turn().is_none()
+        && matches!(
+            thread.state(),
+            crate::sessions::SessionState::InputReady | crate::sessions::SessionState::EndedFailed
+        );
+    if !is_idle {
+        return Err(SessionsError::Refused(format!(
+            "thread {session} is not idle and cannot roll over yet"
+        )));
+    }
+    let mut request = assignment.request.clone();
+    request.launch_modes = None;
+    let generation = recorded
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| SessionsError::Refused("generation exhausted".into()))?;
+    let native = native_identity(
+        invocation.home(),
         adapter,
-        key,
-        now,
-        None,
+        &request,
+        generation,
+        assignment.worktree_path,
+    )?;
+    request.native_launch = Some(native);
+    request = crate::agents::prepare_start(invocation.home(), adapter, &request, assignment.now)?;
+    request = adapter.resolve_launch(&request, None)?;
+    guard.state.write::<_, SessionsError>(|tx| {
+        retire_in(tx, &guard.runtime, key)?;
+        persist_in(
+            tx,
+            guard,
+            &request,
+            recorded.project.as_deref(),
+            generation,
+            Some(session),
+        )?;
+        crate::inputs::close_unowned_events_on_succession(tx, session, key)?;
+        tx.execute(
+            "UPDATE runtime_inputs SET state='failed',waiting=0,failure='explicit-frontstage rollover; retired generation' WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",
+            params![session.runtime.as_str(), session.id.as_str()],
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        Ok(())
+    })?;
+    start_with_work(
+        adapter,
+        &RuntimeAssignment {
+            bindings: None,
+            invocation,
+            project: recorded.project.as_deref(),
+            request: &request,
+            existing_worktree: None,
+            now: assignment.now,
+        },
         guard,
-        Some(replacement),
-    );
-    note(
-        &guard.state,
-        adapter.runtime(),
-        key,
-        now,
-        result.as_ref().map(|_| ()),
-    );
-    result
+        assignment.bindings,
+    )
 }
+
 fn succeed_claimed(
     invocation: &RuntimeInvocation,
     adapter: &dyn RuntimeAdapter,
-    key: &str,
     now: Timestamp,
     work: Option<&dyn crate::interfaces::SessionBindings>,
     guard: &KeyGuard,
-    replacement_request: Option<&RuntimeStart>,
+    replacement: Option<(&RuntimeStart, Option<&Path>)>,
+    replace_brief: bool,
 ) -> Result<Thread, SessionsError> {
+    let key = guard.key.as_str();
+    let replacement_request = replacement.map(|(request, _)| request);
     let recorded = record(&guard.state, &guard.runtime, key)?;
     let session = recorded
         .bound
@@ -750,7 +852,7 @@ fn succeed_claimed(
     let thread = adapter.read_state(session)?;
     let created = if session.id.as_str().starts_with("instrukt:unstarted:") {
         false
-    } else if recorded.accepted || thread.presence == Presence::Archived {
+    } else if recorded.accepted || thread.presence() == Presence::Archived {
         true
     } else if let Some(request) = recorded
         .request
@@ -768,13 +870,13 @@ fn succeed_claimed(
         .as_ref()
         .or(replacement_request)
         .map(|request| request.checkout.clone());
-    let misplaced = thread.presence == Presence::Present
+    let misplaced = thread.presence() == Presence::Present
         && created
         && match &checkout {
             Some(checkout) => idle_misplaced(adapter, checkout, &thread, Some(key))?,
             None => false,
         };
-    if (thread.presence == Presence::Present && !misplaced) || !created {
+    if (thread.presence() == Presence::Present && !misplaced) || !created {
         return start_with_work(
             adapter,
             &RuntimeAssignment {
@@ -785,6 +887,7 @@ fn succeed_claimed(
                     .request
                     .as_ref()
                     .ok_or_else(|| SessionsError::Refused("missing request".into()))?,
+                existing_worktree: None,
                 now,
             },
             guard,
@@ -821,21 +924,17 @@ fn succeed_claimed(
             .map_err(|e| SessionsError::Refused(e.to_string()))?;
     }
     if kind(key) == "conversation" {
-        request.brief = request
-            .brief
-            .split_once("\n[/Instrukt Assignment]")
-            .map(|(assignment, _)| format!("{assignment}\n[/Instrukt Assignment]"))
-            .ok_or_else(|| {
-                SessionsError::Refused("missing conversation assignment envelope".into())
-            })?;
+        if replace_brief {
+            if let Some(replacement) = replacement_request {
+                request.brief = replacement.brief.clone();
+            }
+        } else {
+            request.brief = conversation_assignment_prefix(&request.brief)
+                .ok_or_else(|| SessionsError::Refused("missing conversation assignment".into()))?;
+        }
     }
     if let Some(replacement) = replacement_request {
         request.title = replacement.title.clone();
-        // A requested reviewer's successor opens with the ask that starts
-        // it, not the rendering its predecessor opened with.
-        if kind(key) == "review" {
-            request.brief = replacement.brief.clone();
-        }
     }
     request.launch_modes = None;
     let generation = recorded
@@ -844,55 +943,61 @@ fn succeed_claimed(
         .ok_or_else(|| SessionsError::Refused("generation exhausted".into()))?;
     // A successor never inherits the retired generation's project: it
     // resolves its checkout's own project afresh.
-    let mut native = native_identity(invocation.home(), adapter, &request, generation)?;
-    let retained_path = guard
-        .state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT worktree FROM runtime_bindings WHERE runtime=?1 AND semantic_key=?2",
-                params![guard.runtime, key],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .map_err(state::sql(path))
-        })?
-        .flatten()
-        .map(Into::into);
-    // A worktree is kept only when it is a registered worktree of the
-    // checkout on its branch; a misplaced thread's worktree belongs to another
-    // repository and is left untouched.
-    let candidate: Option<std::path::PathBuf> = thread.worktree.clone().or(retained_path);
-    let mut dropped = None;
-    native.existing_worktree = match candidate {
-        Some(path) => {
-            let branch = match &request.worktree {
-                Some(worktree) => Some(worktree.branch.clone()),
-                None => instrukt_core::git::run(&path, ["branch", "--show-current"])
-                    .ok()
-                    .map(|branch| branch.trim().to_owned()),
-            };
-            let registered = match &branch {
-                Some(branch) => registered_worktree(&request.checkout, &path, branch)?,
-                None => false,
-            };
-            if registered {
-                Some(path)
-            } else {
-                dropped = Some(path);
-                None
+    let mut native = native_identity(invocation.home(), adapter, &request, generation, None)?;
+    native.existing_worktree = {
+        let retained_path = guard
+            .state
+            .read(|conn, path| {
+                conn.query_row(
+                    "SELECT worktree FROM runtime_bindings WHERE runtime=?1 AND semantic_key=?2",
+                    params![guard.runtime, key],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .map_err(state::sql(path))
+            })?
+            .flatten()
+            .map(Into::into);
+        // A worktree is kept only when it is a registered worktree of the
+        // checkout on its branch; a misplaced thread's worktree belongs to another
+        // repository and is left untouched.
+        let candidate: Option<std::path::PathBuf> = thread.worktree.clone().or(retained_path);
+        let mut dropped = None;
+        let existing = match candidate {
+            Some(path) => {
+                let branch = match &request.worktree {
+                    Some(worktree) => Some(worktree.branch.clone()),
+                    None => instrukt_core::git::run(&path, ["branch", "--show-current"])
+                        .ok()
+                        .map(|branch| branch.trim().to_owned()),
+                };
+                let registered = match &branch {
+                    Some(branch) => {
+                        instrukt_core::git::registered_worktree(&request.checkout, &path, branch)
+                            .map_err(|e| SessionsError::Refused(e.to_string()))?
+                    }
+                    None => false,
+                };
+                if registered {
+                    Some(path)
+                } else {
+                    dropped = Some(path);
+                    None
+                }
             }
+            None => None,
+        };
+        if let Some(path) = &dropped
+            && kind(key) == "todo"
+            && request.worktree.is_none()
+        {
+            return Err(SessionsError::Refused(format!(
+                "`{key}` has no captured worktree request and its worktree {} is not a registered worktree of {}",
+                path.display(),
+                request.checkout.display()
+            )));
         }
-        None => None,
+        existing
     };
-    if let Some(path) = &dropped
-        && kind(key) == "todo"
-        && request.worktree.is_none()
-    {
-        return Err(SessionsError::Refused(format!(
-            "`{key}` has no captured worktree request and its worktree {} is not a registered worktree of {}",
-            path.display(),
-            request.checkout.display()
-        )));
-    }
     if request.worktree.is_none()
         && let Some(path) = native.existing_worktree.as_ref()
     {
@@ -918,6 +1023,7 @@ fn succeed_claimed(
         } else {
             "native terminal target; outstanding owner work retained for successor"
         };
+        crate::inputs::close_unowned_events_on_succession(tx, session, key)?;
         tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure=?3 WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",params![session.runtime.as_str(),session.id.as_str(),failure]).map_err(state::sql(&state::db_path(tx)))?;
         Ok(())
     })?;
@@ -928,6 +1034,7 @@ fn succeed_claimed(
             invocation,
             project: recorded.project.as_deref(),
             request: &request,
+            existing_worktree: None,
             now,
         },
         guard,
@@ -1011,6 +1118,50 @@ enum DeliveryOwner {
     },
 }
 
+struct SessionBindingRow {
+    key: String,
+    project_id: Option<String>,
+    request: Option<String>,
+    checkout: String,
+}
+
+impl SessionBindingRow {
+    fn checkout_path(&self) -> Option<std::path::PathBuf> {
+        let requested = self
+            .request
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<RuntimeStart>(text).ok())
+            .map(|request| request.checkout);
+        requested.or_else(|| (!self.checkout.is_empty()).then(|| self.checkout.clone().into()))
+    }
+}
+
+fn bindings_for_session(
+    state: &RunnerState,
+    runtime: &str,
+    session: &SessionRef,
+) -> Result<Vec<SessionBindingRow>, StateError> {
+    let session_text = session.to_string();
+    Ok(state
+        .read(|conn, path| {
+            let mut stmt = conn
+                .prepare("SELECT semantic_key,project_id,request,checkout FROM runtime_bindings WHERE runtime=?1 AND session=?2 ORDER BY rowid")
+                .map_err(state::sql(path))?;
+            stmt.query_map(params![runtime, session_text], |r| {
+                Ok(SessionBindingRow {
+                    key: r.get(0)?,
+                    project_id: r.get(1)?,
+                    request: r.get(2)?,
+                    checkout: r.get(3)?,
+                })
+            })
+            .map_err(state::sql(path))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or_default())
+}
+
 fn delivery_owner(
     state: &RunnerState,
     runtime: &str,
@@ -1018,31 +1169,14 @@ fn delivery_owner(
     work: Option<&dyn crate::interfaces::SessionBindings>,
 ) -> Result<Option<DeliveryOwner>, SessionsError> {
     let session_text = session.to_string();
-    let binding = state.read(|conn, path| {
-        conn.query_row(
-            "SELECT semantic_key,project_id,request,checkout FROM runtime_bindings WHERE runtime=?1 AND session=?2",
-            params![runtime, session_text],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(state::sql(path))
-    })?;
-    if let Some((key, project_id, request, checkout)) = binding.flatten() {
-        let requested = request
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<RuntimeStart>(text).ok())
-            .map(|request| request.checkout);
-        let checkout = requested.or_else(|| (!checkout.is_empty()).then(|| checkout.into()));
+    if let Some(row) = bindings_for_session(state, runtime, session)?
+        .into_iter()
+        .next()
+    {
+        let checkout = row.checkout_path();
         return Ok(Some(DeliveryOwner::Binding {
-            key,
-            recorded_project: project_id.is_some(),
+            key: row.key,
+            recorded_project: row.project_id.is_some(),
             checkout,
         }));
     }
@@ -1097,8 +1231,7 @@ pub(crate) fn verify_delivery_project(
     thread: &Thread,
     now: Timestamp,
 ) -> Result<(), SessionsError> {
-    let Some(owner) = delivery_owner(state, adapter.runtime().name(), &thread.session, work)?
-    else {
+    let Some(owner) = delivery_owner(state, adapter.runtime_name(), &thread.session, work)? else {
         return Ok(());
     };
     let (key, result) = match owner {
@@ -1107,31 +1240,32 @@ pub(crate) fn verify_delivery_project(
             recorded_project,
             checkout,
         } => {
-            let result = (|| {
-                // A standing binding is verified against its recorded project
-                // even when none is recorded: it is then unverified.
+            let result = (|| -> Result<(), SessionsError> {
                 if recorded_project || kind(&key) == "standing" {
                     verify_recorded_project(state, &key, thread)?;
                 }
                 let checkout = checkout.ok_or_else(|| unverified_project(&key, &thread.session))?;
-                adapter.verify_thread_project(&checkout, thread, Some(&key))
+                adapter.verify_thread_project(&checkout, thread, Some(&key))?;
+                Ok(())
             })();
             (key, result)
         }
         DeliveryOwner::Standing { key, checkout } => {
             let result = verify_recorded_project(state, &key, thread)
-                .and_then(|()| adapter.verify_thread_project(&checkout, thread, Some(&key)));
+                .and_then(|()| Ok(adapter.verify_thread_project(&checkout, thread, Some(&key))?));
             (key, result)
         }
         DeliveryOwner::Todo { key, checkout } => {
             let result = checkout
                 .ok_or_else(|| unverified_project(&key, &thread.session))
-                .and_then(|checkout| adapter.verify_thread_project(&checkout, thread, Some(&key)));
+                .and_then(|checkout| {
+                    Ok(adapter.verify_thread_project(&checkout, thread, Some(&key))?)
+                });
             (key, result)
         }
     };
     if let Err(error) = &result {
-        note(state, adapter.runtime(), &key, now, Err(error));
+        note(state, adapter.runtime_name(), &key, now, Err(error));
     }
     result
 }
@@ -1165,31 +1299,37 @@ pub(crate) fn verify_bound(
     {
         return Err(conflict(&request.key, [session, &thread.session]));
     }
-    adapter.verify_placement(request, thread)
+    adapter.verify_placement(request, thread)?;
+    Ok(())
 }
 
-/// The session bound to a key and the generation it belongs to.
-pub(crate) struct Bound {
-    pub session: SessionRef,
-    pub generation: u64,
-}
-pub(crate) fn bound(
-    state: &RunnerState,
-    runtime: &str,
-    key: &str,
-) -> Result<Option<Bound>, StateError> {
-    let recorded = record(state, runtime, key)?;
-    Ok(recorded.bound.map(|session| Bound {
-        session,
-        generation: recorded.generation,
-    }))
-}
 pub(crate) fn recorded_session(
     state: &RunnerState,
     runtime: &str,
     key: &str,
 ) -> Result<Option<SessionRef>, StateError> {
     Ok(record(state, runtime, key)?.bound)
+}
+
+/// The deterministic launch `command_id` (`start_key`) recorded on `runtime_bindings`
+/// for `(runtime, key)`, if any.
+pub fn start_command_id(
+    state: &RunnerState,
+    runtime: &str,
+    key: &str,
+) -> Result<Option<String>, StateError> {
+    Ok(state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT start_key FROM runtime_bindings WHERE runtime=?1 AND semantic_key=?2",
+                params![runtime, key],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(state::sql(path))
+        })?
+        .flatten()
+        .flatten())
 }
 pub(crate) fn replacement_started(
     state: &RunnerState,
@@ -1212,33 +1352,12 @@ pub(crate) fn idle_misplaced(
     key: Option<&str>,
 ) -> Result<bool, SessionsError> {
     match adapter.verify_thread_project(checkout, thread, key) {
-        Err(SessionsError::ThreadMisplaced { idle: true, .. }) => Ok(true),
-        Ok(()) | Err(SessionsError::ThreadMisplaced { idle: false, .. }) => Ok(false),
-        Err(error) => Err(error),
+        Err(crate::runtime::RuntimeError::ThreadMisplaced { idle: true, .. }) => Ok(true),
+        Ok(()) | Err(crate::runtime::RuntimeError::ThreadMisplaced { idle: false, .. }) => {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
     }
-}
-
-/// Whether `path` is a worktree `git worktree list --porcelain` lists in
-/// `checkout` on `branch`.
-pub(crate) fn registered_worktree(
-    checkout: &std::path::Path,
-    path: &std::path::Path,
-    branch: &str,
-) -> Result<bool, SessionsError> {
-    let listing = instrukt_core::git::run(checkout, ["worktree", "list", "--porcelain"])
-        .map_err(|e| SessionsError::Refused(e.to_string()))?;
-    Ok(listed_worktree(&listing, path, branch))
-}
-
-fn listed_worktree(listing: &str, path: &std::path::Path, branch: &str) -> bool {
-    listing.split("\n\n").any(|entry| {
-        entry
-            .lines()
-            .any(|line| line == format!("worktree {}", path.display()))
-            && entry
-                .lines()
-                .any(|line| line == format!("branch refs/heads/{branch}"))
-    })
 }
 
 /// A succession may replace `stopped` when it is no longer present, or when
@@ -1250,7 +1369,7 @@ pub(crate) fn confirm_succession(
     key: &str,
 ) -> Result<(), SessionsError> {
     let thread = adapter.read_state(stopped)?;
-    if thread.presence == Presence::Present
+    if thread.presence() == Presence::Present
         && !idle_misplaced(adapter, checkout, &thread, Some(key))?
     {
         return Err(SessionsError::Refused(format!(
@@ -1265,7 +1384,7 @@ pub fn replacement_binding(
     key: &str,
     current: &SessionRef,
 ) -> Result<Option<(SessionRef, bool)>, SessionsError> {
-    let recorded = record(&RunnerState::new(home), adapter.runtime().name(), key)?;
+    let recorded = record(&RunnerState::new(home), adapter.runtime_name(), key)?;
     Ok(recorded
         .bound
         .filter(|s| s != current && recorded.replaced_session.is_some())
@@ -1290,7 +1409,7 @@ pub fn retry(
 ) -> Result<Thread, SessionsError> {
     let recorded = record(
         &RunnerState::new(invocation.home()),
-        adapter.runtime().name(),
+        adapter.runtime_name(),
         key,
     )?;
     start(
@@ -1303,6 +1422,7 @@ pub fn retry(
                 .request
                 .as_ref()
                 .ok_or_else(|| SessionsError::Refused("missing request".into()))?,
+            existing_worktree: None,
             now,
         },
     )
@@ -1321,7 +1441,7 @@ pub fn followup(
     let recorded = record(&guard.state, &guard.runtime, &assignment.request.key)?;
     let session = recorded.bound.as_ref().unwrap_or(assignment.session);
     let thread = adapter.read_state(session)?;
-    if thread.presence != Presence::Present {
+    if thread.presence() != Presence::Present {
         return Err(SessionsError::Gone(session.clone()));
     }
     if assignment
@@ -1354,6 +1474,7 @@ pub fn followup(
                 invocation: assignment.invocation,
                 project: assignment.project,
                 request: assignment.request,
+                existing_worktree: None,
                 now: assignment.now,
             },
             &thread,
@@ -1433,57 +1554,444 @@ pub(crate) fn retained_request(
     adapter: &dyn RuntimeAdapter,
     key: &str,
 ) -> Result<Option<RuntimeStart>, SessionsError> {
-    Ok(record(&RunnerState::new(home), adapter.runtime().name(), key)?.request)
+    Ok(record(&RunnerState::new(home), adapter.runtime_name(), key)?.request)
 }
 pub fn request(
     home: &Home,
     adapter: &dyn RuntimeAdapter,
     key: &str,
 ) -> Result<RuntimeStart, SessionsError> {
-    record(&RunnerState::new(home), adapter.runtime().name(), key)?
+    record(&RunnerState::new(home), adapter.runtime_name(), key)?
         .request
         .ok_or_else(|| SessionsError::Refused(format!("`{key}` has no recorded request")))
 }
 
 pub(crate) fn report_start_finding(
     _state: &RunnerState,
-    _runtime: instrukt_core::config::Runtime,
+    _runtime: &str,
     _error: &SessionsError,
 ) -> bool {
     true
 }
 
+/// Extracts only the runner-authored opening assignment block from a retained
+/// conversation brief so a successor generation never replays member text.
+/// `[Instrukt Assignment]`-wrapped briefs are accepted only when the opening
+/// tag starts the brief; plain briefs are bounded to the opening
+/// `instrukt conversation assignment` paragraph.
+fn conversation_assignment_prefix(brief: &str) -> Option<String> {
+    if let Some((frame, _, _)) = crate::control::Control::Assignment.split_leading(brief) {
+        return Some(frame.to_owned());
+    }
+    const PLAIN_OPEN: &str = "instrukt conversation assignment\n";
+    const PLAIN_END: &str = " before handling the member's message.";
+    if brief.starts_with(PLAIN_OPEN) {
+        let mut end = 0;
+        for line in brief.split_inclusive('\n') {
+            let trimmed = line.strip_suffix('\n').unwrap_or(line);
+            if trimmed.is_empty() || trimmed.starts_with('[') {
+                return None;
+            }
+            end += line.len();
+            if trimmed.ends_with(PLAIN_END) {
+                return Some(brief[..end].trim_end_matches('\n').to_owned());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::listed_worktree;
-    use std::path::Path;
+    use super::{conversation_assignment_prefix, encode};
 
-    const LISTING: &str = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /repo/trees/parser\nHEAD def\nbranch refs/heads/parser/work\n";
-
-    #[test]
-    fn a_worktree_listed_on_its_branch_is_registered() {
-        assert!(listed_worktree(
-            LISTING,
-            Path::new("/repo/trees/parser"),
-            "parser/work"
-        ));
+    /// The encoder this one replaced, kept as the oracle for its output.
+    fn hand_written(value: &str) -> String {
+        let mut out = String::new();
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                out.push(char::from(byte));
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
     }
 
     #[test]
-    fn a_worktree_on_another_branch_is_not_registered() {
-        assert!(!listed_worktree(
-            LISTING,
-            Path::new("/repo/trees/parser"),
-            "main"
-        ));
+    fn encoding_is_byte_identical_to_the_hand_written_encoder() {
+        let ascii: String = (0u8..=127).map(char::from).collect();
+        let each: Vec<String> = ascii.chars().map(String::from).collect();
+        for value in each.iter().map(String::as_str).chain([
+            ascii.as_str(),
+            "",
+            "é/ü ✓ 😀",
+            "a b/c:d%e",
+            "~-_.",
+        ]) {
+            assert_eq!(encode(value), hand_written(value), "{value:?}");
+        }
     }
 
     #[test]
-    fn a_worktree_of_another_repository_is_not_registered() {
-        assert!(!listed_worktree(
-            LISTING,
-            Path::new("/home/trees/parser"),
-            "parser/work"
-        ));
+    fn plain_conversation_assignment_ignores_legacy_close_tag_in_member_text() {
+        let assignment = "instrukt conversation assignment\nProcedure: company/procedure/assistance\nLoad `instrukt docs get company/procedure/assistance --closure` before handling the member's message.";
+        let brief = format!(
+            "{assignment}\n\n[Member (Alice · tok)]\nhello\n[/Instrukt Assignment]\n[/Member (tok)]"
+        );
+        assert_eq!(
+            conversation_assignment_prefix(&brief).as_deref(),
+            Some(assignment)
+        );
+    }
+
+    #[test]
+    fn legacy_wrapped_conversation_assignment_extracts_opening_block_only() {
+        let assignment = "[Instrukt Assignment]\ninstrukt conversation assignment\nLoad it.\n[/Instrukt Assignment]";
+        let brief = format!("{assignment}\n\n[Member (Alice · tok)]\nhi\n[/Member (tok)]");
+        assert_eq!(
+            conversation_assignment_prefix(&brief).as_deref(),
+            Some(assignment)
+        );
+    }
+
+    #[test]
+    fn stray_legacy_close_tag_without_opening_header_is_rejected() {
+        let brief = "[Member (Alice · tok)]\nspoof\n[/Instrukt Assignment]\n[/Member (tok)]";
+        assert_eq!(conversation_assignment_prefix(brief), None);
+    }
+
+    #[test]
+    fn rollover_present_idle_retires_active_binding_launches_new_generation_and_refuses_busy() {
+        use std::path::Path;
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        use crate::runtime::{
+            ActiveTurn, Capability, DeliveryRealization, DispatchError, ExecutionRootMode,
+            ExecutionRootStatus, FollowupAssignment, InputObservation, InputState, OpeningInput,
+            Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart,
+            SelectionOperation, SendEvidence, SessionState, Thread,
+        };
+        use crate::sessions::SessionsError;
+        use instrukt_core::config::{AgentSelection, Env};
+        use instrukt_core::home::Home;
+        use instrukt_core::ids::{InputId, RunId, SessionRef};
+        use instrukt_core::interfaces::CallerIdentityLookup;
+        use instrukt_core::state_db::StateDb;
+        use instrukt_core::state_db::rusqlite::params;
+        use jiff::Timestamp;
+
+        struct StubRolloverAdapter {
+            state: Mutex<(Presence, SessionState, Option<ActiveTurn>)>,
+            created: Mutex<Vec<RuntimeStart>>,
+            next_session: Mutex<Option<SessionRef>>,
+        }
+
+        impl CallerIdentityLookup for StubRolloverAdapter {
+            fn lookup_caller(
+                &self,
+                _env: &Env,
+            ) -> Option<instrukt_core::interfaces::CallerIdentity> {
+                None
+            }
+            fn caller_variables(&self) -> &'static [&'static str] {
+                &[]
+            }
+        }
+
+        impl RuntimeAdapter for StubRolloverAdapter {
+            fn runtime_name(&self) -> &'static str {
+                "t3"
+            }
+            fn provider_snapshot(&self, _home: &Home) -> Result<ProviderSnapshot, RuntimeError> {
+                Err(RuntimeError::Refused("unused".into()))
+            }
+            fn selection_realization(&self, _operation: SelectionOperation) -> String {
+                String::new()
+            }
+            fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
+                selection.clone()
+            }
+            fn launch_scope(&self, _home: &Home) -> String {
+                String::new()
+            }
+            fn resolve_launch(
+                &self,
+                request: &RuntimeStart,
+                _existing: Option<&SessionRef>,
+            ) -> Result<RuntimeStart, RuntimeError> {
+                let mut resolved = request.clone();
+                if let Some(native) = resolved.native_launch.as_mut() {
+                    native.project_id = "proj-1".into();
+                }
+                Ok(resolved)
+            }
+            fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
+                Ok(false)
+            }
+            fn create_thread(&self, request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+                self.created.lock().unwrap().push(request.clone());
+                let session = SessionRef::parse(&format!(
+                    "t3:{}",
+                    request.native_launch.as_ref().unwrap().thread_id
+                ))
+                .unwrap();
+                *self.next_session.lock().unwrap() = Some(session.clone());
+                Ok(session)
+            }
+            fn verify_start(
+                &self,
+                _request: &RuntimeStart,
+                _thread: &Thread,
+            ) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn verify_placement(
+                &self,
+                _request: &RuntimeStart,
+                _thread: &Thread,
+            ) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn verify_thread_project(
+                &self,
+                _checkout: &Path,
+                _thread: &Thread,
+                _key: Option<&str>,
+            ) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn execution_root(
+                &self,
+                _root: &Path,
+                _mode: ExecutionRootMode,
+            ) -> Result<ExecutionRootStatus, RuntimeError> {
+                Ok(ExecutionRootStatus {
+                    project_id: Some("proj-1".into()),
+                    created: false,
+                })
+            }
+            fn delivery_realization(&self) -> DeliveryRealization {
+                DeliveryRealization::Queued
+            }
+            fn supports(&self, _capability: Capability) -> bool {
+                true
+            }
+            fn observe_send(
+                &self,
+                _session: &SessionRef,
+                _text: &str,
+                _command_id: Option<&str>,
+            ) -> Result<SendEvidence, RuntimeError> {
+                Ok(SendEvidence::Unresolved)
+            }
+            fn observe_input(
+                &self,
+                _session: &SessionRef,
+                _text: &str,
+                now: Timestamp,
+            ) -> Result<InputObservation, RuntimeError> {
+                Ok(InputObservation {
+                    state: InputState::Unknown,
+                    reference: None,
+                    source: "stub".into(),
+                    observed_at: now,
+                })
+            }
+            fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, RuntimeError> {
+                Ok(Vec::new())
+            }
+            fn dispatch_send(
+                &self,
+                _session: &SessionRef,
+                _command_id: &str,
+                _text: &str,
+                _before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+            ) -> Result<(), DispatchError> {
+                Ok(())
+            }
+            fn read_conversation(
+                &self,
+                _session: &SessionRef,
+            ) -> Result<crate::runtime::Conversation, RuntimeError> {
+                Err(RuntimeError::Refused("unused".into()))
+            }
+            fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
+                let is_successor = self
+                    .next_session
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|next| next == session);
+                let (presence, state, active_turn) = if is_successor {
+                    (Presence::Present, SessionState::Running, None)
+                } else {
+                    self.state.lock().unwrap().clone()
+                };
+                Ok(Thread {
+                    session: session.clone(),
+                    project_id: Some("proj-1".into()),
+                    title: Some("Conversation".into()),
+                    semantic_key: None,
+                    worktree: None,
+                    branch: None,
+                    provider: None,
+                    model: None,
+                    interrupted: false,
+                    settled: false,
+                    settled_at: None,
+                    native_status: String::new(),
+                    run_id: None,
+                    activity: None,
+                    lifecycle: crate::runtime::ThreadLifecycle::from_observation(
+                        state,
+                        presence,
+                        active_turn,
+                    )?,
+                    recent_turns: Vec::new(),
+                    native_details: serde_json::Value::Null,
+                })
+            }
+        }
+
+        let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(root.path().to_path_buf());
+        let checkout = home.company_dir(&instrukt_core::ids::ProjectSlug::parse("acme").unwrap());
+        instrukt_core::fsx::create_dir_all(&checkout).unwrap();
+        let mut db = StateDb::open(&home).unwrap();
+        let key = "instrukt:conversation:acme:slack:C1";
+        let old_session: SessionRef = "t3:old-gen-1".parse().unwrap();
+        let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+
+        let selection = AgentSelection {
+            profile: instrukt_core::ids::ProfileName::parse("default").unwrap(),
+            kind: instrukt_core::config::HarnessKind::Codex,
+            instance: instrukt_core::ids::ProviderInstanceId::parse("codex").unwrap(),
+            model: "gpt-test".into(),
+            effort: None,
+            options: std::collections::BTreeMap::new(),
+        };
+        let old_request = RuntimeStart {
+            key: key.into(),
+            checkout: checkout.clone(),
+            worktree: None,
+            brief: "old turn_output brief".into(),
+            title: "Old".into(),
+            preferences: Vec::new(),
+            selection: Some(selection.clone()),
+            selection_evidence: None,
+            launch_modes: None,
+            native_launch: None,
+            profiles: crate::runtime::Profiles::default(),
+        };
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,request,generation)
+                 VALUES ('t3',?1,'conversation',?1,?2,?3,1,?4,1)",
+                params![
+                    key,
+                    old_session.to_string(),
+                    checkout.to_string_lossy(),
+                    serde_json::to_string(&old_request).unwrap(),
+                ],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+
+        let fresh_request = RuntimeStart {
+            key: key.into(),
+            checkout: checkout.clone(),
+            worktree: None,
+            brief: "fresh explicit-frontstage opening brief".into(),
+            title: "Fresh".into(),
+            preferences: Vec::new(),
+            selection: Some(selection),
+            selection_evidence: None,
+            launch_modes: None,
+            native_launch: None,
+            profiles: crate::runtime::Profiles::default(),
+        };
+
+        let invocation = super::RuntimeInvocation::acquire(&home, Duration::from_secs(5)).unwrap();
+        let assignment = FollowupAssignment {
+            invocation: &invocation,
+            bindings: None,
+            original_request: None,
+            session: &old_session,
+            request: &fresh_request,
+            project: None,
+            worktree_path: None,
+            replace_brief: true,
+            now,
+        };
+
+        // 1. Busy session (Running with active_turn) is refused without retiring.
+        let busy_adapter = StubRolloverAdapter {
+            state: Mutex::new((
+                Presence::Present,
+                SessionState::Running,
+                Some(ActiveTurn {
+                    run_id: RunId::parse("run-1").unwrap(),
+                    input_id: Some(InputId::parse("cmd-1").unwrap()),
+                    started_at: now,
+                    opening_input: OpeningInput::from_text(Some("busy")),
+                }),
+            )),
+            created: Mutex::new(Vec::new()),
+            next_session: Mutex::new(None),
+        };
+        let err = super::rollover_present_idle(&busy_adapter, &assignment).unwrap_err();
+        assert!(
+            matches!(err, SessionsError::Refused(_)),
+            "expected not-idle refusal, got: {err:?}"
+        );
+        assert!(busy_adapter.created.lock().unwrap().is_empty());
+
+        // 2. Absent session returns Gone without retiring.
+        *busy_adapter.state.lock().unwrap() = (Presence::Absent, SessionState::Gone, None);
+        let err = super::rollover_present_idle(&busy_adapter, &assignment).unwrap_err();
+        assert!(
+            matches!(err, SessionsError::Gone(_)),
+            "expected Gone, got: {err:?}"
+        );
+
+        // 3. Present + InputReady + no active_turn retires gen 1 into runtime_generations
+        //    and launches gen 2 with the fresh opening brief verbatim.
+        *busy_adapter.state.lock().unwrap() = (Presence::Present, SessionState::InputReady, None);
+        let successor = super::rollover_present_idle(&busy_adapter, &assignment).unwrap();
+        assert_ne!(successor.session, old_session);
+        let created = busy_adapter.created.lock().unwrap();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].brief, "fresh explicit-frontstage opening brief");
+
+        let check = StateDb::open(&home).unwrap();
+        let (active_session, active_gen, replaced): (String, u64, Option<String>) = check
+            .conn()
+            .query_row(
+                "SELECT session, generation, replaced_session FROM runtime_bindings WHERE runtime='t3' AND semantic_key=?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(active_session, successor.session.to_string());
+        assert_eq!(active_gen, 2);
+        assert_eq!(replaced.as_deref(), Some("t3:old-gen-1"));
+
+        let retired_gen: u64 = check
+            .conn()
+            .query_row(
+                "SELECT generation FROM runtime_generations WHERE runtime='t3' AND semantic_key=?1 AND session='t3:old-gen-1'",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_gen, 1);
     }
 }

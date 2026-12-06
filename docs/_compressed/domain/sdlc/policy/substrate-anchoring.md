@@ -1,0 +1,15 @@
+---
+source_sha256: cb56fcdb9f3d5bfb0c9ab6a0636a9beb23fa8289cd5c901f674a3f0f6fbdbbae
+model: gpt-6.2-astra
+---
+- scope = all agents authoring change descriptions, RFCs, architecture artifacts or implementation plans across all platform projects; no exceptions, including `change` and `bug` plans skipping `architecture`.
+- MUST before selecting mechanisms name existing sibling capability/tool/flow path delivering comparable outcome; assess starting path and established external solutions under `general/principle/grounding` against outcome, ownership, constraints, operating cost. Precedent/popularity alone insufficient; reuse fit or name concrete mismatch and how adaptation/adoption/replacement resolves it.
+- MUST adopt maintained off-the-shelf SDK/library for external protocols, API clients, auth/OAuth, retry/backoff and established general machinery (parsing, encoding, scheduling, schema generation, migrations, storage formats) unless grounded ADR (`general/policy/adr-discipline`) proves concrete gap adoption or bridging cannot meet. Adopt lockfile dependency before building beside it.
+- MUST require approved intent explicitly naming provider-side infrastructure (identity provider, authorization server, object store); client-satisfiable criterion never warrants building service.
+- MUST leave external delivery/retry/deduplication to adopted SDK, CLI or broker; NEVER custom local outboxes, delivery queues or pre-effect intent stores (`sdlc/policy/state-storage`).
+- MUST use conforming implementation for external data/markup grammar or format unless declaring project-owned subset and refusing all other inputs, or grounded ADR justifies full-grammar divergence. NEVER extend/wrap hand-rolled protocol/infrastructure on strength of existing bespoke code or local runtime choice.
+- MUST before construction identify read module and actual covering contract, or record discovery and rationale why none covers; memory, plausible filenames and unsupported absence insufficient. Extend when owner, invariant and reason to change align; otherwise justify divergence naming existing neighbor and why, or grounded absence. New/replacement/migration/anti-corruption implementation legitimate on differing grounds.
+- undeclared parallel = unnamed duplicate capability or new path to existing outcome assembled even from individually anchored parts; defect regardless of code quality.
+- MUST have preparing agent carry anchoring declaration in change description/RFC; human owns requested outcome only. Missing declaration -> return as incomplete before review; reviewer verifies against codebase independently.
+- Critical = reviewer finds unacknowledged covering module, existing outcome path or established external solution declared absent; includes hand-rolled external protocols/clients/auth/retry without outward assessment and grounded ADR, or grammar/format without enforced declared subset or grounded ADR. Local runtime and bespoke precedent supply no shield.
+- Important = declared divergence reason fails (aligned owner/invariant/reason to change, ungrounded external constraint) -- extension/adoption available.

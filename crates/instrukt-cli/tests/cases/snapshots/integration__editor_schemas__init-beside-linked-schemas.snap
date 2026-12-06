@@ -11,7 +11,6 @@ editor schemas (.instrukt/schemas/): completed
   .instrukt/schemas/general-index.schema.json: schema written
   .instrukt/schemas/domain-index.schema.json: schema written
   .instrukt/schemas/project-index.schema.json: schema written
-  .instrukt/schemas/company-index.schema.json: schema written
   .instrukt/schemas/snippet-schema.schema.json: schema written
   .instrukt/schemas/instrukt.schema.json: schema written
   instrukt.yaml: modeline inserted
@@ -25,6 +24,7 @@ hook sections: created
   post-merge: written
   post-rewrite: written
   post-checkout: written
+  pre-push: written
 claims of the first sync (nothing is published until it runs):
   docs/domain/ops/: free; the sync claims it
   global agent files: not written; the repository holds no docs/general/

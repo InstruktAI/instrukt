@@ -8,13 +8,18 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+http.workspace = true
+instrukt-outside.workspace = true
+octocrab.workspace = true
 tempfile.workspace = true
-jsonwebtoken.workspace = true
+tokio.workspace = true
 url.workspace = true
 instrukt-core.workspace = true
 instrukt-runner.workspace = true
+instrukt-runtime.workspace = true
+instrukt-screening.workspace = true
+pulldown-cmark.workspace = true
 hex.workspace = true
-indexmap.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,10 +27,9 @@ serde_yaml_ng.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-ureq.workspace = true
 
 [dev-dependencies]
-proptest.workspace = true
+insta.workspace = true
 
 [lints]
 workspace = true

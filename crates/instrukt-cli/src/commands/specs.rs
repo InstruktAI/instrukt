@@ -46,7 +46,7 @@ enum SpecsCommand {
     /// is checked then) and 5 when one lies in a spec pending for several
     /// todos with no in-body markers.
     Reserve(ReserveArgs),
-    /// Use cases joined with the structural graph (blueprint module).
+    /// Use cases joined with the structural graph (blueprint, active under `modules.todos`).
     Trace(specs_trace::TraceArgs),
 }
 

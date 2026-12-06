@@ -2,6 +2,7 @@ use super::*;
 
 const LAYER: &str = "schema_version: 6\nproject: demo\n";
 const INDEX: &str = "expanded:\n  - project/demo/policy/house\n";
+const PROSE_INDEX: &str = "compression: off\nexpanded:\n  - project/demo/policy/house\n";
 
 /// A project policy whose rule is `rule`, requiring each of `reads`.
 fn policy(rule: &str, reads: &[&str]) -> String {
@@ -16,12 +17,12 @@ fn policy(rule: &str, reads: &[&str]) -> String {
     text
 }
 
-/// A project tree: its layer and index, `house` as `house`, and `more`
+/// A project tree: its layer and prose-only index, `house` as `house`, and `more`
 /// files beside them.
 fn plan(house: &str, more: &[(&str, &str)]) -> RenderPlan {
     let mut files = vec![
         (CONFIG_FILE_NAME, LAYER),
-        ("docs/project/index.yaml", INDEX),
+        ("docs/project/index.yaml", PROSE_INDEX),
         ("docs/project/policy/house.md", house),
     ];
     files.extend_from_slice(more);
@@ -102,8 +103,8 @@ fn a_current_unit_is_held_framed_under_its_id_after_one_legend() {
 }
 
 #[test]
-fn a_stale_unit_holds_its_source_in_prose_and_the_others_compressed() {
-    let tree = with_units(
+fn stale_missing_and_orphaned_units_leave_the_root_file_as_it_is() {
+    let stale_tree = with_units(
         Some(unit_of(
             &house(),
             true,
@@ -111,16 +112,74 @@ fn a_stale_unit_holds_its_source_in_prose_and_the_others_compressed() {
         )),
         Some(unit_of(&style(), false, "- PREFER plain words\n")),
     );
-    let plan = rendered(tree);
-    assert_eq!(plan.findings, []);
-    insta::assert_snapshot!(root(&plan).text);
+    let stale_plan = rendered(stale_tree);
+    assert_eq!(stale_plan.writes, []);
+    assert!(matches!(
+        stale_plan.findings.as_slice(),
+        [RenderFinding {
+            kind: RenderFindingKind::UnitStale { .. },
+            ..
+        }]
+    ));
+
+    let missing_tree = with_units(
+        Some(unit_of(
+            &house(),
+            true,
+            "- MUST be kind -- people work here\n",
+        )),
+        None,
+    );
+    let missing_plan = rendered(missing_tree);
+    assert_eq!(missing_plan.writes, []);
+    assert!(matches!(
+        missing_plan.findings.as_slice(),
+        [RenderFinding {
+            kind: RenderFindingKind::UnitMissing { .. },
+            ..
+        }]
+    ));
+
+    let orphan_tree = Committed::of(&[
+        (CONFIG_FILE_NAME, LAYER),
+        ("docs/project/index.yaml", INDEX),
+        ("docs/project/policy/house.md", &house()),
+        ("docs/project/policy/style.md", &style()),
+        (
+            "docs/_compressed/project/policy/house.md",
+            &unit_of(&house(), true, "- MUST be kind\n"),
+        ),
+        (
+            "docs/_compressed/project/policy/style.md",
+            &unit_of(&style(), true, "- PREFER plain words\n"),
+        ),
+        (
+            "docs/_compressed/project/policy/orphan.md",
+            &unit_of(&style(), true, "- orphan\n"),
+        ),
+    ]);
+    let orphan_plan = rendered(orphan_tree);
+    assert_eq!(orphan_plan.writes, []);
+    assert!(matches!(
+        orphan_plan.findings.as_slice(),
+        [RenderFinding {
+            kind: RenderFindingKind::UnitOrphaned { .. },
+            ..
+        }]
+    ));
+
+    insta::assert_debug_snapshot!((
+        stale_plan.findings,
+        missing_plan.findings,
+        orphan_plan.findings,
+    ));
 }
 
 #[test]
 fn a_unit_with_a_finding_leaves_the_root_file_as_it_is() {
     let tree = with_units(
         Some(unit_of(&house(), true, "<!-- @exec: true -->\n")),
-        None,
+        Some(unit_of(&style(), true, "- PREFER plain words\n")),
     );
     let plan = rendered(tree);
     assert_eq!(plan.writes, []);
@@ -145,6 +204,10 @@ fn the_commit_the_index_and_the_working_tree_render_the_same_units() {
         (
             "docs/_compressed/project/policy/house.md",
             unit_of(&house(), true, "- MUST be kind -- people work here\n"),
+        ),
+        (
+            "docs/_compressed/project/policy/style.md",
+            unit_of(&style(), true, "- PREFER plain words -- they carry\n"),
         ),
     ];
     for (path, text) in &files {
@@ -187,7 +250,11 @@ fn the_commit_the_index_and_the_working_tree_render_the_same_units() {
             true,
             "- MUST be kind -- people work here\n",
         )),
-        None,
+        Some(unit_of(
+            &style(),
+            true,
+            "- PREFER plain words -- they carry\n",
+        )),
     ));
     assert_eq!(committed, expected);
 }
@@ -195,24 +262,36 @@ fn the_commit_the_index_and_the_working_tree_render_the_same_units() {
 /// How the global files of a home whose published `general` position
 /// holds `published` and `units` (both relative to that position) hold
 /// `general/policy/care`, which the publishing project does not own.
-fn foreign_holding(published: &str, unit: Option<&str>, link_units: bool) -> UnitText {
+fn foreign_holding(
+    published: &str,
+    unit: Option<&str>,
+    link_units: bool,
+) -> Result<UnitText, PublicationError> {
     let recorded = _units::source_digest(docs::split_frontmatter(published).1);
-    foreign_holding_recorded(published, unit, link_units, &recorded)
+    foreign_holding_recorded(
+        published,
+        unit,
+        link_units,
+        &recorded,
+        "expanded: [general/policy/care]\n",
+    )
 }
 
 /// As [`foreign_holding`], with the global index recording `recorded` as
-/// the source digest of `general/policy/care`.
+/// the source digest of `general/policy/care` and `index_yaml` as its index.
 fn foreign_holding_recorded(
     published: &str,
     unit: Option<&str>,
     link_units: bool,
     recorded: &str,
-) -> UnitText {
+    index_yaml: &str,
+) -> Result<UnitText, PublicationError> {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::at_user_home(dir.path().to_path_buf());
     let position = home.docs_dir().join("general");
     std::fs::create_dir_all(position.join("policy")).unwrap();
     std::fs::write(position.join("policy/care.md"), published).unwrap();
+    std::fs::write(position.join(INDEX_FILE), index_yaml).unwrap();
     if link_units {
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir_all(elsewhere.join("policy")).unwrap();
@@ -235,6 +314,7 @@ fn foreign_holding_recorded(
         ))
         .unwrap();
     let source = Published {
+        home_units: HomeUnitResolver::new(&home, &index),
         home: &home,
         project: &project,
         tree: &tree,
@@ -245,9 +325,7 @@ fn foreign_holding_recorded(
         units: UnitRendering::Compressed,
         index: &index,
     };
-    source
-        .unit(&SnippetId::parse("general/policy/care").unwrap())
-        .unwrap()
+    source.unit(&SnippetId::parse("general/policy/care").unwrap())
 }
 
 const CARE: &str = "---\ndescription: Care.\n---\n\n# Care — Policy\n\nTake care.\n";
@@ -255,7 +333,7 @@ const CARE: &str = "---\ndescription: Care.\n---\n\n# Care — Policy\n\nTake ca
 #[test]
 fn a_current_foreign_unit_is_held_framed_under_its_id() {
     let unit = unit_of(CARE, true, "- MUST take care -- it lasts\n");
-    let UnitText::Held(text) = foreign_holding(CARE, Some(&unit), false) else {
+    let Ok(UnitText::Held(text)) = foreign_holding(CARE, Some(&unit), false) else {
         unreachable!("a current foreign unit is held");
     };
     insta::assert_snapshot!(text);
@@ -268,47 +346,80 @@ fn a_foreign_unit_is_current_by_the_digest_the_index_records_for_its_source() {
         format!("---\nsource_sha256: {digest}\nmodel: m\n---\n- MUST take care -- it lasts\n")
     };
     assert!(matches!(
-        foreign_holding_recorded(CARE, Some(&declaring(&recorded)), false, &recorded),
-        UnitText::Held(_)
+        foreign_holding_recorded(
+            CARE,
+            Some(&declaring(&recorded)),
+            false,
+            &recorded,
+            "expanded: [general/policy/care]\n"
+        ),
+        Ok(UnitText::Held(_))
     ));
     let prose = _units::source_digest(docs::split_frontmatter(CARE).1);
+    assert!(matches!(
+        foreign_holding_recorded(
+            CARE,
+            Some(&declaring(&prose)),
+            false,
+            &recorded,
+            "expanded: [general/policy/care]\n"
+        ),
+        Err(PublicationError::UnitFindings { findings })
+            if matches!(findings.as_slice(), [UnitFinding { kind: UnitFindingKind::RenderingRule { .. }, .. }])
+    ));
+}
+
+#[test]
+fn an_out_of_scope_or_off_foreign_domain_renders_prose_without_refusal() {
+    let recorded = _units::source_digest(docs::split_frontmatter(CARE).1);
     assert_eq!(
-        foreign_holding_recorded(CARE, Some(&declaring(&prose)), false, &recorded),
+        foreign_holding_recorded(
+            CARE,
+            None,
+            false,
+            &recorded,
+            "compression: off\nexpanded: [general/policy/care]\n"
+        )
+        .unwrap(),
         UnitText::Prose
     );
 }
 
 #[test]
-fn a_foreign_unit_behind_a_link_holds_its_source_in_prose_and_is_reported() {
+fn a_foreign_unit_behind_a_link_fails_closed_as_a_unit_finding() {
     let unit = unit_of(CARE, true, "- MUST take care\n");
     assert!(matches!(
         foreign_holding(CARE, Some(&unit), true),
-        UnitText::Fallback(findings)
+        Err(PublicationError::UnitFindings { findings })
             if matches!(findings.as_slice(), [UnitFinding { kind: UnitFindingKind::Link, .. }])
     ));
 }
 
 #[test]
-fn an_unreadable_foreign_unit_holds_its_source_in_prose_and_is_reported() {
+fn an_unreadable_foreign_unit_fails_closed_as_a_unit_finding() {
     assert!(matches!(
         foreign_holding(CARE, Some("no frontmatter\n"), false),
-        UnitText::Fallback(findings)
+        Err(PublicationError::UnitFindings { findings })
             if matches!(findings.as_slice(), [UnitFinding { kind: UnitFindingKind::Unreadable { .. }, .. }])
     ));
 }
 
 #[test]
-fn an_absent_foreign_unit_is_missing_and_holds_its_source_in_prose_unreported() {
-    assert_eq!(foreign_holding(CARE, None, false), UnitText::Prose);
+fn an_absent_in_scope_foreign_unit_fails_closed_as_a_unit_finding() {
+    assert!(matches!(
+        foreign_holding(CARE, None, false),
+        Err(PublicationError::UnitFindings { findings })
+            if matches!(findings.as_slice(), [UnitFinding { kind: UnitFindingKind::RenderingRule { .. }, .. }])
+    ));
 }
 
 #[test]
-fn a_unit_keeping_a_reference_for_an_agent_program_holds_its_source_in_prose() {
+fn a_unit_keeping_a_reference_for_an_agent_program_fails_closed_as_a_unit_finding() {
     let care = "---\ndescription: Care.\n---\n\n# Care — Policy\n\n@docs/general/policy/other.md\n";
     let unit = unit_of(care, true, "@docs/general/policy/other.md\n");
     assert!(matches!(
         foreign_holding(care, Some(&unit), false),
-        UnitText::Fallback(findings)
+        Err(PublicationError::UnitFindings { findings })
             if matches!(findings.as_slice(), [UnitFinding { kind: UnitFindingKind::RenderingRule { .. }, .. }])
     ));
 }
@@ -419,21 +530,6 @@ fn an_index_selecting_nothing_renders_the_generated_line_alone() {
 }
 
 #[test]
-fn a_project_layer_declaring_company_repository_renders_the_company_index() {
-    let plan = rendered(Committed::of(&[
-        (
-            CONFIG_FILE_NAME,
-            "schema_version: 6\nproject: company-acme\ncompany_repository: true\n",
-        ),
-        ("docs/index.yaml", "expanded: []\nlisted: []\n"),
-    ]));
-    assert_eq!(plan.findings, []);
-    assert_eq!(plan.notices, []);
-    let written: Vec<&Path> = plan.writes.iter().map(|file| file.path.as_path()).collect();
-    assert_eq!(written, [Path::new(AGENTS_FILE)]);
-}
-
-#[test]
 fn any_other_project_layer_stays_a_project_whatever_docs_holds() {
     let plan = rendered(Committed::of(&[
         (CONFIG_FILE_NAME, LAYER),
@@ -497,6 +593,24 @@ fn a_root_rendering_is_removed_only_without_an_index() {
     assert_eq!(found.writes, []);
     assert_eq!(found.removals, Vec::<PathBuf>::new());
     assert_eq!(found.findings.len(), 1);
+}
+
+#[test]
+fn an_unmigrated_company_home_keeps_the_rendering_it_committed() {
+    // The prior release's company home: no root document, a flat entry
+    // index, and the root rendering it committed.
+    let unmigrated = rendered(Committed::of(&[
+        ("docs/index.yaml", "expanded: [company.md]\n"),
+        ("docs/company.md", "# Acme\n"),
+        (AGENTS_FILE, &earlier_rendering()),
+    ]));
+    assert_eq!(unmigrated.writes, []);
+    assert_eq!(unmigrated.removals, Vec::<PathBuf>::new());
+    assert_eq!(unmigrated.findings, []);
+
+    // Without that index, a root rendering in a root-less tree is removed.
+    let bare = rendered(Committed::of(&[(AGENTS_FILE, &earlier_rendering())]));
+    assert_eq!(bare.removals, [PathBuf::from(AGENTS_FILE)]);
 }
 
 #[test]
@@ -590,4 +704,28 @@ fn a_domain_line_without_a_description_is_its_command() {
         domain_line(&domain, Some("Code work")),
         domain_line(&domain, None)
     );
+}
+
+#[test]
+fn render_tree_excludes_only_expanded_triggered_procedures_not_listed_ones() {
+    let procedure = |name: &str, trigger: &str| {
+        format!(
+            "---\ndescription: {name} work.\nactivation_trigger: {trigger}\n---\n\n# {name} — Procedure\n\n## Goal\n\nDo {name} work.\n"
+        )
+    };
+    let expanded = procedure("Expanded", "When expanded.");
+    let listed = procedure("Listed", "When listed.");
+    let other = procedure("Other", "When other.");
+    let plan = rendered(Committed::of(&[
+        (CONFIG_FILE_NAME, LAYER),
+        (
+            "docs/project/index.yaml",
+            "compression: off\nexpanded:\n  - project/demo/procedure/expanded\nlisted:\n  - project/demo/procedure/listed\n",
+        ),
+        ("docs/project/procedure/expanded.md", &expanded),
+        ("docs/project/procedure/listed.md", &listed),
+        ("docs/project/procedure/other.md", &other),
+    ]));
+    assert_eq!(plan.findings, []);
+    insta::assert_snapshot!(root(&plan).text);
 }

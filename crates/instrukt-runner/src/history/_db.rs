@@ -1,21 +1,22 @@
 //! The history store `state/history.db`
 //! (`project/instrukt/spec/feature/runner/history`, History store): its own
 //! SQLite file on the state database's machinery, written only under the
-//! history lock, the store's write-isolation unit. Opening it for writing
-//! brings a store of an earlier schema version forward, reclaims the space
-//! that freed, then completes moving the history earlier builds kept in the
-//! state database; once that move is recorded complete no history read or
-//! write opens the state database or takes its writer lock.
+//! history lock, the store's write-isolation unit. Only the upgrade boundary
+//! (`migrate`) brings an earlier schema forward and reclaims schema-freed
+//! space; ongoing maintenance opens current stores only, and reads use
+//! sidecar-free snapshots without migrating. No history read or write opens
+//! the state database or takes its writer lock.
+#[cfg(test)]
+use super::RetainedMessage;
 use super::{
     _earlier::{self, Current, Earlier},
-    _store::{self, Conversation},
-    HistoryError, RetainedMessage,
+    _store, HistoryError,
 };
 use instrukt_core::{
     home::Home,
     state_db::{
-        Migration, Read, StateDb, StateRead, Store, StoreDb, StoreLock,
-        rusqlite::{self, Connection, OptionalExtension, Transaction, params},
+        Migration, Schema, Store, StoreDb, StoreLock,
+        rusqlite::{self, Connection, Transaction, params},
     },
 };
 use std::time::{Duration, Instant};
@@ -23,13 +24,8 @@ use std::time::{Duration, Instant};
 /// How long a history writer waits for another one holding the history lock.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The most conversations one batch of the move, or of the migration,
-/// converts.
+/// The most conversations one batch of the migration converts.
 const BATCH_ROWS: usize = 128;
-
-/// The most retained bytes one batch of the move copies; a batch always
-/// takes at least one conversation.
-const BATCH_BYTES: usize = 32 * 1024 * 1024;
 
 /// Version 1: the final shape earlier builds kept in the state database,
 /// with an import position that is absent until a first batch commits,
@@ -83,13 +79,35 @@ CREATE VIEW history_search(id,title,body) AS
 CREATE TABLE history_reclaim (id INTEGER PRIMARY KEY CHECK(id=1));
 "#;
 
-/// Every migration the history store ships; its schema version is their count.
-const MIGRATIONS: &[Migration] = &[Migration::Sql(V1), Migration::Step(version_2)];
+/// The history store's schema: version 1, the migration to version 2, and
+/// the dialogue-selection, capture and maintenance tables after it.
+const SCHEMA: Schema = Schema {
+    baseline: Schema::baseline(1),
+    create: V1,
+    migrations: &[
+        Migration::Step(version_2),
+        Migration::Sql(V3),
+        Migration::Sql(
+            "CREATE TABLE history_maintenance(source TEXT PRIMARY KEY,next_due INTEGER NOT NULL);",
+        ),
+        Migration::Sql("DROP TABLE IF EXISTS history_maintenance_outcomes;"),
+    ],
+};
 
-/// Version 2: every retained text stored once. In one transaction: a copy
-/// from the state database an earlier version left unfinished is removed,
-/// to start again; each conversation is converted by the kind of its
-/// source; the earlier records and searchable text are removed; the index
+/// Version 3: dialogue selection, revision-specific capture and requested
+/// maintenance outcomes.
+const V3: &str = r#"
+CREATE TABLE history_captures (
+ source TEXT NOT NULL,native_id TEXT NOT NULL,selection TEXT NOT NULL,
+ complete INTEGER NOT NULL,coverage TEXT,PRIMARY KEY(source,native_id)
+);
+CREATE TABLE history_source_selections (source TEXT PRIMARY KEY,selection TEXT NOT NULL);
+CREATE TABLE history_selection_move (id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,after_id INTEGER,complete INTEGER NOT NULL);
+CREATE TABLE history_maintenance_outcomes (request TEXT PRIMARY KEY,outcome TEXT NOT NULL);
+"#;
+
+/// Version 2: every retained text stored once. In one transaction: each
+/// conversation is converted by the kind of its source; the earlier records and searchable text are removed; the index
 /// is rebuilt; and the space that freed is recorded to be reclaimed.
 fn version_2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let held: bool = tx.query_row(
@@ -100,23 +118,13 @@ fn version_2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "DROP TRIGGER history_insert; DROP TRIGGER history_delete; DROP TRIGGER history_update; DROP TABLE history_fts;",
     )?;
-    let copying: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM history_move WHERE state='copying')",
-        [],
-        |r| r.get(0),
-    )?;
-    if copying {
-        tx.execute_batch(
-            "DELETE FROM history_projection_records; DELETE FROM history_conversations; DELETE FROM history_move;",
-        )?;
-    }
     tx.execute_batch(V2)?;
     let mut after = None;
     loop {
         let batch = {
             let mut statement = tx.prepare_cached(&format!(
                 "{} WHERE ?1 IS NULL OR id>?1 ORDER BY id LIMIT ?2",
-                _earlier::EARLIER
+                _earlier::earlier_sql()
             ))?;
             statement
                 .query_map(params![after, BATCH_ROWS as i64], Earlier::row)?
@@ -148,30 +156,42 @@ fn version_2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn store(home: &Home) -> Store {
+pub(crate) fn store(home: &Home) -> Store {
     Store {
         name: "the history store",
         file: home.history_db_file(),
         lock: StoreLock::Exclusive(home.history_lock_file(), LOCK_TIMEOUT),
-        migrations: MIGRATIONS,
+        schema: SCHEMA,
     }
 }
 
-/// Takes the history lock and opens the store for writing: brought to the
-/// current schema version, the space that freed reclaimed, and the move of
-/// earlier history completed, in that order. The lock is held for as long
-/// as the handle lives; a second handle waits for it, in this process too.
-pub(super) fn open(home: &Home) -> Result<StoreDb, HistoryError> {
+/// Opens `state/history.db` for writing within maintenance's budget, creating
+/// an absent store and reclaiming space a migration freed; an older store is
+/// refused, directing to `instrukt install`. Dialogue-selection migration runs
+/// from maintenance's drain, after this returns.
+pub(super) fn open_with_budget(
+    home: &Home,
+    budget: &super::_maintenance::Budget,
+) -> Result<StoreDb, HistoryError> {
+    budget.check()?;
     let mut db = StoreDb::open(&store(home))?;
+    budget.check()?;
     reclaim(&mut db)?;
-    move_in(home, &mut db)?;
     Ok(db)
+}
+
+/// The upgrade boundary's open of the history store: brought to the current
+/// schema version, then the space that freed reclaimed, in that order.
+pub(crate) fn migrate(home: &Home) -> Result<(), HistoryError> {
+    let mut db = StoreDb::open_migrating(&store(home))?;
+    reclaim(&mut db)?;
+    Ok(())
 }
 
 /// Reclaims the space a migration freed while that is recorded pending,
 /// and records it done once the rewrite has committed. A failure leaves it
 /// pending for the next write-open.
-fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
+pub(super) fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     let pending: bool =
         db.conn()
             .query_row("SELECT EXISTS(SELECT 1 FROM history_reclaim)", [], |r| {
@@ -194,27 +214,33 @@ fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// Opens the store for reading without the history lock. An inspection home
-/// reads an existing store as it is, an earlier schema version brought
-/// forward in memory only, and never creates, migrates on disk or moves it;
-/// `None` means it holds no store. Any other home runs the write path first
-/// while the store is at an earlier schema version or the move is not
-/// recorded complete, creating the store when absent, and always returns it.
-pub(super) fn read(home: &Home) -> Result<Option<Connection>, HistoryError> {
-    let store = store(home);
-    if home.is_state_read_only() {
-        return Ok(match store.read(true)? {
-            Some(Read::Current(conn)) => Some(conn),
-            Some(Read::Behind) | None => None,
-        });
+/// Strict query-only acquisition. The upgrade boundary advances the on-disk
+/// schema; maintenance finishes dialogue-selection migration and reclaims space.
+pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
+    let Some(conn) = snapshot(home)? else {
+        return Ok(None);
+    };
+    let selected: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_selection_move WHERE complete=1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !selected {
+        return Err(HistoryError::MaintenanceRequired);
     }
-    if let Some(Read::Current(conn)) = store.read(false)?
-        && progress(&conn)? == Some(Progress::Complete)
-    {
-        return Ok(Some(conn));
+    let reclaim: bool =
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM history_reclaim)", [], |row| {
+            row.get(0)
+        })?;
+    if reclaim {
+        return Err(HistoryError::MaintenanceRequired);
     }
-    drop(open(home)?);
-    read(home)
+    Ok(Some(conn))
+}
+
+/// Sidecar-free snapshot read of `state/history.db`.
+fn snapshot(home: &Home) -> Result<Option<Connection>, HistoryError> {
+    Ok(store(home).read(instrukt_core::home::StoreAccess::Snapshot)?)
 }
 
 /// The messages that carry a role of conversation `thread` from `source`,
@@ -222,294 +248,86 @@ pub(super) fn read(home: &Home) -> Result<Option<Connection>, HistoryError> {
 /// which changes nothing on disk; a store at an earlier schema version is
 /// brought forward in memory for it. `None` when no store exists or it has
 /// not retained the conversation.
+#[cfg(test)]
 pub(super) fn retained_messages(
     home: &Home,
     source: &str,
     thread: &str,
 ) -> Result<Option<Vec<RetainedMessage>>, HistoryError> {
-    let Some(Read::Current(conn)) = store(home).read(true)? else {
+    let Some(conn) = store(home).read(instrukt_core::home::StoreAccess::Snapshot)? else {
         return Ok(None);
     };
     _store::messages(&conn, source, thread)
 }
 
-/// How far moving earlier history in has progressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Progress {
-    /// Copying, after the last committed conversation id of the state
-    /// database.
-    Copying {
-        conversations: Option<i64>,
-    },
-    /// Every row is copied; the state database's tables are to be dropped
-    /// and its space reclaimed.
-    RemovalPending,
-    Complete,
-}
-
-fn progress(conn: &Connection) -> Result<Option<Progress>, HistoryError> {
-    let row: Option<(String, Option<i64>)> = conn
-        .query_row(
-            "SELECT state,conversations FROM history_move WHERE id=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    row.map(|(state, conversations)| match state.as_str() {
-        "copying" => Ok(Progress::Copying { conversations }),
-        "removal_pending" => Ok(Progress::RemovalPending),
-        "complete" => Ok(Progress::Complete),
-        other => Err(HistoryError::Source(format!(
-            "the history store records an unknown move state {other}"
-        ))),
-    })
-    .transpose()
-}
-
-fn record(tx: &Transaction<'_>, progress: Progress) -> Result<(), HistoryError> {
-    let (state, conversations) = match progress {
-        Progress::Copying { conversations } => ("copying", conversations),
-        Progress::RemovalPending => ("removal_pending", None),
-        Progress::Complete => ("complete", None),
-    };
-    tx.execute(
-        "INSERT INTO history_move(id,state,conversations) VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET state=excluded.state,conversations=excluded.conversations",
-        params![state, conversations],
-    )?;
-    Ok(())
-}
-
-fn record_complete(db: &mut StoreDb) -> Result<(), HistoryError> {
-    db.write(|tx| record(tx, Progress::Complete))
-}
-
-/// Completes moving the history an earlier build kept in the state
-/// database, resuming wherever a stopped move left it.
-fn move_in(home: &Home, db: &mut StoreDb) -> Result<(), HistoryError> {
-    let started = Instant::now();
-    let mut cursor = match progress(db.conn())? {
-        Some(Progress::Complete) => return Ok(()),
-        Some(Progress::RemovalPending) => return remove(home, db, started),
-        Some(Progress::Copying { conversations }) => conversations,
-        None => None,
-    };
-    // Brings an older state database to its current schema under the
-    // writer lock; a current one is read without it.
-    let Some(state) = StateRead::open(home)? else {
-        // Created at its current schema: no history tables, and refused by
-        // the builds that wrote them.
-        drop(StateDb::open(home)?);
-        return record_complete(db);
-    };
-    if !holds_history(state.conn())? {
-        drop(state);
-        return record_complete(db);
-    }
-    while let Some(next) = copy_conversations(state.conn(), db, cursor)? {
-        cursor = Some(next);
-    }
-    copy_bookkeeping(state.conn(), db)?;
-    // No connection that read the state database outlives the copy, so the
-    // checkpoint after reclaiming is never held back by the move itself.
-    drop(state);
-    remove(home, db, started)
-}
-
-fn holds_history(state: &Connection) -> Result<bool, HistoryError> {
-    Ok(state.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('history_conversations','history_fts','history_projection_records','history_source_positions','history_sources'))",
-        [],
-        |r| r.get(0),
-    )?)
-}
-
-/// Converts the next batch of the state database's conversations after
-/// `cursor`, with the records the conversion reads, and commits it in the
-/// current shape with its cursor; `None` when none remains. The read ends
-/// before the write begins.
-fn copy_conversations(
-    state: &Connection,
-    db: &mut StoreDb,
-    cursor: Option<i64>,
-) -> Result<Option<i64>, HistoryError> {
-    let batch = {
-        let mut statement = state.prepare(&format!(
-            "{} WHERE ?1 IS NULL OR id>?1 ORDER BY id LIMIT ?2",
-            _earlier::EARLIER
-        ))?;
-        let rows = statement.query_map(params![cursor, BATCH_ROWS as i64], Earlier::row)?;
-        let mut batch = Vec::new();
-        let mut taken = 0;
-        for row in rows {
-            let earlier = row?;
-            let current = _earlier::convert(state, &earlier)?;
-            let size = earlier.bytes().max(current.bytes());
-            if !batch.is_empty() && taken + size > BATCH_BYTES {
-                break;
-            }
-            taken += size;
-            batch.push((earlier, current));
-        }
-        batch
-    };
-    let Some(last) = batch.last().map(|(earlier, _)| earlier.id) else {
-        return Ok(None);
-    };
-    db.write(|tx| -> Result<(), HistoryError> {
-        for (earlier, current) in batch {
-            let conversation = Conversation {
-                native_id: earlier.native_id,
-                computer: earlier.computer,
-                title: earlier.title,
-                parent: earlier.parent,
-                aliases: serde_json::from_str(&earlier.aliases)?,
-                limitations: serde_json::from_str(&earlier.limitations)?,
-                document: current.document,
-                texts: current.texts,
-            };
-            _store::write_conversation(tx, &earlier.source, Some(earlier.id), &conversation)?;
-        }
-        record(
-            tx,
-            Progress::Copying {
-                conversations: Some(last),
-            },
-        )
-    })?;
-    Ok(Some(last))
-}
-
-/// Copies both bookkeeping tables unchanged and records the copy finished
-/// and the removal pending, in one transaction.
-fn copy_bookkeeping(state: &Connection, db: &mut StoreDb) -> Result<(), HistoryError> {
-    let positions = state
-        .prepare("SELECT source,position_json FROM history_source_positions ORDER BY source")?
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let sources = state
-        .prepare("SELECT source,position,imported FROM history_sources ORDER BY source")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<i64>>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    db.write(|tx| -> Result<(), HistoryError> {
-        for (source, position) in &positions {
-            tx.execute(
-                "INSERT INTO history_source_positions(source,position_json) VALUES(?1,?2)",
-                params![source, position],
-            )?;
-        }
-        for (source, position, imported) in &sources {
-            tx.execute(
-                "INSERT INTO history_sources(source,position,imported) VALUES(?1,?2,?3)",
-                params![source, position, imported],
-            )?;
-        }
-        record(tx, Progress::RemovalPending)
-    })
-}
-
-/// In one hold of the writer lock: drops whichever history tables the
-/// state database still holds and reclaims the space they freed; then
-/// records the move complete, logging it with the time since `started`. A
-/// failure leaves the removal pending for the next write-open.
-fn remove(home: &Home, db: &mut StoreDb, started: Instant) -> Result<(), HistoryError> {
-    let mut state = StateDb::open(home)?;
-    state.remove_history()?;
-    state.reclaim()?;
-    drop(state);
-    record_complete(db)?;
-    tracing::info!(
-        event = "history_moved",
-        duration_ms = started.elapsed().as_millis() as u64,
-        "earlier history moved out of the state database"
-    );
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::runtime::conversations::Role;
+    use crate::runtime::cold_text::Role;
+    use instrukt_core::config::{NativeCapabilities, RuntimeDeclaration};
     use instrukt_core::state_db::rusqlite::OpenFlags;
     use serde_json::Value;
     use std::path::Path;
 
-    /// The history tables as the state database held them at version 31.
-    const LEGACY: &str = r#"
-CREATE TABLE history_sources (
- source TEXT PRIMARY KEY, position INTEGER NOT NULL DEFAULT 0, imported INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE history_conversations (
- id INTEGER PRIMARY KEY, source TEXT NOT NULL, native_id TEXT NOT NULL, computer TEXT NOT NULL,
- title TEXT NOT NULL, parent TEXT, aliases TEXT NOT NULL, document TEXT NOT NULL,
- body TEXT NOT NULL, limitations TEXT NOT NULL, UNIQUE(source,native_id)
-);
-CREATE VIRTUAL TABLE history_fts USING fts5(title,body,content='history_conversations',content_rowid='id');
-CREATE TRIGGER history_insert AFTER INSERT ON history_conversations BEGIN
- INSERT INTO history_fts(rowid,title,body) VALUES(new.id,new.title,new.body);
-END;
-CREATE TRIGGER history_delete AFTER DELETE ON history_conversations BEGIN
- INSERT INTO history_fts(history_fts,rowid,title,body) VALUES('delete',old.id,old.title,old.body);
-END;
-CREATE TRIGGER history_update AFTER UPDATE ON history_conversations BEGIN
- INSERT INTO history_fts(history_fts,rowid,title,body) VALUES('delete',old.id,old.title,old.body);
- INSERT INTO history_fts(rowid,title,body) VALUES(new.id,new.title,new.body);
-END;
-CREATE TABLE history_projection_records (
- source TEXT NOT NULL, projection TEXT NOT NULL, native_id TEXT NOT NULL,
- thread_id TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL,
- PRIMARY KEY(source,projection,native_id)
-);
-CREATE INDEX history_projection_threads ON history_projection_records(source,thread_id);
-CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEXT NOT NULL);
-"#;
+    fn test_legacy_normalizer(message: &mut Value) -> bool {
+        if matches!(
+            message
+                .pointer("/notification/source/kind")
+                .and_then(Value::as_str),
+            Some("command" | "background_command")
+        ) {
+            return false;
+        }
+        if let Some(records) = message
+            .pointer_mut("/context/records")
+            .and_then(Value::as_array_mut)
+        {
+            let remove = |holder: &mut Value, member: &str| {
+                if let Some(holder) = holder.as_object_mut() {
+                    holder.shift_remove(member);
+                }
+            };
+            for record in records {
+                match record["kind"].as_str() {
+                    Some("terminal") => remove(record, "text"),
+                    Some("review-comment") => remove(record, "diff"),
+                    Some("element") => remove(record, "htmlPreview"),
+                    Some("preview-annotation") => {
+                        if let Some(elements) =
+                            record.get_mut("elements").and_then(Value::as_array_mut)
+                        {
+                            for element in elements {
+                                remove(element, "htmlPreview");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        true
+    }
 
-    /// A home whose current state database holds `conversations` retained
-    /// runtime conversations, each with its conversation record and one
-    /// message of about `size` bytes, a run record, a runtime position, a
-    /// completed import of an earlier archive and an inert `t3:` row.
-    fn upgraded(conversations: u32, size: u32) -> (tempfile::TempDir, Home) {
-        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        drop(StateDb::open(&home).unwrap());
-        let db = raw(&home.state_db_file());
-        db.execute_batch(LEGACY).unwrap();
-        db.execute(
-            "INSERT INTO history_conversations(source,native_id,computer,title,parent,aliases,document,body,limitations)
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
-             SELECT 't3:legacy','thread-'||i,'computer','Moved '||i,NULL,'[\"thread-'||i||'\"]','{}','','[]' FROM n",
-            [conversations],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO history_projection_records
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
-             SELECT 't3:legacy','conversation','thread-'||i,'thread-'||i,'2026-11-01',
-              json_object('kind','conversation','id','thread-'||i,'conversation_id','thread-'||i,'title','Moved '||i,'native',json_object('id','thread-'||i,'title','Moved '||i))
-             FROM n
-             UNION ALL
-             SELECT 't3:legacy','message','message-'||i,'thread-'||i,'2026-11-01',
-              json_object('kind','message','id','message-'||i,'conversation_id','thread-'||i,'role','assistant','text',NULL,'created_at','2026-11-01T00:00:00Z','updated_at','2026-11-01T00:00:00Z',
-               'native',json_object('id','message-'||i,'threadId','thread-'||i,'role','assistant','text','Movedtoken '||i||' '||hex(zeroblob(?2))))
-             FROM n
-             UNION ALL
-             SELECT 't3:legacy','run','run-'||i,'thread-'||i,'2026-11-01',
-              json_object('kind','run','id','run-'||i,'conversation_id','thread-'||i,'text','Runtoken '||i,'native',json_object('id','run-'||i))
-             FROM n",
-            params![conversations, size / 2],
-        )
-        .unwrap();
-        db.execute_batch(
-            "INSERT INTO history_source_positions VALUES('t3:legacy','{\"version\":2}');
-             INSERT INTO history_sources VALUES('archive:done',1,1),('t3:legacy',42,0);",
-        )
-        .unwrap();
-        (dir, home)
+    pub(crate) fn install_test_runtime() {
+        static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
+            name: "t3",
+            purges_threads: true,
+            worktree_create: true,
+            worktree_attach: true,
+            cold_text_source: true,
+            link: false,
+            notify: false,
+            unattended_agent_selection: true,
+            native_capabilities: NativeCapabilities {
+                shared_delegation: true,
+                worktree_attach: true,
+                agent_selection: true,
+            },
+            shipped_yaml: "",
+            legacy_history_normalizer: Some(test_legacy_normalizer),
+        };
+        static LIST: [&RuntimeDeclaration; 1] = [&TEST_RUNTIME];
+        instrukt_core::config::install_runtime_declarations(&LIST);
     }
 
     fn raw(file: &Path) -> Connection {
@@ -521,192 +339,13 @@ CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEX
     }
 
     fn found(home: &Home, query: &str) -> Vec<String> {
-        let mut found: Vec<String> = _store::search(home, query, 1000)
+        let mut found: Vec<String> = _store::search_in(&raw(&home.history_db_file()), query, 1000)
             .unwrap()
             .into_iter()
             .map(|m| m.conversation)
             .collect();
         found.sort();
         found
-    }
-
-    /// Copies every retained conversation and records the removal pending,
-    /// as a move that stopped before removing anything leaves the store.
-    fn copied(home: &Home) {
-        let mut db = StoreDb::open(&store(home)).unwrap();
-        let state = StateRead::open(home).unwrap().unwrap();
-        let mut cursor = None;
-        while let Some(next) = copy_conversations(state.conn(), &mut db, cursor).unwrap() {
-            cursor = Some(next);
-        }
-        copy_bookkeeping(state.conn(), &mut db).unwrap();
-    }
-
-    #[test]
-    fn a_move_stopped_while_copying_continues_after_its_last_committed_batch() {
-        // More conversations than one batch takes.
-        let total = BATCH_ROWS as u32 + 2;
-        let (_dir, home) = upgraded(total, 16);
-        // The move stopped once its first batch had committed.
-        let last = {
-            let mut db = StoreDb::open(&store(&home)).unwrap();
-            let state = StateRead::open(&home).unwrap().unwrap();
-            copy_conversations(state.conn(), &mut db, None)
-                .unwrap()
-                .unwrap()
-        };
-        assert!(last < i64::from(total));
-        // The messages it copied change in the state database afterwards.
-        raw(&home.state_db_file())
-            .execute(
-                "UPDATE history_projection_records SET payload_json=json_set(payload_json,'$.native.text','Changedtoken') WHERE projection='message' AND thread_id IN (SELECT native_id FROM history_conversations WHERE id<=?1)",
-                [last],
-            )
-            .unwrap();
-        let db = open(&home).unwrap();
-        assert_eq!(progress(db.conn()).unwrap(), Some(Progress::Complete));
-        let moved = (
-            count(db.conn(), "SELECT count(*) FROM history_conversations"),
-            count(db.conn(), "SELECT count(*) FROM history_messages"),
-            count(
-                db.conn(),
-                "SELECT count(*) FROM history_messages WHERE text='Changedtoken'",
-            ),
-            count(
-                db.conn(),
-                "SELECT count(*) FROM history_fts WHERE history_fts MATCH 'Movedtoken'",
-            ),
-            count(
-                db.conn(),
-                "SELECT count(*) FROM history_fts WHERE history_fts MATCH 'Runtoken'",
-            ),
-            count(db.conn(), "SELECT count(*) FROM history_source_positions"),
-        );
-        assert_eq!(
-            moved,
-            (
-                i64::from(total),
-                i64::from(total),
-                0,
-                i64::from(total),
-                0,
-                1
-            )
-        );
-        let sources: Vec<(String, Option<i64>, i64)> = db
-            .conn()
-            .prepare("SELECT source,position,imported FROM history_sources ORDER BY source")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            sources,
-            [
-                ("archive:done".to_owned(), Some(1), 1),
-                ("t3:legacy".to_owned(), Some(42), 0)
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unfinished_copy_an_earlier_version_left_starts_again_from_the_first_conversation() {
-        let total = 5;
-        let (_dir, home) = upgraded(total, 16);
-        // An earlier version copied two conversations and their records,
-        // the first since changed in the state database, and stopped.
-        {
-            let file = home.history_db_file();
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            let earlier = Connection::open(&file).unwrap();
-            earlier.execute_batch(V1).unwrap();
-            earlier.pragma_update(None, "user_version", 1).unwrap();
-            earlier
-                .execute_batch(
-                    "INSERT INTO history_conversations(id,source,native_id,computer,title,parent,aliases,document,body,limitations) VALUES
-                      (1,'t3:legacy','thread-1','computer','Moved 1',NULL,'[]','{}','Stalecopytoken','[]'),
-                      (2,'t3:legacy','thread-2','computer','Moved 2',NULL,'[]','{}','','[]');
-                     INSERT INTO history_projection_records VALUES
-                      ('t3:legacy','conversation','thread-1','thread-1','','{\"kind\":\"conversation\",\"native\":{\"id\":\"thread-1\"}}'),
-                      ('t3:legacy','message','stale','thread-1','','{\"kind\":\"message\",\"role\":\"user\",\"native\":{\"id\":\"stale\",\"text\":\"Stalecopytoken\"}}'),
-                      ('t3:legacy','conversation','thread-2','thread-2','','{\"kind\":\"conversation\",\"native\":{\"id\":\"thread-2\"}}');
-                     INSERT INTO history_move(id,state,conversations,records) VALUES(1,'copying',2,3);",
-                )
-                .unwrap();
-        }
-        let db = open(&home).unwrap();
-        assert_eq!(progress(db.conn()).unwrap(), Some(Progress::Complete));
-        let ids: Vec<(i64, String)> = db
-            .conn()
-            .prepare("SELECT id,native_id FROM history_conversations ORDER BY id")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        let expected: Vec<(i64, String)> = (1..=i64::from(total))
-            .map(|i| (i, format!("thread-{i}")))
-            .collect();
-        assert_eq!(ids, expected);
-        assert_eq!(
-            count(db.conn(), "SELECT count(*) FROM history_messages"),
-            i64::from(total)
-        );
-        drop(db);
-        assert!(found(&home, "Stalecopytoken").is_empty());
-        assert_eq!(found(&home, "Movedtoken").len(), total as usize);
-    }
-
-    #[test]
-    fn a_pending_removal_reclaims_pages_a_committed_drop_freed() {
-        let (_dir, home) = upgraded(40, 32 * 1024);
-        copied(&home);
-        // The drop committed and the process stopped before reclaiming.
-        StateDb::open(&home).unwrap().remove_history().unwrap();
-        let file = home.state_db_file();
-        let noted = std::fs::metadata(&file).unwrap().len();
-        // Kept open across the reopen, idle, so the move's close is never the
-        // last one and only reclaiming's own checkpoint can shorten the file.
-        let idle = raw(&file);
-        let free = count(&idle, "SELECT freelist_count FROM pragma_freelist_count");
-        let page = count(&idle, "SELECT page_size FROM pragma_page_size");
-        assert!(free > 0);
-        let db = open(&home).unwrap();
-        assert_eq!(progress(db.conn()).unwrap(), Some(Progress::Complete));
-        let length = std::fs::metadata(&file).unwrap().len();
-        let pages = count(&idle, "SELECT page_count FROM pragma_page_count");
-        assert_eq!(
-            count(&idle, "SELECT freelist_count FROM pragma_freelist_count"),
-            0
-        );
-        assert!(length <= noted - u64::try_from(free * page).unwrap());
-        assert_eq!(length, u64::try_from(pages * page).unwrap());
-    }
-
-    #[test]
-    fn a_reader_on_an_earlier_snapshot_does_not_keep_the_move_from_completing() {
-        let (_dir, home) = upgraded(40, 32 * 1024);
-        copied(&home);
-        let file = home.state_db_file();
-        let reader = raw(&file);
-        reader.execute_batch("BEGIN").unwrap();
-        assert_eq!(
-            count(&reader, "SELECT count(*) FROM history_conversations"),
-            40
-        );
-        let db = open(&home).unwrap();
-        assert_eq!(progress(db.conn()).unwrap(), Some(Progress::Complete));
-        let current = raw(&file);
-        let removed = (
-            count(
-                &current,
-                "SELECT count(*) FROM sqlite_master WHERE name LIKE 'history%'",
-            ),
-            count(&current, "SELECT freelist_count FROM pragma_freelist_count"),
-        );
-        assert_eq!(removed, (0, 0));
-        reader.execute_batch("COMMIT").unwrap();
     }
 
     /// Each runtime source's position, and each import's progress.
@@ -744,6 +383,7 @@ CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEX
 
     #[test]
     fn a_version_1_store_comes_forward_with_each_text_once_and_nothing_tools_held() {
+        install_test_runtime();
         let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let file = home.history_db_file();
@@ -774,7 +414,7 @@ CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEX
             panic!("the fixture holds four conversations");
         };
 
-        drop(open(&home).unwrap());
+        migrate(&home).unwrap();
 
         let db = raw(&file);
         assert_eq!(
@@ -816,8 +456,8 @@ CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEX
         // search reports them, and every earlier alias still finds its
         // conversation's document.
         for conversation in &held {
-            let found = _store::search(
-                &home,
+            let found = _store::search_in(
+                &db,
                 "Runtimetitle OR Transcripttitle OR Sourcetitle OR Othertitle",
                 10,
             )
@@ -833,10 +473,11 @@ CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEX
                     &conversation.aliases
                 )
             );
-            let by_id = _store::show(&home, &conversation.source, &conversation.native_id).unwrap();
+            let by_id =
+                _store::show_in(&db, &conversation.source, &conversation.native_id).unwrap();
             for alias in &conversation.aliases {
                 assert_eq!(
-                    _store::show(&home, &conversation.source, alias).unwrap(),
+                    _store::show_in(&db, &conversation.source, alias).unwrap(),
                     by_id,
                     "{alias}"
                 );
@@ -863,14 +504,15 @@ CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEX
         // Each shown mirror and imported document is its earlier document,
         // member for member and in order.
         for conversation in [transcript, sources, other] {
-            let shown = _store::show(&home, &conversation.source, &conversation.native_id).unwrap();
+            let shown =
+                _store::show_in(&db, &conversation.source, &conversation.native_id).unwrap();
             assert_eq!(shown.to_string(), conversation.document.to_string());
         }
         // The shown runtime document holds the earlier thread and messages,
         // in order, without the run, subagent and turn-item collections; a
         // message keeps its composer context without the terminal lines and
         // diff lines the composer captured.
-        let shown = _store::show(&home, &runtime.source, &runtime.native_id).unwrap();
+        let shown = _store::show_in(&db, &runtime.source, &runtime.native_id).unwrap();
         let members: Vec<&String> = shown.as_object().unwrap().keys().collect();
         assert_eq!(members, ["messages", "thread"]);
         assert_eq!(shown["thread"], runtime.document["thread"]);
@@ -1001,6 +643,63 @@ CREATE TABLE history_source_positions (source TEXT PRIMARY KEY,position_json TEX
             0
         );
         assert_eq!(count(&db, "SELECT count(*) FROM history_reclaim"), 0);
+        db.execute(
+            "INSERT INTO history_fts(history_fts,rank) VALUES('integrity-check',1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn v4_migration_drops_history_maintenance_outcomes_losslessly() {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let file = home.history_db_file();
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(&format!(
+            "{V1}\n{V3}\nCREATE TABLE history_maintenance(source TEXT PRIMARY KEY,next_due INTEGER NOT NULL);\n\
+             DROP TRIGGER history_insert; DROP TRIGGER history_delete; DROP TRIGGER history_update; DROP TABLE history_fts;\n\
+             {V2}\nDROP TABLE history_projection_records;\n\
+             ALTER TABLE history_conversations DROP COLUMN body;\n\
+             ALTER TABLE history_move DROP COLUMN records;\n\
+             CREATE VIRTUAL TABLE history_fts USING fts5(title,body,content='history_search',content_rowid='id');\n\
+             INSERT INTO history_conversations(id,source,native_id,computer,title,parent,aliases,document,limitations) VALUES(1,'t3:test','c1','local','Title',NULL,'[]','{{}}','[]');\n\
+             INSERT INTO history_messages(id,conversation,native_id,role,text) VALUES(1,1,'m1','user','Preservedtoken message');\n\
+             INSERT INTO history_fts(history_fts) VALUES('rebuild');\n\
+             INSERT INTO history_maintenance_outcomes(request,outcome) VALUES('req-1','{{\"state\":\"completed\"}}');\n\
+             INSERT INTO history_selection_move(id,revision,after_id,complete) VALUES(1,'rev-1',NULL,1);\n\
+             PRAGMA user_version=4;"
+        ))
+        .unwrap();
+        drop(db);
+
+        migrate(&home).unwrap();
+
+        let db = Connection::open(&file).unwrap();
+        let version: u32 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM sqlite_master WHERE name='history_maintenance_outcomes'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM history_selection_move WHERE id=1"
+            ),
+            1
+        );
+        assert_eq!(found(&home, "Preservedtoken"), ["c1"]);
+        let retained = retained_messages(&home, "t3:test", "c1").unwrap().unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].role, Role::User);
+        assert!(!retained[0].text.is_empty());
         db.execute(
             "INSERT INTO history_fts(history_fts,rank) VALUES('integrity-check',1)",
             [],

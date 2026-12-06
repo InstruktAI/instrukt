@@ -9,35 +9,127 @@ description: The knowledge of Acme Bicycles, as the company keeps it. Use it whe
 
 # Acme Bicycles
 
-This is the company's knowledge, rendered from the company's repository: its `docs/index.yaml` and the Markdown documents under `docs/` that index selects. A document named below by one line, its path and what it holds, is read at that path when the work calls for it. The checkout of that repository at `~/.instrukt/companies/<slug>/`, where `<slug>` is the company's key, is the company's home: it serves the company's agents and stays on the repository's default branch.
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
 
-An agent with access to the repository improves this knowledge by editing the Markdown documents (`*.md`) under `docs/`, subfolders included, and the index that selects them. It edits on a branch, in a separate worktree of the company's home or in a clone of the repository (by convention named `company-<slug>`), and opens a pull request. Someone other than the pull request's author reviews it before it merges to the default branch, and through that branch the change reaches the company's agents. The change is made in those documents and that index alone: `AGENTS.md` and any skill published from them are generated output and are left as rendered.
+- `company-base/procedure/read-knowledge`: `SKILL.md`
+- `company-base/procedure/route-work`: `SKILL.md`
+- `project/company-acme/concept/people`: `SKILL.md`
+- `project/company-acme/concept/company`: `SKILL.md`
+- `company-base/procedure/maintain-knowledge`: `references/company-base/procedure/maintain-knowledge.md`
+- `company-base/spec/authoring-format`: `references/company-base/spec/authoring-format.md`
+- `project/company-acme/concept/contracts`: `references/project/company-acme/concept/contracts.md`
+- `project/company-acme/concept/suppliers`: `references/project/company-acme/concept/suppliers.md`
+- `project/company-acme/concept/systems`: `references/project/company-acme/concept/systems.md`
 
-Each of those documents carries a non-empty `description` in its frontmatter and states what is true of the company now, in the present tense; what was true before stays in the repository's history.
+# Read Company Knowledge — Procedure
 
-The company's own documents name any live agents and messaging channels the company operates, what each one handles, and who may reach it. A cloud agent reading this knowledge cannot invoke those agents or relay to them, and does not push the company's software directly: when a person needs a live company service or software built, it helps them frame the request clearly and follows the company's documented routing and access rules — directing them to address a documented agent only when that agent handles the work and admits them, or otherwise routing them as the company's documents say or noting that no live agent is documented for it.
+## Goal
 
----
-description: Who works at Acme.
----
+Use the company's documented facts when working for it or answering about it,
+and keep any knowledge edits within the company's own repository.
 
-# People
+## Preconditions
 
-Everyone at Acme builds; see [the systems][systems].
+The company's knowledge is available in this skill or in the company's
+repository.
 
-[systems]: references/systems.md
+## Steps
 
----
-description: Who Acme is.
----
+1. Ground the work in the company's own documents. The company's repository
+   holds its knowledge under `docs/project/`, and `docs/project/index.yaml`
+   selects the baseline documents and the documents available on demand.
+2. Find the documents relevant to the request from their descriptions, and
+   read them before answering or acting. Distinguish documented facts from
+   assumptions, and return any missing company fact to the person who knows
+   it.
+3. Keep knowledge edits scoped to the company's own repository. Domain skills
+   (such as skills for the company's business tools or platforms) supply
+   operating knowledge to work by rather than documents to rewrite in company
+   knowledge.
 
-# Acme
+## Outputs
 
-Acme builds bicycles to order. Its workshop runs on [the systems](references/systems.md#workshop), and its frames come from @references/teams/suppliers.md.
+Work grounded in the company's current documented knowledge, with any missing
+company facts made explicit.
 
-## See Also
+## Recovery
 
-- references/teams/suppliers.md — who supplies the frames
+When a source is unavailable or contradicts the company's current account,
+name the affected fact and the source needed to resolve it. Keep that
+uncertainty visible in the work that depends on it.
 
-- references/systems.md: The systems Acme works with.
-- references/teams/suppliers.md: Who supplies Acme's frames, and on what terms.
+# Route Company Work — Procedure
+
+## Goal
+
+Hand work cleanly to the documented company agent, service, or channel that
+owns it when the work crosses this session's responsibility or access, or when
+the person asks for a handover.
+
+## Preconditions
+
+A person asks to hand work to another company agent, needs live operational or
+software work handled by a documented company agent or service, or needs a
+knowledge update this session lacks repository access to make.
+
+## Steps
+
+1. Read the company's own documents for its live agents (such as an operations
+   agent or a software-building agent, when documented), connected services,
+   and messaging channels — what each owns and who may reach it.
+2. Carry out work that falls inside this session's own access and
+   responsibility directly rather than handing it off unnecessarily (for
+   example, updating the company's knowledge directly when repository access
+   is available).
+3. When handing work to a documented agent or channel, prepare a clear
+   handover carrying:
+   - **Intent** — the outcome the person wants;
+   - **Decisions** — choices and constraints already settled in this
+     conversation;
+   - **Evidence** — the relevant facts, sources, or references the receiving
+     agent needs.
+   Name the receiving agent or channel according to the company's documented
+   routing and access rules, and let go.
+4. Stay within the access and responsibility actually granted to this session.
+   Direct a person to a documented agent only when that agent handles the work
+   and admits them; otherwise use the documented route, or state that no live
+   agent is documented for this work. Reading company knowledge grants no
+   tools, no authority to invoke or relay to live agents, and no authority to
+   build or push company software directly. Never imitate another agent or
+   pretend to have performed its actions.
+
+## Outputs
+
+A handover framed with intent, decisions, and evidence naming the documented
+destination and access rules, or the explicit absence of a documented
+destination.
+
+## Recovery
+
+When the documented route is missing or does not admit the person, tell them
+what is missing in plain language and point them to the company contact who
+can establish the route or access.
+
+# People — Concept
+
+## What
+
+Everyone at Acme builds.
+
+## Why
+
+So everyone works from it.
+
+# Acme — Concept
+
+## What
+
+Acme builds bicycles to order.
+
+## Why
+
+So everyone works from it.
+
+- references/company-base/procedure/maintain-knowledge.md: Add, correct, or retire the company's knowledge directly through its repository and see the change through review to the default branch. — when: A person asks to add, correct, or retire company knowledge, or a durable company fact or correction surfaces in conversation.
+- references/project/company-acme/concept/systems.md: The systems Acme works with.
+- references/project/company-acme/concept/suppliers.md: Who supplies Acme's frames, and on what terms.

@@ -1,7 +1,6 @@
 ---
-activation_trigger: Use when the human is exploring an idea that has no converged design yet
-  and implementation is on the horizon.
-description: 'Refine an idea into a converged design before implementation, ground the technical path, and route forming material by its intended reader.'
+activation_trigger: 'Human explores an unconverged idea with implementation ahead.'
+description: 'Converge an exploratory idea into a grounded design and route forming material.'
 visibility: public
 ---
 
@@ -9,7 +8,7 @@ visibility: public
 
 ## Required reads
 
-- [general/procedure/scratchpad-workspace](scratchpad-workspace.md)
+- [general/procedure/living-workspace](living-workspace.md)
 
 ## Goal
 
@@ -29,10 +28,11 @@ human releases it for materialization (`general/principle/attunement`).
    prior art for how this class of problem is already solved, before asking
    anything (`general/principle/grounding`).
 2. **Route working material by its intended reader.** Apply
-   `general/spec/scratchpad-workspaces`: regular preparation stays in the
-   agent's own environment. When humans or other sessions need particular
+   `general/spec/living-workspaces`: regular preparation stays in the
+   agent's own environment; durable evolving knowledge uses a living workspace.
+   When humans or other sessions need particular
    forming material for collaboration or a concrete handoff, open the shared
-   workspace with its index (`general/procedure/scratchpad-workspace`). Record
+   workspace with its index (`general/procedure/living-workspace`). Record
    the shared grounding and the human's words there as they arrive.
 3. **Read the phase.** While the human is still adding material, expand: add
    what is missing, ask what else. Do not converge early
@@ -72,7 +72,7 @@ Intent questions that sharpen the design:
 ## Outputs
 
 - A converged design, released by the human for materialization.
-- When shared working material was needed, an indexed scratchpad workspace
+- When shared working material was needed, an indexed living workspace
   holding the human's stated words, decisions with who agreed, open questions,
   and the destination of promoted material.
 

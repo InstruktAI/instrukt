@@ -1,0 +1,41 @@
+---
+source_sha256: 8ad5c1fc7cfd17319633f7ab22bc7b85e26a64a9e98dd5a92bc195c95fdf71b8
+model: gpt-6.2-sol
+---
+- MUST follow repo config and conventions; new patterns only when intent requires (YAGNI).
+- MUST one reason to change per module/function/class (SRP); split if description requires "and".
+- MUST separate core from interfaces and operational concerns; group by domain concern, not technical category (High Cohesion); no `utils` or `helpers` modules.
+- PREFER explicit, verifiable, intelligible designs (KISS); justify essential complexity, reject accidental complexity.
+- MUST compose simple pieces rather than extend class hierarchies.
+- MUST high-level modules define shapes, low-level implement (DIP); core never imports adapters.
+- MUST pass dependencies via parameters/constructors, never import singletons.
+- MUST communicate only with immediate collaborators, not internals (Law of Demeter); prefer one dot over chain.
+- MUST explicit contracts, enforce invariants at boundaries, preserve signature fidelity through call chains.
+- MUST structured models make illegal states unrepresentable; explicit owner for state and lifecycle (Encapsulation).
+- PREFER immutable data; mutable state single owner.
+- MUST avoid implicit global state and import-time side effects.
+- MUST read deployment environment exactly once at single typed immutable config seam; in-process configuration only through seam; NEVER read directly or mutate environment for own behavior; sole write allowed = set spawned child's startup environment.
+- MUST fixed related identifiers (states, modes, tab/section names, dispatch keys) owned by one named namespaced closed type, use members never inline literals at production call sites; representation owned by language policy -- drift and illegal states.
+- MUST name runtime string owner only for shared knowledge (multiple uses or another module consumes); declare once in module owning meaning, every consumer imports it; single use stays inline, single-use constant is finding; language policy owns location; test fixtures follow testing policy, no production ownership by hoisting test-local constants.
+- MUST enforce invariant at strongest expressible layer in order: type system makes illegal states unrepresentable -> native typechecker/linter -> custom lint/guard only if prior layers provably cannot express, with justification; NEVER runtime test for static property or lint/guardrail/regex/meta-test substituting for type; domain vocabulary and canonical owner in type, never generic tooling.
+- MUST extract shared knowledge to single owner (DRY); tolerate duplicated code rather than couple unrelated domains; no abstraction for once-occurring patterns until second real consumer.
+- MUST present established records and prepared display facts trusting owning contracts; missing facts resolved in presentation-enrichment owner before render.
+- MUST cache expensive presentation-only lookups across records/renders at enrichment helper/service; preserve source-loading validation/freshness contracts; cheap pure formatting direct.
+- MUST cache owner define identity/scope keys, dependencies, invalidation, freshness, cold-load/refresh failure behavior; source changes invalidate dependent facts incl. misses using existing notification path where available; TTL follows display freshness needs and supplements invalidation.
+- MUST prepare expensive display facts outside render/serialization loops; blocking source reads/freshness checks off shared event loops on cold loads, refreshes and hits; concurrent refresh publishes only dependencies still current after invalidation.
+- MUST fail fast on contract violations with clear diagnostics, validate at boundaries and trust within.
+- MUST catch only actionable specific failures inside operation; others propagate to owning boundary.
+- MUST supervision boundary of loop/task serving independent work units catch every unit failure, log stack trace, answer caller with error if present, continue next unit; programming error crashes unit not loop; cancellation/shutdown propagate.
+- MUST supervise long-lived tasks process depends on; unexpected end logged and restarted or process terminated for service-manager restart.
+- MUST keep recovery explicit/minimal; clarify when to stop/continue and why.
+- MUST deterministic concurrent outcomes; explicit aggregation and intentional ordering; protect shared state by explicit ownership/isolation.
+- MUST hold shared resource only around required work, bound every wait; deadline caller gets outcome (done or refused) within deadline.
+- MUST log boundary events and failures with diagnostic context; prefer clarity over volume, log decision-changing facts.
+- MUST use native APIs/project helpers for all operations (filesystem, git, network, process); NEVER shell out or spawn child where native/project API exists; sole exception external binary required without language binding/project helper, comment justifies why native approach not viable; reviewer rejects unjustified shell/process invocation.
+- MUST name for semantics, not origin, intelligible without motivating ticket.
+- MUST comments describe present, not history or motivating bug/ticket/incident; history and ADRs own why changed; comments/docstrings describe code, never repeat shared policy (reference if needed).
+- MAY prose name runtime/config value owner; NEVER repeat canonical value from code/config/schema/registry (numbers, durations, limits, thresholds, ports, paths, defaults, cadences, retention, enum members, configured services, registry contents), even beside declaration; prose explains purpose/invariants/ownership/where to look.
+- MUST remove code completely, no `_unused` renames, `// removed` comments or backward-compatible re-exports unless explicitly required.
+- MUST tests assert observable behavior/contracts not narrative docs; string content via snapshots, never literal/substring/pattern comparison; protocol identifiers named constants snapshot-governed at schema layer (`sdlc/policy/testing`).
+- MUST test uses imported production member when identity matters, never hoist fixture literals into constants; "extract this test string into a constant" not sanctioned remedy (snapshot or imported production member).
+- scope = all repository code; reviewers enforce, fix violations before merge; no exceptions unless deviation documented and explicitly approved.

@@ -7,7 +7,7 @@ use common::TestEnv;
 fn retained_project_dispositions_are_inspectable_removable_and_fail_closed() {
     let env = TestEnv::new();
     let repo = env.git_repo("project");
-    repo.write("instrukt.yaml", "schema_version: 1\nproject: project\n");
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: project\n");
     env.run(
         repo.path(),
         [
@@ -44,7 +44,7 @@ fn retained_project_dispositions_are_inspectable_removable_and_fail_closed() {
             .is_none()
     );
     let other = env.git_repo("other");
-    other.write("instrukt.yaml", "schema_version: 1\nproject: other\n");
+    other.write("instrukt.yaml", "schema_version: 6\nproject: other\n");
     env.run(
         other.path(),
         [

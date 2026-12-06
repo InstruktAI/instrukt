@@ -8,12 +8,6 @@ visibility: public
 
 # Review Lanes — Policy
 
-## Required reads
-
-- [sdlc/procedure/lifecycle/work/principle-violation-hunt](../procedure/lifecycle/work/principle-violation-hunt.md)
-- [sdlc/procedure/lifecycle/work/silent-failure-audit](../procedure/lifecycle/work/silent-failure-audit.md)
-- [sdlc/policy/quality-predicate-registry](quality-predicate-registry.md)
-
 ## Rules
 
 The review lanes are the focus areas a code review runs. Each lane is the
@@ -36,19 +30,24 @@ approved intent enlarges the horizon and is invalid
 not reallocate ownership); a genuine intent gap is reported as an investigation
 lead, never encoded as a blocking demand.
 
-Lanes run in parallel, each in its own native subagent, under `sdlc/procedure/lifecycle/review`. Each lane produces findings with severity levels.
+Who answers a lane — the reviewer itself or an investigator it assigns —
+follows `sdlc/procedure/lifecycle/review`. Each lane retains its own
+applicability, proof obligations and reported findings or clean-pass evidence
+whoever answers it.
 
-A project-scope testing ruling (for example a test moratorium) supersedes the
-tests lane and every per-criterion named-test demand in Scope verification for
-that project, per `general/policy/conflict-resolution`: reviewers there judge
-each criterion against the changed code and approved intent. The integrator's
-later log judgment is not a per-criterion proof source. Demanding or rewarding
-forbidden test authorship violates the project ruling. All other lanes apply
-unchanged; in every project without such a ruling this catalog applies in full.
+A project-scope testing opt-out ruling (`sdlc/policy/testing`) supersedes the
+tests lane, golden-fixture test requirements under Schema evolution (without
+suspending forward migration itself), and per-criterion named-test demands in
+Scope verification for that project, per `general/policy/conflict-resolution`:
+reviewers there judge each criterion against the changed code and approved
+intent. The integrator's later log judgment is not a per-criterion proof
+source. Demanding or rewarding forbidden test authorship violates the project
+ruling. All other lanes apply unchanged; by default, absent an opt-out ruling,
+this catalog applies in full.
 
 | Lane                    | Reference                                                                                         | Task                                                                                                                                                                             |
 | ----------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| scope                   | § Scope verification                                                                              | Verify delivery matches PRD intent — no gold-plating, no gaps                                                                                                                    |
+| scope                   | § Scope verification                                                                              | Verify delivery matches PRD intent — no gold-plating, no gaps, within the size budget                                                                                            |
 | code                    | § Code quality review; `sdlc/policy/code-quality-practices`, `sdlc/principle/design-fundamentals` | Find bugs and pattern violations                                                                                                                                                 |
 | ownership               | § Domain ownership review; `sdlc/policy/domain-ownership`                                         | Verify every domain rule is implemented by its single owning context and crossed only through a published contract                                                               |
 | paradigm                | § Paradigm-fit assessment                                                                         | Check data flow, component reuse, pattern consistency, forward-migration of owned data                                                                                           |
@@ -62,7 +61,7 @@ unchanged; in every project without such a ruling this catalog applies in full.
 | logging                 | § Logging review                                                                                  | Enforce logging policy; reject ad-hoc debug probes                                                                                                                               |
 | docs                    | § Documentation and config surface check (when CLI, config, or API changed)                       | Verify help text, config surface, README, and affected doc snippets reflect changes                                                                                              |
 | doc-hygiene             | § Doc-snippet hygiene (when a `docs/**` snippet or any directive-text surface changed)            | Verify changed snippet bodies state present-tense contract — no narration; verify changed directive text was the author's to write and states the reality wanted from its reader |
-| simplify                | § Simplification review (after other lanes pass)                                                  | Simplify without behavior changes                                                                                                                                                |
+| simplify                | § Simplification review (after other lanes pass)                                                  | Simplify and remove without behavior changes                                                                                                                                     |
 
 ### A verdict and its lane scores are written together
 
@@ -141,26 +140,28 @@ lifecycle review):
 1. Identify the authoritative source and quote the criterion.
 2. Identify the specific reviewed change that delivers it (file, function, line range).
 3. Explain, in one sentence, how that change satisfies it.
-4. Where the project opts into tests and the criterion concerns software
-   behavior, name the scenario-bound test and the concrete production-code
-   mutation it catches under the testing policy.
+4. Unless the project opts out under `sdlc/policy/testing`, name the binding for a criterion that delivers a scenario. For an internal criterion identify the admitted owner-level proof or why no additional test is warranted. For each credited test name the production mutation it catches.
 
 Findings:
 
 - Criterion not delivered by any reviewed change → **Requirement-Violation** (`sdlc/procedure/lifecycle/review`).
 - Criterion partially delivered — some criteria sub-points addressed, others silently dropped → **Requirement-Violation**. A delivery that narrows a criterion's scope is as broken as one that omits it.
-- In a project that opts into tests, the named test would pass on a broken
+- Unless the project opts out under `sdlc/policy/testing`, the named test would pass on a broken
   implementation → **Requirement-Violation**.
 - Unrequested feature (no criterion drives it) → **Critical**.
 - Policy-amplified gold-plating — a supporting mechanism introduced for a global policy whose state, rules, or coordination grow disproportionate to any criterion in the approved intent → **Critical**. When a proposed mechanism fails an internal consistency check, verify that the mechanism itself is warranted by the approved intent before demanding further state or rules to harden its edge cases.
 - For a change/bug, a behavioral delta the intent does not call for — including one introduced alongside a necessary change, or one resolving a forced decision by new behavior where established behavior or human escalation was the path → **Critical**.
 - Directive text authored where the intent called only for its removal or correction → **Critical**. Replacing an instruction the intent condemned with a different instruction of the author's own devising is a behavioral delta wearing the shape of the requested edit; the one-line diff and the honest commit subject are what let it pass. `general/policy/documentation-discipline` owns which text is directive.
 - Gold-plating (scope creep beyond the authorized intent) → Important.
+- Volume beyond the plan's size budget — net production lines, durable state,
+  storage or dependencies — that no criterion requires → **Important**. The
+  finding names the part to remove. A mechanism or store that neither the
+  reviewed plan nor the intent names, introduced by the build or by a dispatch
+  brief, is reviewed as this finding, whatever its quality. A split or
+  deepening of planned code is decomposition, not volume.
 
 A reviewer cannot approve while any Scope verification entry is missing its
-reviewed change or satisfaction analysis. In a project that opts into tests, the
-entry for a criterion on software behavior also needs its test and killing
-mutation.
+reviewed change or satisfaction analysis. Apply the testing evidence required in step 4 to each criterion.
 
 #### Code quality review
 
@@ -173,7 +174,7 @@ For each changed file, evaluate:
 1. **Bug detection** — Logic errors, null/undefined handling, race conditions, off-by-one errors, resource leaks. Focus on code paths that can produce wrong results or crash. A race or interleaving is a finding only when it is reachable under `sdlc/concept/defect-evidence` — a recorded occurrence, a real producer whose output reaches it, or a dangerous path; an unproven interleaving is at most a nonblocking lead.
 2. **Contract fidelity** — Do call sites honour the contract of the functions they call? Are preconditions met? Are return values handled correctly?
 3. **Pattern violations** — Does the code follow the established patterns in adjacent code? Import conventions, error handling style, naming, module structure.
-4. **Duplication** — Is logic copy-pasted where it should be extracted? Is an existing utility ignored?
+4. **Duplication** — Is logic copy-pasted where it should be extracted? Is an existing utility, or a dependency already in the lockfile, ignored?
 5. **Unnecessary complexity** — Premature abstraction, over-engineering, dead code, unreachable branches, abstractions with a single consumer, and a named constant for a string with a single use (`sdlc/policy/code-quality-practices`).
 6. **Language-policy ownership** — For every changed code file, load the applicable language policy and apply its rules for string ownership, closed vocabularies, typing, and tooling. Findings cite that language owner. A generic review rule never substitutes its own language construct or command.
 7. **Shared-resource cost** — Where the change makes a path wait on a lock, transaction or other resource that unrelated work also holds, name those other holders and what they do while holding it, whether the wait is bounded, and whether the outcome reaches each caller within that caller's deadline. Judge it from the change, the resource's other holders in the code, and the callers the path serves. The wait is a finding only when it is reachable under `sdlc/concept/defect-evidence`.
@@ -247,29 +248,45 @@ Check whether the implementation follows existing codebase paradigms:
    it, even one whose every part reuses an existing module
    (`sdlc/policy/substrate-anchoring`)? An undeclared parallel is **Critical**. A declared
    divergence whose reason does not hold is **Important**.
+   Being prescribed by a reviewed spec, plan or design does not declare a
+   divergence: a parallel is declared only where its reason for leaving the
+   existing path is stated, and that reason is judged here. The existing path
+   includes the homes the project's architecture design names.
    The existing path can lie outside the repository: a shared repository the
    project consumes — shared workflows, presets, packages — is part of the
    system it already has, and a local mechanism reproducing one is a parallel
    to it.
 
    The existing path can also be an established solution outside the system
-   (`sdlc/policy/substrate-anchoring`, `general/principle/grounding`): input whose validity
-   an external specification defines — a data or markup grammar, a protocol, a
-   format — is read through a conforming implementation, unless the change
-   declares a subset the project owns and refuses everything outside it. A
-   hand-built implementation of such a specification with no grounded
-   adopt-vs-build judgment is an undeclared parallel (**Critical**); a
-   constraint offered as the reason to diverge is grounded at its source like
-   any other reason (**Important** when it does not hold). A reviewer checking
-   the change against a canonical implementation of the same grammar has
-   already found the existing path.
+   (`sdlc/policy/substrate-anchoring`, `general/principle/grounding`): an
+   external protocol, API client, auth/OAuth flow, retry/backoff mechanism, or
+   general-purpose machinery an established library already provides (parsing,
+   encoding, scheduling, schema generation, migrations, storage formats)
+   adopts a maintained off-the-shelf SDK or library unless a grounded ADR
+   (`general/policy/adr-discipline`) proves a concrete gap that adopting or
+   bridging it cannot satisfy; an externally defined data or markup grammar or
+   format uses a conforming implementation unless the change declares a
+   project-owned subset and refuses everything outside it (or carries a
+   grounded ADR). Introducing or extending a hand-built implementation outside
+   those bounds with no grounded outward assessment and required ADR is an
+   undeclared parallel (**Critical**), in both plan review (including `change`
+   and `bug` plans where `architecture` is skipped) and build or commit review;
+   pre-existing hand-rolled code in the repository and local runtime choices
+   provide no precedent shield. A constraint offered as the reason to diverge
+   is grounded at its source like any other reason (**Important** when it does
+   not hold). A reviewer checking the change against a canonical implementation
+   of the same specification has already found the existing path.
 
 7. **State placement**: Does every piece of durable state the change
    introduces, relocates or changes live where the reviewed design placed it,
-   and does that placement hold under `sdlc/policy/state-storage`? Durable state the design
-   never declared, or durable state with no persisted home or living inside a
-   derived store, is **Critical**. Any other `sdlc/policy/state-storage` breach is
-   **Important**.
+   and does that placement hold under `sdlc/policy/state-storage` and
+   `sdlc/policy/substrate-anchoring`? Durable state the design never declared,
+   durable state with no persisted home or living inside a derived store,
+   unwarranted persistence of transient, diagnostic, or IPC state (including
+   durable request receipts or queues not required by approved intent), or an
+   unwarranted local outbox, pre-effect intent store, shadow mirror, or
+   additional database for an external handoff is **Critical**. Any other
+   `sdlc/policy/state-storage` breach is **Important**.
 
 Paradigm violations are **Important** at minimum. An introduced or worsened
 violation on the change path is Important. Where the reviewer establishes
@@ -307,6 +324,16 @@ the principle warns against.
 A contract or plan that makes documentation, a prompt or a skill the subject of
 a test, a replay or a score is the same finding, whether code or staged agent
 sessions would run the check (`general/principle/intelligence-boundaries`).
+
+Code that polices agent coordination is also a **Critical** finding here
+(`general/principle/trust-and-guardrails`,
+`general/principle/intelligence-boundaries`): hardcoding agent role names to
+gate workflow steps, inspecting live turn state or conversation transcripts to
+decide coordination, embedding workflow choreography prose in CLI responses or
+help, or fabricating logical provenance. Product feature specifications
+(`docs/project/spec/feature/*`) that prescribe agent-to-agent coordination or
+role handoffs instead of software state and observable tool behavior carry the
+same **Critical** finding.
 
 #### Security review
 
@@ -346,54 +373,24 @@ This lane fires **always**, not only when test files changed. Read any changed o
 
 Apply the policy, not a per-function reflex:
 
-- **Coverage is the scenario inventory, not "every new function."** A coverage finding requires an **unbound feature-spec scenario this change delivers**. Absent such a scenario — platform-internal machinery, or a contract-defining / thin artifact (the artifact is its own spec) — there is nothing to bind, and "missing tests" is **not** a finding.
-- **Never request an agent-authored unit test where the applicable language testing policy forbids one.** If internal logic genuinely warrants coverage, route it as `sdlc/policy/testing` routes a test that seems missing: a fast test of that logic where the language policy and project ruling admit one, otherwise none. Never a new scenario, never a second test bound to an existing scenario.
-- **A scenario added or widened in a build range is a finding.** Scenarios are authored and frozen in preparation; a build pass that adds a use case or broadens one, including to justify a test, breaks the author/binder separation (`sdlc/policy/testing`: scenarios are frozen in preparation).
-- **Spec-delivered test specs:** every assertion from the spec-delivery commit must still exist; a removed or weakened assertion is a **Critical** finding (diff the spec-delivery commit against the final state).
-- **Weak tests are findings even when coverage exists.** Apply every weak-test anti-pattern the testing policy enumerates — the policy owns the full list; do not re-list it here.
+- **Coverage is the scenario inventory, not "every new function."** A coverage finding requires an **unbound feature-spec scenario this change delivers** (absent one — internal machinery or contract-defining artifacts — missing tests are not a finding).
+- **Respect frozen scenarios and language unit-test boundaries (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry` `TQ-10`).** A build pass that adds or widens a scenario, or adds a prohibited unit test (including one wearing a `functional` label against non-boundary internals — verify against `sdlc/concept/functional-test-boundary`), is a finding.
+- **Spec-delivered test specs:** every assertion from the spec-delivery commit must still exist; a removed or weakened assertion is **Critical** (diff the spec-delivery commit against the final assertions).
+- **Apply `TQ-03` to placement as well as strength.** Identify the production mutation and the smallest real boundary that exposes it. For a proposed move or removal, verify the destination catches each distinct regression or identify the protection that makes the test redundant.
+- **Superseded owned-data shapes (`sdlc/policy/backward-compatibility-hygiene`):** reject any test that pins an old config, artifact, or persisted-aggregate schema meant to migrate forward, even when a `TQ-11` migration and golden-fixture test already exist; schema-evolution coverage belongs in the `vN → vN+1` migration test asserting the current shape.
+- **Refactor leftovers and filesystem-inventory snapshots:** reject refactor-leftover existence checks asserting a removed source path remains absent, and reject filesystem-inventory snapshots produced by walking a directory tree (assert a direct condition such as "no files written to this root" instead).
+- **String-assertion exemption list:** an untouched test file on the project's string-assertion exemption list is acceptable; if the change touches a listed file, it must migrate to snapshots and be removed from the exemption list in the same change.
+- **Apply `TQ-01`–`TQ-13` from `sdlc/policy/quality-predicate-registry` and the weak-test, snapshot, and reservation rules in `sdlc/policy/testing`** (including rejecting unreserved or colliding scenario bindings at plan review via `instrukt specs reserve`, placeholder/xfail spec tests, static-property meta-tests `TQ-08`, missing migration golden fixtures `TQ-11`, and unreviewed snapshot deltas `TQ-12`).
 - **Browser / web UI changes without downstream live verification:** verify observable behavior independently via review browser smoke, CI browser verification, or a separate `verifier` pass per `sdlc/procedure/lifecycle/review`.
-
-Before crediting any test as meaningful coverage, name the concrete production-code mutation it kills: a single plausible wrong implementation of the behavior under test — a flipped condition, a dropped branch, a stubbed-out value — that turns this test red. State it explicitly; a vacuous or unnameable answer ("it covers the feature") is itself the weak-test finding. A test that stays green on the broken implementation does not count, no matter what it asserts — the assertion is observing a projection of the output that cannot see the property the behavior actually changed.
-
-- Reject **meta-tests that statically scan production source or file inventories** to enforce a structural rule. A structural rule must be placed at the **strongest layer that can express it**, in this order — never lower when a higher one applies:
-  1. **Make the illegal state unrepresentable** in the applicable language's type or signature surface.
-  2. **Use the language's native type checker or linter** when a type cannot express the invariant but a native rule already covers it.
-  3. **Use a custom lint guard** only when 1–2 provably cannot express the invariant, with a one-line justification of why no type or native check suffices.
-  4. **Never** use a runtime test for a static property.
-     A test paying per-cycle cost for a static property — or a custom lint guard duplicating what a type would enforce — is the anti-pattern, not the fix.
-- Reject **placeholder or xfail "spec" tests** that document intended-but-not-yet-implemented behavior. The spec-anchored model has no waiting-to-flip tests: an unbound scenario is tracked as coverage backlog by the coverage tool, not as a test sitting in `tests/`. A test exists only to bind a scenario it currently satisfies. Also verify each binding is honest — it drives the real system for its scenario without mocking the thing under test — and that no in-scope spec has orphan or duplicate bindings (`instrukt specs coverage` can be run on demand to surface these).
-
-- Reject **an unreserved scenario binding** at plan-review anticipation. Every scenario a plan declares it will bind is reserved in `<slug>/work` — enclosed by this todo's pending `planned` or `planned-change` marker (reaching `main` when the todo delivers). A plan that declares a binding for a scenario already reserved on `main` or enclosed by a different in-flight todo's pending marker is a **Requirement-Violation**: the scenario is already reserved, and a second binding is the cross-worktree duplicate the integration gate catches. The check is structural — scenario id to owning slug — and `instrukt specs reserve` surfaces on-main collisions on demand.
-
-- Reject **refactor-leftover existence checks** that assert a removed source path remains absent. Git history records what was removed; the test adds nothing.
-- Reject **filesystem-inventory snapshots** whose captured value is a collection of paths produced by walking a directory tree. The snapshot pins the implementation's output layout, not behavior. If the behavior is "no files written to this root," assert that condition directly without snapshotting an inventory.
-
-- Apply `TQ-04` from `sdlc/policy/quality-predicate-registry` to configuration and default assertions. `TQ-04` is the single rejection predicate and evidence contract.
-
-- Reject **unit tests wearing the language's `functional` label** — a marker is self-asserted by the author and proves nothing. A test fails this check when it enters at an internal symbol that is not the behavior's real surface and fakes that symbol's in-process collaborators, or when it patches in-process non-boundary collaborators so the real chain never runs, or when its value is a return-value, construction-default, or config-literal assertion. Verify against `sdlc/concept/functional-test-boundary` that the test drives a real entry surface and fakes only the process or network line. Naming style is not the disqualifier; the real surface and collaboration boundary decide. This is a review judgment against the definition; no path check or scanner decides it, and treating one as the enforcement manufactures false assurance.
-- Reject **tests that pin a superseded owned-data shape** — a test asserting an old config, artifact, or persisted-aggregate schema the code is meant to migrate forward (`sdlc/policy/backward-compatibility-hygiene`: owned data migrates forward). It makes the dead compatibility path load-bearing and resists its own deletion. Schema-evolution coverage belongs in the migration's `vN → vN+1` golden-fixture test asserting the current shape — never in a test that locks the old one in place.
-- Review snapshot deltas in the PR with the same weight as code deltas. Read each snapshot diff and confirm it matches the change's stated intent. An unreviewed or unjustified snapshot update is a finding.
-- A test file appearing on the project's string-assertion exemption list is acceptable only if the current PR does not touch that file. If the PR touches a listed test file, the file must be migrated to snapshots in the same change and removed from the exemption list.
-
-Treat the following as common weak-test patterns:
-
-1. A test that only proves a string still reads the same.
-2. A test that only proves an object still has fields visible in the source literal.
-3. A test that only proves configuration, props, or data were passed through unchanged.
-4. A test that only proves a primitive artifact or side effect exists after a direct library call.
-5. A test that only proves a mock was called with the same data the test itself constructed.
-6. A test that would stay green if the real branching logic were replaced with a constant or trivial passthrough.
 
 Severity guidance:
 
-- Weakening or deleting prepare-delivered spec assertions -> **Critical**.
-- An unbound in-scope scenario this change delivers, where the project ruling requires its binding -> **Important**.
-- New or changed behavior covered only by weak tests -> **Important**.
-- A changed test that cannot answer the "what bug would this catch?" question -> **Important**.
-- A `functional`-marked test that drives an internal non-boundary symbol or fakes in-process collaborators so the real chain never runs -> **Important** (the coverage is illusory; **Critical** when it replaces or weakens a prepare-delivered spec assertion).
-- Supplemental cleanup observations where a strong behavioral test already exists -> **drop the observation; it is not a finding**.
-
-- Missing browser-smoke verification on a browser/UI change carrying no downstream `verifier` pass (a `HOTFIX_DEFERRED` hotfix or an ad-hoc commit) -> **Important** (on standard lifecycle builds, downstream `sdlc/procedure/lifecycle/work/verify` owns live browser verification).
+- Weakening or deleting prepare-delivered spec assertions → **Critical**.
+- Unreserved or colliding scenario binding at plan review → **Requirement-Violation**.
+- An unbound in-scope scenario this change delivers (absent a project opt-out) → **Important**.
+- Weak test, unnameable killing mutation, `functional`-marked non-boundary unit test (**Critical** if weakening/replacing a prepare-delivered assertion), unreviewed snapshot delta, or other `TQ-01`–`TQ-13` / `sdlc/policy/testing` breach → **Important**.
+- Missing browser-smoke verification on a browser/UI change carrying no downstream `verifier` pass (`HOTFIX_DEFERRED` or ad-hoc commit) → **Important**.
+- Supplemental cleanup observations where a strong behavioral test already exists → **drop the observation; it is not a finding**.
 
 #### Error handling review
 
@@ -538,11 +535,11 @@ Missing documentation updates are **Important** findings. Missing config surface
 
 #### Doc-snippet hygiene
 
-**Authority:** `general/principle/intent-first-documentation` + `general/policy/adr-discipline` + `general/policy/snippet-value-contract` (every anti-pattern it names, not Narration alone) + `general/policy/referencing-doc-snippets` (citation form) + `general/policy/agent-facing-text` (reader framing) + `sdlc/policy/process-change-authority` + `sdlc/policy/language-policy-ownership`.
+**Authority:** `general/principle/intent-first-documentation` + `general/principle/agent-boundaries` (company/platform and role boundaries) + `general/policy/adr-discipline` + `general/policy/snippet-value-contract` (every anti-pattern it names, not Narration alone) + `general/policy/referencing-doc-snippets` (citation form) + `general/policy/agent-facing-text` (reader framing) + `sdlc/policy/process-change-authority` + `sdlc/policy/language-policy-ownership`.
 
 Conditional lane — fires whenever the diff touches a `docs/**` snippet,
-company home knowledge (any document anywhere under `docs/` in a company
-repository, or the `docs/index.yaml` that selects them), **or any
+company home knowledge (a company repository's project snippets and their
+index), **or any
 directive-text surface** (below).
 The DoD docs lane above checks that docs _exist and reflect the change_; this
 lane checks that the changed prose is _clean_ and _the author's to write_. A
@@ -559,13 +556,53 @@ planned block (`&lt;!-- planned:slug --&gt;`), planned-change block
 (`&lt;!-- planned-change:slug --&gt;`), or companion (`<stem>.<slug>.md`). For
 company home knowledge — including purely descriptive documents or index-only
 changes — audit the changed regions and frontmatter under the full
-`general/policy/snippet-value-contract` (including Narration) and
-`general/policy/agent-facing-text` checks without requiring taxonomy placement
-or snippet IDs. Do NOT
+`general/policy/snippet-value-contract` (including Narration),
+`general/policy/agent-facing-text`, and `general/principle/agent-boundaries`
+checks. Do NOT
 re-audit unchanged regions of a snippet the diff merely touched elsewhere —
 pre-existing narration outside the change is not this change's finding. A
 delivered planned, planned-change, or companion body is fully in scope, because
 delivery touches it.
+
+**Skill-body boundary check.** When the diff changes a body selected for skill
+publication, its selection, or its export/reference-handling contract, apply
+the self-contained reference boundary in
+`general/policy/referencing-doc-snippets`. Inspect the complete declared authored
+body, its selected documents and their transitive prerequisites, as well as the
+intended skill content. Confirm that documentation references remain within the
+body's own skill and judge whether its instructions provide the specialised knowledge
+needed to execute the work. An outside reference or prerequisite, or a
+rendering that conceals a missing instruction, is
+**Important**. Report the affected body and closure evidence. For a body
+excluded from skill publication, record this additional check as `N/A` and
+retain the ordinary local reference checks. Structural checks cover declared
+references; prose completeness is reviewer judgment in this lane.
+
+**Agent-boundaries check.** When the diff touches company home knowledge (a
+company repository's `docs/project/` snippets or `docs/project/index.yaml`) or
+company-facing shared doctrine (shared instructions published into company
+skills), apply `general/principle/agent-boundaries`:
+- **Company home knowledge:** Guard against good-faith authoring drift that
+  would mis-steer that company's own agents (cloud and host agents alike).
+  Reject prose or index changes that: (1) direct one company agent to assume
+  another role's responsibility (such as telling a cloud agent to perform
+  host/software work or telling an operations agent to write code); (2) embed
+  surface-specific UI or client mechanics (such as app-specific panels,
+  artifacts, or single-client formatting) into shared company documents;
+  (3) duplicate tool or service usage mechanics owned by separate domain
+  skills rather than recording company-specific choices; (4) add behavioral
+  prompt-tuning overrides aimed at altering standing agent conduct; or
+  (5) promote live operational state or bulky catalogs into baseline `expanded`
+  knowledge.
+- **Company-facing shared doctrine:** Enforce the hard company/platform wall —
+  reject platform internals, host paths, platform CLI tooling, shared doctrine
+  collection names, or routes to alter platform or domain instructions from the
+  company side.
+
+A breach of the company/platform wall or a directive steering an agent past its
+role or permission boundary is **Critical**; other boundary drift in company
+home knowledge is **Important**. When the diff touches neither company home
+knowledge nor company-facing shared doctrine, record this check as `N/A`.
 
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder
@@ -606,10 +643,20 @@ snippet-body rules — and three checks do:
   acts that role excludes is this check's finding, unless it is that policy's
   counter for an act the reader is already invited to take.
 
+**Behavior-correction check.** When the change corrects what agents did (its
+commit body names the occurrence, `general/policy/documentation-discipline`),
+the reviewer follows every text the acting agent reads at that moment — the
+snippets its load path reaches, the help and prompts of the command it runs,
+the briefs and runtime values it receives — and confirms that path now leads to
+the corrected behavior. A statement still steering the old behavior, including
+one the diff left beside its new text, is **Important** unless the change names
+it as code carried by the todo that delivers it. Checking the diff against its
+own description does not satisfy this check.
+
 **Procedure composition check.** When a changed procedure carries root
 frontmatter, or its subscriptions or Required reads changed, the reviewer reads
 the frontmatter of every other procedure in the corpus, pending ones included,
-and applies what `general/procedure/doc-snippet-authoring` requires of a
+and applies what `general/procedure/procedure-composition` requires of a
 procedure a session is started into:
 its role is declared by no other procedure, an event or trigger whose
 responsibility a standing role already carries is a route in that role's entry
@@ -627,7 +674,7 @@ Do not use `instrukt todo show <slug>` 404 as evidence that a pending snippet is
 undeliverable.
 
 **Project extension-point check.** For each changed general procedure, ask the
-authoring rule's question (`general/procedure/doc-snippet-authoring`): does
+authoring rule's question (`general/procedure/index-curation`): does
 this procedure have to behave differently per project? If it does, it declares
 a named extension point with its purpose, carries no project-specific content,
 and reports when a run finds no project fill. For each changed project fill,
@@ -664,122 +711,23 @@ The concrete rule belongs in the applicable language policy and the generic
 surface references that owner. Judge the meaning; do not build or rely on a
 keyword scanner.
 
-For each changed snippet body, flag the Narration anti-pattern in its four forms
-(`general/policy/snippet-value-contract` owns the full definition; do not re-derive it here):
+**Snippet command check.** For every changed snippet region (`docs/**`), verify
+that CLI commands sit inside backticks or fenced code blocks
+(`general/spec/snippet-authoring-schema`). For changed regions in shared
+doctrine (`docs/general/`, `docs/domain/**`), additionally verify compliance
+with the shared-doctrine command rules in
+`general/policy/snippet-value-contract`.
 
-1. **History in the body** — "replaces the v1 path", "is retired", "used to …",
-   "previously named …". Belongs in git.
-2. **Rationale in the body** — "because …", "this avoids …", "the reason we chose
-   …". Belongs in the snippet's own Rationale section where its type has one, or is dropped.
-3. **Inline provenance / coordination metadata** — "(delivered_by `<slug>`)",
-   "Pending `<slug>`, …", a delivering slug named anywhere in body prose. Belongs
-   in the `delivered_by` frontmatter field only.
-4. **Future framing** — "will", "is planned", "the new surface is going to …",
-   instead of a present-tense description of the intended shape.
+For each changed snippet region (and any `index.yaml` or expanded-closure diff that promotes a snippet into an ambient set), verify compliance with `general/policy/snippet-value-contract`, `general/policy/referencing-doc-snippets`, `general/policy/agent-facing-text`, and (for `docs/project/adr/**`) `general/policy/adr-discipline` / `general/procedure/adr-authoring`:
 
-For each changed snippet body, and for an `index.yaml` diff per item 8's
-own trigger below, additionally flag the coherence anti-patterns
-(`general/policy/snippet-value-contract` owns the full definition; do not re-derive it here):
-
-5. **Duplication without a citation, or a citation that misrepresents its
-   owner** — the change restates a rule that another snippet already owns,
-   rather than citing it (gist + backticked id, per
-   `general/policy/referencing-doc-snippets`); or it does cite an id, but the
-   gist claims something the cited snippet does not actually state, or the id
-   names the wrong owner. A citation is not exempt from being read: when the
-   diff adds or changes one, open the cited snippet and confirm the gist is
-   true of it before clearing this item. A rule already stated in
-   `general/policy/leadership` or `general/policy/human-contract` reappearing
-   in full elsewhere, with or without an inaccurate citation attached, is this
-   finding, not a style note. In a feature or domain spec this item's
-   commonest form is **consumer restatement**: a use case, paragraph, or "or
-   on another computer" variant whose `Then` clauses, read without actor and
-   surface words, assert outcomes another context's spec decides
-   (`general/policy/snippet-value-contract`: an outcome another context decides is
-   cited, not restated). Open the
-   owning context's spec — live, and pending via
-   `instrukt docs get <id> --target <slug>`; an owner that is pending still
-   exists — and apply the test: delete each `Then` clause the owner decides;
-   what remains is this context's rule or nothing. The closure is removal (a
-   live id retires per `sdlc/procedure/feature-spec-authoring`; a pending
-   block is deleted) or a one-sentence pointer with the owner's id. The
-   reviewer never requests that a consumer's use case be extended, completed,
-   or made symmetric with the owner's rule; such a request assigns another
-   context's behavior to the artifact under review
-   (`sdlc/policy/preparation-artifact-quality`: evidence does not
-   reallocate ownership) and is itself a defective finding.
-6. **Section echo** — a required section restating another section of the same
-   snippet, most often Enforcement re-listing Rules as "X is a violation," or
-   Rationale restating a rule instead of naming the invariant it protects.
-7. **Layer bleed** — a `principle` snippet carrying enforcement-grade rule
-   clauses (trigger conditions, exact required phrasing, "is a violation"
-   language) that belong in the policy operationalizing it; or a `policy`
-   snippet carrying procedure mechanics (numbered execution steps) that belong
-   in a procedure.
-8. **Manual in the always-on set** — new or expanded content in a snippet an
-   `index.yaml` makes ambient — an `expanded` entry or its closure, or an
-   `agents` entry — that only some sessions it reaches need: a declaration
-   schema, a role-specific mechanics block, a lookup table; or a new `listed`
-   line or `activation_trigger` no agent needs before a task names it. The
-   reviewer checks whether the changed snippet is in an always-on set before
-   applying this finding; it does not apply to on-demand snippets. This item's
-   trigger is not only a changed snippet body: a diff that adds an entry to
-   any `index.yaml`, or a required read to an expanded snippet, itself
-   promotes a snippet to always-loaded even when the snippet's own body is
-   untouched in the same commit. Read the promoted snippet's current content
-   against this item when the index or the closure changes, not only when the
-   snippet does.
-
-When the changed snippet is an ADR (`docs/project/adr/**`), additionally hold its
-body to the ADR contract (`general/policy/adr-discipline`, `general/procedure/adr-authoring`):
-
-5. **Forward ADR reference** — the body references a _later_ ADR, a decision that
-   did not exist when this one was recorded. A backward reference to an _earlier_
-   ADR is fine; only the forward direction is the violation, and the sole forward
-   link is the older ADR's `## Status` supersession pointer.
-6. **Work reference in an ADR** — the body names a todo, slug, `delivered_by`,
-   delivery, or anything TBD, or the `adr` snippet carries a `delivered_by`
-   frontmatter field or a companion file. An ADR records a decision, not work.
-7. **Non-atomic ADR** — the record bundles more than one decision, or shards one
-   cohesive contract across mutually-referencing ADRs (that contract belongs in a
-   spec or domain doc).
+- **Anti-patterns owned by `general/policy/snippet-value-contract`:** Narration (history, stray rationale, inline provenance/slug, future framing), Restatement, Value-copying, Duplication (open every newly added or changed citation and verify its gist against the actual owner — never ask a consumer spec to elaborate another context's rule; delete or point once), Section echo, Layer bleed, Manual in the always-on set (triggered by `index.yaml` or expanded-closure promotions even when the snippet body is untouched), and Prohibition priming (`general/policy/agent-facing-text`).
+- **ADR contract (`general/policy/adr-discipline`):** reject forward ADR references, work/slug/`delivered_by`/companion references in an ADR, and non-atomic or sharded ADRs.
 
 Severity guidance:
 
-- A **delivered** planned/companion body that carries future-framing or names its
-  slug — now live and false in the standing contract → **Critical**.
-- A forward ADR reference, or any work reference, in an ADR body → **Critical**
-  (it falsifies the timeline or couples the record to ephemeral work).
-- A non-atomic ADR, or a cohesive contract sharded across mutually-referencing
-  ADRs → **Important**.
-- Narration introduced or modified by this change in a live snippet body →
-  **Important**.
-- An edited parent snippet with an unsynced pending companion → **Important**.
-- A snippet whose contract is correct but carries a stray rationale clause that belongs in its Rationale section or is dropped → **Important**.
-- Duplication without a citation, or a new/changed citation whose gist
-  misrepresents or misidentifies its owner, introduced or left uncorrected by
-  this change, where the owning snippet already exists → **Important**.
-- Consumer restatement — a use case, clause, or variant re-observing another
-  context's decision — introduced or left uncorrected by this change →
-  **Important**; a remediation that elaborates it instead of removing or
-  pointing is a new **Important** finding.
-- Layer bleed or Section echo introduced by this change → **Important**.
-- New always-on content that is Manual-in-the-always-on-set → **Important**,
-  with the correct-shape note (move to an on-demand snippet, cite from the
-  always-on snippet).
-- Restatement of source code, config, or workflow YAML introduced or left
-  uncorrected by this change → **Important**.
-- Value-copying — a copied number, path, default, enum member, registry
-  entry, or example of a schema-, generator-, or config-owned artifact —
-  introduced or left uncorrected by this change → **Important**.
-- A new snippet that fails the value test → **Important**.
-- Prohibition priming introduced by this change, in a snippet body or on a
-  directive-text surface → **Important**.
-- A language-specific directive introduced in a generic snippet → **Important**;
-  **Critical** when it conflicts with the applicable language owner or directs
-  implementation through the wrong language mechanism.
-- Pre-existing narration in a region this change did not touch → **drop the
-  observation; it is not a finding** (the sweep owns it, not this review).
+- **Critical:** delivered planned/companion body retaining future-framing or slug; forward ADR reference or work reference in an ADR; language-specific directive in a generic snippet conflicting with or bypassing the language owner.
+- **Important:** any introduced or left-uncorrected `snippet-value-contract` anti-pattern in a changed region (narration, duplication/misrepresented citation, consumer restatement, section echo, layer bleed, manual-in-always-on-set, restatement, value-copying, value-test failure, prohibition priming), unsynced pending companion, non-atomic/sharded ADR, CLI command outside code span/fence, shared-doctrine command violation, or non-conflicting language directive in a generic snippet — excluding the **Critical** cases above and untouched pre-existing narration below.
+- **Drop (not a finding):** pre-existing narration in an untouched region (the sweep owns it, not this review).
 
 #### Doc-first paradigm check
 
@@ -797,7 +745,7 @@ A routing or documentation finding must satisfy the validity and closure rules i
 
 **Authority:** `sdlc/principle/design-fundamentals` on simplicity and naming clarity.
 
-Run after all other lanes pass. Simplify changed code for clarity, consistency, and maintainability without changing behaviour.
+Run after all other lanes pass. Simplify changed code for clarity, consistency, and maintainability without changing behaviour, and remove the code the change supersedes or makes redundant.
 
 Focus on:
 
@@ -806,13 +754,14 @@ Focus on:
 3. **Naming** — Improve variable and function names that don't communicate intent.
 4. **Over-abstraction** — Remove abstractions with a single consumer. Three similar lines are better than a premature abstraction.
 5. **Clarity over brevity** — Avoid nested ternaries; prefer explicit if/else or switch. Explicit code beats compact code.
+6. **Removal** — Code the change supersedes or makes redundant: a path its new path replaces, a read fallback whose migration it completes, a dependency it leaves unused, a hand-built equivalent of a dependency it adopts or that is already in the lockfile.
 
 Constraints:
 
 - Never change what the code does — only how it does it.
 - Do not combine too many concerns into single functions.
 - Do not remove helpful abstractions that improve organisation.
-- Scope to recently changed code unless explicitly instructed otherwise.
+- Scope to changed code and to the code the change supersedes or makes redundant.
 
 Simplification findings are **Important** severity. The simplify lane only flags concrete violations of KISS, design-fundamentals (over-abstraction, dead code), or naming-clarity policy — those are real maintainability concerns and they affect the verdict. If an observation cannot be tied to one of those policies, drop it; it is not a finding.
 
@@ -831,7 +780,7 @@ sharpened by the `diagnosis` root cause. Verify:
 3. Fix is minimal and targeted: the smallest change that removes the diagnosed
    mechanism where the diagnosis places it — the reproducing site and, for a
    shared-contract root, every entry in its implementation census — plus a scenario-bound
-   regression test where the project opts into test authorship — and **nothing
+   regression test unless the project opts out of test authorship — and **nothing
    else**. A delta that removes no part of the cause — guards against causes no
    diagnosis has established, extra validation layers, defensive defaults,
    fallbacks, adjacent refactors, new capability — is a **Critical** scope
@@ -840,7 +789,7 @@ sharpened by the `diagnosis` root cause. Verify:
    that boundary owes nothing in this delivery (`sdlc/concept/defect-evidence`,
    family site).
 4. Investigation and documentation sections are complete.
-5. Where the project opts into test authorship, a reproduction test exists before
+5. Unless the project opts out of test authorship, a reproduction test exists before
    the fix, binding either a pre-existing scenario or the single regression
    scenario the plan phase authored for this symptom (`sdlc/policy/testing`: the
    bug-lane exception to frozen scenarios). A contract-defining artifact with no bindable scenario
@@ -851,10 +800,10 @@ sharpened by the `diagnosis` root cause. Verify:
    contract text shipped unless the diagnosed cause is a wrong documented contract — a fix that
    restores documented behavior carries `doc_impact_none`.
 
-Missing reproduction test for a bug fix is a **Critical** finding only where the
-project opts into test authorship and a bindable scenario exists. Demanding a
-test under a no-tests ruling or for a fix that is itself a declaration is the
-error, not the missing test.
+Missing reproduction test for a bug fix is a **Critical** finding whenever
+test authorship applies (absent a project opt-out) and a bindable scenario
+exists. Demanding a test under a no-tests ruling or for a fix that is itself a
+declaration is the error, not the missing test.
 All other review lanes still apply.
 
 **Record-drift exception to item 2.** "Root cause analysis is sound" is not
@@ -880,6 +829,19 @@ exception for when delivery is already correct and only the trailing record is
 wrong about it, not a general softening of root-cause rigor.
 
 ## Rationale
+
+A lane is a question a review answers; an investigator is one way of answering
+it. Separate investigators protect focused attention where a change is larger
+than one reviewer can hold whole. On a change the reviewer holds whole they add
+no attention a single careful read lacks, and each repeats the same source
+reading. Sizing a review by what the change is and what a wrong version would
+cost keeps its cost with its risk; sizing it by how many lanes the change
+touches turns every small change into a full dispatch. Related questions can share
+an investigation without repeating its source discovery: error handling and
+logging overlap in failure propagation and diagnostic evidence, while logging
+also covers ordinary operations. Grouping gives up a separate investigator for
+each constituent lane; bounded shared reasoning and distinct lane evidence
+preserve inspectable coverage without claiming the same independent attention.
 
 The lanes were embedded in the build-review procedure and re-described in the
 plan reviewer, so two reviewers shared one copy and a third forked it — the lane

@@ -12,7 +12,9 @@ parameters:
 
 ## Required reads
 
-- [sdlc/procedure/lifecycle/work/review-build](../work/review-build.md)
+- [sdlc/procedure/lifecycle/review](../review.md)
+- [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
+- [sdlc/policy/testing](../../../policy/testing.md)
 
 ## Goal
 
@@ -42,15 +44,9 @@ it without guessing and a reviewer finds no surprises.
 
 ## Steps
 
-### Configured runtime operations
-
-Apply these configured action values to the identified assignment and session.
-
-<!-- @config: runtime.read_thread -->
-
 Use `instrukt <command> -h` for individual commands.
 
-First read the sdlc principles that apply to this work, as `instrukt docs get --domain sdlc` lists them, with `instrukt docs get`.
+First read the sdlc principles that apply to this work, as listed in the `sdlc` domain rendering.
 
 ### 1. Read context
 
@@ -204,21 +200,12 @@ artifact quality policy. Do not add an intent-formation lane to the delivery
 review catalogue; build and commit review validate delivery against already
 approved intent and must not re-litigate it.
 
-`input` is the basis this comparison rests on. Inspect its current version
-and intent-checked stamp. A current check is taken as given, regardless of
-which role performed it; rewriting the plan does not invalidate that check.
-If you are the first recipient other than the current input's author and no
-current check exists, read its originating conversation through
-the configured runtime conversation read instruction before weighing the plan against
-it. Confirm fidelity and record `instrukt todo stamp {slug} --intent-checked`
-against the checked input version and conversation. If expression needs
-clarifying, return it to its author for a new input version; reviewer
-separation still applies. A mistaken interpretation returns to the human in the
-responsible session's thread as one intent question. A conversation required
-for this check is read where it is available; its absence supplies no check.
-If the originating conversation is permanently unavailable, return the intent to the
-human in the responsible thread; a new `input` version from that conversation becomes
-the checkable basis.
+`input` is the basis for this comparison (`sdlc/policy/todo-creation-discipline`).
+If a concrete discrepancy in `input` or an unresolved human-owned choice
+surfaces, record a publishable summary in findings (keeping conversation
+content in the runtime per `sdlc/policy/todo-creation-discipline`) so
+`todo-orchestrator` pauses only the affected work and returns it to the
+originating conversation (`general/policy/human-contract`).
 Additional corroborative conversation gaps follow the shared review contract.
 
 ### 4. Plan-specific quality
@@ -234,7 +221,7 @@ policy:
   each context's local change. Missing ownership is Important; shared,
   wrong-context, host-derived, or current-placement-derived ownership is
   Critical under `sdlc/policy/domain-ownership`.
-- Where the project opts into tests, each task that binds a scenario names its
+- Unless the project opts out under `sdlc/policy/testing`, each task that binds a scenario names its
   scenario-bound test. A missing binding is Important.
 - Every prescribed act is executable by the role and phase receiving it, from
   the environment that role runs in. A task that schedules an act its assigned
@@ -251,11 +238,18 @@ policy:
 
 ### 5. Grounding
 
-Apply the grounding rule from the preparation artifact quality policy. Verify
+Apply the grounding rule from the preparation artifact quality policy and
+outward solution anchoring (`sdlc/policy/substrate-anchoring`). Verify
 plan tasks against the domain specs loaded in step 1. Plans that reference
 non-existent APIs, wrong schema fields, or incorrect directory structures are
 defective — the builder will discover the error at build time, wasting a
-session.
+session. Where the plan introduces or modifies an external protocol, API
+client, auth/OAuth flow, retry/backoff mechanism, or general-purpose machinery
+an established library provides — including on a `change`
+or `bug` plan where `architecture` was skipped — verify the outward assessment
+of established SDKs/libraries and any grounded ADR declining one; hand-rolling
+or wrapping hand-rolled protocol code without that grounding is **Critical**
+(`sdlc/policy/substrate-anchoring`).
 
 Independently re-derive ownership from domain meaning and reason to change.
 Do not accept the plan's chosen module, caller, adapter, runner, scheduler,
@@ -360,8 +354,9 @@ execution gate. For each deliverable-producing lane, identify the artifact and
 its producing phase; name a plan task only when work produces it. The key ones
 to pre-satisfy:
 
-- **Tests**: name the governing project testing contract. Where the project
-  opts into tests, name the task and scenario-bound test it delivers.
+- **Tests** — Apply the project ruling and `sdlc/policy/testing` to the plan's
+  test evidence. Check each scenario's binding and each internal test's eligibility
+  and owner. Where a task adds no test, assess its reason against the same contract.
 - **Security**: name the validation point, the auth check, and the task that
   adds them.
 - **Documentation (hard gate)**: name the prepare-authored pending snippet and
@@ -432,7 +427,9 @@ to pre-satisfy:
   alternative that reaches the plan's outcome through paths the system already
   has, before reading the plan's own, so the planner's framing does not set the
   baseline. A task, file, or mechanism beyond that alternative without a
-  grounded reason is an Important finding.
+  grounded reason is an Important finding. A missing size budget, or one larger
+  than that alternative without a reason per excess part, is an Important
+  finding (`sdlc/procedure/lifecycle/prepare/plan-draft`).
 - **Domain ownership** (`ownership`): map every changed rule to its domain spec
   and layer, name each cross-context contract, and reject any task that
   implements another context's rule locally. Pattern consistency in adjacent
@@ -499,10 +496,8 @@ Classify each violation by the severity tiers in
 
 Plan reviewers evaluate; they do not author. A plan reviewer must not edit the
 `implementation-plan`, upstream prepare artifacts, documentation snippets, source
-files, tests, config, or generated files. The only writes a plan reviewer owns
-are the complete `plan-review-findings` artifact for every pass, the
-`plan_review` verdict stamp, and the position-based intent-check stamp when
-this reviewer is its first non-author recipient.
+files, tests, config, or generated files. The only writes a plan reviewer owns are the complete `plan-review-findings`
+artifact for every pass and the `plan_review` verdict stamp.
 
 When the plan has a localized defect, record it as a finding and stamp
 `needs_work`. The plan drafter owns the corrective edit, and `todo-orchestrator`

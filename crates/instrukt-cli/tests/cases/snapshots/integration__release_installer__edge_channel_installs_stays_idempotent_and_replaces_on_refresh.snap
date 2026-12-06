@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/release-installer.rs
+expression: "release.stdout(&release.install(&[\"--channel\", \"edge\"]))"
+---
+Already installed: instrukt 0.1.0+edge.aaaaaaaaaaaa
+instrukt 0.1.0+edge.aaaaaaaaaaaa installed at [HOME]/.local/bin/instrukt
+Add the directory to PATH: export PATH="[HOME]/.local/bin:$PATH"
+Next: instrukt -h

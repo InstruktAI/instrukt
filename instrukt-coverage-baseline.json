@@ -2,44 +2,38 @@
   "orphans": 0,
   "anonymous": 0,
   "bindings": {
-    "project/instrukt/spec/feature/blueprint/blast-radius": {
-      "UC-BA1": 8
-    },
     "project/instrukt/spec/feature/blueprint/graph-engine": {
       "UC-BE1": 2,
       "UC-BE2": 2
     },
     "project/instrukt/spec/feature/blueprint/graph-generation": {
-      "UC-BG1": 9
+      "UC-BG1": 7
     },
     "project/instrukt/spec/feature/blueprint/graph-navigation": {
       "UC-BN1": 5,
       "UC-BN2": 3
     },
     "project/instrukt/spec/feature/company/conversations": {
-      "UC-CV1": 11
-    },
-    "project/instrukt/spec/feature/configuration/agent-selection": {
-      "UC-AS3": 2
+      "UC-CV1": 6
     },
     "project/instrukt/spec/feature/configuration/configuration-editing": {
       "UC-CE1": 5,
-      "UC-CE2": 7
+      "UC-CE2": 2
     },
     "project/instrukt/spec/feature/configuration/layered-configuration": {
-      "UC-CL1": 6,
+      "UC-CL1": 2,
       "UC-CL2": 2
     },
     "project/instrukt/spec/feature/configuration/roles-and-capabilities": {
-      "UC-RCAP1": 8,
-      "UC-RCAP2": 9
+      "UC-RCAP1": 6,
+      "UC-RCAP2": 8
     },
     "project/instrukt/spec/feature/docs/pending-documentation": {
       "UC-PD2": 3
     },
     "project/instrukt/spec/feature/docs/progressive-retrieval": {
-      "UC-DR1": 8,
-      "UC-DR2": 6,
+      "UC-DR1": 5,
+      "UC-DR2": 5,
       "UC-DR3": 4,
       "UC-DR4": 3,
       "UC-DR8": 2,
@@ -50,14 +44,13 @@
       "UC-SH2": 2
     },
     "project/instrukt/spec/feature/docs/snippet-validation": {
-      "UC-SV1": 15,
       "UC-SV2": 5,
       "UC-SV3": 2,
       "UC-SV5": 6
     },
     "project/instrukt/spec/feature/publication/docs-repositories": {
       "UC-DOR2": 2,
-      "UC-DOR3": 5
+      "UC-DOR3": 2
     },
     "project/instrukt/spec/feature/publication/editor-schemas": {
       "UC-ES1": 3,
@@ -85,18 +78,12 @@
       "UC-IN2": 2,
       "UC-IN4": 2
     },
-    "project/instrukt/spec/feature/runner/conversation-links": {
-      "UC-CL2": 8
-    },
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
     "project/instrukt/spec/feature/runner/event-consumers": {
       "UC-EC13": 2,
       "UC-EC2": 2,
-      "UC-EC3": 2,
-      "UC-EC5": 2,
-      "UC-EC6": 2,
       "UC-EC8": 8,
       "UC-EC9": 2
     },
@@ -105,43 +92,34 @@
       "UC-ED3": 2
     },
     "project/instrukt/spec/feature/runner/event-envelope": {
-      "UC-EE15": 2,
-      "UC-EE4": 3
+      "UC-EE15": 2
     },
     "project/instrukt/spec/feature/runner/event-transport": {
       "UC-ET3": 2,
       "UC-ET5": 2,
-      "UC-ET7": 5
+      "UC-ET7": 2
     },
     "project/instrukt/spec/feature/runner/github-webhook-normalization": {
       "UC-GH4": 2,
       "UC-GH8": 2
     },
-    "project/instrukt/spec/feature/runner/history": {
-      "UC-HI1": 15
-    },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
-      "UC-IF19": 14,
-      "UC-IF22": 4,
+      "UC-IF22": 3,
       "UC-IF23": 2,
       "UC-IF24": 2,
-      "UC-IF26": 7,
+      "UC-IF26": 4,
       "UC-IF28": 3,
-      "UC-IF29": 4,
       "UC-IF30": 2,
-      "UC-IF31": 7,
-      "UC-IF32": 9,
-      "UC-IF8": 5
+      "UC-IF31": 4,
+      "UC-IF32": 5,
+      "UC-IF8": 3
     },
     "project/instrukt/spec/feature/runner/module-installation": {
       "UC-MI1": 3,
-      "UC-MI11": 3,
+      "UC-MI11": 2,
       "UC-MI12": 3,
-      "UC-MI2": 14,
-      "UC-MI3": 8,
-      "UC-MI5": 9,
-      "UC-MI6": 2,
-      "UC-MI7": 2,
+      "UC-MI2": 13,
+      "UC-MI5": 4,
       "UC-MI8": 4
     },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {
@@ -152,8 +130,7 @@
       "UC-PED9": 2
     },
     "project/instrukt/spec/feature/runner/procedure-standing-agent": {
-      "UC-PSA1": 2,
-      "UC-PSA11": 2
+      "UC-PSA1": 2
     },
     "project/instrukt/spec/feature/runner/procedure-subscription-routing": {
       "UC-PSR1": 3,
@@ -164,14 +141,12 @@
       "UC-PSR7": 2
     },
     "project/instrukt/spec/feature/runner/session-continuity": {
-      "UC-SS1": 3,
       "UC-SS10": 3,
-      "UC-SS13": 5,
-      "UC-SS17": 8,
+      "UC-SS13": 3,
+      "UC-SS17": 4,
       "UC-SS18": 2,
       "UC-SS20": 2,
-      "UC-SS3": 20,
-      "UC-SS5": 2
+      "UC-SS3": 13
     },
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
@@ -181,7 +156,6 @@
       "UC-TT4": 4
     },
     "project/instrukt/spec/feature/runner/work-dispatch": {
-      "UC-RD1": 28,
       "UC-RD2": 2
     },
     "project/instrukt/spec/feature/specs/binding-reservation": {
@@ -192,45 +166,34 @@
       "UC-SC2": 2
     },
     "project/instrukt/spec/feature/work/approvals": {
-      "UC-AP1": 2,
       "UC-AP3": 2
     },
     "project/instrukt/spec/feature/work/dependencies-and-holds": {
-      "UC-DH1": 6,
+      "UC-DH1": 3,
       "UC-DH3": 5
     },
     "project/instrukt/spec/feature/work/eval-report": {
-      "UC-ER1": 4
+      "UC-ER1": 3
     },
     "project/instrukt/spec/feature/work/github-apps": {
-      "UC-GA1": 8
+      "UC-GA1": 7
     },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,
-      "UC-GR10": 3,
-      "UC-GR3": 2,
       "UC-GR5": 9,
-      "UC-GR6": 2,
-      "UC-GR7": 3,
-      "UC-GR8": 6,
-      "UC-GR9": 3
+      "UC-GR6": 2
     },
     "project/instrukt/spec/feature/work/todos": {
-      "UC-TD2": 4,
-      "UC-TD7": 2,
+      "UC-TD2": 2,
       "UC-TD8": 2
     },
     "project/instrukt/spec/feature/workflow/delivery-cycle": {
       "UC-DC1": 2
     },
     "project/instrukt/spec/feature/workflow/integration-gate": {
-      "UC-IG1": 7,
+      "UC-IG1": 4,
       "UC-IG2": 5,
       "UC-IG4": 4
-    },
-    "project/instrukt/spec/feature/workflow/preparation": {
-      "UC-PR1": 5,
-      "UC-PR2": 3
     }
   }
 }
