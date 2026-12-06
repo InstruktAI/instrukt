@@ -145,33 +145,18 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
 "no_demand"
 "#);
-}
 
-/// Verifies that a plain non-runner CLI host (`runner.runtime` absent,
-/// `modules.history: false`) with project and company `webhooks:` declarations
-/// incurs zero NATS or receiver demand (`UC-MI1` / `UC-MI3`).
-#[test]
-fn plain_non_runner_host_with_webhooks_demands_no_nats_or_receiver() {
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let repo = project(&env, "web", "{todos: false}");
-    repo.write(
+    // Declaring project and company `webhooks:` on a plain non-runner CLI host
+    // (`runner.runtime` absent, `modules.history: false`) still incurs zero
+    // NATS, receiver, or scheduler demand.
+    let web = project(&env, "web", "{todos: false}");
+    web.write(
         "instrukt.yaml",
         &format!(
             "schema_version: {}\nproject: web\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
-    // Global has NO `runner.runtime`, NO `ingress`, and `modules.history: false`.
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    // Company home also declares webhooks on this plain non-runner CLI host.
     let company_dir = env.instrukt_home().join("companies/acme");
     std::fs::create_dir_all(&company_dir).unwrap();
     std::fs::write(
@@ -182,20 +167,17 @@ fn plain_non_runner_host_with_webhooks_demands_no_nats_or_receiver() {
         ),
     )
     .unwrap();
-
     let installed = json(&env, &["install", "--json"]);
     assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
     assert_eq!(installed["resources"], serde_json::json!([]), "{installed}");
     assert!(!env.path("runtime-bin/mutations").exists());
     assert!(!env.instrukt_home().join("state/nats").exists());
-
     let checked = json(&env, &["install", "--check", "--json"]);
     assert_eq!(checked["findings"], serde_json::json!([]), "{checked}");
     assert_eq!(checked["resources"], serde_json::json!([]), "{checked}");
-    assert_eq!(
-        json(&env, &["ticks", "status", "--json"])["mode"],
-        serde_json::json!("no_demand")
-    );
+    insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
+"no_demand"
+"#);
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
