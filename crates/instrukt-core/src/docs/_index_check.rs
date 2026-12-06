@@ -604,39 +604,43 @@ mod tests {
     }
 
     #[test]
-    fn listed_rejects_procedures_declaring_activation_trigger_or_subscriptions() {
-        let index = "description: Acme.\nlisted: [acme/procedure/run]\n";
-
-        let triggered = domain_findings(
+    fn listed_rejects_a_procedure_declaring_activation_trigger() {
+        let findings = domain_findings(
             vec![procedure_source(
                 "docs/domain/acme/procedure/run.md",
                 "activation_trigger: When work starts.\n",
             )],
-            index,
+            "description: Acme.\nlisted: [acme/procedure/run]\n",
             Lens::Current,
         );
-        assert_eq!(triggered, [FindingCode::IndexListedTriggered]);
+        assert_eq!(findings, [FindingCode::IndexListedTriggered]);
+    }
 
-        let subscribed = domain_findings(
+    #[test]
+    fn listed_rejects_a_procedure_declaring_subscriptions() {
+        let findings = domain_findings(
             vec![procedure_source(
                 "docs/domain/acme/procedure/run.md",
                 "role: runner\nsubscription_home: project\nsubscriptions: ['acme.events.*']\n",
             )],
-            index,
+            "description: Acme.\nlisted: [acme/procedure/run]\n",
             Lens::Current,
         );
-        assert_eq!(subscribed, [FindingCode::IndexListedSubscribed]);
+        assert_eq!(findings, [FindingCode::IndexListedSubscribed]);
+    }
 
-        let both = domain_findings(
+    #[test]
+    fn listed_reports_both_findings_when_a_procedure_declares_trigger_and_subscriptions() {
+        let findings = domain_findings(
             vec![procedure_source(
                 "docs/domain/acme/procedure/run.md",
                 "role: runner\nactivation_trigger: When work starts.\nsubscriptions: ['acme.events.*']\n",
             )],
-            index,
+            "description: Acme.\nlisted: [acme/procedure/run]\n",
             Lens::Current,
         );
         assert_eq!(
-            both,
+            findings,
             [
                 FindingCode::IndexListedTriggered,
                 FindingCode::IndexListedSubscribed,
@@ -645,8 +649,8 @@ mod tests {
     }
 
     #[test]
-    fn listed_allows_role_only_procedures_and_expanded_allows_triggered_procedures() {
-        let role_only = domain_findings(
+    fn listed_allows_a_role_only_procedure() {
+        let findings = domain_findings(
             vec![procedure_source(
                 "docs/domain/acme/procedure/worker.md",
                 "role: worker\n",
@@ -654,9 +658,12 @@ mod tests {
             "description: Acme.\nlisted: [acme/procedure/worker]\n",
             Lens::Current,
         );
-        assert_eq!(role_only, []);
+        assert_eq!(findings, []);
+    }
 
-        let expanded_triggered = domain_findings(
+    #[test]
+    fn expanded_allows_a_triggered_procedure() {
+        let findings = domain_findings(
             vec![procedure_source(
                 "docs/domain/acme/procedure/run.md",
                 "activation_trigger: When work starts.\n",
@@ -664,7 +671,7 @@ mod tests {
             "description: Acme.\nexpanded: [acme/procedure/run]\n",
             Lens::Current,
         );
-        assert_eq!(expanded_triggered, []);
+        assert_eq!(findings, []);
     }
 
     #[test]
