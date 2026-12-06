@@ -534,6 +534,18 @@ mod tests {
 
     #[test]
     fn an_answers_limitations_stay_under_its_computer() {
+        let mut a = part(
+            id('a'),
+            true,
+            vec![project(
+                "demo",
+                &["Its work record is incomplete."],
+                Vec::new(),
+            )],
+        );
+        a.answer
+            .limitations
+            .push("Its projects cannot all be read.".into());
         let mut b = part(
             id('b'),
             false,
@@ -546,15 +558,8 @@ mod tests {
         b.answer
             .limitations
             .push("Its fingerprints cannot be read.".into());
-        let report = pooled(&[b], None);
-        assert_eq!(
-            report.limitations,
-            vec![under(&id('b'), "Its fingerprints cannot be read.")]
-        );
-        assert_eq!(
-            report.projects[0].limitations,
-            vec![under(&id('b'), "Its checkout is not available.")]
-        );
+        let report = pooled(&[a, b], None);
+        insta::assert_snapshot!("answer-attribution", crate::eval::render_html(&report));
     }
 
     #[test]
