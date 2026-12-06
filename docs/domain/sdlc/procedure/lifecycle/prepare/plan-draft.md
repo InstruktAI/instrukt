@@ -588,8 +588,8 @@ omitted — silence is not coverage.
 - Deliverable-producing lanes (tests, security, docs, config, browser/UI, ADR)
   are ticked by naming the task and the artifact it produces (the doc lane via
   step 4b).
-- The tests line names the governing project testing contract and, where tests
-  are opted into, the tasks that bind scenario-derived tests.
+- The tests line names the governing project testing contract and refers to
+  the test evidence identified for the relevant tasks above.
 - Lanes that produce no artifact — `code` Duplication, `paradigm` Component
   reuse, and `simplify` — are ticked against the plan's own `referenced-paths`:
   confirm no task re-derives, mirrors, or re-implements logic an existing cited
