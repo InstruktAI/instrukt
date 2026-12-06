@@ -4,10 +4,10 @@
 //! its health checked, or an operator-supplied server is checked unchanged;
 //! without that demand the owned unit is withdrawn.
 use super::_demand::Demand;
-use super::{_services, Disposition, Report, Request, ResourceKind};
+use super::{_services, Disposition, InstallScope, Report, Request, ResourceKind};
 use crate::install::Scheduler;
 use crate::transport::NatsClient;
-use instrukt_core::config::{self, Configuration, Layer, Module, NATS_KEY, NatsDeclaration};
+use instrukt_core::config::{self, Configuration, Layer, NATS_KEY, NatsDeclaration};
 use serde_yaml_ng::{Mapping, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -33,7 +33,7 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
     let result = (|| -> anyhow::Result<()> {
         let global = Configuration::load_global(request.home)?;
         if !demand.messaging(request, &global)? {
-            return match request.module.is_none() && demand.complete {
+            return match request.scope == InstallScope::All && demand.complete {
                 true => withdraw(request, report),
                 false => Ok(()),
             };
@@ -43,7 +43,9 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
             global.nats_declaration()?.unwrap_or_default(),
             report,
         )?;
-        match !demand.events.is_empty() && matches!(request.module, None | Some(Module::Events)) {
+        match !demand.events.is_empty()
+            && matches!(request.scope, InstallScope::All | InstallScope::Events)
+        {
             false => Ok(()),
             true if request.check => readers(request, report),
             true => crate::consumers::prepare_installation(request.home),

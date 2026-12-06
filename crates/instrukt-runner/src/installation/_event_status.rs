@@ -2,7 +2,7 @@
 //! facts, admission summary, proposal findings, messaging/service inspection,
 //! and merged status JSON.
 
-use instrukt_core::config::{Configuration, Module};
+use instrukt_core::config::Configuration;
 
 use super::{
     _demand, _proposals, InstallationError, Report, Request, converge, inspection_error,
@@ -227,7 +227,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         .map_err(|e| InstallationError::Demand(e.to_string()))?;
     let infrastructure = converge(&Request {
         check: true,
-        module: Some(Module::Events),
+        scope: super::InstallScope::Events,
         ..request.clone()
     })?;
     // Only the runner service's state is shown: it is read alone, without
@@ -236,8 +236,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     runner_service(
         &Request {
             check: true,
-            module: None,
-            conversations: true,
+            scope: super::InstallScope::Conversations,
             ..request.clone()
         },
         &demand,

@@ -120,7 +120,7 @@ mod tests {
         (root, home, revision)
     }
 
-    const MACHINE: &str = "schema_version: 12\n";
+    const MACHINE: &str = "schema_version: 13\n";
 
     fn admit(
         home: &Home,
@@ -207,13 +207,19 @@ mod tests {
 
     /// A machine layer that declares `homes`, and a lookup that would
     /// refuse any owner it were asked about.
-    const DECLARED: &str = "schema_version: 12\ngithub: {org: homes}\n";
+    const DECLARED: &str = "schema_version: 13\ngithub: {org: homes}\n";
     const REFUSING: Stub = Stub(Ok(AccountKind::Personal));
 
     #[test]
     fn a_patch_that_leaves_the_owner_as_it_is_asks_nothing() {
         let (_root, home, revision) = machine(DECLARED);
-        admit(&home, &revision, "modules: {events: true}", Some(&REFUSING)).unwrap();
+        admit(
+            &home,
+            &revision,
+            "modules: {history: false}",
+            Some(&REFUSING),
+        )
+        .unwrap();
     }
 
     #[test]

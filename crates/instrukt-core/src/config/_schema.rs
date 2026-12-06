@@ -15,11 +15,11 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 12;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 13;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
-pub const PROJECT_SCHEMA_VERSION: u64 = 7;
+pub const PROJECT_SCHEMA_VERSION: u64 = 8;
 
 /// The schema version of a company home's document
 /// (`~/.instrukt/companies/<name>/company.yaml`) this instrukt writes. The
@@ -253,10 +253,10 @@ fn schema() -> Node {
         ),
         (
             "modules",
-            map(Module::ALL
-                .iter()
-                .map(|module| (module.key(), Leaf(Both, Shape::Bool)))
-                .collect()),
+            map(vec![
+                (Module::Todos.key(), Leaf(ProjectOnly, Shape::Bool)),
+                (Module::History.key(), Leaf(GlobalOnly, Shape::Bool)),
+            ]),
         ),
         (
             "events",
@@ -784,13 +784,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
     let text = |s: &str| Value::String(s.to_owned());
     match layer {
         LayerKind::Global => {
-            for module in Module::ALL {
-                insert_at(
-                    &mut root,
-                    &["modules", module.key()],
-                    Value::Bool(module == Module::History),
-                );
-            }
+            insert_at(
+                &mut root,
+                &["modules", Module::History.key()],
+                Value::Bool(true),
+            );
             insert_at(&mut root, &["ticks"], text("on"));
             insert_at(
                 &mut root,
@@ -814,6 +812,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             );
         }
         LayerKind::Project => {
+            insert_at(
+                &mut root,
+                &["modules", Module::Todos.key()],
+                Value::Bool(true),
+            );
             insert_at(&mut root, &["board"], Value::Bool(false));
             insert_at(&mut root, &["workflow", "domain"], text("sdlc"));
             insert_at(
@@ -857,15 +860,16 @@ mod tests {
     }
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
+        modules: {history: true}\n\
         ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
+        modules: {todos: false}\n\
         requires: [todos]\n\
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 12\nmodules: {blueprint: true, todos: false, events: true}\n\
-        blueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 13\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -970,7 +974,9 @@ mod tests {
     #[test]
     fn the_global_schema_reads_runtime_actions_as_validation_does() {
         let schema = layer_json_schema(LayerKind::Global);
-        let entry = |actions: &str| format!("schema_version: 12\nruntimes:\n  t3:\n{actions}");
+        let entry = |actions: &str| {
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nruntimes:\n  t3:\n{actions}")
+        };
         let every: String = super::super::_runtime::ACTIONS
             .iter()
             .map(|(name, _)| format!("    {name}: Follow the native {name}.\n"))
@@ -1010,7 +1016,9 @@ mod tests {
             ("\u{85} settle\u{3000}", true),
             ("\u{1F5C4}", true),
         ] {
-            let mut doc = yaml("schema_version: 12\nruntimes: {t3: {}}\n");
+            let mut doc = yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nruntimes: {{t3: {{}}}}\n"
+            ));
             doc["runtimes"]["t3"]
                 .as_mapping_mut()
                 .unwrap()
@@ -1206,7 +1214,7 @@ runner: {{purge_finished_after: {window}}}
         assert!(refused.iter().all(|f| f.kind == N), "{refused:?}");
         assert_eq!(
             permitted(&layered, LayerKind::Company),
-            yaml("schema_version: 12\n")
+            yaml(&format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"))
         );
         for layer in [LayerKind::Global, LayerKind::Project] {
             assert_eq!(
@@ -1256,6 +1264,7 @@ runner: {{purge_finished_after: {window}}}
             judged(&findings),
             [
                 ("agents.claude.git_author", N),
+                ("modules.history", N),
                 ("ticks", N),
                 ("runner.notify", N),
                 ("runner.runtime", N),
@@ -1288,7 +1297,7 @@ runner: {{purge_finished_after: {window}}}
             &yaml(&format!("schema_version: 1\n{PROJECT_ONLY}")),
             LayerKind::Global,
         );
-        assert_eq!(findings.len(), 6, "{findings:?}");
+        assert_eq!(findings.len(), 7, "{findings:?}");
         assert!(
             findings
                 .iter()
@@ -1297,10 +1306,32 @@ runner: {{purge_finished_after: {window}}}
     }
 
     #[test]
+    fn retired_module_switches_and_requires_entries_are_refused() {
+        use FindingKind::{InvalidValue as I, UnknownKey as U};
+        for layer in [LayerKind::Global, LayerKind::Project] {
+            let doc = yaml(&format!(
+                "schema_version: {}\nmodules: {{events: true, blueprint: false}}\n",
+                layer.current_schema_version()
+            ));
+            assert_eq!(
+                judged(&check(&doc, layer)),
+                [("modules.events", U), ("modules.blueprint", U)]
+            );
+        }
+        let requires = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nrequires: [events, blueprint, todos]\n"
+        ));
+        assert_eq!(
+            judged(&check(&requires, LayerKind::Project)),
+            [("requires.0", I), ("requires.1", I)]
+        );
+    }
+
+    #[test]
     fn shapes_unknown_keys_and_a_missing_version_are_findings() {
         let findings = check(
             &yaml(
-                "modules: {core: true, todos: 'yes'}\nticks: true\nrunner: {autostart: 3}\n\
+                "modules: {core: true, history: 'yes'}\nticks: true\nrunner: {autostart: 3}\n\
                  runtimes: [{name: a, session_id_env: A, start: s, send: s, alive: a, bogus: x}]\n\
                  agents: {tier: deep, order: [claude, true, {a: b}]}\nnope: 1\n",
             ),
@@ -1312,7 +1343,7 @@ runner: {{purge_finished_after: {window}}}
             [
                 ("schema_version", M),
                 ("modules.core", U),
-                ("modules.todos", I),
+                ("modules.history", I),
                 ("ticks", I),
                 ("runner.autostart", I),
                 ("runtimes", I),

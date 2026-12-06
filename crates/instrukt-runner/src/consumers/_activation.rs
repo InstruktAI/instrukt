@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use instrukt_core::config::{Configuration, Module};
+use instrukt_core::config::{Admitted, Configuration};
 use instrukt_core::home::Home;
 use instrukt_core::index::{DroppedEntry, GlobalIndex, IndexEntries, IndexEntry, IndexScope};
 use instrukt_core::publication::PublishedRecord;
@@ -128,8 +128,18 @@ pub(crate) fn consumer(
             let config =
                 Configuration::load(&home, root.as_deref()).map_err(|error| failure(&error))?;
             if !config
-                .module_enabled(Module::Events)
+                .events_active(&home)
                 .map_err(|error| failure(&error))?
+            {
+                return Ok(json!({"activations": 0}));
+            }
+            if let EventHome::Project(project) = &event.home
+                && let Ok(candidate) = Admitted::load(&home)
+                && candidate
+                    .generation
+                    .projects()
+                    .iter()
+                    .any(|admitted| &admitted.slug == project && !admitted.events)
             {
                 return Ok(json!({"activations": 0}));
             }

@@ -246,7 +246,7 @@ impl EventTransport {
 pub fn announce(home: &instrukt_core::home::Home, now: jiff::Timestamp) {
     let announced = (|| -> Result<(), Box<dyn std::error::Error>> {
         let admitted = instrukt_core::config::Admitted::load(home)?.generation;
-        if !admitted.module_anywhere(instrukt_core::config::Module::Events)? {
+        if !admitted.events_admitted() {
             return Ok(());
         }
         let log = DbEventLog::new(crate::state::RunnerState::new(home), now);

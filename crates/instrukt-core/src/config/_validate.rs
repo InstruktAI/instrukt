@@ -200,31 +200,28 @@ fn findings_in_scope(
         workflow_capabilities(home, &effective, &mut found);
     }
     if layer.kind() == LayerKind::Global {
-        let global_todos_on = effective_todos_on(&effective);
         let mut any_project_todos = false;
         if other_projects {
             let projects: Vec<Option<Value>> = match given.projects {
                 Some(projects) => projects.iter().map(|(_, value)| value.clone()).collect(),
-                None => super::_llm::published_project_layers(home, value, global_todos_on)?,
+                None => super::_llm::published_project_layers(home, value)?,
             };
             for project_value in projects {
                 let selected = effective_value(Some(value), project_value.as_ref())?;
                 if effective_todos_on(&selected) {
                     any_project_todos = true;
-                }
-                // The default flow was checked above; project-specific selections join admission too.
-                if global_todos_on
-                    && selected
+                    if selected
                         .get("workflow")
                         .and_then(|w| w.get("domain"))
                         .and_then(Value::as_str)
                         .is_some_and(|domain| domain != "sdlc")
-                {
-                    workflow_capabilities(home, &selected, &mut found);
+                    {
+                        workflow_capabilities(home, &selected, &mut found);
+                    }
                 }
             }
         }
-        if global_todos_on || any_project_todos {
+        if any_project_todos {
             found.extend(super::_llm::todos_screening_finding(home, Some(value)));
         }
     }
@@ -653,34 +650,18 @@ pub(crate) fn judge(
     match kind {
         LayerKind::Project => {
             required_modules(value, &effective, &mut found);
-            event_transport(&effective, &mut found);
             found.extend(super::_identity::findings(value));
         }
         LayerKind::Global => {
             runner_runtime(value, &effective, &mut found);
-            event_transport(&effective, &mut found);
             found.extend(thread_retention_unavailable(&effective));
         }
         LayerKind::Company => {
             super::_mcp::check_company_cross_refs(value, global, &mut found);
         }
     }
-    feature_capabilities(value, &effective, this, &mut found);
+    feature_capabilities(value, kind, &effective, this, &mut found);
     references(value, kind, &effective, &mut found);
-    if let Some(sources) = value.get("webhooks").and_then(Value::as_mapping)
-        && !sources.is_empty()
-        && effective
-            .get("modules")
-            .and_then(|m| m.get("events"))
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
-        found.push(KeyFinding::new(
-            "webhooks",
-            FindingKind::ModuleSwitchedOff,
-            "webhook sources require modules.events enabled",
-        ));
-    }
     if kind == LayerKind::Company
         && value
             .get("connectors")
@@ -740,13 +721,13 @@ fn chosen_runtime(effective: &Value) -> Option<&'static RuntimeDeclaration> {
     resolve_runtime(configured).ok()
 }
 
-/// A module switch this layer turns on whose features the chosen runtime
-/// cannot carry: no runtime is chosen, or it leaves verbs those features
-/// need empty (`session-continuity`, "Verb-gated features"). A
-/// `runner.runtime` naming no entry is its own finding and is not judged
-/// again here.
+/// A module switch or global `runner.runtime` this layer turns on whose
+/// features the chosen runtime cannot carry (`session-continuity`,
+/// "Verb-gated features"). A `runner.runtime` naming no entry is its own
+/// finding and is not judged again here.
 fn feature_capabilities(
     value: &Value,
+    kind: LayerKind,
     effective: &Value,
     this: Option<&crate::machine::MachineId>,
     out: &mut Vec<KeyFinding>,
@@ -756,29 +737,36 @@ fn feature_capabilities(
     let Some(chosen) = chosen_runtime(effective) else {
         return;
     };
-    for module in ["events", "todos"] {
-        let on = value
+    if kind == LayerKind::Project
+        && value
             .get("modules")
-            .and_then(|m| m.get(module))
+            .and_then(|m| m.get(Module::Todos.key()))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let features = Feature::switched_on_by(module);
-        if !on || features.is_empty() {
-            continue;
+            .unwrap_or(false)
+    {
+        let features = Feature::switched_on_by(Module::Todos.key());
+        if let Some(unavailable) = availability(chosen, features) {
+            out.push(KeyFinding::new(
+                "modules.todos",
+                FindingKind::RuntimeCapabilityMissing,
+                unavailable.describe(features),
+            ));
         }
-        // Receiving and publishing need no agent: events on the ingress that
-        // is not the reacting computer need no runtime.
-        if module == "events" && receiving_only(effective, this) {
-            continue;
+    }
+    // Receiving and publishing need no agent: events on the ingress that is
+    // not the reacting computer need no runtime.
+    if kind == LayerKind::Global
+        && runner_runtime_configured(value)
+        && !receiving_only(effective, this)
+    {
+        let features = &[Feature::StandingAgents];
+        if let Some(unavailable) = availability(chosen, features) {
+            out.push(KeyFinding::new(
+                "runner.runtime",
+                FindingKind::RuntimeCapabilityMissing,
+                unavailable.describe(features),
+            ));
         }
-        let Some(unavailable) = availability(chosen, features) else {
-            continue;
-        };
-        out.push(KeyFinding::new(
-            &join("modules", module),
-            FindingKind::RuntimeCapabilityMissing,
-            unavailable.describe(features),
-        ));
     }
 }
 
@@ -824,31 +812,13 @@ fn required_modules(value: &Value, effective: &Value, out: &mut Vec<KeyFinding>)
     }
 }
 
-/// Whether event responses are on in `effective`.
-pub(crate) fn events_on(effective: &Value) -> bool {
+/// Whether `runner.runtime` is explicitly configured in `effective`.
+pub(crate) fn runner_runtime_configured(effective: &Value) -> bool {
     effective
-        .get("modules")
-        .and_then(|m| m.get(Module::Events.key()))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// Event responses need the event transport they are carried on: a finding
-/// at `modules.events` while it is on and the machine declares no `nats`.
-/// Whether `effective` switches event responses on without declaring the
-/// event transport they are carried on.
-pub(crate) fn needs_transport(effective: &Value) -> bool {
-    events_on(effective) && effective.get(super::NATS_KEY).is_none()
-}
-
-fn event_transport(effective: &Value, out: &mut Vec<KeyFinding>) {
-    if needs_transport(effective) {
-        out.push(KeyFinding::new(
-            "modules.events",
-            FindingKind::EventsNeedTransport,
-            "event responses need the event transport, and `nats` is not declared; declare it in the global layer first (`instrukt config patch --global`), then run `instrukt install`",
-        ));
-    }
+        .get("runner")
+        .and_then(|r| r.get("runtime"))
+        .and_then(Value::as_str)
+        .is_some()
 }
 
 fn runner_runtime(value: &Value, _effective: &Value, out: &mut Vec<KeyFinding>) {
@@ -1003,12 +973,13 @@ mod tests {
     #[test]
     fn t3_supports_todos_and_queued_event_delivery() {
         crate::config::_runtime::install_fixture();
-        let doc = current_document(
-            LayerKind::Global,
-            "runner: {runtime: t3}\nmodules: {todos: true, events: true}\nnats: {}",
+        let global = current_document(LayerKind::Global, "runner: {runtime: t3}\nnats: {}");
+        assert!(judge(&global, LayerKind::Global, None, None).is_empty());
+        let project = current_document(
+            LayerKind::Project,
+            "project: demo\nmodules: {todos: true}\n",
         );
-        let found = judge(&doc, LayerKind::Global, None, None);
-        assert!(found.is_empty());
+        assert!(judge(&project, LayerKind::Project, Some(&global), None).is_empty());
     }
     #[test]
     fn a_declared_connector_needs_a_chosen_runtime_that_carries_conversations() {
@@ -1193,25 +1164,54 @@ connectors:
         )
         .unwrap();
 
-        // Enabling global modules.todos without llm.screening is refused.
-        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let project_yaml = repo.join(super::super::CONFIG_FILE_NAME);
+        std::fs::write(
+            &project_yaml,
+            format!(
+                "schema_version: {}\nproject: demo\ngithub: {{repository: acme/demo}}\nmodules: {{todos: false}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let project_layer = Layer::Project(repo.clone());
+
+        // Enabling project modules.todos without global llm.screening is refused.
+        let rev = super::super::revision(&home, &project_layer).unwrap();
         let err = super::super::patch(
             &home,
-            &Layer::Global,
+            &project_layer,
             &rev,
             &serde_yaml_ng::from_str("modules: {todos: true}\n").unwrap(),
         )
         .unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
 
-        // Pre-existing global todos without llm.screening still allows unrelated patch (`ticks`).
+        // Publish a project with pre-existing modules.todos: true and no llm.screening.
         std::fs::write(
-            home.global_config(),
+            &project_yaml,
             format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{todos: true}}\n"
+                "schema_version: {}\nproject: demo\ngithub: {{repository: acme/demo}}\nmodules: {{todos: true}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
             ),
         )
         .unwrap();
+        let record = crate::publication::PublishedRecord {
+            project: crate::ids::ProjectSlug::parse("demo").unwrap(),
+            checkout: repo.clone(),
+            commit: crate::ids::CommitSha::parse("0123456789abcdef0123456789abcdef01234567")
+                .unwrap(),
+            remote: None,
+        };
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        std::fs::write(
+            home.publication_state_dir().join("demo.yaml"),
+            serde_yaml_ng::to_string(&record).unwrap(),
+        )
+        .unwrap();
+
+        // Pre-existing published project todos without llm.screening still allows unrelated global patch (`ticks`).
         let rev = super::super::revision(&home, &Layer::Global).unwrap();
         super::super::patch(
             &home,
@@ -1236,7 +1236,7 @@ connectors:
         .unwrap();
         assert!(validate(&home, &Layer::Global).unwrap().is_empty());
 
-        // Removing llm.screening while modules.todos is on is refused.
+        // Removing llm.screening while a published project has modules.todos on is refused.
         let rev = super::super::revision(&home, &Layer::Global).unwrap();
         let err = super::super::patch(
             &home,

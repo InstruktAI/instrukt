@@ -35,7 +35,6 @@ impl Feature {
     }
     pub(crate) fn switched_on_by(module: &str) -> &'static [Self] {
         match module {
-            "events" => &[Self::StandingAgents],
             "todos" => &[Self::TodoDispatch, Self::RecurringTasks],
             _ => &[],
         }
