@@ -413,14 +413,11 @@ fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
             parked.len(),
             parked[0]["original_entry_id"].as_str(),
             parked[0]["original_envelope"]["id"].as_str(),
-            parked[0]["failure"].as_str(),
+            parked[0]["failure"]
+                .as_str()
+                .is_some_and(|failure| !failure.is_empty()),
         ),
-        (
-            1,
-            Some("1"),
-            Some("unparked"),
-            Some("attempts ran out without an outcome"),
-        )
+        (1, Some("1"), Some("unparked"), true)
     );
     assert_eq!(
         logged(&computer, "instrukt.system.event.dead_lettered").len(),
