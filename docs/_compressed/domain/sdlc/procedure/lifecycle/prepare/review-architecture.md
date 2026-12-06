@@ -1,6 +1,6 @@
 ---
-source_sha256: f21248298095182d75515426be947aaba309a92e5ef12852c4e5abb656cf8acd
-model: antigravity
+source_sha256: e7458a550347fe6ef9abd8c886bef85cd751312ee9237ebe2ad7745d39a78222
+model: gemini-4-neon
 ---
 - entry = active undelivered slug, approved independently reviewed and human-approved PRD (`instrukt todo artifacts read {slug} prd`), architecture exists (`instrukt todo artifacts read {slug} architecture`).
 - MUST first read applicable principles listed in `sdlc` domain rendering; test approved target against current code, credible intended state, solution evidence, operational concurrency and platform defaults.
@@ -22,6 +22,7 @@ model: antigravity
 - Critical = wrong context, duplicated consumer policy, host-as-owner, or dependency bypassing owner's contract, even in correct layer or following adjacent pattern.
 - MUST reject unclassified durable state and storage breaching `sdlc/policy/state-storage` | `sdlc/policy/substrate-anchoring`. Critical = no persisted home, durable state in derived store, unwarranted persistence of transient/diagnostic/IPC state (incl. durable request receipts/queues not required by approved intent), unwarranted local outbox, pre-effect intent store, shadow mirror or additional database for external handoff. Other storage breach = Important (medium mismatch, undeclared scope, bound or transfer).
 - MUST confine documentation edits to `architecture` structural design (`sdlc/procedure/lifecycle/prepare/architecture`); consequential reflection -> plan drafting; feature-spec changes -> intake, never edit intake's pending block in place.
+- MUST for repository todos independently judge whether technical design crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or contradicted classification -> record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly; classified design omitting concrete mitigation or rollback/recovery mechanics -> finding (`general/policy/leadership`).
 ### 4. Write complete review report
 - MUST before stamping every pass write `architecture-review-findings` via `instrukt todo artifacts write {slug} architecture-review-findings <content>`; include every executed lane, arithmetic verdict and clean-pass analysis when no findings; apply shared severity schema and policy citations.
 ### 5. Stamp verdict

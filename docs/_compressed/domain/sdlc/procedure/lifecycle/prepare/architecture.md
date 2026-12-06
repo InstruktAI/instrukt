@@ -1,6 +1,6 @@
 ---
-source_sha256: f056ab26230c2c6f2ec0939104577dc4433f99dfeaa88ce997f75714a9d1bb4a
-model: antigravity
+source_sha256: aa149d4ae4aeec3a288322e0092b89b6d35d6bd9bc41d59ef56571f87f8f6c90
+model: gemini-4-neon
 ---
 - MUST ground approved PRD in code, identify touched contexts, cross-cutting concerns, existing services/event flows, necessary new components and decomposition; preserve better target over current implementation; wider prepare lifecycle remains yours.
 - MUST author durable structural decisions directly in docs (per `documentation-first-development`), not separate architecture contract artifact.
@@ -42,6 +42,7 @@ model: antigravity
 - Prior art & adopt-vs-build = external primitive inventory step 1a; own infrastructure/security boundary -> reference implementations, current vendor docs, >=1 comparable production architecture, decision and reason; bespoke infrastructure/custom security without evidence blocking finding (`general/principle/grounding`).
 - Decomposition = non-trivial work split into architectural units supporting plan tasks.
 - Open architectural questions = technical uncertainty resolved with evidence/independent challenge; only human-owned consequences to human (`general/policy/human-contract`); unresolved product intent to intake.
+- MUST for repository todos re-evaluate whether technical design crosses a one-way door `git revert` cannot undo or resolves one feared earlier (`general/principle/intelligence-boundaries`), record/revise via `instrukt todo stamp {slug} --irreversible <true|false> --reason "<technical basis>"`; classified irreversible -> document concrete mitigation mechanisms, blast-radius containment and rollback/recovery design across affected surfaces/storage (`general/policy/leadership`).
 ### 3. Brownfield blast radius
 - MUST derive dependents/event consumers/implicit cross-service dependencies under `sdlc/procedure/blast-radius-discovery` (tool applicability, freshness, fallback owner); distinguish confirmed vs inferred.
 ### 4. Write the architecture delivery-reasoning artifact
