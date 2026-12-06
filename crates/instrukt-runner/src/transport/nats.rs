@@ -597,8 +597,8 @@ impl NatsEndpoints {
 
     /// The address `scope`'s endpoint is reached at.
     pub fn url(&self, scope: EventScope) -> &str {
-        match (scope, self.settings.cluster.as_deref()) {
-            (EventScope::Cluster, Some(url)) => url,
+        match (scope, self.settings.cluster.as_ref()) {
+            (EventScope::Cluster, Some(cluster)) => cluster.url(),
             _ => &self.settings.local,
         }
     }
@@ -607,9 +607,9 @@ impl NatsEndpoints {
     /// yet; a failed connection is tried again by the next call.
     pub fn endpoint(&self, scope: EventScope) -> Result<NatsClient, NatsError> {
         let local = self.settings.local.as_str();
-        let (slot, url, endpoint) = match (scope, self.settings.cluster.as_deref()) {
-            (EventScope::Cluster, Some(url)) if url != local => {
-                (&self.cluster, url, EventScope::Cluster)
+        let (slot, url, endpoint) = match (scope, self.settings.cluster.as_ref()) {
+            (EventScope::Cluster, Some(cluster)) if cluster.url() != local => {
+                (&self.cluster, cluster.url(), EventScope::Cluster)
             }
             (EventScope::Cluster, None) => {
                 if !FALLBACK_REPORTED.swap(true, Ordering::Relaxed) {
