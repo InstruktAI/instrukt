@@ -1,6 +1,6 @@
 ---
-source_sha256: 988cc5514fa42c9799b79b11c93a015e4efa23be5be52adb6b444c14c77efe63
-model: gpt-6.2-sol
+source_sha256: e9521bceb7dd67494891c94594de44f0e219e7c439e4a2019100c00e8e4ac750
+model: antigravity
 ---
 ## Reality
 - MUST reflect every behavioral delta in owning snippet | explicit `doc_impact_none: <reason>`.
@@ -22,7 +22,7 @@ model: gpt-6.2-sol
 - MUST author classification (directive vs other established facts) select reviewer outside brief (`general/procedure/orchestration`); reviewer judges diff cost and sizes review, never takes classification from assignment (`sdlc/procedure/lifecycle/work/review-commits`); every check intelligence, never prose scanning.
 - mechanical curation preserving semantics and not expanding ambient set = no independent review: demote `index.yaml` `expanded` to `listed`, remove index entry or `activation_trigger`, reorder, relocate, remove dead/obsolete snippets, wire Required reads outside every `expanded` or `agents` closure, typos/formatting/link repairs; `instrukt docs validate` checks references/schema/closure overlap (`general/policy/commits`).
 - MUST independently review additions/promotions into ambient `expanded`, `listed`, `agents`, procedure `activation_trigger`, transitive Required reads closure of `expanded` or `agents` except demotion expanded to listed (`sdlc/policy/definition-of-done-lanes`).
-- company home knowledge = ordinary project snippets/index rendered into committed `AGENTS.md` and published skills; governed by `general/policy/snippet-value-contract`, `general/policy/agent-facing-text`; MUST separate worktree, serving checkout on reviewed default branch, independent review before default branch (`general/policy/commits`).
+- company home knowledge = ordinary project snippets/index rendered into committed `AGENTS.md` and published skills; governed by `general/policy/snippet-value-contract`, `general/policy/agent-facing-text` and `general/principle/agent-boundaries` (business facts, operating policies and documented company-side routes only; no role/surface/platform boundary crossing); MUST separate branch or worktree, serving checkout on reviewed default branch, independent review before default branch (`general/policy/commits`).
 - standalone descriptive prose outside snippet system and company knowledge (README) = not governed; directive text governed everywhere.
 - MUST cross-project design-context author handing mechanical write to owning-project session pass authored content verbatim | write directly in owning repo one-off worktree; receiver applies verbatim, NEVER rewrite/summarize/improve, runs owning project validation/commit/review routing | reports blocker leaving content unchanged.
 - scope = all agents/sessions/documentation changes/domains; plan review hard gate, build and worktree-head review backstop (`sdlc/policy/definition-of-done-lanes`); independent doc-hygiene head review catches self-reviewed/stale snippets.
