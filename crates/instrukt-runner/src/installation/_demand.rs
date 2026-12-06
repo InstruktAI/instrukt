@@ -79,6 +79,15 @@ impl Demand {
         request: &super::Request<'_>,
         global: &Configuration,
     ) -> anyhow::Result<bool> {
+        self.messaging_for(request.module, request.conversations, global)
+    }
+
+    fn messaging_for(
+        &self,
+        module: Option<Module>,
+        conversations: bool,
+        global: &Configuration,
+    ) -> anyhow::Result<bool> {
         let history = !self.history_search.is_empty();
         let events = !self.events.is_empty()
             || !self.sign_in.is_empty()
@@ -86,11 +95,11 @@ impl Demand {
         let written = global.nats_declaration()?.is_some();
         let dispatching = !self.todos.is_empty() || !self.events.is_empty();
         let wake_up = written && dispatching && global.ticks_enabled()?;
-        let service = written && !self.conversations.is_empty();
-        Ok(if request.conversations {
+        let service = !self.conversations.is_empty();
+        Ok(if conversations {
             service
         } else {
-            match request.module {
+            match module {
                 None => history || events || wake_up || service,
                 Some(Module::History) => history,
                 Some(Module::Events) => events,
@@ -478,5 +487,35 @@ mod tests {
         assert!(demand.projects().is_empty());
         assert!(demand.events.is_empty());
         assert!(demand.runtime_projects.is_empty());
+    }
+
+    #[test]
+    fn declared_company_connectors_demand_local_nats_even_before_nats_is_written() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false, todos: false, events: false}}\n"
+        ));
+        let global = Configuration::load_global(&home).unwrap();
+        let demand = Demand {
+            work: vec![],
+            todos: vec![],
+            blueprint: vec![],
+            events: vec![],
+            history: vec![],
+            history_search: vec![],
+            sources: vec![],
+            conversations: vec!["company:acme".into()],
+            sign_in: vec![],
+            conversation_blockers: vec![],
+            unreadable_homes: vec![],
+            complete: true,
+            runtime_projects: vec![],
+        };
+        assert!(demand.messaging_for(None, false, &global).unwrap());
+        assert!(demand.messaging_for(None, true, &global).unwrap());
+        assert!(
+            !demand
+                .messaging_for(Some(Module::Blueprint), false, &global)
+                .unwrap()
+        );
     }
 }

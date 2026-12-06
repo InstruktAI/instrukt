@@ -503,6 +503,26 @@ pub fn connector_procedure_finding(
         .then(|| missing_role_procedure(home, company, None, super::COMPANY_AGENT_ROLE))
 }
 
+/// Global `nats` prerequisite for declared company connectors; omitted from
+/// `findings_in_scope` so `config patch --company` avoids onboarding deadlock.
+pub fn connector_nats_finding(
+    home: &Home,
+    company: &crate::ids::ProjectSlug,
+    global: Option<&Value>,
+) -> Option<Finding> {
+    if global.and_then(|v| v.get(super::NATS_KEY)).is_some() {
+        return None;
+    }
+    Some(Finding {
+        document: home.company_dir(company).join(super::COMPANY_DOCUMENT),
+        key: "connectors".into(),
+        kind: FindingKind::ConnectorsNeedTransport,
+        message: format!(
+            "company `{company}` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
+        ),
+    })
+}
+
 /// `instrukt config validate`: the findings of `layer`. A missing layer,
 /// or one of a newer schema version, is refused rather than judged. A
 /// project layer is judged as converted in memory; one committed at an
@@ -510,14 +530,17 @@ pub fn connector_procedure_finding(
 /// the inspection notice, and the next commit brings it current
 /// (`docs/project/spec/feature/configuration/owned-files.md`).
 pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    let global = if layer.kind() == LayerKind::Project {
+    let global = if matches!(layer.kind(), LayerKind::Project | LayerKind::Company) {
         super::_layer::inspect_layer(home, &Layer::Global)
             .ok()
             .and_then(|view| view.value)
     } else {
         None
     };
-    let view = super::_layer::inspect_layer_over(home, layer, global.as_ref())?;
+    let inspect_global = (layer.kind() == LayerKind::Project)
+        .then_some(global.as_ref())
+        .flatten();
+    let view = super::_layer::inspect_layer_over(home, layer, inspect_global)?;
     let path = view.path;
     let Some(value) = view.value else {
         return Err(ConfigError::NoLayer {
@@ -531,6 +554,9 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
         if let Some(entries) = value.get("connectors").and_then(Value::as_mapping)
             && !entries.is_empty()
         {
+            if let Some(finding) = connector_nats_finding(home, name, global.as_ref()) {
+                findings.push(finding);
+            }
             let agents = super::Agents::load(home).ok();
             let mut reported_default = false;
             for (key, entry) in entries {
@@ -1246,5 +1272,73 @@ connectors:
         )
         .unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn company_connector_patch_succeeds_without_nats_while_validate_reports_transport_finding() {
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+        )
+        .unwrap();
+        let company = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        std::fs::write(
+            company_dir.join(super::super::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {}\ncompany: acme\n",
+                super::super::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let connector_yaml = "connectors:\n  slack:\n    kind: slack\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n";
+        let layer = Layer::Company(company.clone());
+
+        // `config patch --company` succeeds without global `nats` (deadlock-free onboarding).
+        let rev = super::super::revision(&home, &layer).unwrap();
+        let secrets = home.company_secrets_file(&company);
+        std::fs::write(&secrets, "SLACK_APP=xapp-1\nSLACK_BOT=xoxb-1\n").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::super::patch(
+            &home,
+            &layer,
+            &rev,
+            &serde_yaml_ng::from_str(connector_yaml).unwrap(),
+        )
+        .unwrap();
+
+        // `config validate --company` reports missing global `nats` with `instrukt install` door.
+        let findings = validate(&home, &layer).unwrap();
+        assert!(
+            findings.iter().any(|f| {
+                f.kind == FindingKind::ConnectorsNeedTransport
+                    && f.key == "connectors"
+                    && f.message.contains("instrukt install")
+            }),
+            "expected ConnectorsNeedTransport finding, got: {findings:?}"
+        );
+
+        // Once global `nats` is declared, the transport finding clears.
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+            ),
+        )
+        .unwrap();
+        let findings = validate(&home, &layer).unwrap();
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.kind == FindingKind::ConnectorsNeedTransport),
+            "unexpected transport finding after adding nats: {findings:?}"
+        );
     }
 }

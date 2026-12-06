@@ -64,6 +64,9 @@ pub enum FindingKind {
     /// `modules.events` is on while the machine declares no `nats`, the
     /// event transport.
     EventsNeedTransport,
+    /// A company home declares `connectors` while the machine declares no
+    /// `nats`, the local conversation transport.
+    ConnectorsNeedTransport,
     /// A company home's local-only material that its repository tracks or
     /// does not ignore.
     LeavesTheComputer,
@@ -92,6 +95,7 @@ impl FindingKind {
             Self::TodosNeedGitHub => "todos_need_github",
             Self::TodosNeedScreening => "todos_need_screening",
             Self::EventsNeedTransport => "events_need_transport",
+            Self::ConnectorsNeedTransport => "connectors_need_transport",
             Self::LeavesTheComputer => "leaves_the_computer",
             Self::AutomaticReviewNotReady => "automatic_review_not_ready",
             Self::NoCompanyIdentity => "no_company_identity",
