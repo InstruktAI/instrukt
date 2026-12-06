@@ -75,7 +75,7 @@ Guide the human's request from the observed state:
   (binary, adopted repositories, runtime, models, GitHub Apps, modules); to
   onboard a company (company home, members, connectors, and business services),
   load
-  `instrukt docs get general/procedure/company/onboarding/overview --closure`
+  `instrukt docs get company/procedure/onboarding/overview --closure`
   once platform setup stands.
 
 Ask for human-owned choices: runtime, which documentation repository to adopt

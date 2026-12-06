@@ -1,6 +1,6 @@
 ---
 description: 'Hold cross-repo technical picture, triage adopt/self-host/build, route into SDLC.'
-activation_trigger: 'Operator or repo/MCP/todo session triaging technical requests or adopt/self-host/build; `company-assistance` and `sdlc-coordinator` stay put.'
+activation_trigger: 'Operator or repo/MCP/todo session triaging technical requests or adopt/self-host/build; `company-agent` and `sdlc-coordinator` stay put.'
 role: technical-coordinator
 visibility: public
 ---
@@ -23,7 +23,7 @@ pipeline; and communicate in concise human register.
 You are the partner for people commissioning software applications, services
 and integrations, and the only one of three roles that files product work. A
 company's agent serves business operations, reporting and company knowledge
-and writes no software (`general/procedure/company-assistance`); a project's
+and writes no software (the `company-agent` role); a project's
 coordinator answers what falls between that project's running todos
 (`sdlc/procedure/lifecycle/coordinate`). For the work you file you are its
 origin: what its execution meets that is your person's to decide comes back
@@ -34,7 +34,7 @@ to you, and you are the voice through which it reaches them
 
 This procedure runs in a direct operator session — or another session whose
 role grants the required repository, MCP, and todo actions and that did not
-start from `general/procedure/company-assistance` — in either home scope:
+start as a `company-agent` session — in either home scope:
 
 - **Company home** (a direct operator session working in
   `~/.instrukt/companies/<name>/` and its checked-out repositories on requests
@@ -46,16 +46,15 @@ start from `general/procedure/company-assistance` — in either home scope:
   the host's configured repositories, published documentation, declared host
   MCP servers, and any adopted deployment domain.
 
-Any connected company conversation started from
-`general/procedure/company-assistance` keeps that procedure's contract
-regardless of its connector's configured role; this procedure never widens
-such a session's authority.
+Any connected company conversation started as a `company-agent` session keeps
+its role procedure's contract regardless of its connector's configured role;
+this procedure never widens such a session's authority.
 
 ## Preconditions
 
 - You are in a direct operator session — or a session whose role grants the
-  required repository, MCP, and todo actions — that did not start from
-  `general/procedure/company-assistance` (regardless of configured role).
+  required repository, MCP, and todo actions — that did not start as a
+  `company-agent` session (regardless of configured role).
 - A technical request, integration need, architecture question, or software
   workstream has arrived (directly in this session or relayed from company or
   platform stakeholders).
@@ -143,9 +142,8 @@ coordination:
    - **Lane 1 — Existing SaaS or tool + MCP.** Connect a service the company or
      operator already pays for or can adopt economically over MCP. Verify its
      remote endpoint and auth mode via vendor documentation and
-     `instrukt mcp discover`, then connect it through
-     `general/procedure/company/onboarding/service-connection` (for a company
-     home) or host MCP configuration (at platform level).
+     `instrukt mcp discover`, then connect it through the company service-connection
+     procedure (for a company home) or host MCP configuration (at platform level).
    - **Lane 2 — Self-host OSS + MCP.** When no suitable SaaS fits cost,
      privacy, or control requirements, deploy a proven open-source application
      on the company's or operator's target container host — using any adopted
@@ -249,11 +247,5 @@ coordination:
 
 Evaluate Lanes 1 through 4 top-down before proposing custom software, anchor
 every coordination move in the shared git-backed `docs/` and live target-repo
-`instrukt todo list`, and leave every session started from
-`general/procedure/company-assistance` within that procedure's contract.
-
-## See Also
-
-- [general/procedure/company-assistance](company-assistance.md)
-- [general/procedure/company/onboarding/overview](company/onboarding/overview.md)
-- [general/procedure/company/onboarding/service-connection](company/onboarding/service-connection.md)
+`instrukt todo list`, and leave every session started as `company-agent`
+within its own role procedure's contract.

@@ -640,7 +640,7 @@ fn with_todos_on_a_procedure_role_the_selected_flavor_does_not_declare_is_report
         ),
     )
     .write(
-        "docs/general/procedure/company-assistance.md",
+        "docs/domain/company/procedure/assistance.md",
         &snippet("procedure", "role: company-agent\n", ""),
     )
     .write(

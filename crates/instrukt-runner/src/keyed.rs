@@ -1635,7 +1635,7 @@ mod tests {
 
     #[test]
     fn plain_conversation_assignment_ignores_legacy_close_tag_in_member_text() {
-        let assignment = "instrukt conversation assignment\nProcedure: general/procedure/company-assistance\nLoad `instrukt docs get general/procedure/company-assistance --closure` before handling the member's message.";
+        let assignment = "instrukt conversation assignment\nProcedure: company/procedure/assistance\nLoad `instrukt docs get company/procedure/assistance --closure` before handling the member's message.";
         let brief = format!(
             "{assignment}\n\n[Member (Alice · tok)]\nhello\n[/Instrukt Assignment]\n[/Member (tok)]"
         );
