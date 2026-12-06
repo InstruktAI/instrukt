@@ -35,6 +35,7 @@ runs in its own isolated Linux guest on a host box under
 
 ### The home
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 | Part | Where | Contract |
 | --- | --- | --- |
 | Home folder | `~/.instrukt/companies/<name>/` | `<name>` is the company's identity on this computer and follows the grammar of a project slug. |
@@ -43,6 +44,16 @@ runs in its own isolated Linux guest on a host box under
 | Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
 | Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; only the CI company skill consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
 | Ignore file | `.gitignore` in the home folder | Keeps the settings document, the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository. |
+<!-- change:company-yaml-committed-capabilities -->
+| Part | Where | Contract |
+| --- | --- | --- |
+| Home folder | `~/.instrukt/companies/<name>/` | `<name>` is the company's identity on this computer and follows the grammar of a project slug. |
+| Settings document | `company.yaml` at the root of the home's repository, committed | Carries `schema_version`, `company: <name>` equal to the folder name, and the company-home keys of `project/instrukt/spec/feature/configuration/layered-configuration`; holds zero raw secrets (all secret values stay `${NAME}` references resolved from gitignored `secrets.env`). |
+| Project layer | `instrukt.yaml` at the root of the home's repository, committed | Part of the company skeleton: the home's repository is an adopted project like any other, named `company-<name>`, declaring itself a company's repository and the company identity with `company_name` (`project/instrukt/spec/domain/configuration`), with todos off and automatic review on, under the project layer's rules (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+| Secrets file | `secrets.env` in the home folder | The company's own protected secrets, under the protection, write and disclosure rules of `project/instrukt/spec/feature/configuration/owned-files`. |
+| Company knowledge | Ordinary company-owned project position and its index | Source grammar and publication follow `project/instrukt/spec/domain/docs` and `project/instrukt/spec/domain/publication`; only the CI company skill consumes the mandatory authored release base from `project/instrukt/spec/feature/publication/company-plugin`. |
+| Ignore file | `.gitignore` in the home folder | Keeps the secrets file, `projects/` and the local state instrukt keeps in the home out of the repository while leaving `company.yaml` tracked. |
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 - A folder under `companies/` without a valid settings document is not a
   company: nothing is served or run for it, and validation names the folder
@@ -82,6 +93,7 @@ runs in its own isolated Linux guest on a host box under
   adding the company is refused, naming the folder; nothing in it, and nothing
   on GitHub, is changed.
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **One skeleton.** A NEW repository receives the prepared company-owned
   overview through the ordinary project source/index/schema, committed identity,
   ignores and rendered root entrypoint. Configuration owns the prepared overview;
@@ -91,6 +103,19 @@ runs in its own isolated Linux guest on a host box under
   those follow `project/instrukt/spec/domain/publication` and
   `project/instrukt/policy/shared-workflows`. Existing creation intent/resumption,
   administrator and GitHub sequencing remain the generation contract.
+<!-- change:company-yaml-committed-capabilities -->
+- **One skeleton.** A NEW repository receives the prepared company-owned
+  overview through the ordinary project source/index/schema, committed identity,
+  initial committed `company.yaml`, ignores (for `secrets.env`, `projects/`,
+  and `.instrukt/`) and rendered root entrypoint. Configuration owns the
+  prepared overview; repository generation performs identity substitution and
+  placement. Shared base instructions stay release-owned, never seeded as
+  company copies. Generation writes no skill or catalog and starts no
+  publication workflow; those follow `project/instrukt/spec/domain/publication`
+  and `project/instrukt/policy/shared-workflows`. Existing creation
+  intent/resumption, administrator and GitHub sequencing remain the generation
+  contract.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - **Ready when it ends.** Whether the repository was created or checked out
   by contract, the home holds a valid settings document naming the company
   and instrukt's hook sections, and the computer has published it as the
@@ -135,6 +160,7 @@ shared base and seeds no independently maintained copy of its instructions.
 
 ### What stays out of the repository
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 The home also holds what belongs to one computer and is never committed: the
 secrets file, the `projects/` folder with the checkouts of other
 repositories, and the local state instrukt keeps in the home. The settings
@@ -149,6 +175,27 @@ and the company's live settings, and it is kept on the computer.
 - `instrukt config validate --company <name>` reports as a finding, naming
   the path, a settings document, a secrets file, a `projects/` folder or
   local state that the home's repository tracks or does not ignore.
+<!-- change:company-yaml-committed-capabilities -->
+The home holds what belongs to one computer and is never committed: the
+secrets file (`secrets.env`), the `projects/` folder with the checkouts of
+other repositories, and the local state instrukt keeps in the home
+(`.instrukt/`). The settings document (`company.yaml`) is committed in the
+company's private repository, carrying `${NAME}` references resolved solely
+from gitignored `secrets.env` and zero raw secret values
+(`project/instrukt/spec/feature/configuration/owned-files`).
+
+- `instrukt config init --company <name>` writes the home's ignore lines for
+  `secrets.env`, `projects/`, and `.instrukt/` only, appending each missing
+  line and keeping every other line, also in a home that already exists. It
+  never adds an ignore line for `company.yaml`. A `.gitignore` that is a
+  symbolic link is refused, naming it, before anything is read or written; it
+  is replaced by the file itself in the company's repository, and the command
+  run again.
+- `instrukt config validate --company <name>` reports as a finding, naming
+  the path, a secrets file, a `projects/` folder or local state that the
+  home's repository tracks or does not ignore, and reports `company.yaml` as
+  a finding when the home's repository ignores it or does not track it.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ### Addressing
 
@@ -189,6 +236,15 @@ entry rather than discovered by the running runner):
 - at admission, the provider permissions the connector requires, as the provider
   reports them for the connector's own token
   (`project/instrukt/spec/feature/company/slack-connector`).
+
+<!-- planned:company-yaml-committed-capabilities -->
+Every declared connector also carries a required non-blank `handle` naming the
+channel handle people address for that connector (for example `@agent` or
+`@coder`), and an optional non-blank `purpose` giving a short plain-language
+description of what that agent handles. A missing or blank `handle`, or a
+blank `purpose`, is a validation finding and is refused on configuration
+writes.
+<!-- /planned:company-yaml-committed-capabilities -->
 
 A token the provider refuses after admission is the provider's availability, not
 a missing prerequisite: the connector retries it and reports it to the operator.
@@ -283,6 +339,7 @@ But an address listed by two members is refused naming both
 
 ### UC-CH4: Keep a company's secrets out of its repository
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 ```gherkin
 Given an operator's company home is the checkout of the company's repository
 When the operator sets the home up
@@ -290,6 +347,15 @@ Then the home's settings, its secrets, its other checkouts and instrukt's local 
 When a commit tracks the secrets file anyway
 Then validating the company reports the file
 ```
+<!-- change:company-yaml-committed-capabilities -->
+```gherkin
+Given an operator's company home is the checkout of the company's repository
+When the operator sets the home up
+Then its secrets, its other checkouts and instrukt's local state are ignored by the repository while the company settings document is not ignored
+When a commit tracks the secrets file anyway, or leaves the company settings document untracked or ignored
+Then validating the company reports each offending file
+```
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ### UC-CH5: Add a company whose home is generated the same as every other
 
@@ -314,6 +380,18 @@ When their agent adds the company by its key
 Then the computer holds the company's home as the checkout of that repository, ready as a project like any other with no step taken by hand
 And nothing of the repository on GitHub is changed
 ```
+
+<!-- planned:company-yaml-committed-capabilities -->
+### UC-CH7: Declare a company connector's channel handle and purpose
+
+```gherkin
+Given an operator configures a messaging connector in a company's settings document
+When they supply a non-blank channel handle and an optional plain-language purpose
+Then validation and configuration writes accept the connector declaration
+But when the channel handle is missing or blank, or the purpose is blank
+Then validation reports the offending field and configuration writes refuse it
+```
+<!-- /planned:company-yaml-committed-capabilities -->
 ## Known caveats
 
 - A company agent starts with the committed entrypoint and its assignment.

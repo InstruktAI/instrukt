@@ -245,6 +245,33 @@ entrypoint operation is used by hooks, local rendering and integration;
 none of those callers renders skills or the catalog. The runner starts from
 the committed entrypoint without rendering it.
 
+<!-- planned:company-yaml-committed-capabilities -->
+When the company repository holds a committed `company.yaml`, the local
+company entrypoint also renders a computed Company Capabilities section
+strictly as a projection of that committed `company.yaml`:
+
+- **Live agents and channels** (from `connectors`): `handle`, `kind`,
+  `purpose` / role, and `admit` (`members` vs `admins_only`). Token
+  placeholders and transport/session settings (`session_scope`,
+  `context_messages`, and secret references) are excluded.
+- **Connected services** (from `mcp`): service name and endpoint / purpose.
+  OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
+  and `${VAR}` secret references are excluded.
+- **Company people** (from `members`): display `name` (or member key when
+  omitted) and `email`. Per-member `credentials` `${VAR}` mappings are
+  excluded.
+
+Companion skills and ephemeral live runtime status (online/offline state,
+OAuth token state) never appear in this section. Empty capability groups are
+omitted, and the section is omitted when `company.yaml` is absent or declares
+none of the three groups. Reading committed `company.yaml` uses only the
+repository tree being rendered — never local machine configuration or
+`secrets.env` — preserving deterministic byte-identical output across
+computers. A
+malformed, schema-invalid, or symlinked `company.yaml` is a rendering finding
+that leaves the existing root `AGENTS.md` untouched.
+<!-- /planned:company-yaml-committed-capabilities -->
+
 Unit decisions belong to
 `project/instrukt/spec/feature/publication/compressed-units`; source composition
 and final-output framing belong to
@@ -565,6 +592,20 @@ Then each configured runtime's global instruction file names where its uncompres
 And that text holds the same selection with every source in its full prose
 And no agent runtime loads it
 ```
+
+<!-- planned:company-yaml-committed-capabilities -->
+### UC-AE17: An operator gives hosted company agents live awareness of company capabilities from committed configuration
+
+```gherkin
+Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and its people alongside secret references and transport or OAuth settings
+When the operator commits through instrukt's hook or renders the repository's entrypoints
+Then the committed root instruction file includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
+And secret references, transport and session settings, OAuth plumbing, companion skills, and live runtime status are absent from the rendered file
+And rendering on another computer without local company secrets produces byte-identical output
+But when the committed company configuration is invalid or a symbolic link
+Then rendering reports the finding and leaves the existing root instruction file unchanged
+```
+<!-- /planned:company-yaml-committed-capabilities -->
 
 ## Known caveats
 
