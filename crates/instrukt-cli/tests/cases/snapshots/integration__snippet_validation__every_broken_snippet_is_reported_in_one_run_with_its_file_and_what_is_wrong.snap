@@ -64,8 +64,6 @@ notice: docs/domain/acme/principle/shape.md: unreferenced-snippet: acme/principl
 notice: docs/domain/acme/procedure/both.md: unreferenced-snippet: acme/procedure/both
 notice: docs/domain/acme/procedure/ghostly.md: unreferenced-snippet: acme/procedure/ghostly
 notice: docs/project/adr/0001-choice.md: unreferenced-snippet: project/demo/adr/0001-choice
-notice: docs/project/adr/0049-choice.md: unreferenced-snippet: project/demo/adr/0049-choice
 notice: docs/project/concept/elsewhere.md: unreferenced-snippet: project/demo/concept/elsewhere
 notice: docs/project/concept/home.md: unreferenced-snippet: project/demo/concept/home
-notice: docs/project/design/retired.md: unreferenced-snippet: project/demo/design/retired
 notice: docs/project/spec/pending.md: unreferenced-snippet: project/demo/spec/pending

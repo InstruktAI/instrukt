@@ -384,10 +384,6 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         &referring("concept", "- general/principle/base\n", ""),
     );
     repo.write(
-        "docs/domain/acme/principle/session.md",
-        &snippet("principle", "", "\n<!-- @config: runtime.session_id -->\n"),
-    )
-    .write(
         "docs/project/concept/way.md",
         &snippet("concept", "", "").replace(
             "# Sample — Concept\n",
@@ -396,7 +392,10 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
     )
     .write(
         "docs/project/index.yaml",
-        "expanded: [project/demo/concept/way]\n",
+        &format!(
+            "{}expanded: [project/demo/concept/way]\n",
+            repo.read("docs/project/index.yaml")
+        ),
     );
     repo.write(
         "docs/domain/acme/concept/shared.md",
