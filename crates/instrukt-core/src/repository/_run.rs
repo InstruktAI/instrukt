@@ -370,10 +370,10 @@ fn pre_commit(
 }
 
 /// Brings each file the commit being made carries into its committed form
-/// and stages that form in the index `index` names: a project layer at an
-/// older schema version is converted, and a file an editor schema describes
-/// gets its modeline at the top. A root document that cannot be read is not
-/// converted. A file the
+/// and stages that form in the index `index` names: a project layer (and, in a
+/// company repository, its `company.yaml`) at an older schema version is
+/// converted, and a file an editor schema describes gets its modeline at the
+/// top. A root document that cannot be read is not converted. A file the
 /// checkout holds with the staged bytes is rewritten too, so the commit
 /// leaves no change behind; an unstaged edit is left as it is. Appends a
 /// handoff line per file it staged and returns the files staged, relative
@@ -404,21 +404,34 @@ fn stage_committed_forms(
         .map(str::to_owned)
         .collect();
     paths.insert(config::CONFIG_FILE_NAME.to_owned());
+    let root_doc = match index_entry(root, index, config::CONFIG_FILE_NAME)? {
+        Some((_, object)) => {
+            let bytes = git::run_bytes(root, ["cat-file", "blob", object.as_str()])?;
+            config::classify_root(Some(&bytes))
+        }
+        None => config::classify_root(None),
+    };
+    let is_company_repo = matches!(
+        root_doc,
+        RootDocument::ProjectLayer {
+            company_repository: true,
+            ..
+        }
+    );
+    if is_company_repo {
+        paths.insert(config::COMPANY_DOCUMENT.to_owned());
+    }
     let mut staged = Vec::new();
     for rel in paths {
+        if rel == config::CONFIG_FILE_NAME && !matches!(root_doc, RootDocument::ProjectLayer { .. })
+        {
+            continue;
+        }
         let Some((mode, object)) = index_entry(root, index, &rel)? else {
             continue;
         };
         let bytes = git::run_bytes(root, ["cat-file", "blob", object.as_str()])?;
-        if rel == config::CONFIG_FILE_NAME
-            && !matches!(
-                config::classify_root(Some(&bytes)),
-                RootDocument::ProjectLayer { .. }
-            )
-        {
-            continue;
-        }
-        let Some(next) = committed_form(home, root, &rel, &bytes)? else {
+        let Some(next) = committed_form(home, root, &rel, &bytes, is_company_repo)? else {
             continue;
         };
         let written = stage_blob(root, index, &mode, &rel, &next)?;
@@ -669,7 +682,11 @@ fn committed_form(
     root: &Path,
     rel: &str,
     bytes: &[u8],
+    is_company_repo: bool,
 ) -> Result<Option<Vec<u8>>, RepositoryError> {
+    if is_company_repo && rel == config::COMPANY_DOCUMENT {
+        return Ok(config::converted_company_document(root, bytes)?);
+    }
     let converted = if rel == config::CONFIG_FILE_NAME {
         config::converted_project_layer(home, root, bytes)?
     } else {
@@ -1058,7 +1075,8 @@ mod tests {
 
     use super::{
         CommitSha, GenerationOutcome, Hook, HookRunRecord, RepositoryError, StagingOutcome,
-        SyncOutcome, hook_record_version, is_pull, pushed_to, read_record, repository_key,
+        SyncOutcome, committed_form, has_committed_form, hook_record_version, is_pull, pushed_to,
+        read_record, repository_key,
     };
 
     const SHA: &str = "1111111111111111111111111111111111111111";
@@ -1229,5 +1247,31 @@ mod tests {
         assert!(!is_pull(Hook::PostMerge, &args("0"), Some("merge feature")));
         assert!(!is_pull(Hook::PostMerge, &args("0"), Some("pullish")));
         assert!(!is_pull(Hook::PostMerge, &args("0"), None));
+    }
+
+    #[test]
+    fn committed_form_converts_company_yaml_only_for_company_repositories() {
+        assert!(!has_committed_form(crate::config::COMPANY_DOCUMENT));
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
+        let v7 = b"schema_version: 7\ncompany: acme\n";
+        assert_eq!(
+            committed_form(
+                &home,
+                dir.path(),
+                crate::config::COMPANY_DOCUMENT,
+                v7,
+                false
+            )
+            .unwrap(),
+            None
+        );
+        let converted =
+            committed_form(&home, dir.path(), crate::config::COMPANY_DOCUMENT, v7, true)
+                .unwrap()
+                .expect("v7 company document converts in a company repository");
+        let text = String::from_utf8(converted).unwrap();
+        assert!(text.contains("schema_version: 8\n"));
+        assert!(!text.contains("yaml-language-server"));
     }
 }
