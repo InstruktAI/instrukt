@@ -152,11 +152,23 @@ fn real_pinned_graphify_contract() {
         env.path("python").to_str().unwrap(),
     );
     env.set_env("UV_CACHE_DIR", env.path("uv-cache").to_str().unwrap());
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let _t3 = crate::fixtures::t3::FakeT3::create(&env);
+    let github = env.with_fake_github();
+    github.add_repo("acme/demo");
     let repo = project(&env, None);
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: true}}\n",
+            "schema_version: {}\nproject: demo\ngithub: {{repository: acme/demo}}\nmodules: {{todos: true}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );

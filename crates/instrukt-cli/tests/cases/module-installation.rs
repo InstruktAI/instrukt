@@ -853,7 +853,7 @@ fi
         wrapper
             .replacen(
                 "operation=$1",
-                "operation=$1\nif [ \"$operation\" = show ]; then echo not-found; exit 0; fi",
+                "operation=$1\nif [ \"$operation\" = show ] && [ \"${3:-}\" = --property=LoadState ]; then echo not-found; exit 0; fi",
                 1,
             )
             .replace("loaded active running", "not-found active running"),
@@ -3293,7 +3293,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         let report: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
 [
-  "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the runner service"
+  "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the runner service, the minute timer"
 ]
 "#);
         assert!(!instrukt(&c, &["install", "--check"]).status.success());
