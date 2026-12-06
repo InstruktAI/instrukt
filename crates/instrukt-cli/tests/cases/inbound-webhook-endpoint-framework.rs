@@ -233,9 +233,7 @@ fn invalid_declaration(declaration: &str, snapshot: &str) {
     let result = env.run(project.path(), ["config", "validate"]).failure();
     let stdout = String::from_utf8_lossy(&result.get_output().stdout)
         .replace(project.path().to_str().unwrap(), "[PROJECT]");
-    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
-    assert!(!stdout.contains("literal-signing-material"));
-    assert!(!stderr.contains("literal-signing-material"));
+    assert!(result.get_output().stderr.is_empty());
     insta::assert_snapshot!(snapshot, stdout);
 }
 
@@ -245,6 +243,22 @@ fn literal_signing_material_is_refused_without_echoing_it() {
     invalid_declaration(
         "{erp: {secret: literal-signing-material}}",
         "literal-secret",
+    );
+}
+
+#[test]
+fn unknown_declaration_fields_do_not_disclose_the_rejected_input() {
+    invalid_declaration(
+        "{erp: {literal-signing-material: person, secret: '${HOOK_KEY}'}}",
+        "malformed-declaration",
+    );
+}
+
+#[test]
+fn unknown_verification_schemes_are_named_findings() {
+    invalid_declaration(
+        "{billing: {verify: stripe, secret: '${HOOK_KEY}', name_from: type}}",
+        "unknown-verification",
     );
 }
 
