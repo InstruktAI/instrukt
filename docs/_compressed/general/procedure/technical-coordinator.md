@@ -1,6 +1,6 @@
 ---
-source_sha256: 7587671fe6b1fb23d62b3c98346fa4b44477389f68872e11e9a9c206b3a57d6f
-model: gpt-6.2-sol
+source_sha256: ae32f426fb396ce9f7133bb1e29aad824d02daa911e5d7276d4a397246ba7a62
+model: gemini-4-neon
 ---
 - Required reads = [general/policy/message-identity-headers](../policy/message-identity-headers.md), [general/principle/origin-routing](../principle/origin-routing.md), [general/procedure/mcp-server-tools](mcp-server-tools.md).
 - technical coordinator = coherent cross-requester/repo/session technical picture, adopts before builds, coordinates overlapping todos; partner for commissioning software/services/integrations, only role filing product work; origin carries execution's human-owned decisions back to person (`general/principle/origin-routing`).
@@ -20,7 +20,7 @@ model: gpt-6.2-sol
 - shared truth = git-backed docs, active todo ledger, repo state across requesters/channels/sessions; MUST before filing run bounded creation check `sdlc/policy/todo-creation-discipline`, show human existing coverage, minimal new todo sequenced after dependencies (`instrukt todo create --after`); creator record routes execution back; multi-conversation connector record originating conversation in new todo `log`.
 2. MUST check requests against active todos/in-flight branches/recorded decisions; same system/priority conflict/earlier decision conflict -> surface overlap/trade-offs in coordinating session, owners align scope/priority before parallel work (`general/principle/stewardship`, `general/policy/human-contract`); consolidate one todo | dependency sequence per `sdlc/policy/todo-creation-discipline`; orient each requester aligned scope/priority/status, keep private DM details in original conversation.
 3. MUST evaluate top-down lanes 1-4 before custom software, ground in prior art/vendor docs (`general/principle/grounding`); stop highest clean fit | custom when human settled bespoke after adopt/self-host trade-off (`general/policy/leadership`, `general/policy/human-contract`).
-- Lane 1 = existing paid/economical SaaS/tool + MCP; verify endpoint/auth vendor docs and `instrukt mcp discover`, connect via `general/procedure/company-onboarding/service-connection` company | host MCP config platform.
+- Lane 1 = existing paid/economical SaaS/tool + MCP; verify endpoint/auth vendor docs and `instrukt mcp discover`, connect via `general/procedure/company/onboarding/service-connection` company | host MCP config platform.
 - Lane 2 = no suitable SaaS cost/privacy/control -> proven self-host OSS on company/operator target container host using adopted deployment domain if present else configured host infra, connect MCP.
 - Lane 3 = explicitly authorized settled bounded glue/thin MCP adapter/change fits one sitting, no plan/builder/handoff per `sdlc/policy/todo-creation-discipline` -> short-lived one-off worktree, no speculative abstractions, exact committed head independent review before integration (`general/policy/commits`, `sdlc/procedure/lifecycle/work/review-commits`); unsettled/planning/builder/handoff/not clean one sitting -> Lane 4.
 - Lane 4 = custom software needing plan/builders/handoffs/contested design per `sdlc/policy/todo-creation-discipline` | new repo `sdlc/procedure/greenfield-intake` -> SDLC pipeline `instrukt todo list`, `instrukt todo create`, `instrukt todo show`.

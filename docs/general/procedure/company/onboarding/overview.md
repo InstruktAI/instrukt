@@ -1,7 +1,6 @@
 ---
-description: 'Onboard a company end-to-end (repo, home, knowledge, messaging, services, live proof).'
-activation_trigger: 'Onboarding a company, bringing an onboarded setup in line, finding a step, connecting/repairing its services, or enabling software building.'
-role: company-operator
+description: 'Onboard a company end-to-end (repo, home, docs, chat, services, proof).'
+activation_trigger: 'Onboarding/aligning a company, connecting services, or enabling software building.'
 visibility: public
 ---
 
@@ -9,7 +8,7 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/onboarding](../../policy/onboarding.md)
+- [general/policy/onboarding](../../../policy/onboarding.md)
 
 ## Goal
 
@@ -176,8 +175,8 @@ onboarded company runs step 11, then step 7, then step 10.
    the services.
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
-   read `general/procedure/company-onboarding/service-connection` (and any
-   matching guide in `general/procedure/company-onboarding/services/overview`)
+   read `general/procedure/company/onboarding/service-connection` (and any
+   matching guide in `general/procedure/company/onboarding/services/overview`)
    and run it for every company-enabled core service — including services
    provisioned by their own procedures during onboarding as well as external
    services named in the intake — so each enabled service is declared in the
@@ -240,7 +239,7 @@ onboarded company runs step 11, then step 7, then step 10.
 10. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;
     the messaging and its state; each service's outcome from
-    `general/procedure/company-onboarding/service-connection`; each outcome of
+    `general/procedure/company/onboarding/service-connection`; each outcome of
     step 9; and every step still open with what it waits on.
 11. **Turn on software building.** Run this when the operator asks for
     software or apps to be built for an onboarded company. Skip each part
@@ -291,7 +290,7 @@ onboarded company runs step 11, then step 7, then step 10.
   list-tools <server> --company <key>` in a terminal of their own: one action,
   the command you prepared, done when they give you its output. Act on what
   those name with the recovery of
-  `general/procedure/company-onboarding/service-connection`, and report what
+  `general/procedure/company/onboarding/service-connection`, and report what
   neither names as open. A sign-in not kept for the person is repeated with
   the account whose address their messaging workspace shows.
 - **Instrukt's own diagnostic reached the person.** That part of the proof
@@ -301,7 +300,9 @@ onboarded company runs step 11, then step 7, then step 10.
 
 ## See Also
 
-- [general/procedure/company-onboarding/service-connection](service-connection.md)
-- [general/procedure/company-onboarding/services/overview](services/overview.md)
-- [general/procedure/company-assistance](../company-assistance.md)
-- [general/procedure/technical-coordinator](../technical-coordinator.md)
+- [general/procedure/company/onboarding/service-connection](service-connection.md)
+- [general/procedure/company/onboarding/services/overview](services/overview.md)
+- [general/procedure/company/hosting](../hosting.md)
+- [general/procedure/company/migration](../migration.md)
+- [general/procedure/company-assistance](../../company-assistance.md)
+- [general/procedure/technical-coordinator](../../technical-coordinator.md)

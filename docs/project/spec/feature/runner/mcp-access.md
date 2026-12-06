@@ -575,12 +575,11 @@ The caller identity is the runtime's statement of which session a process
 belongs to, and instrukt does not authenticate a caller beyond it. Every
 process of the same operating-system user is trusted: a caller presenting
 another session's identity is served as that session, and that user can read a
-company home's files, its secrets file among them. Under Tier-1 shared-host
-onboarding, companies share one OS user with folder separation only; hard OS
-and filesystem confinement between companies is provided at Tier 2, where each
-company runs in its own isolated Linux container holding no other company's
-home, logins, or sessions
-(`project/instrukt/spec/feature/company/company-containers`). Inside one
+company home's files, its secrets file among them. On a shared host, companies
+share one OS user with folder separation only; hard OS and filesystem
+confinement between companies is provided by hosting each company in its own
+isolated Linux guest holding no other company's home, logins, or sessions
+(`project/instrukt/design/architecture/company-hosting`). Inside one
 company's environment, every process is trusted alike. The `--company` path is
 the local operator's.
 
@@ -839,9 +838,9 @@ Then the call is refused before contacting the server
   database until they sign out, the operator removes them, or the
   authorization server refuses a renewal.
 - Logins lie in the state database, where any process of the same
-  operating-system user can read them; a company's container holds no other
+  operating-system user can read them; an isolated company guest holds no other
   company's logins
-  (`project/instrukt/spec/feature/company/company-containers`). With a person's own login the agent
+  (`project/instrukt/design/architecture/company-hosting`). With a person's own login the agent
   holds that person's rights at the server, and in a channel text of other
   people accompanies the speaker's message and can steer what happens under
   the speaker's name.

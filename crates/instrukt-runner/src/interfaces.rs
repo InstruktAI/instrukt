@@ -1372,14 +1372,15 @@ pub trait CompanyPorts: Send + Sync {
     ) -> Result<serde_json::Value, CompanyError>;
     /// Whether `head` is an admitted knowledge proposal of the company
     /// repository checked out at `root`, against its remote-tracking
-    /// canonical branch (`project/instrukt/spec/domain/company`, Knowledge
-    /// proposal). Reads a snapshot of the proposal store and never migrates
-    /// or writes it.
+    /// canonical branch for `source` (`project/instrukt/spec/domain/company`,
+    /// Knowledge proposal). When `source` is [`ProposalSource::Recorded`],
+    /// reads a snapshot of the proposal store and never migrates or writes it.
     fn admitted_proposal(
         &self,
         home: &instrukt_core::home::Home,
         root: &std::path::Path,
         head: &instrukt_core::ids::CommitSha,
+        source: ProposalSource,
     ) -> Result<bool, CompanyError>;
     /// The unestablished entries of the company repository checked out at
     /// `root` whose commit a remote-tracking branch holds, with their
@@ -1414,6 +1415,18 @@ pub trait CompanyPorts: Send + Sync {
     ) -> Result<usize, CompanyError> {
         Ok(0)
     }
+}
+
+/// How a company head entered proposal admission (`project/instrukt/spec/domain/company`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalSource {
+    /// Every commit added to the remote-tracking canonical branch must be a
+    /// recorded local administrator proposal.
+    Recorded,
+    /// An open, non-draft, in-repository pull request from a runner-classified
+    /// trusted human GitHub author, admitted on its canonical diff and strict
+    /// company-knowledge path guard without local proposal records.
+    TrustedHumanPullRequest,
 }
 
 /// A legacy per-company SQLite knowledge-proposal store waiting for upgrade

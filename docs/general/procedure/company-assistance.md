@@ -31,7 +31,7 @@ an optional short progress update while working on an active addressed turn,
 with their canonical email addresses on demand, `instrukt company message` to
 send direct outreach to a workspace member by canonical email or to a
 reachable `#channel`, `instrukt docs get` for your procedure and its documents
-(including `general/procedure/company-onboarding/service-connection` during an
+(including `general/procedure/company/onboarding/service-connection` during an
 admin direct message), `instrukt docs render` (including `--check`) to
 validate and render company knowledge changes in your authoring worktree,
 `instrukt mcp` (including `--obo <email>` during an administrator turn, and
@@ -90,7 +90,7 @@ questions name, to report a defect of instrukt itself
      `instrukt mcp list`): tell the person plainly that the service is not
      connected yet. If the speaker is a verified administrator in a direct
      message (`admin=true` and `direct=true`), offer to connect it using
-     `general/procedure/company-onboarding/service-connection`; if an
+     `general/procedure/company/onboarding/service-connection`; if an
      administrator asks in a channel (`direct=false`), invite them to message
      you directly so configuration stays private; otherwise reach the
      responsible administrator directly by canonical email (Step 4) and tell
@@ -109,7 +109,7 @@ questions name, to report a defect of instrukt itself
    the company's external services:
    - If the platform-framed member envelope carries `admin=true` and
      `direct=true`, load `instrukt docs get
-     general/procedure/company-onboarding/service-connection` and follow its
+     general/procedure/company/onboarding/service-connection` and follow its
      company-admin direct-message path.
    - If the speaker is an administrator asking in a channel (`direct=false`),
      tell them in one plain sentence to ask you in a direct message so service

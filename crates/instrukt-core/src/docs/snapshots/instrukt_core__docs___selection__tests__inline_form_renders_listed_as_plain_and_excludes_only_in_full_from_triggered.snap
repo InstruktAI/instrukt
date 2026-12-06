@@ -1,0 +1,16 @@
+---
+source: crates/instrukt-core/src/docs/_selection.rs
+expression: rendered
+---
+# General
+
+## Held — Procedure
+
+when: Use when holding. — `instrukt docs get general/procedure/held --closure`
+
+Do the held thing.
+
+- general/policy/plain: What general/policy/plain says. — `instrukt docs get general/policy/plain`
+- general/procedure/listed: What general/procedure/listed says. — `instrukt docs get general/procedure/listed`
+- general/procedure/listed: What general/procedure/listed says. — when: Use when listed. — `instrukt docs get general/procedure/listed --closure`
+- general/procedure/other: What general/procedure/other says. — when: Use when other. — `instrukt docs get general/procedure/other --closure`

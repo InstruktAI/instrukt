@@ -539,7 +539,7 @@ Missing documentation updates are **Important** findings. Missing config surface
 
 #### Doc-snippet hygiene
 
-**Authority:** `general/principle/intent-first-documentation` + `general/policy/adr-discipline` + `general/policy/snippet-value-contract` (every anti-pattern it names, not Narration alone) + `general/policy/referencing-doc-snippets` (citation form) + `general/policy/agent-facing-text` (reader framing) + `sdlc/policy/process-change-authority` + `sdlc/policy/language-policy-ownership`.
+**Authority:** `general/principle/intent-first-documentation` + `general/principle/agent-boundaries` (company/platform and role boundaries) + `general/policy/adr-discipline` + `general/policy/snippet-value-contract` (every anti-pattern it names, not Narration alone) + `general/policy/referencing-doc-snippets` (citation form) + `general/policy/agent-facing-text` (reader framing) + `sdlc/policy/process-change-authority` + `sdlc/policy/language-policy-ownership`.
 
 Conditional lane — fires whenever the diff touches a `docs/**` snippet,
 company home knowledge (a company repository's project snippets and their
@@ -560,8 +560,9 @@ planned block (`&lt;!-- planned:slug --&gt;`), planned-change block
 (`&lt;!-- planned-change:slug --&gt;`), or companion (`<stem>.<slug>.md`). For
 company home knowledge — including purely descriptive documents or index-only
 changes — audit the changed regions and frontmatter under the full
-`general/policy/snippet-value-contract` (including Narration) and
-`general/policy/agent-facing-text` checks. Do NOT
+`general/policy/snippet-value-contract` (including Narration),
+`general/policy/agent-facing-text`, and `general/principle/agent-boundaries`
+checks. Do NOT
 re-audit unchanged regions of a snippet the diff merely touched elsewhere —
 pre-existing narration outside the change is not this change's finding. A
 delivered planned, planned-change, or companion body is fully in scope, because
@@ -580,6 +581,32 @@ rendering that conceals a missing instruction, is
 excluded from skill publication, record this additional check as `N/A` and
 retain the ordinary local reference checks. Structural checks cover declared
 references; prose completeness is reviewer judgment in this lane.
+
+**Agent-boundaries check.** When the diff touches company home knowledge (a
+company repository's `docs/project/` snippets or `docs/project/index.yaml`) or
+company-facing shared doctrine (shared instructions published into company
+skills), apply `general/principle/agent-boundaries`:
+- **Company home knowledge:** Guard against good-faith authoring drift that
+  would mis-steer that company's own agents (cloud and host agents alike).
+  Reject prose or index changes that: (1) direct one company agent to assume
+  another role's responsibility (such as telling a cloud agent to perform
+  host/software work or telling an operations agent to write code); (2) embed
+  surface-specific UI or client mechanics (such as app-specific panels,
+  artifacts, or single-client formatting) into shared company documents;
+  (3) duplicate tool or service usage mechanics owned by separate domain
+  skills rather than recording company-specific choices; (4) add behavioral
+  prompt-tuning overrides aimed at altering standing agent conduct; or
+  (5) promote live operational state or bulky catalogs into baseline `expanded`
+  knowledge.
+- **Company-facing shared doctrine:** Enforce the hard company/platform wall —
+  reject platform internals, host paths, platform CLI tooling, shared doctrine
+  collection names, or routes to alter platform or domain instructions from the
+  company side.
+
+A breach of the company/platform wall or a directive steering an agent past its
+role or permission boundary is **Critical**; other boundary drift in company
+home knowledge is **Important**. When the diff touches neither company home
+knowledge nor company-facing shared doctrine, record this check as `N/A`.
 
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder
@@ -633,7 +660,7 @@ own description does not satisfy this check.
 **Procedure composition check.** When a changed procedure carries root
 frontmatter, or its subscriptions or Required reads changed, the reviewer reads
 the frontmatter of every other procedure in the corpus, pending ones included,
-and applies what `general/procedure/doc-snippet-authoring` requires of a
+and applies what `general/procedure/procedure-composition` requires of a
 procedure a session is started into:
 its role is declared by no other procedure, an event or trigger whose
 responsibility a standing role already carries is a route in that role's entry
@@ -651,7 +678,7 @@ Do not use `instrukt todo show <slug>` 404 as evidence that a pending snippet is
 undeliverable.
 
 **Project extension-point check.** For each changed general procedure, ask the
-authoring rule's question (`general/procedure/doc-snippet-authoring`): does
+authoring rule's question (`general/procedure/index-curation`): does
 this procedure have to behave differently per project? If it does, it declares
 a named extension point with its purpose, carries no project-specific content,
 and reports when a run finds no project fill. For each changed project fill,
