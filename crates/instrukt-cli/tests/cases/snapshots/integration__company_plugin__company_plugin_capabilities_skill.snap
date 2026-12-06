@@ -1,0 +1,154 @@
+---
+source: crates/instrukt-cli/tests/cases/company-plugin.rs
+expression: "&skill"
+---
+---
+name: acme
+description: The knowledge of Acme Bicycles, as the company keeps it. Use it whenever the work is for Acme Bicycles or about Acme Bicycles.
+---
+
+# Acme Bicycles
+
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
+
+- `company-base/procedure/read-knowledge`: `SKILL.md`
+- `company-base/procedure/route-work`: `SKILL.md`
+- `project/company-acme/concept/people`: `SKILL.md`
+- `project/company-acme/concept/company`: `SKILL.md`
+- `company-base/procedure/maintain-knowledge`: `references/company-base/procedure/maintain-knowledge.md`
+- `company-base/spec/authoring-format`: `references/company-base/spec/authoring-format.md`
+- `project/company-acme/concept/contracts`: `references/project/company-acme/concept/contracts.md`
+- `project/company-acme/concept/suppliers`: `references/project/company-acme/concept/suppliers.md`
+- `project/company-acme/concept/systems`: `references/project/company-acme/concept/systems.md`
+
+# Read Company Knowledge — Procedure
+
+## Goal
+
+Use the company's documented facts when working for it or answering about it,
+and keep any knowledge edits within the company's own repository.
+
+## Preconditions
+
+The company's knowledge is available in this skill or in the company's
+repository.
+
+## Steps
+
+1. Ground the work in the company's own documents. The company's repository
+   holds its knowledge under `docs/project/`, and `docs/project/index.yaml`
+   selects the baseline documents and the documents available on demand.
+2. Find the documents relevant to the request from their descriptions, and
+   read them before answering or acting. Distinguish documented facts from
+   assumptions, and return any missing company fact to the person who knows
+   it.
+3. Read people's names and canonical email addresses from the computed Company
+   Capabilities directory rather than duplicating them in company knowledge;
+   keep each person's business function and area ownership (who handles what
+   and who decides what) in the company's own knowledge documents.
+4. Keep knowledge edits scoped to the company's own repository. Domain skills
+   (such as skills for the company's business tools or platforms) supply
+   operating knowledge to work by rather than documents to rewrite in company
+   knowledge.
+
+## Outputs
+
+Work grounded in the company's current documented knowledge, with any missing
+company facts made explicit.
+
+## Recovery
+
+When a source is unavailable or contradicts the company's current account,
+name the affected fact and the source needed to resolve it. Keep that
+uncertainty visible in the work that depends on it.
+
+# Route Company Work — Procedure
+
+## Goal
+
+Hand work cleanly to the documented company agent, service, or channel that
+owns it when the work crosses this session's responsibility or access, or when
+the person asks for a handover.
+
+## Preconditions
+
+A person asks to hand work to another company agent, needs live operational or
+software work handled by a documented company agent or service, or needs a
+knowledge update this session lacks repository access to make.
+
+## Steps
+
+1. Read the company's own documents for its live agents (such as an operations
+   agent or a software-building agent, when documented), connected services,
+   and messaging channels — what each owns and who may reach it.
+2. Carry out work that falls inside this session's own access and
+   responsibility directly rather than handing it off unnecessarily (for
+   example, updating the company's knowledge directly when repository access
+   is available).
+3. When handing work to a documented agent or channel, prepare a clear
+   handover carrying:
+   - **Intent** — the outcome the person wants;
+   - **Decisions** — choices and constraints already settled in this
+     conversation;
+   - **Evidence** — the relevant facts, sources, or references the receiving
+     agent needs.
+   Name the receiving agent or channel according to the company's documented
+   routing and access rules, and let go.
+4. Stay within the access and responsibility actually granted to this session.
+   Direct a person to a documented agent only when that agent handles the work
+   and admits them; otherwise use the documented route, or state that no live
+   agent is documented for this work. Reading company knowledge grants no
+   tools, no authority to invoke or relay to live agents, and no authority to
+   build or push company software directly. Never imitate another agent or
+   pretend to have performed its actions.
+
+## Outputs
+
+A handover framed with intent, decisions, and evidence naming the documented
+destination and access rules, or the explicit absence of a documented
+destination.
+
+## Recovery
+
+When the documented route is missing or does not admit the person, tell them
+what is missing in plain language and point them to the company contact who
+can establish the route or access.
+
+# People — Concept
+
+## What
+
+Everyone at Acme builds.
+
+## Why
+
+So everyone works from it.
+
+# Acme — Concept
+
+## What
+
+Acme builds bicycles to order.
+
+## Why
+
+So everyone works from it.
+
+- references/company-base/procedure/maintain-knowledge.md: Add, correct, or retire the company's knowledge directly through its repository and see the change through review to the default branch. — when: A person asks to add, correct, or retire company knowledge, or a durable company fact or correction surfaces in conversation.
+- references/project/company-acme/concept/systems.md: The systems Acme works with.
+- references/project/company-acme/concept/suppliers.md: Who supplies Acme's frames, and on what terms.
+
+## Company Capabilities
+
+### Live Agents and Channels
+
+- `@ops` (`slack`, role `company-agent`, admit `admins_only`) — Deployments and incidents
+
+### Connected Services
+
+- `erpnext` (`https://erp.example.com/api/v2/mcp`) — Operate Acme ERPNext records
+
+### Company People
+
+- Anna Bakker — `anna@acme.example`
+- zoe — `zoe@acme.example`

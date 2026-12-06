@@ -564,7 +564,7 @@ fn two_named_slack_connectors_in_one_company_operate_independently() {
         &c.env,
         COMPANY,
         &format!(
-            "{{members: {MEMBERS}, connectors: {{slack: {{app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}, second: {{kind: slack, app_token: '${{SECOND_APP_TOKEN}}', bot_token: '${{SECOND_BOT_TOKEN}}'}}}}}}"
+            "{{members: {MEMBERS}, connectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}, second: {{kind: slack, handle: '@second', app_token: '${{SECOND_APP_TOKEN}}', bot_token: '${{SECOND_BOT_TOKEN}}'}}}}}}"
         ),
     );
     c.run();

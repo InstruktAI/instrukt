@@ -857,6 +857,7 @@ fn an_operators_company_skill_carries_its_knowledge_compressed_under_its_own_dec
         "instrukt.yaml",
         "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
     )
+    .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write("docs/project/index.yaml", &index("baseline"))
     .write(
         "docs/project/concept/frames.md",
