@@ -108,10 +108,11 @@ projection of the repository's committed `company.yaml`:
 
 Company webhooks, agent profiles, companion skills, and ephemeral live runtime
 status (online/offline state, OAuth token state) never appear in this section.
-Empty capability groups are omitted, and the section is omitted when committed
-`company.yaml` declares none of the three groups. A malformed, schema-invalid,
-or symlinked `company.yaml` is a rendering finding leaving existing outputs
-untouched.
+Empty capability groups are omitted, and the section is omitted when a valid
+committed `company.yaml` declares none of the three groups. Every company
+repository carries a committed, schema-valid `company.yaml`; an absent,
+malformed, schema-invalid, or symlinked `company.yaml` is a rendering finding
+leaving existing outputs untouched.
 <!-- /planned:company-yaml-committed-capabilities -->
 
 ### Company output
@@ -137,8 +138,8 @@ Capabilities projection above, strictly on the published-surface side of
 commands, or secret references. A change to projected capability fields in
 committed `company.yaml` updates `SKILL.md` and increments the plugin patch
 version under The version; a change limited to excluded fields leaves
-`SKILL.md` and the version unchanged. Findings on committed `company.yaml`
-leave the existing skill and catalog untouched.
+`SKILL.md` and the version unchanged. Findings on `company.yaml` (including
+absence) leave the existing skill and catalog untouched.
 <!-- /planned:company-yaml-committed-capabilities -->
 ### The version
 
@@ -260,6 +261,8 @@ When a projected capability in the committed company configuration changes and t
 Then the published company skill reflects the change and its plugin version increments by one
 But when only an excluded setting in the committed company configuration changes and the plugin is rendered again
 Then no file is changed and the plugin version stays as it was
+But when the company configuration is absent, invalid, or a symbolic link
+Then rendering reports the finding and leaves the existing skill and catalog unchanged
 ```
 <!-- /planned:company-yaml-committed-capabilities -->
 ## Known caveats

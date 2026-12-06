@@ -279,7 +279,8 @@ projection owned by `project/instrukt/spec/feature/publication/company-plugin`
 `company.yaml`. Reading committed `company.yaml` uses only the repository tree
 being rendered — never local machine configuration or `secrets.env` —
 preserving deterministic byte-identical output across computers. A finding on
-committed `company.yaml` leaves the existing root `AGENTS.md` untouched.
+`company.yaml` — including absence — leaves the existing root `AGENTS.md`
+untouched.
 <!-- /planned:company-yaml-committed-capabilities -->
 
 Unit decisions belong to
@@ -612,7 +613,7 @@ When the operator commits through instrukt's hook or renders the repository's en
 Then the committed root instruction file includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
 And secret references, transport and session settings, OAuth plumbing, companion skills, and live runtime status are absent from the rendered file
 And rendering on another computer without local company secrets produces byte-identical output
-But when the committed company configuration is invalid or a symbolic link
+But when the company configuration is absent, invalid, or a symbolic link
 Then rendering reports the finding and leaves the existing root instruction file unchanged
 ```
 <!-- /planned:company-yaml-committed-capabilities -->
