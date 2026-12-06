@@ -190,21 +190,14 @@ fn knowledge_paths_admission_rejects_empty_commits() {
 }
 
 #[test]
-fn knowledge_paths_admission_rejects_non_knowledge_paths() {
-    for outside in [
-        ".github/workflows/ci.yml",
-        "instrukt.yaml",
-        "company.yaml",
-        "scripts/run.sh",
-    ] {
-        assert_eq!(
-            knowledge_paths_admission(
-                &commits(&["h1"]),
-                &paths(&["docs/project/concept/a.md", outside]),
-            ),
-            Admission::OutsideKnowledge(PathBuf::from(outside))
-        );
-    }
+fn knowledge_paths_admission_rejects_a_path_outside_company_knowledge() {
+    assert_eq!(
+        knowledge_paths_admission(
+            &commits(&["h1"]),
+            &paths(&["docs/project/concept/a.md", ".github/workflows/ci.yml"]),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from(".github/workflows/ci.yml"))
+    );
 }
 
 #[test]

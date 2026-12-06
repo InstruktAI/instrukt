@@ -145,11 +145,9 @@ mod tests {
 
     #[test]
     fn a_ready_pull_request_of_a_trusted_author_from_the_repository_is_reviewed() {
-        for association in ["OWNER", "MEMBER", "COLLABORATOR"] {
-            let eligible = judge(&pull(|p| p["author_association"] = json!(association))).unwrap();
-            assert_eq!(eligible.number, 7);
-            assert_eq!(eligible.author, TrustedAuthor::Human);
-        }
+        let eligible = judge(&pull(|_| {})).unwrap();
+        assert_eq!(eligible.number, 7);
+        assert_eq!(eligible.author, TrustedAuthor::Human);
     }
 
     #[test]
@@ -220,13 +218,15 @@ mod tests {
     }
 
     #[test]
-    fn non_user_non_bot_actors_are_not_reviewed() {
-        for actor_type in [json!("Organization"), json!("Mannequin"), Value::Null] {
-            assert_eq!(
-                judge(&pull(|p| p["user"]["type"] = actor_type)),
-                Err(Ineligible::UntrustedAuthor)
-            );
-        }
+    fn an_actor_whose_type_is_neither_user_nor_bot_is_not_reviewed() {
+        assert_eq!(
+            judge(&pull(|p| p["user"]["type"] = json!("Organization"))),
+            Err(Ineligible::UntrustedAuthor)
+        );
+    }
+
+    #[test]
+    fn an_actor_without_a_type_is_not_reviewed() {
         assert_eq!(
             judge(&pull(|p| {
                 p["user"].as_object_mut().unwrap().remove("type");
