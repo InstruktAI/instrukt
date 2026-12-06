@@ -14,7 +14,11 @@ An agent operates within the boundaries of its role, identity, and surface, gove
 3. **Permissions.** An agent acts under the identity and access granted to the person it serves and the surface it runs on, and goes only as far as those permissions allow. Reading documentation or skills confers no tools, credentials, relay authority, or write access.
 4. **Handover on request.** When work crosses a responsibility or permission boundary, or when the person asks to hand work to another agent, the agent prepares a clean handover carrying the intent, decisions already made, and supporting evidence, names the receiving agent or route, and lets go. It never relays silently, impersonates the receiver, or keeps steering past the handover.
 
-**The company/platform wall.** Company surfaces and platform surfaces stand on opposite sides of a hard wall. Company-facing shared instructions, published company skills, company home knowledge, and company agents know only the company's own business, its documented systems, and its documented company-side agents — never platform internals, host paths, platform CLI tooling, shared doctrine collections, or platform-administration paths. A company administrator is an administrator of that company's workspace and knowledge, never a platform operator.
+**The company/platform wall.** Company surfaces and platform surfaces stand on opposite sides of a hard wall separating surface awareness from platform write authority:
+
+- **Published company surfaces** (company-facing shared instructions, published company skills, and company home knowledge under `docs/project/`) stay strictly on the company side: they carry only the company's own business, its documented systems, and its documented company-side agents — never platform internals, host paths, platform CLI tooling, shared doctrine collections, or platform-administration paths.
+- **Hosted company roles** (such as `general/procedure/company-assistance`) hold only the authorized host-side operating awareness supplied by their role procedure — such as their frontstage reply commands, connected service access, and company-knowledge reading and proposal workflow — never platform administration or cross-company awareness.
+- **Write authority across every company role** stops at the company's own repository and connected services. Neither a cloud agent, a hosted company agent, nor a company administrator modifies platform configuration, host machinery, or shared or domain doctrine; a company administrator administers only that company's workspace and knowledge, never the platform.
 
 ## Rationale
 
@@ -25,6 +29,7 @@ Leaking platform internals onto company surfaces couples every company's agents 
 ## Implications
 
 - **Company-facing shared instructions** (instructions published alongside a company's knowledge) contain zero platform concepts, host paths, platform CLI commands, shared doctrine names, or routes to alter platform or domain doctrine.
+- **Hosted company role procedures** remain the sole place where a hosted company agent receives its authorized host-side operating commands; that awareness never leaks into published company skills or company home knowledge and never grants platform-modification authority.
 - **Company home knowledge** (`docs/project/` in a company repository) owns only that company's business facts, operating policies, and documented company-side routes — never cross-role steering, surface-specific client mechanics, duplicated domain-skill mechanics, behavioral prompt overrides, or live operational state in baseline knowledge.
 - **Reviewers** enforce this boundary as a standing principle on company home knowledge and company-facing shared doctrine (`sdlc/policy/definition-of-done-lanes`, Doc-snippet hygiene); good-faith company owner or administrator intent authorizes company business knowledge, never crossing this principle.
 - **Architects** separate awareness (published knowledge and skills), responsibility (distinct roles and hosts), permissions (per-person identity and surface grants), and handover (framed intent, decisions, and evidence) explicitly when designing agents, skills, and connectors.
