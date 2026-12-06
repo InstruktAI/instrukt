@@ -11,7 +11,7 @@
 //! active slot so newer ready messages for the same key proceed ahead of the
 //! deferred retry.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -74,6 +74,13 @@ pub enum KeyedOutcome {
 /// Handler plugged into [`KeyedConsumerRuntime`].
 pub trait KeyedHandler: Send + Sync {
     fn key(&self, payload: &[u8]) -> Result<String, String>;
+
+    /// Optional chronological order key for already-waiting items sharing a
+    /// binding key (lower runs first; FIFO arrival order breaks ties or when
+    /// `None`).
+    fn order_key(&self, _payload: &[u8]) -> Option<i64> {
+        None
+    }
 
     fn handle(
         &self,
@@ -530,6 +537,7 @@ impl KeyedConsumerRuntime {
             }
         };
 
+        let order_key = self.handler.order_key(&message.payload);
         let message = Arc::new(message);
         let heartbeat_stop =
             spawn_progress_heartbeat(Arc::clone(&message), self.config.ack_wait, shutdown.clone());
@@ -541,7 +549,9 @@ impl KeyedConsumerRuntime {
             published_ns,
             _heartbeat_stop: heartbeat_stop,
         };
-        if let EnqueueDecision::RunNow { token, key, item } = scheduler.enqueue(key, item) {
+        if let EnqueueDecision::RunNow { token, key, item } =
+            scheduler.enqueue(key, order_key, item)
+        {
             *active_tasks += 1;
             self.spawn_entry(dispatch, key, token, item, shutdown.clone());
         }
@@ -887,7 +897,9 @@ fn parse_advisory(payload: &[u8], expected_stream: &str) -> Option<(u64, u64)> {
 struct KeyedScheduler<T> {
     max_in_flight: usize,
     active: HashMap<String, u64>,
-    queues: HashMap<String, VecDeque<(u64, T)>>,
+    /// Per-key waiting items sorted descending by `(order_key, token)` so
+    /// `Vec::pop` promotes the lowest `(order_key, token)` in O(1).
+    queues: HashMap<String, Vec<(Option<i64>, u64, T)>>,
     in_flight_count: usize,
     next_token: u64,
 }
@@ -913,7 +925,7 @@ impl<T> KeyedScheduler<T> {
         self.max_in_flight.saturating_sub(self.in_flight_count)
     }
 
-    fn enqueue(&mut self, key: String, item: T) -> EnqueueDecision<T> {
+    fn enqueue(&mut self, key: String, order_key: Option<i64>, item: T) -> EnqueueDecision<T> {
         let token = self.next_token;
         self.next_token += 1;
         self.in_flight_count += 1;
@@ -921,7 +933,14 @@ impl<T> KeyedScheduler<T> {
             slot.insert(token);
             EnqueueDecision::RunNow { token, key, item }
         } else {
-            self.queues.entry(key).or_default().push_back((token, item));
+            let queue = self.queues.entry(key).or_default();
+            let pos = queue
+                .iter()
+                .position(|(existing_order, existing_token, _)| {
+                    (order_key, token) > (*existing_order, *existing_token)
+                })
+                .unwrap_or(queue.len());
+            queue.insert(pos, (order_key, token, item));
             EnqueueDecision::Queued { token }
         }
     }
@@ -932,11 +951,11 @@ impl<T> KeyedScheduler<T> {
             return None;
         }
         self.active.remove(key);
-        let next = self.queues.get_mut(key).and_then(VecDeque::pop_front);
-        if self.queues.get(key).is_some_and(VecDeque::is_empty) {
+        let next = self.queues.get_mut(key).and_then(Vec::pop);
+        if self.queues.get(key).is_some_and(Vec::is_empty) {
             self.queues.remove(key);
         }
-        if let Some((next_token, next_item)) = next {
+        if let Some((_, next_token, next_item)) = next {
             self.active.insert(key.to_owned(), next_token);
             Some((next_token, next_item))
         } else {
@@ -954,19 +973,20 @@ mod tests {
         let mut sched = KeyedScheduler::new(4);
         assert_eq!(sched.available_slots(), 4);
 
-        let EnqueueDecision::RunNow { token: t1, .. } = sched.enqueue("k1".into(), "a1") else {
+        let EnqueueDecision::RunNow { token: t1, .. } = sched.enqueue("k1".into(), None, "a1")
+        else {
             panic!("first message for k1 must run immediately");
         };
         assert!(matches!(
-            sched.enqueue("k2".into(), "b1"),
+            sched.enqueue("k2".into(), None, "b1"),
             EnqueueDecision::RunNow { item: "b1", .. }
         ));
         assert!(matches!(
-            sched.enqueue("k1".into(), "a2"),
+            sched.enqueue("k1".into(), None, "a2"),
             EnqueueDecision::Queued { .. }
         ));
         assert!(matches!(
-            sched.enqueue("k1".into(), "a3"),
+            sched.enqueue("k1".into(), None, "a3"),
             EnqueueDecision::Queued { .. }
         ));
         assert_eq!(sched.available_slots(), 0);
@@ -982,14 +1002,45 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_completion_releases_key_slot_for_newer_ready_message() {
-        let mut sched = KeyedScheduler::new(4);
-        let EnqueueDecision::RunNow { token: t1, .. } = sched.enqueue("k1".into(), "failing")
+    fn waiting_same_key_items_promote_by_order_key_with_fifo_tie_break() {
+        let mut sched = KeyedScheduler::new(5);
+        let EnqueueDecision::RunNow { token: t1, .. } =
+            sched.enqueue("k1".into(), Some(50), "active")
         else {
             panic!("first message must run");
         };
         assert!(matches!(
-            sched.enqueue("k1".into(), "newer"),
+            sched.enqueue("k1".into(), Some(200), "late"),
+            EnqueueDecision::Queued { .. }
+        ));
+        assert!(matches!(
+            sched.enqueue("k1".into(), Some(100), "early-first"),
+            EnqueueDecision::Queued { .. }
+        ));
+        assert!(matches!(
+            sched.enqueue("k1".into(), Some(100), "early-second"),
+            EnqueueDecision::Queued { .. }
+        ));
+
+        let (t2, first) = sched.complete("k1", t1).expect("early-first promoted");
+        assert_eq!(first, "early-first");
+        let (t3, second) = sched.complete("k1", t2).expect("early-second promoted");
+        assert_eq!(second, "early-second");
+        let (t4, third) = sched.complete("k1", t3).expect("late promoted");
+        assert_eq!(third, "late");
+        assert!(sched.complete("k1", t4).is_none());
+    }
+
+    #[test]
+    fn retry_after_completion_releases_key_slot_for_newer_ready_message() {
+        let mut sched = KeyedScheduler::new(4);
+        let EnqueueDecision::RunNow { token: t1, .. } =
+            sched.enqueue("k1".into(), Some(100), "failing")
+        else {
+            panic!("first message must run");
+        };
+        assert!(matches!(
+            sched.enqueue("k1".into(), Some(200), "newer"),
             EnqueueDecision::Queued { .. }
         ));
         let (t2, promoted) = sched.complete("k1", t1).expect("newer promoted");

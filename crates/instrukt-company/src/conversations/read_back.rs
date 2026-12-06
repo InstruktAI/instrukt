@@ -159,6 +159,7 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
 
     let mut position: Option<String> = None;
     let mut seen_in_pass: HashSet<(String, String)> = HashSet::new();
+    let mut to_publish: Vec<instrukt_connector::Incoming> = Vec::new();
 
     while !quit() {
         let page = match connector.read_back_page(from, position).await {
@@ -199,19 +200,7 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
                 continue;
             }
             if item.written_at >= answer_from {
-                let msg_id = message_id(company.as_str(), &item);
-                let payload = serde_json::to_vec(&InboundConversationMessage {
-                    company: company.to_string(),
-                    incoming: item,
-                })
-                .map_err(failed)?;
-                if let Err(error) = blocking(|| publisher.publish(&msg_id, payload)) {
-                    let cause = error.to_string();
-                    let _ = blocking(|| {
-                        record_watermark_failure(&state, company, key, &cause, clock())
-                    });
-                    return Err(failed(error));
-                }
+                to_publish.push(item);
             } else if saved_watermark.is_some() {
                 let turn_key = TurnKey {
                     company,
@@ -240,6 +229,33 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
         match page.next {
             Some(next) => position = Some(next),
             None => {
+                // Provider history pages arrive newest-first; publish the
+                // collected answerable backlog oldest-first (`written_at`,
+                // message id tie-break) so same-conversation deliveries preserve
+                // written order.
+                to_publish.sort_by(|a, b| {
+                    a.written_at
+                        .cmp(&b.written_at)
+                        .then_with(|| a.message.cmp(&b.message))
+                });
+                for item in to_publish {
+                    if quit() {
+                        return Ok(Scanned::Done);
+                    }
+                    let msg_id = message_id(company.as_str(), &item);
+                    let payload = serde_json::to_vec(&InboundConversationMessage {
+                        company: company.to_string(),
+                        incoming: item,
+                    })
+                    .map_err(failed)?;
+                    if let Err(error) = blocking(|| publisher.publish(&msg_id, payload)) {
+                        let cause = error.to_string();
+                        let _ = blocking(|| {
+                            record_watermark_failure(&state, company, key, &cause, clock())
+                        });
+                        return Err(failed(error));
+                    }
+                }
                 let completed_at = clock();
                 blocking(|| {
                     advance_watermark(&state, company, key, micros(scan_started), completed_at)

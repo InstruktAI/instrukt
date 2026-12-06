@@ -213,19 +213,10 @@ fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
         .slack
         .mention("C1", "USTEVEN", "<@UAGENT> Is the build green?", None);
     let session = c.session();
-    // While the first turn runs, two more arrive in order within one second:
-    // both are acknowledged into JetStream while turn 1 runs, and wait in
-    // keyed FIFO order without starting a turn while turn 1 is still active.
-    c.slack.mention_at(
-        "1700000500.000000",
-        "C1",
-        "UANNA",
-        "<@UAGENT> And the release notes?",
-        Some(&root),
-    );
-    wait("the second message acknowledged", || {
-        c.slack.acknowledged().len() == 2
-    });
+    // While the first turn runs, two more arrive out of the order they were
+    // written in, within one second. The later-written one arrives first and
+    // is acknowledged before the earlier-written one arrives; both wait in
+    // the keyed consumer's queue and must still execute in written order.
     c.slack.mention_at(
         "1700000500.000100",
         "C1",
@@ -233,9 +224,34 @@ fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
         "<@UAGENT> And the changelog?",
         Some(&root),
     );
+    wait("the later-written message acknowledged first", || {
+        c.slack.acknowledged().len() == 2
+    });
+    c.slack.mention_at(
+        "1700000500.000000",
+        "C1",
+        "UANNA",
+        "<@UAGENT> And the release notes?",
+        Some(&root),
+    );
     wait("all three messages acknowledged", || {
         c.slack.acknowledged().len() == 3
     });
+    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
+    let computer = instrukt_core::machine::existing_machine_id(&home)
+        .unwrap()
+        .unwrap();
+    let consumer = format!("company-conversations-{computer}");
+    wait(
+        "both reversed-arrival follow-ups waiting in the keyed consumer",
+        || {
+            c.nats
+                .as_ref()
+                .unwrap()
+                .reader("INSTRUKT_CONVERSATIONS", &consumer)
+                .is_some_and(|reader| reader.in_flight == 3)
+        },
+    );
     assert_eq!(c.runtime.message_count(&session), 1);
     // The runner dies right after the runtime accepted the second message
     // and before it recorded that, and that turn finishes while it is down.
@@ -1984,10 +2000,12 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
         |at: jiff::Timestamp| format!("{}.{:06}", at.as_second(), at.subsec_nanosecond() / 1000);
     let old_parent = slack_time(now - jiff::SignedDuration::from_hours(100 * 24));
     let recent = slack_time(now - jiff::SignedDuration::from_mins(5));
+    let recent_later = slack_time(now - jiff::SignedDuration::from_mins(3));
     let old = slack_time(now - jiff::SignedDuration::from_hours(30));
 
-    // Seed offline messages: one recent DM, one recent thread reply, one unaddressed
-    // message, and two messages older than the 24h answering bound.
+    // Seed offline messages: two recent DMs in the same conversation (returned
+    // newest-first by Slack history), one recent thread reply, one unaddressed
+    // message, and one message older than the 24h answering bound.
     c.slack
         .say_at(&old_parent, "C1", "USTEVEN", "The maintenance thread", None);
     c.slack.say_at(
@@ -2006,6 +2024,13 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
     );
     c.slack
         .say_at(&recent, "D30", "USTEVEN", "Where is the report?", None);
+    c.slack.say_at(
+        &recent_later,
+        "D30",
+        "USTEVEN",
+        "Did you attach the appendix?",
+        None,
+    );
     c.slack
         .say_at(&old, "D31", "USTEVEN", "Was it shipped?", None);
     c.slack.read_back_channels(&["D30", "D31", "C1"]);
@@ -2053,6 +2078,8 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
         c.sessions().len() == 2
     });
     let sessions = c.sessions();
+    // The two offline DMs on D30 must be delivered oldest-first even though
+    // Slack's `conversations.history` page returns them newest-first.
     let direct = sessions
         .iter()
         .find(|id| c.runtime.message(id, 0).contains("Where is the report?"))
@@ -2068,12 +2095,30 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
         .unwrap()
         .clone();
     c.finish_turn(&direct, 0, "It is in the wiki.");
+    wait(
+        "the second offline DM delivers after the older one finishes",
+        || c.runtime.message_count(&direct) == 2,
+    );
+    assert!(
+        c.runtime
+            .message(&direct, 1)
+            .contains("Did you attach the appendix?"),
+        "expected newer offline DM second, got: {}",
+        c.runtime.message(&direct, 1)
+    );
+    c.finish_turn(&direct, 1, "Yes, the appendix is attached.");
     c.finish_turn(&thread, 0, "Maintenance finished.");
-    wait("both answers are posted and settled", || {
-        c.slack.posts().len() == 2 && all_turns_settled(&c)
+    wait("all three recovered answers are posted and settled", || {
+        c.slack.posts().len() == 3 && all_turns_settled(&c)
     });
     let first_destinations = destinations(&c);
-    assert!(first_destinations.contains(&("D30".to_owned(), None)));
+    assert_eq!(
+        first_destinations
+            .iter()
+            .filter(|dest| *dest == &("D30".to_owned(), None))
+            .count(),
+        2
+    );
     assert!(first_destinations.contains(&("C1".to_owned(), Some(old_parent.clone()))));
 
     // 3. Reconnect after >24h downtime with an existing watermark: an addressed
@@ -2123,7 +2168,7 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
     wait("follow-up answer posted", || {
         c.slack.posts_beginning("The west stairwell.") == 1 && all_turns_settled(&c)
     });
-    assert_eq!(c.slack.posts().len(), 3);
+    assert_eq!(c.slack.posts().len(), 4);
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV11
