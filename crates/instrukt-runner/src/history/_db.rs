@@ -308,7 +308,7 @@ pub(super) mod tests {
         true
     }
 
-    pub(in crate::history) fn install_test_runtime() {
+    pub(crate) fn install_test_runtime() {
         static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
             name: "t3",
             purges_threads: true,

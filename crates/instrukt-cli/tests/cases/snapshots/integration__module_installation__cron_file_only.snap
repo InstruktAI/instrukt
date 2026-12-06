@@ -2,6 +2,7 @@
 source: crates/instrukt-cli/tests/cases/module-installation.rs
 expression: "masked(&env, &report)"
 ---
+reused: graphify | [FIXTURE]/.instrukt/tools/bin/graphify | projects: cron-work | release pin 0.9.105
 reused: runtime project | [TMP]/cron-work | projects: project cron-work | runtime project [PROJECT]
 unmet: wake-up | [TABLE] | projects: cron-work | file_only: not registered
 unmet: wake-up: file_only: cron table is materialized but not registered; configure native scheduling for wake-up

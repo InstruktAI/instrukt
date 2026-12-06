@@ -260,22 +260,24 @@ pub fn machine_engine(env: &TestEnv, engine: &Path) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: 12\nblueprint:\n  engine: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nblueprint:\n  engine: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
             engine.display()
         ),
     )
     .unwrap();
 }
 
-/// A project `demo` with the blueprint module on, `extra` appended to its
-/// project layer, instrukt's hooks installed and `origin` a bare remote.
+/// A project `demo` with blueprint implicitly enabled via default-on
+/// `modules.todos`, `extra` appended to its project layer, instrukt's hooks
+/// installed and `origin` a bare remote.
 pub fn project_with_layer(env: &TestEnv, extra: &str) -> Repo {
     let remote = env.bare_remote("origin");
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules:\n  blueprint: true\n{extra}",
+            "schema_version: {}\nproject: demo\n{extra}",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );

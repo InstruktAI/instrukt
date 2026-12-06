@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/configuration-editing.rs
 expression: "stderr(&env, &refused)"
 ---
-instrukt: [TMP]/newer/instrukt.yaml has schema_version 8, newer than this instrukt supports (7); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+instrukt: [TMP]/newer/instrukt.yaml has schema_version 9, newer than this instrukt supports (8); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`

@@ -94,11 +94,11 @@ mod tests {
 
     #[test]
     fn overlay_keeps_base_keys_and_replaces_scalars() {
-        let mut base = yaml("modules: {todos: true}\nticks: on\n");
-        overlay(&mut base, &yaml("modules: {blueprint: true}\nticks: off\n"));
+        let mut base = yaml("modules: {history: true}\nticks: on\n");
+        overlay(&mut base, &yaml("modules: {todos: true}\nticks: off\n"));
         assert_eq!(
             base,
-            yaml("modules: {todos: true, blueprint: true}\nticks: off\n")
+            yaml("modules: {history: true, todos: true}\nticks: off\n")
         );
     }
 

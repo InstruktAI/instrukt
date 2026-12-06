@@ -1,5 +1,5 @@
 ---
-description: Conversations — a person addresses a company's agent in a connected channel; each conversation is bound to an agent session in the company's home, started from the procedure declaring the connector's role (default `company-assistance`), every addressed message is its own turn naming its sender, and the session's answer is posted back, never through event subscriptions.
+description: Conversations — a person addresses a company's agent in a connected channel; each conversation is bound to an agent session in the company's home, started from the procedure declaring the connector's role (default `company/procedure/assistance`), every addressed message is its own turn naming its sender, and the session's answer is posted back, never through event subscriptions.
 binding_reservations:
   UC-CV21: thin-live-runtime-boundary
 ---
@@ -8,11 +8,13 @@ binding_reservations:
 ## What it is
 
 A conversation is a person talking to a company's agent in a connected
-channel. A connector carries each message addressed to the agent into the one
-agent session bound to that conversation, and that session's answer back to
-where it was asked. Conversations are a path of their own: no event is
-emitted for a message and no subscribed procedure is activated by one. Events
-stay the path for facts
+channel. A connector acts as a thin protocol adapter translating each message
+addressed to the agent onto the runner's NATS JetStream messaging spine, from
+which the runner's keyed-concurrency consumer delivers it into the one agent
+session bound to that conversation, while explicit replies post directly back
+through the connector. Company conversation traffic stays strictly isolated
+from general event procedure subscriptions, so no subscribed procedure
+(including a wildcard `*` subscription) is activated by a conversation message
 (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 
 ## Canonical fields
@@ -34,8 +36,12 @@ channel.
 Declaring a connector is what gives a company conversations. The long-lived
 `instrukt run` hosts every declared connector of every company home on the
 computer; a scheduled tick hosts none. While a connector is declared,
-`instrukt install` keeps that run running through an owned service
-(`project/instrukt/spec/feature/runner/module-installation`). Conversations
+`instrukt install` keeps that run running through an owned service and
+converges the required local NATS server
+(`project/instrukt/spec/feature/runner/module-installation`). When local
+messaging transport is not configured, the runner withholds company
+conversations with an operator finding naming `instrukt install`, while plain
+non-runner CLI operations remain usable without local NATS. Conversations
 require a selected runtime implementing keyed `start` in a company home,
 `send` with idempotent command keys, live `read_state` (including live
 turn-activity correlation), and `caller_identity`
@@ -103,7 +109,7 @@ path is the same for every connector, whichever channel it speaks to
   `company-agent` while retaining the connector's recorded role on the session
   binding. The procedure comes from the docs repository that publishes it
   (`project/instrukt/spec/feature/publication/docs-repositories`); instrukt's
-  own publishes `company-agent`'s as `general/procedure/company-assistance`. The
+  own publishes `company-agent`'s as `company/procedure/assistance`. The
   procedure is instrukt's and the knowledge is the company's; neither repeats
   the other.
 - The session's opening input is the runner-authored assignment prompt,
@@ -143,7 +149,7 @@ path is the same for every connector, whichever channel it speaks to
   stay exclusively with their existing bindings and new conversations bind under
   the newly declared scope, with no overlap or double delivery.
 - Under the default `company-agent` procedure
-  (`general/procedure/company-assistance`), the conversation's agent works
+  (`company/procedure/assistance`), the conversation's agent works
   through the company's declared MCP servers
   (`project/instrukt/spec/feature/runner/mcp-access`) and on the company's
   own documents in its home, which it may change and commit
@@ -173,48 +179,46 @@ path is the same for every connector, whichever channel it speaks to
   grants that role's class, capabilities, and model selection from `agents.yaml`
   (`project/instrukt/spec/feature/configuration/agent-selection`,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`).
-- Resolution is serialized per conversation binding (per conversation under
+- Inbound delivery runs through the runner's keyed-concurrency NATS JetStream
+  consumer (`project/instrukt/spec/feature/runner/event-consumers`), delivering
+  distinct conversation bindings concurrently while serializing active turns
+  one at a time per binding key among ready messages (per conversation under
   `session_scope: conversation`, or per `(company, connector)` under
-  `session_scope: company`). A delivery pass that cannot take
-  one binding's lock within its wait skips that binding, whose messages
-  stay pending for the next pass, and goes on with the others; this is apart from
-  the runtime-dispatch lock, whose timeout skips a whole wake
-  (`project/instrukt/spec/feature/runner/work-dispatch`). The company context keeps the
-  binding, each accepted message and each answer, so a message is not lost
-  before it is delivered and an answer is not lost before it is posted. What is stored and
-  kept is `project/instrukt/spec/feature/work/state-database`.
+  `session_scope: company`); failed messages awaiting retry backoff release the
+  key's active slot so newer ready messages proceed ahead of the deferred retry.
+  NATS JetStream owns inbound message buffering, bounded redelivery, retry
+  backoff, and message-ID deduplication. Under `sdlc/policy/state-storage`, the
+  primary state database keeps only durable conversation state that must
+  survive a runner restart (such as conversation-to-session bindings, minimal
+  per-connector reconnect watermarks, and any minimal restart-surviving
+  active-turn/speaker binding required for fail-closed speaker resolution) and
+  holds no feature-local inbound message queue, retry schedule, cross-message
+  supersession ledger, durable send-reconciliation queue, refusal/outage-notice
+  ledger, or per-message context-read receipt store
+  (`project/instrukt/spec/feature/work/state-database`).
 
 ### One addressed message, one turn
 
-Each conversation keeps a durable receipt for every provider message the
-agent has received, identified in Slack by its timestamp. A receipt covers
-a message delivered as its own turn or as context for another message.
-For each delivery, including a retry, select only earlier messages in the
-provider's thread or channel range that lack a receipt. Exclude messages
-waiting for their own turns. Apply the context limit to that selection and
-include the omission note when the limit trims it. If the connector cannot read the required context, the question stays saved and its unavailable interval opens until delivery resumes. Record the selected
-messages and addressed message in the same transaction that records the
-delivery. A send or start whose acceptance is uncertain retains the exact
-input for reconciliation and keeps later work queued until it is resolved.
-The relay sends through the selected runtime adapter's idempotent send boundary
-(`project/instrukt/spec/feature/runtime/adapter`). It records a command ID
-derived from the message and its attempt boundary in instrukt-owned durable
-state before dispatch. An uncertain retry keeps that ID and framed input, and
-the runtime's durable command receipt prevents a second turn across connections
-and restarts without reading any runtime database.
-A confirmed refusal allows the next attempt to select context again and use a
-fresh boundary. Presence and its recovery doors still apply.
-Failures before any byte of the request frame is written leave the message
-waiting with its command ID and an operator-visible cause. The relay retries
-these outages without a delivery-unknown deadline. Once any request byte has
-been written, delivery is uncertain and the same ID is used to reconcile or
-retry it.
-If the runtime has other work or cannot confirm delivery through
-`SEND_RECONCILE_BOUND` (five minutes on the operator clock), retain the input,
-record delivery unknown for the operator, and release its place in the queue.
-An older CLI attempt without a command ID cannot be retried automatically.
-A later match to either attempt confirms delivery and lets the answer proceed. Receipts follow message retention as stated in
-the state-database spec.
+On each delivery (first attempt or JetStream redelivery), the connector fetches
+accompanying earlier messages in the provider's thread or channel range up to
+the configured context limit (excluding provider notices and private platform
+messages, and including the omission note when the limit trims the selection),
+with no per-message context-read receipt tracking in durable storage
+(`sdlc/policy/state-storage`). An already-seen earlier message within the
+context limit can reappear as accompanying context across out-of-order
+arrivals, retries, or runner restarts. If the connector cannot read the required
+context, delivery fails back to JetStream for bounded retry and opens the
+in-memory unavailable interval until delivery succeeds.
+
+Each delivery sends through the selected runtime adapter's idempotent send
+boundary (`project/instrukt/spec/feature/runtime/adapter`) using a
+deterministic command identity derived from the message and attempt so an
+uncertain response or JetStream redelivery (including across a runner restart)
+starts at most one turn without reading any runtime database. Uncertain sends
+are bounded by JetStream redelivery attempts and runtime command-ID idempotency
+without a separate durable reconciliation queue; an attempt unresolved when
+bounded retries exhaust settles under the unrecovered-failure path below.
+Presence and automatic native succession rules still apply.
 
 
 - Each addressed message is delivered as its own input and starts its own
@@ -295,9 +299,11 @@ fixed `'not_own'` reply in that conversation, worded by the connector; under
 administrator (whether a non-admin member or not one of the company's own) gets
 one fixed `'not_admin'` reply in that conversation, worded by the connector. In
 both cases no session is started or woken and nothing is delivered. Each fixed
-reply is sent once per sender, conversation and refusal reason. Such a person
-still appears in a context envelope as a speaker, by the name the connector
-gives.
+reply is deduplicated once per `(sender, conversation, refusal reason)` in
+process memory for the running runner lifetime (`sdlc/policy/state-storage`);
+after a runner restart, a refused sender who addresses the agent again receives
+the fixed refusal reply once in the new runner lifetime. Such a person still
+appears in a context envelope as a speaker, by the name the connector gives.
 
 ### The answer back
 
@@ -338,12 +344,11 @@ gives.
   provider idempotency keys where the provider offers one and tolerating rare
   crash-window duplicates otherwise. A provider failure returns directly to the
   caller without persisting a pre-effect local outbox row. Strictly after all
-  pieces of an explicit reply succeed, a short local post-effect write to the
-  state database records the provider's returned message id (when present) and
-  posting time (or observed response time), settles the addressed message as
-  answered while keeping active-turn speaker correlation intact, closes its
-  no-work interval, and supersedes earlier failed messages from the same sender;
-  success without a provider id also confirms acceptance.
+  pieces of an explicit reply succeed, the active addressed turn is marked
+  answered while keeping active-turn speaker correlation intact until the turn
+  exits, clearing the turn's in-memory unavailable interval; success without a
+  provider id also confirms acceptance. Answering a later message does not
+  cancel an earlier failed message's independent retry lifecycle.
 - **Turn completion, bounded failed-turn retry, and terminal error replies:**
   Turn lifecycle is observed strictly through the runtime adapter's live
   `read_state` and turn-activity correlation alongside post-effect reply
@@ -353,31 +358,32 @@ gives.
     `instrukt company reply` for the addressed message, posting all pieces and
     committing post-effect settlement completes the message.
   - **Bounded failed-turn retry:** When an addressed turn ends in failure
-    (`failed`) without having posted an explicit reply, the company conversation
-    relay retries it after a growing delay (`FAILED_RETRY_DELAY` up to
-    `FAILED_RETRY_LIMIT`, declared in
-    `crates/instrukt-company/src/conversations.rs`), behind new messages, until
-    it receives an explicit reply, a later-admitted settled message from the
-    same member supersedes it, or retries are exhausted. Each retry records a
-    fresh command boundary before dispatch; stale acknowledgements are discarded
-    and recorded for operator status.
+    (`failed`) without having posted an explicit reply, NATS JetStream drives
+    bounded redelivery with backoff, releasing the binding key's active slot
+    during backoff so newer ready messages proceed normally, until an explicit
+    reply is posted or bounded retries are exhausted. Each redelivery uses a
+    fresh attempt boundary so stale acknowledgements are ignored. Each
+    addressed message completes or exhausts its own bounded retries
+    independently; a later completed answer from the same member does not
+    cancel an earlier failed message's pending JetStream retry.
   - **Pre-start vs. post-turn idle distinction:** After send acceptance, a poll
     that sees `input-ready` before the runtime has started the delivered turn
     keeps the message in flight rather than treating it as finished idle. Only
     once live turn correlation confirms the delivered turn started and reached
     a terminal `input-ready` state without posting an explicit reply does
     company treat the turn as finished idle without replying.
-  - **Unrecovered failure or idle-without-reply:** Once bounded failed-turn
+  - **Unrecovered failure or idle-without-reply:** Once bounded JetStream
     retries are exhausted without an explicit reply, or when a confirmed
     addressed turn finishes `input-ready` without posting an explicit reply,
-    the company conversation relay posts a standard user-facing error reply
-    directly through the connector (never exposing internal causes, stack
-    traces, or runtime diagnostics), commits short post-effect settlement
-    recording the unresolved failure cause on company's status surface, and
-    raises operator anomaly alerting owned by
-    `project/instrukt/spec/feature/runner/anomaly-notification`. If posting the
-    error reply fails, the message remains unsettled with its failure recorded
-    and unavailable status open until a subsequent relay pass posts it.
+    the keyed conversation consumer makes one best-effort direct post of a
+    standard user-facing error reply through the connector (never exposing
+    internal causes, stack traces, or runtime diagnostics), records the
+    unresolved failure cause (including any error-reply posting failure) for
+    operator status, raises operator anomaly alerting owned by
+    `project/instrukt/spec/feature/runner/anomaly-notification`, clears any
+    in-memory outage interval for that message, and settles the message
+    (dead-lettering the JetStream message when retries are exhausted). A failed
+    standard error reply post is not retried separately.
 - **Direct operator turns:** A turn started directly in the session's thread by
   a person or another agent carries no addressed company-member speaker and
   posts nothing unless the agent explicitly invokes `instrukt company reply`
@@ -447,73 +453,72 @@ about instrukt's internals:
 | The agent has been unable to work on it for one minute | One message, worded by the connector, beginning with the person's mention: "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again." One best-effort attempt per person and conversation outage. |
 | The agent answers | The agent's explicit reply; the person never repeats their message. |
 | The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
-| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`general/procedure/company-assistance`). |
+| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
 | They are not one of the company's own | The fixed reply above. |
 
 Nothing else is posted: no part names, no causes inside instrukt or the runtime,
 no error codes.
 
-**The minute** is measured per waiting person. Each admitted message without a
-posted reply has its own interval, which opens only on a confirmed failure that
-keeps the agent from the work it waits on; admission and a wait that is merely
-slow open nothing. It starts, if not already open:
-
-- when a start, send, or listing for it is refused or fails;
-- when a wait for the dispatch lock or the conversation's lock times out while
-  it waits;
-- when it has been handed to a turn: at the first failed observation of that
-  turn (session state unobservable) — loss of reachability for work already
-  handed over;
-- when its own turn is observed ended failed and awaits retry;
-- when posting a standard error reply for it through the connector fails; the
-  interval then starts when posting fails and stays open until posting succeeds.
-
-It ends, for that message only: when the runtime accepts its hand-over (a
-redelivery included); when its own turn is observed running again; when a turn
-it waits behind is observed running; or when its explicit reply or standard
-error reply is posted. A reply to another person, a read showing an idle,
-archived, or absent session, an empty read, and a refused attempt end nothing.
-A person's interval is the earliest among their unanswered messages. Each
-connector evaluates notice eligibility from instrukt-owned durable state and
-the clock alone at least once per intake interval while an admitted message of
-its company has no posted reply. A provider read for one member leaves the
-eligibility evaluation and other members' reads free to proceed.
+**The minute** is measured per waiting person in process memory while the
+runner runs (`sdlc/policy/state-storage`: transient outage timers stay
+ephemeral). Each admitted message without a posted reply opens an in-memory
+outage interval only on a confirmed failure that keeps the agent from the work
+it waits on (refused or failed start, send, context read, or turn observation;
+or a failed turn awaiting JetStream retry); admission and a wait that is merely
+slow open nothing. It ends when the runtime accepts hand-over, its turn is
+observed running again, its explicit reply posts, or the message settles as
+unrecovered or idle-without-reply. A person's interval is the earliest among
+their waiting messages. Each connector evaluates notice eligibility in memory
+against the clock at least once per intake interval while an admitted message
+is waiting.
 
 **The one notice** is one best-effort attempt per person and conversation
-outage, using that person's effective no-work interval above. Admission and a
-healthy wait create no outage. Confirmed work or answer recovery clears the
-attempt marker; a later failure can earn a new notice.
+outage within the running runner process, deduplicated in process memory.
+Admission and a healthy wait create no outage. Confirmed work or answer
+recovery clears the in-memory attempt marker so a later outage can earn a new
+notice. A failed post or lost response does not schedule a second attempt in
+the same outage, and notice ordering against an answer is best effort.
 
-The decision transaction rechecks eligibility and records the attempt timestamp
-before provider I/O. A failed post, a lost response or a crash after that record
-never schedules another notice attempt in the same outage. A failure remains
-visible to the operator. Notice delivery and ordering against an answer are best
-effort: a post already in flight can arrive after recovery. No provider read-back
-or shared notice/answer post lock establishes notice delivery.
+Outage intervals and notice markers reset on a runner process restart: after a
+restart during a prolonged outage, a fresh one-minute observation window begins
+and at most one additional best-effort unavailability notice can be posted in
+the new runner lifetime.
 
-The intake interval is declared with the conversation core. The read-back answering bound, reporting period and scan overlap are
-declared in `crates/instrukt-company/src/conversations/read_back.rs`.
+The intake interval, read-back answering bound, and reconnect scan overlap are
+code-owned constants declared with the company conversation core
+(`project/instrukt/spec/domain/company`).
 
 ### After the agent was offline
 
 A connector reads back what was written while it was not connected
-(`project/instrukt/spec/feature/company/slack-connector`). A message written
-within the answering bound that is addressed and not yet retained is admitted and
-answered like a live one. An older one is not answered and is named to the
-operator in `instrukt events status` for the reporting period, once per message
+(`project/instrukt/spec/feature/company/slack-connector`), using a minimal
+per-connector reconnect watermark in the primary state database together with
+JetStream native message-ID deduplication (with no separate read-back database,
+per-page cursor persistence, or multi-table gap-repair store). A message
+written within the answering bound that is addressed and not yet delivered is
+published onto the runner's NATS JetStream conversation lane under its
+deterministic provider message identity and answered like a live one; JetStream
+native deduplication drops repeats across overlapping or restarted scans. An
+older addressed message discovered between a previously saved watermark and the
+start of the answering bound is not answered and is named to the operator
+through anomaly notification
 (`project/instrukt/spec/feature/runner/anomaly-notification`).
 
-Read-back runs alongside the connection and intake. A repeated read skips
-messages by provider identity. An admitted offline message uses the same
-delivery receipt rule for context as a live message: earlier messages absent
-from the durable receipt record supply context. A send to a retained session
-uses the same durable command identity and replay path as a live message.
-The saved window decides whether a recovered message is answered. The
-saved question waits until its required context can be read.
-An interrupted scan resumes its saved window and provider page before
-covering the interval since that window began. Scan failures and older
-missed messages are visible to the operator without posting a diagnostic in
-the conversation.
+Read-back runs alongside the connection and live intake. An admitted offline
+message fetches accompanying context and uses the same deterministic idempotent
+send boundary as a live message, retrying through JetStream until its required
+context can be read. Only a completed scan advances the connector's reconnect
+watermark; an interrupted scan restarts from the unadvanced watermark on the
+next reconnect pass. Scan failures and older missed messages are visible to the
+operator without posting a diagnostic in the conversation.
+
+When no prior reconnect scan has completed, the initial scan window starts one
+answering bound back (with no earlier pre-first-scan lookback). Older missed
+messages are surfaced through anomaly notification and are not retained in
+`instrukt events status` after the scan completes and advances the watermark;
+if a scan is interrupted before completing, an older missed message may be
+notified again on the next reconnect pass. No per-channel gap-repair spans or
+mid-scan provider page cursors are persisted.
 ### Company knowledge source-format admission
 
 Knowledge-proposal admission uses the ordinary company project source model:
@@ -575,9 +580,9 @@ And no subscribed procedure is activated by that message
 
 ```gherkin
 Given a member addresses the agent and a failure shows the agent cannot work on it
-When a minute passes from that failure without the agent working on the message
+When a minute passes within a running runner without the agent working on the message
 Then the assistant makes one best-effort attempt to notify the member, beginning with their mention, that it is temporarily unavailable, that their message is saved and that they need not send it again
-And writing again during that outage brings no second attempt
+And writing again during that outage while the runner keeps running brings no second attempt
 And another member waiting in the same conversation can get their own notice
 And recovery allows a later outage to earn a new notice
 And the member's answer follows once the agent has done the work
@@ -600,15 +605,11 @@ And a recovery command for a session with shell metacharacters can be retried in
 ```gherkin
 Scenario: The member receives the answer after a retry
   Given the assistant's work on a member's question ends in failure
-  When the assistant can work on the question again within its retry bound
+  When the assistant can work on the question again within its bounded retry attempts
   Then the member receives the explicit reply without sending the question again, allowing a repeat after an uncertain post
   And progress from the unsuccessful work is never posted as the answer
-  And another member can be answered while the failed question waits
-  And each outage that earns an unavailable notice gets at most one best-effort attempt
-  And a send with a lost response and no runtime record is retried with the same command identity once the runtime is idle
-  And if the original dispatch reaches the runtime after a runner restart and its retry, only one turn takes the question
-  And an outage before dispatch keeps a saved question retryable even past the reconciliation bound
-  And later questions reach the assistant after the saved question without a duplicate delivery
+  And another member can be answered while the failed question waits in retry backoff
+  And a send retried with the same command identity after a lost response or runner restart starts at most one turn for that question
 ```
 
 ### UC-CV11: Onboard a company while the runner runs
@@ -624,16 +625,20 @@ When the operator removes the company home
 Then its connector disconnects
 ```
 
-### UC-CV12: Be answered while a project's event responses are not admitted
+### UC-CV12: Require local messaging transport for company conversations while isolating unrelated project findings
 
 ```gherkin
-Given a computer serves a company and a project that switches on event responses without the event transport they need
-When a member addresses the company's agent
-Then the agent's answer appears in that conversation
+Given a computer declares a company connector without local messaging transport configured
+When the runner admits configuration
+Then the company's conversations are withheld with an operator finding naming `instrukt install`
+When local messaging transport is configured while an unrelated project's module configuration is not admitted
+Then a member addressing the company's agent is answered normally in that conversation
 ```
 
 Which project layers are admitted for events, and how status names one that is
-not, is `project/instrukt/spec/feature/runner/work-dispatch`.
+not, is `project/instrukt/spec/feature/runner/work-dispatch`; plain non-runner
+CLI availability without messaging transport is
+`project/instrukt/spec/feature/runner/module-installation`.
 
 ### UC-CV13: Be answered for a message written while the assistant was offline
 
@@ -674,10 +679,9 @@ pieces confirmed is UC-CV14; this id is not reused.
 
 ```gherkin
 Given a member is still waiting after the assistant failed to answer an earlier question
-When they ask another question and the assistant completes it
-Then the later question is served even while the earlier one remains unserved
-And its completion clears the earlier failure from the member's status
-And a subsequent outage can earn its own notice
+When they ask another question while the earlier question waits in retry backoff
+Then the later question is served and answered without waiting for the earlier question's retry backoff
+And the earlier failed question finishes or exhausts its own bounded retries independently
 ```
 
 ### UC-CV20: A member keeps their question after native terminal presence
@@ -831,3 +835,5 @@ Then the command is refused naming the unresolved target and nothing is posted
 - [project/instrukt/spec/feature/runner/session-continuity](../runner/session-continuity.md)
 - [project/instrukt/spec/feature/runner/mcp-access](../runner/mcp-access.md)
 - [project/instrukt/spec/feature/configuration/company-homes](../configuration/company-homes.md)
+- [project/instrukt/adr/0003-two-store-sqlite-ceiling](../../../adr/0003-two-store-sqlite-ceiling.md)
+- [project/instrukt/adr/0004-nats-single-messaging-spine-for-runner](../../../adr/0004-nats-single-messaging-spine-for-runner.md)

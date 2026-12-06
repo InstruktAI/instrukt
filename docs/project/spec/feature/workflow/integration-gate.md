@@ -218,13 +218,20 @@ integrator neither renders nor requires a new skill rendering in its candidate.
 A refused or non-reproducible entrypoint leaves the candidate unpromoted under
 the existing remediation routes. For a company home without CI,
 `instrukt docs render --check` on the exact candidate supplies the local
-rendering evidence. Existing exact-head independent review and candidate gates
-remain in force. Proposal admission is still the company context's answer
-(`project/instrukt/spec/domain/company`), including its explicit root rendered
-entrypoint case; changing company source format adds no proposal authority.
-The commit that carries the rendering is covered by reproduction (Review
-coverage of a candidate) and owes no review of its own, as a mechanical change
-owes none (`general/policy/commits`).
+rendering evidence. Exact-head independent review and candidate gates apply
+uniformly to every company proposal arriving through `runner.proposal_approved`
+— whether from a recorded local proposal or a trusted human pull request
+(`project/instrukt/spec/domain/company`,
+`project/instrukt/spec/feature/runner/pull-request-review`). The standing
+integrator remains the sole writer of the company's canonical branch,
+composing the approved head, rendering and checking root `AGENTS.md`,
+verifying CI or the local check, and fast-forwarding the canonical branch;
+instrukt itself never moves the canonical branch directly. Proposal admission
+is the company context's answer (`project/instrukt/spec/domain/company`),
+including its explicit root rendered entrypoint case; changing company source
+format adds no proposal authority. The commit that carries the rendering is
+covered by reproduction (Review coverage of a candidate) and owes no review of
+its own, as a mechanical change owes none (`general/policy/commits`).
 
 ### Recovery of a red canonical branch
 
@@ -265,12 +272,14 @@ On each tick, before dispatch, the runner observes remote main with Git and
 fetches the observed commits without a GitHub API call. When remote main is
 ahead, it fast-forwards the clean project checkout's local main to that exact
 commit with `git merge --ff-only --no-overwrite-ignore`. The existing post-merge
-hook publishes documentation and hands the revision to blueprint when enabled.
-This runs for considered projects with todos or events enabled, independently
-of the events switch. Equal heads require no merge. Dirty checkouts, a checkout
-on another branch, failed fetches and non-fast-forward history are reported;
-no checkout is forced, switched, stashed or discarded. A later tick retries.
-The integrator promotes remote main; it no longer synchronizes other checkouts.
+hook publishes documentation and, whenever `modules.todos` is enabled
+(blueprint implicitly active), hands the revision to blueprint. This runs for
+considered projects whenever `modules.todos` is enabled or the host has
+`runner.runtime` configured. Equal heads require no merge. Dirty checkouts, a
+checkout on another branch, failed fetches and non-fast-forward history are
+reported; no checkout is forced, switched, stashed or discarded. A later tick
+retries. The integrator promotes remote main; it no longer synchronizes other
+checkouts.
 
 `runner.main_failing` wakes the integrator for revert-first recovery. The
 existing recovery obligation keeps subsequent deliveries from building on the

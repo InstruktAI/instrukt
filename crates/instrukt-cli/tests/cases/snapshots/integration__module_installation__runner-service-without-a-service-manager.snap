@@ -1,8 +1,12 @@
 ---
 source: crates/instrukt-cli/tests/cases/module-installation.rs
-assertion_line: 2217
 expression: "masked(&bare.env, &String::from_utf8_lossy(&unmet.get_output().stdout))"
 ---
+externally_supplied: nats |  | projects:  | operator-owned local NATS server: configuration and service unchanged
 unmet: runner service |  | projects: company:acme | no service manager keeps a process running
+reused: runtime project | [TMP]/assistance-docs | projects: project assistance-docs | runtime project [PROJECT]
 reused: runtime project | [TMP]/home/.instrukt/companies/acme | projects: company acme | runtime project [PROJECT]
+installed: runtime project | [TMP]/home/.instrukt/platform | projects: platform | created runtime project [PROJECT]
+unmet: wake-up | [TMP]/home/.instrukt-crontab | projects: assistance-docs | file_only: not registered
 unmet: runner service: conversations need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running
+unmet: wake-up: file_only: cron table is materialized but not registered; configure native scheduling for wake-up

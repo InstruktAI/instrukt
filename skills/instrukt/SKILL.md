@@ -37,8 +37,15 @@ Guide the human's request from the observed state:
   existing docs and conventions into `docs/project/` and `docs/project/index.yaml`.
   The first commit to main starts publication; leave that commit pending until
   the human directs it.
-- **Configure or switch a module:** adopted project repositories inherit
-  `modules.todos: true` by default while `modules.events` stays opt-in. For
+- **Configure or switch a module:** two switches remain: project-only
+  `modules.todos` (default `true` for adopted project repositories, which also
+  enables blueprint implicitly; set `modules.todos: false` on company homes,
+  docs-only repos, or non-GitHub/core-only repositories without an integrator)
+  and global-only `modules.history` (default `true` machine-wide). Event
+  transport and standing procedure activation have no `modules.events` toggle
+  — they are active automatically whenever `runner.runtime` is configured in
+  the global layer (or on a dedicated receive-only ingress host), while plain
+  non-runner CLI machines without `runner.runtime` remain NATS-free. For
   todos, establish from status whether the project's code is on GitHub; for a
   non-GitHub or core-only repository without an integrator, opt out explicitly
   with `modules.todos: false` via `instrukt config patch`. Establish the chosen
@@ -68,7 +75,7 @@ Guide the human's request from the observed state:
   (binary, adopted repositories, runtime, models, GitHub Apps, modules); to
   onboard a company (company home, members, connectors, and business services),
   load
-  `instrukt docs get general/procedure/company/onboarding/overview --closure`
+  `instrukt docs get company/procedure/onboarding/overview --closure`
   once platform setup stands.
 
 Ask for human-owned choices: runtime, which documentation repository to adopt

@@ -14,9 +14,12 @@ use std::sync::Mutex;
 use instrukt_core::ids::CommitSha;
 use instrukt_core::interfaces::ReviewReadiness;
 
+use super::_eligibility::TrustedAuthor;
 use super::{REMOTE, ReviewPass};
 use crate::events::Event;
-use crate::interfaces::{CompanyPorts, ProposalOpening, ProposalPull, ProposalStoreCondition};
+use crate::interfaces::{
+    CompanyPorts, ProposalOpening, ProposalPull, ProposalSource, ProposalStoreCondition,
+};
 
 /// The references this running process already raised as anomalies, so
 /// each is raised once per process.
@@ -55,9 +58,9 @@ fn proposal_heads(listing: &str, canonical: &str) -> Vec<(String, CommitSha)> {
 /// Steps one to four of a company home's pass, before the listing of open
 /// pull requests: the proposal credential's readiness asked once, the
 /// pruning fetch that stands in for the pass's own, and a pull request
-/// opened for each admitted proposal head no pull request has had as its
-/// head, when the credential is met. A failed fetch ends the pass, which
-/// the next tick tries again.
+/// opened for each admitted recorded local proposal head no pull request has
+/// had as its head, when the credential is met. A failed fetch ends the pass,
+/// which the next tick tries again.
 pub(super) fn open(pass: &ReviewPass<'_>, company: &dyn CompanyPorts) -> Result<(), String> {
     let project = &pass.project.slug;
     let root = &pass.project.root;
@@ -99,7 +102,7 @@ pub(super) fn open(pass: &ReviewPass<'_>, company: &dyn CompanyPorts) -> Result<
     .map_err(|error| error.to_string())?;
     for (branch, head) in proposal_heads(&listing, &canonical) {
         let opened = company
-            .admitted_proposal(pass.home, root, &head)
+            .admitted_proposal(pass.home, root, &head, ProposalSource::Recorded)
             .map_err(|error| error.0)
             .and_then(|admitted| {
                 if !admitted || pass.port.heads_pull(pass.repository, &head, pass.clock)? {
@@ -135,10 +138,12 @@ pub(super) fn open(pass: &ReviewPass<'_>, company: &dyn CompanyPorts) -> Result<
     Ok(())
 }
 
-/// Step five: for each open eligible pull request whose current head is an
-/// admitted proposal holding a current approving verdict that covers the
-/// canonical branch, `runner.proposal_approved` with that verdict's pinned
-/// base.
+/// Step five: for each open eligible pull request, maps its classified author
+/// kind to its [`ProposalSource`] (`TrustedHumanPullRequest` for trusted human
+/// authors, `Recorded` for configured App bots) and, when company admits the
+/// current head for that source and work holds a current approving verdict
+/// covering the canonical branch, logs `runner.proposal_approved` with that
+/// verdict's pinned base.
 pub(super) fn hand_off(
     pass: &ReviewPass<'_>,
     company: &dyn CompanyPorts,
@@ -146,8 +151,12 @@ pub(super) fn hand_off(
 ) {
     let project = &pass.project.slug;
     for pull in eligible {
+        let source = match pull.author {
+            TrustedAuthor::Human => ProposalSource::TrustedHumanPullRequest,
+            TrustedAuthor::Bot => ProposalSource::Recorded,
+        };
         let approved = company
-            .admitted_proposal(pass.home, &pass.project.root, &pull.head)
+            .admitted_proposal(pass.home, &pass.project.root, &pull.head, source)
             .map_err(|error| error.0)
             .and_then(|admitted| match admitted {
                 true => pass.port.approved_head(project, &pull.head),

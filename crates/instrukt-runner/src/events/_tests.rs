@@ -95,7 +95,6 @@ fn a_todo_subject_is_distinct_from_its_project_origin() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn declared_project_ownership_survives_the_wire() {
     let mut ctx = context();
@@ -109,7 +108,6 @@ fn declared_project_ownership_survives_the_wire() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn ownerless_is_not_an_unresolved_lookup() {
     let mut ctx = context();
@@ -123,7 +121,6 @@ fn ownerless_is_not_an_unresolved_lookup() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn missing_project_owner_metadata_never_fabricates_ownerlessness() {
     let mut ctx = context();

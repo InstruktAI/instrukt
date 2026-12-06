@@ -1,5 +1,7 @@
 //! The HTTP adapter: what an answer or a transport failure means, after the
 //! part's service rules, and the moment `Retry-After` names.
+use std::io;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use http::HeaderMap;
@@ -85,6 +87,8 @@ pub async fn read_bounded_body(
     Ok(body)
 }
 
+static SHARED_NO_REDIRECT_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
 /// Builds a `reqwest::Client` with the workspace's shared timeouts, User-Agent,
 /// TLS (`rustls`), and redirect policy.
 pub fn build_client(config: &ClientConfig) -> Result<reqwest::Client, reqwest::Error> {
@@ -97,6 +101,24 @@ pub fn build_client(config: &ClientConfig) -> Result<reqwest::Client, reqwest::E
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
     builder.build()
+}
+
+/// Returns a process-wide cached `reqwest::Client` with workspace defaults and
+/// redirects disabled so middleware-layer redirect and auth-header policies
+/// remain authoritative.
+pub fn shared_no_redirect_client() -> io::Result<reqwest::Client> {
+    match SHARED_NO_REDIRECT_CLIENT.get_or_init(|| {
+        build_client(&ClientConfig {
+            follow_redirects: false,
+            ..ClientConfig::default()
+        })
+        .map_err(|error| error.to_string())
+    }) {
+        Ok(client) => Ok(client.clone()),
+        Err(message) => Err(io::Error::other(format!(
+            "cannot build shared HTTP client: {message}"
+        ))),
+    }
 }
 
 /// Classifies a `reqwest::Error` directly through the outside gate's HTTP rules.
@@ -269,6 +291,8 @@ mod tests {
     use http::HeaderMap;
     use jiff::Timestamp;
     use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     fn now() -> Timestamp {
         "2026-11-20T10:00:00Z".parse().unwrap()
@@ -494,5 +518,32 @@ mod tests {
             super::redact_url("not a url with secret"),
             super::INVALID_URL_PLACEHOLDER
         );
+    }
+
+    #[tokio::test]
+    async fn shared_no_redirect_client_reuses_client_and_does_not_follow_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await.unwrap();
+                let response = "HTTP/1.1 302 Found\r\nLocation: /redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let url = format!("http://{addr}/start");
+        let first = super::shared_no_redirect_client().unwrap();
+        let second = super::shared_no_redirect_client().unwrap();
+
+        let resp1 = first.get(&url).send().await.unwrap();
+        assert_eq!(resp1.status(), http::StatusCode::FOUND);
+
+        let resp2 = second.get(&url).send().await.unwrap();
+        assert_eq!(resp2.status(), http::StatusCode::FOUND);
+
+        server.await.unwrap();
     }
 }

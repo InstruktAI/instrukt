@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/agent-entrypoints.rs
-expression: "hook_status.replace(&repo.head(), \"[SHA]\")"
+expression: "hook_status.replace(&repo.head(), \"[SHA]\").replace(&pushed_head, \"[PUSHED_SHA]\")"
 ---
 hooks directory: [TMP]/company-acme/.git/hooks
 runs recorded for the repository at [TMP]/company-acme/.git
@@ -15,3 +15,5 @@ post-rewrite: current
   last run: none
 post-checkout: current
   last run: none
+pre-push: current
+  last run: graph generation started for [PUSHED_SHA]

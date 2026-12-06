@@ -48,12 +48,15 @@ impl GraphBuilder {
     }
 }
 
-/// A project `demo` with the blueprint module on.
+/// A project `demo` with todos (and therefore blueprint) on.
 fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules:\n  blueprint: true\n",
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules:\n  todos: true\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     repo.write("src/a.rs", "");
     repo.commit("feat: start");
@@ -184,15 +187,18 @@ fn an_agent_learns_what_depends_on_the_files_it_changes() {
       src/z.rs z
     ");
 
-    // With the module off the command refuses and names the switch.
+    // With the todos module off the command refuses and names the switch.
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules:\n  blueprint: false\n",
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules:\n  todos: false\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     let assert = env
         .run(repo.path(), ["blueprint", "affected", "src/a.rs"])
         .failure();
     let output = assert.get_output();
     assert!(output.stdout.is_empty());
-    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"instrukt: the blueprint module is off; switch it on with `modules.blueprint: true` in instrukt.yaml");
+    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"instrukt: blueprint is off (enabled whenever `modules.todos` is active for an adopted project; remove `modules.todos: false` or set `modules.todos: true` in instrukt.yaml)");
 }

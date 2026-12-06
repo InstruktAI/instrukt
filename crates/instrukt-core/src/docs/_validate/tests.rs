@@ -97,7 +97,7 @@ fn with_todos_on_unknown_slugs_and_undeclared_roles_are_findings() {
     let c = corpus(&[
         ("docs/project/procedure/p.md", &procedure(PENDING_BUILDER)),
         (
-            "docs/general/procedure/company-assistance.md",
+            "docs/domain/company/procedure/assistance.md",
             &procedure("role: company-agent\n"),
         ),
     ]);
@@ -351,12 +351,15 @@ fn requires_run(project_modules: &str) -> Vec<Finding> {
     std::fs::create_dir_all(home.path().join(".instrukt")).unwrap();
     std::fs::write(
         home.path().join(".instrukt/instrukt.yaml"),
-        "schema_version: 12\nmodules:\n  todos: false\n",
+        format!("schema_version: {}\n", crate::config::GLOBAL_SCHEMA_VERSION),
     )
     .unwrap();
     std::fs::write(
         repo.path().join(CONFIG_FILE_NAME),
-        format!("schema_version: 6\nproject: demo\nrequires: [todos]\n{project_modules}"),
+        format!(
+            "schema_version: {}\nproject: demo\nrequires: [todos]\n{project_modules}",
+            crate::config::PROJECT_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let home = Home::at_user_home(home.path().to_path_buf());
@@ -372,7 +375,7 @@ fn requires_run(project_modules: &str) -> Vec<Finding> {
 
 #[test]
 fn requires_naming_a_module_that_is_off_is_a_configuration_finding() {
-    let found = requires_run("");
+    let found = requires_run("modules:\n  todos: false\n");
     assert_eq!(codes(&found), [FindingCode::RequiresModuleOff]);
     assert_eq!(found[0].path, Path::new(CONFIG_FILE_NAME));
     assert!(requires_run("modules:\n  todos: true\n").is_empty());
@@ -400,7 +403,7 @@ fn validate_project_docs(
     std::fs::create_dir_all(home_dir.path().join(".instrukt")).unwrap();
     std::fs::write(
         home_dir.path().join(".instrukt/instrukt.yaml"),
-        "schema_version: 12\n",
+        format!("schema_version: {}\n", crate::config::GLOBAL_SCHEMA_VERSION),
     )
     .unwrap();
     if publish_sdlc {
@@ -408,7 +411,10 @@ fn validate_project_docs(
     }
     std::fs::write(
         repo_dir.path().join(CONFIG_FILE_NAME),
-        format!("schema_version: 7\nproject: demo\n{project_yaml_extra}"),
+        format!(
+            "schema_version: {}\nproject: demo\n{project_yaml_extra}",
+            crate::config::PROJECT_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     for (rel, content) in files {
@@ -578,4 +584,18 @@ fn pending_companion_adding_role_to_project_procedure_validates_against_declared
     )
     .unwrap();
     assert_eq!(codes(&checked.findings), [FindingCode::RoleUndeclared]);
+}
+
+#[test]
+fn project_position_cannot_publish_a_platform_responsibility() {
+    let c = corpus(&[(
+        "docs/project/procedure/invalid.md",
+        &procedure("role: responder\nsubscriptions: ['*']\nsubscription_home: platform\n"),
+    )]);
+    let found = run(&c, &CoreWiring::default(), &[]);
+    assert_eq!(codes(&found), [FindingCode::SubscriptionReachInvalid]);
+    assert_eq!(
+        found[0].path,
+        Path::new("docs/project/procedure/invalid.md")
+    );
 }

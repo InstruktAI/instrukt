@@ -8,3 +8,4 @@ post-commit: written
 post-merge: written
 post-rewrite: written
 post-checkout: written
+pre-push: written

@@ -22,6 +22,7 @@ hook sections: created
   post-merge: written
   post-rewrite: written
   post-checkout: written
+  pre-push: written
 claims of the first sync (nothing is published until it runs):
   docs/general/: free; the sync claims it
   docs/domain/free/: free; the sync claims it

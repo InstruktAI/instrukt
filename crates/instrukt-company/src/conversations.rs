@@ -1,28 +1,23 @@
 //! Conversations (`conversations` spec): a person addresses a company's
-//! agent through a connector; each conversation is bound to one plain agent
-//! session in the company's home, every addressed message is its own turn,
-//! and the agent replies explicitly via `instrukt company reply` (and may
-//! optionally publish short active-turn progress via `instrukt company status`).
-//! No event is emitted and no subscribed procedure is activated on this path.
-//!
-//! The record moves each addressed message through its stages: received
-//! (retained, with its sender's connector identity, before the connector
-//! acknowledges it), refused (its provider's record shows its sender is not
-//! one of the company's own), pending (its sender admitted and its
-//! accompanying messages captured), sent (accepted by the runtime as its own
-//! turn), failed (its turn failed without a reply), and answered (its explicit
-//! reply or terminal standard error reply was posted directly through the
-//! connector and settled).
+//! agent through a thin protocol connector that publishes onto the runner's
+//! local NATS JetStream conversation stream (`INSTRUKT_CONVERSATIONS`); a
+//! keyed-concurrency consumer delivers each addressed message as its own turn
+//! into the one plain agent session bound to that conversation, and the agent
+//! replies explicitly via `instrukt company reply` (and may optionally publish
+//! short active-turn progress via `instrukt company status`).
+//! Company inbound conversation traffic stays strictly isolated from general
+//! event procedure subscriptions (`UC-CV5`).
 
 mod _availability;
 mod _cold_history;
 mod _delivery;
 mod _delivery_identity;
 mod _envelopes;
+mod _ephemeral;
+mod _handler;
 mod _intake;
 mod _outbound;
 mod _ports;
-mod _relay;
 mod _speaker;
 mod _status;
 mod _store;
@@ -31,27 +26,24 @@ mod _turns;
 pub mod read_back;
 
 pub mod envelopes {
+    pub(crate) use super::_envelopes::control_field;
     pub use super::_envelopes::{
         ContextBody, ContextLine, MemberEnvelope, Span, context_body, member, segment,
     };
-    pub(crate) use super::_envelopes::{control_field, delivery_boundary};
 }
 
 pub use _availability::{
-    INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_posted,
-    notice_step, notices, unfinished,
+    INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
+    notices, unfinished,
 };
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
-pub(crate) use _intake::context_exclusions;
-pub use _intake::{
-    Intake, Refusal, Unread, admitted, admitted_demand, captured, demand, intake_failed,
-    refusal_posted, refusals, refused, retain_with_policy, unread, waiting,
-};
+pub use _ephemeral::EphemeralTracker;
+pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
 pub use _outbound::{
     ExplicitReply, PostedOutreach, PostedReply, list_targets, send_explicit_reply, send_outreach,
+    split,
 };
 pub use _ports::Ports;
-pub use _relay::{ANSWER_OPERATOR_BOUND, relay_state, split};
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
     speaker_within,
@@ -60,7 +52,10 @@ pub use _status::{
     ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, connector_state,
     status, status_at,
 };
-pub use _store::{COMPANY_SCOPE_CONVERSATION, company_key, key, outstanding};
+pub use _store::{
+    AttemptStatus, COMPANY_SCOPE_CONVERSATION, MAX_SETTLED_TURNS_PER_BINDING,
+    SETTLED_TURN_RETENTION, company_key, key, prune_removed_connectors, prune_settled_turns,
+};
 pub use _turn_status::{
     MAX_STATUS_BYTES, StatusText, TURN_STATUS_SCHEMA_VERSION, TurnStatusFile, TurnStatusIdentity,
     TurnStatusSummary, read_turn_status, set_turn_status,

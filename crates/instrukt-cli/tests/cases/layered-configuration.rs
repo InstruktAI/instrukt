@@ -8,7 +8,7 @@ use crate::fixtures::{documented, mapped, t3};
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use instrukt_core::config::{
-    COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, Revision,
+    COMPANY_SCHEMA_VERSION, FindingKind, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, Revision,
 };
 
 fn write_global(env: &TestEnv, text: &str) {
@@ -37,7 +37,7 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
-const MACHINE: &str = "schema_version: 12\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
+const MACHINE: &str = "schema_version: 13\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -45,14 +45,14 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 12\nblueprint:\n  engine: machine-engine\nmodules:\n  todos: true\n",
+        "schema_version: 13\nblueprint:\n  engine: machine-engine\n",
     );
     let own = project(
         &env,
         "own",
-        "schema_version: 6\nproject: own\nblueprint:\n  engine: graphify\nmodules:\n  todos: false\n",
+        "schema_version: 8\nproject: own\nblueprint:\n  engine: graphify\nmodules:\n  todos: false\n",
     );
-    let other = project(&env, "other", "schema_version: 6\nproject: other\n");
+    let other = project(&env, "other", "schema_version: 8\nproject: other\n");
 
     let read = |repo: &Repo, args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     insta::assert_snapshot!(read(&own, &["config", "get", "blueprint.engine"]), @"graphify");
@@ -64,18 +64,17 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
         @"machine-engine"
     );
 
-    // Without an explicit global modules.todos, adopted projects default on while
-    // events stays off and global-only / unadopted reads default off; explicit
-    // global or project layers override in precedence order (project > global > default).
-    write_global(&env, "schema_version: 12\n");
+    // Adopted projects default `modules.todos` on while unadopted / global-only reads
+    // default off; `modules.history` is global-only and defaults on.
+    write_global(&env, "schema_version: 13\n");
     let unadopted = env.git_repo("unadopted");
     let opt_in = project(
         &env,
         "opt-in",
-        "schema_version: 7\nproject: opt-in\nmodules:\n  todos: true\n",
+        "schema_version: 8\nproject: opt-in\nmodules:\n  todos: true\n",
     );
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"true");
-    insta::assert_snapshot!(read(&other, &["config", "get", "modules.events"]), @"false");
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"true");
     insta::assert_snapshot!(read(&own, &["config", "get", "modules.todos"]), @"false");
     insta::assert_snapshot!(
         read(&other, &["config", "get", "--global", "modules.todos"]),
@@ -83,8 +82,8 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 12\nmodules:\n  todos: false\n");
-    insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"false");
+    write_global(&env, "schema_version: 13\nmodules:\n  history: false\n");
+    insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
 
@@ -317,25 +316,28 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     let repo = project(
         &env,
         "kept",
-        "schema_version: 7\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
+        "schema_version: 8\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
     );
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 12; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 13; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 12; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 13; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 12; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 13; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
     );
 
     let upgraded = env
-        .run(env.home(), ["install", "--module", "blueprint", "--json"])
+        .run(
+            env.home(),
+            ["install", "--module", "conversations", "--json"],
+        )
         .success();
     let report: serde_json::Value = serde_json::from_slice(&upgraded.get_output().stdout).unwrap();
     let notices: Vec<String> = report["notices"]
@@ -347,7 +349,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 12; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 13; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
@@ -371,7 +373,10 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         machine["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
     );
-    assert_eq!(machine["modules"]["blueprint"].as_bool(), Some(true));
+    assert!(
+        machine.get("modules").is_none(),
+        "retired modules.blueprint should be stripped and empty modules pruned: {machine:?}"
+    );
     insta::assert_snapshot!(read(&["config", "get", "ticks"]), @"off");
     insta::assert_snapshot!(read(&["config", "get", "board"]), @"acme/7");
     insta::assert_snapshot!(
@@ -514,11 +519,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 13 is newer than this instrukt supports (12); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 14 is newer than this instrukt supports (13); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 13, newer than this instrukt supports (12); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 14, newer than this instrukt supports (13); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -773,8 +778,11 @@ fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
     let repo = project(&env, "legacy-kinds", legacy_project);
 
     env.run(repo.path(), ["config", "validate"]).success();
-    env.run(env.home(), ["install", "--module", "blueprint", "--json"])
-        .success();
+    env.run(
+        env.home(),
+        ["install", "--module", "conversations", "--json"],
+    )
+    .success();
 
     let migrated_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
@@ -1017,12 +1025,11 @@ fn todos_require_valid_global_llm_screening() {
     std::fs::remove_file(repo_no_cfg.path().join("instrukt.yaml")).unwrap();
     assert!(!repo_no_cfg.path().join("instrukt.yaml").exists());
 
-    // 1. Global layer enables `modules.todos: true` with NO `llm.screening` (and has `modules.events: true` + `nats`).
+    // 1. Global layer has `runner.runtime` + `nats` and NO `llm.screening`;
+    // published project `app` has default-on `modules.todos: true`.
     std::fs::write(
         &global_file,
-        format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules:\n  todos: true\n  events: true\nnats: {{}}\n"
-        ),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats: {{}}\n"),
     )
     .unwrap();
 
@@ -1168,7 +1175,7 @@ fn todos_require_valid_global_llm_screening() {
         .failure();
     let rm_err = stderr(&env, &rm_res);
 
-    // Now test disabling `modules.todos: false` on app and global, then removing `llm.screening` succeeds,
+    // Now test disabling `modules.todos: false` on app, then removing `llm.screening` succeeds,
     // and attempting to re-enable `modules.todos: true` on the project without `llm.screening` is refused.
     let app_rev = Revision::of(repo_with_cfg.read("instrukt.yaml").as_bytes()).to_string();
     env.run(
@@ -1193,7 +1200,7 @@ fn todos_require_valid_global_llm_screening() {
             "--revision",
             &rev,
             "--yaml",
-            "modules:\n  todos: false\nllm: null\n",
+            "llm: null\n",
         ],
     )
     .success();
@@ -1218,4 +1225,500 @@ fn todos_require_valid_global_llm_screening() {
             "missing secret:\n{miss_err}\nremove screening while todos on:\n{rm_err}\nreenable todos without screening:\n{reenable_err}"
         )
     );
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL16
+#[test]
+fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_schema_misuse() {
+    let env = TestEnv::new();
+
+    // 1. Legacy global v12 with retired & misplaced module keys + surviving `history: false`.
+    write_global(
+        &env,
+        "schema_version: 12\nrunner: {runtime: t3}\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n  history: false\n",
+    );
+    let legacy_repo = project(
+        &env,
+        "legacy",
+        "schema_version: 7\nproject: legacy\nmodules:\n  events: true\n  blueprint: true\n  history: true\n  todos: false\nrequires:\n  - events\n  - blueprint\nboard: acme/42\n",
+    );
+
+    // Pre-migration validation succeeds via in-memory upcycling.
+    env.run(legacy_repo.path(), ["config", "validate"])
+        .success();
+
+    // `instrukt install` migrates the global layer 12 -> 13 on disk, preserving `history: false`.
+    env.run(
+        env.home(),
+        ["install", "--module", "conversations", "--json"],
+    )
+    .success();
+    let migrated_global_text =
+        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
+    let migrated_global: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&migrated_global_text).unwrap();
+    assert_eq!(
+        migrated_global["schema_version"].as_u64(),
+        Some(GLOBAL_SCHEMA_VERSION)
+    );
+    insta::assert_snapshot!("retire-migrated-global", migrated_global_text);
+
+    // Patching the legacy project v7 migrates it 7 -> 8, stripping retired/misplaced keys
+    // and pruning the emptied `requires` list while preserving `modules.todos` and `board`.
+    let rev = Revision::of(legacy_repo.read("instrukt.yaml").as_bytes()).to_string();
+    env.run(
+        legacy_repo.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            &rev,
+            "--yaml",
+            "board: acme/43\n",
+        ],
+    )
+    .success();
+    let migrated_project_text = legacy_repo.read("instrukt.yaml");
+    let migrated_project: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&migrated_project_text).unwrap();
+    assert_eq!(
+        migrated_project["schema_version"].as_u64(),
+        Some(PROJECT_SCHEMA_VERSION)
+    );
+    insta::assert_snapshot!("retire-migrated-project", migrated_project_text);
+
+    // 2. Global v12 whose `modules:` contains only retired/misplaced keys prunes `modules:` completely.
+    write_global(
+        &env,
+        "schema_version: 12\nmodules:\n  events: true\n  blueprint: false\n  todos: true\n",
+    );
+    env.run(
+        env.home(),
+        ["install", "--module", "conversations", "--json"],
+    )
+    .success();
+    let pruned_global_text =
+        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
+    let pruned_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(&pruned_global_text).unwrap();
+    assert_eq!(
+        pruned_global["schema_version"].as_u64(),
+        Some(GLOBAL_SCHEMA_VERSION)
+    );
+    insta::assert_snapshot!("retire-pruned-global", pruned_global_text);
+
+    // 3. Current schema (global 13, project 8) rejects retired keys and wrong-layer module keys.
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    write_global(
+        &env,
+        "schema_version: 13\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
+    );
+    let global_findings =
+        instrukt_core::config::validate(&home, &instrukt_core::config::Layer::Global).unwrap();
+    let global_kinds: Vec<FindingKind> = global_findings.iter().map(|f| f.kind).collect();
+    assert_eq!(
+        global_kinds,
+        vec![
+            FindingKind::UnknownKey,
+            FindingKind::UnknownKey,
+            FindingKind::NotPermittedInLayer,
+        ]
+    );
+    let global_validated = env
+        .run(env.home(), ["config", "validate", "--global"])
+        .failure();
+    insta::assert_snapshot!(
+        "retire-current-global-validate",
+        stdout(&env, &global_validated)
+    );
+
+    write_global(&env, "schema_version: 13\n");
+    let invalid_proj = project(
+        &env,
+        "invalid-proj",
+        "schema_version: 8\nproject: invalid-proj\nmodules:\n  events: true\n  blueprint: true\n  history: false\n  todos: false\nrequires:\n  - events\n  - blueprint\n",
+    );
+    let proj_findings = instrukt_core::config::validate(
+        &home,
+        &instrukt_core::config::Layer::Project(invalid_proj.path().to_path_buf()),
+    )
+    .unwrap();
+    let proj_kinds: Vec<FindingKind> = proj_findings.iter().map(|f| f.kind).collect();
+    assert_eq!(
+        proj_kinds,
+        vec![
+            FindingKind::UnknownKey,
+            FindingKind::UnknownKey,
+            FindingKind::NotPermittedInLayer,
+            FindingKind::InvalidValue,
+            FindingKind::InvalidValue,
+        ]
+    );
+    let proj_validated = env
+        .run(invalid_proj.path(), ["config", "validate"])
+        .failure();
+    insta::assert_snapshot!(
+        "retire-current-project-validate",
+        stdout(&env, &proj_validated)
+    );
+
+    // 4. Atomic configuration writes (`instrukt config patch`) refuse retired and
+    // wrong-layer module keys on current-schema layers, leaving each file byte-identical.
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    write_global(&env, "schema_version: 13\n");
+    let global_before = std::fs::read(&global_path).unwrap();
+    let global_rev = Revision::of(&global_before).to_string();
+    let global_refused = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                &global_rev,
+                "--yaml",
+                "modules:\n  events: true\n  blueprint: true\n  todos: true\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&global_path).unwrap(), global_before);
+    insta::assert_snapshot!(
+        "retire-refused-global-patches",
+        stderr(&env, &global_refused)
+    );
+
+    let clean_proj = project(
+        &env,
+        "clean-proj",
+        "schema_version: 8\nproject: clean-proj\nmodules:\n  todos: false\n",
+    );
+    let proj_path = clean_proj.path().join("instrukt.yaml");
+    let proj_before = std::fs::read(&proj_path).unwrap();
+    let proj_rev = Revision::of(&proj_before).to_string();
+    let proj_refused = env
+        .run(
+            clean_proj.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &proj_rev,
+                "--yaml",
+                "modules:\n  events: true\n  blueprint: true\n  history: false\nrequires:\n  - events\n  - blueprint\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
+    insta::assert_snapshot!(
+        "retire-refused-project-patches",
+        stderr(&env, &proj_refused)
+    );
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL17
+#[test]
+fn global_nats_cluster_admits_tls_first_and_plain_while_refusing_invalid_or_non_global() {
+    let env = TestEnv::new();
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    write_global(
+        &env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+        ),
+    );
+
+    // 1. Single-computer global setup omitting `nats.cluster` validates cleanly at schema_version 13.
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+
+    // Explicit TLS-first cluster endpoint is accepted on both atomic patch and validate.
+    let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let got_tls = env
+        .run(
+            env.home(),
+            ["config", "get", "--global", "nats.cluster.url"],
+        )
+        .success();
+    insta::assert_snapshot!(stdout(&env, &got_tls).trim(), @"tls://nats.example.test:443");
+
+    // Existing plain cluster endpoint continues to be accepted.
+    let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "nats:\n  cluster:\n    url: nats://cluster.example.test:4222\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let got_plain = env
+        .run(
+            env.home(),
+            ["config", "get", "--global", "nats.cluster.url"],
+        )
+        .success();
+    insta::assert_snapshot!(stdout(&env, &got_plain).trim(), @"nats://cluster.example.test:4222");
+
+    // Omitting `nats.cluster` again keeps single-computer mode valid.
+    let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "nats:\n  cluster: null\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+
+    // 2. Global schema for `nats.cluster.url` publishes the updated pattern and description.
+    let schema_out = env
+        .run(
+            env.home(),
+            ["config", "schema", "--global", "nats.cluster.url", "--json"],
+        )
+        .success();
+    let schema_json: serde_json::Value =
+        serde_json::from_slice(&schema_out.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(schema_json, @r#"
+    {
+      "type": "string",
+      "pattern": "^(?:nats|tls)://(?:[^/@:?#\\[\\]\\\\<>^|\\s\\u0000-\\u001F\\u007F-\\u009F]+|\\[(?:(?:[0-9A-Fa-f]{1,4}:){6}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|::(?:[0-9A-Fa-f]{1,4}:){5}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){4}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:)?[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){3}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,2}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){2}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,3}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}:(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}|(?:(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})?::)\\]):(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$",
+      "description": "The shared cluster NATS server address: plain `nats://<host>:<port>` or explicit TLS-first `tls://<host>:<port>` (with certificate and hostname verification and no downgrade), without credentials, path, query, or fragment."
+    }
+    "#);
+
+    // 3. Refusals on global `nats.local.url` and `nats.cluster.url` via both atomic patch
+    //    (file left byte-identical) and validate, without echoing credentials or rejected values.
+    let valid_global_bytes = std::fs::read(&global_path).unwrap();
+    let valid_rev = Revision::of(&valid_global_bytes).to_string();
+    let mut refusal_transcript = String::new();
+    let invalid_global_cases = [
+        (
+            "local-tls",
+            "nats:\n  local:\n    url: tls://127.0.0.1:4222\n",
+        ),
+        (
+            "missing-port",
+            "nats:\n  cluster:\n    url: tls://nats.example.test\n",
+        ),
+        (
+            "zero-port",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:0\n",
+        ),
+        (
+            "path",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443/path\n",
+        ),
+        (
+            "query",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443?k=v\n",
+        ),
+        (
+            "fragment",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443#frag\n",
+        ),
+        (
+            "https-scheme",
+            "nats:\n  cluster:\n    url: https://nats.example.test:443\n",
+        ),
+        (
+            "credentials",
+            "nats:\n  cluster:\n    url: tls://user:supersecret@nats.example.test:443\n",
+        ),
+    ];
+    for (label, patch_yaml) in invalid_global_cases {
+        let patch_fail = env
+            .run(
+                env.home(),
+                [
+                    "config",
+                    "patch",
+                    "--global",
+                    "--revision",
+                    &valid_rev,
+                    "--yaml",
+                    patch_yaml,
+                ],
+            )
+            .failure();
+        assert_eq!(
+            std::fs::read(&global_path).unwrap(),
+            valid_global_bytes,
+            "refused patch ({label}) must leave global instrukt.yaml byte-identical"
+        );
+        write_global(
+            &env,
+            &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{patch_yaml}"),
+        );
+        let validate_fail = env
+            .run(env.home(), ["config", "validate", "--global"])
+            .failure();
+        std::fs::write(&global_path, &valid_global_bytes).unwrap();
+        refusal_transcript.push_str(&format!(
+            "=== {label} ===\npatch:\n{}validate:\n{}",
+            stderr(&env, &patch_fail),
+            stdout(&env, &validate_fail)
+        ));
+    }
+
+    // 4. `nats` is refused in project layers and company homes on both patch and validate.
+    let repo = project(
+        &env,
+        "app",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\nmodules: {{todos: false}}\n"
+        ),
+    );
+    let proj_path = repo.path().join("instrukt.yaml");
+    let proj_before = std::fs::read(&proj_path).unwrap();
+    let proj_rev = Revision::of(&proj_before).to_string();
+    let proj_patch_fail = env
+        .run(
+            repo.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &proj_rev,
+                "--yaml",
+                "nats:\n  cluster:\n    url: tls://nats.example.test:443\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\nmodules: {{todos: false}}\nnats:\n  cluster:\n    url: tls://nats.example.test:443\n"
+        ),
+    );
+    let proj_val_fail = env.run(repo.path(), ["config", "validate"]).failure();
+    refusal_transcript.push_str(&format!(
+        "=== project-layer ===\npatch:\n{}validate:\n{}",
+        stderr(&env, &proj_patch_fail),
+        stdout(&env, &proj_val_fail)
+    ));
+
+    env.run(env.home(), ["config", "init", "--company", "acme"])
+        .success();
+    let company_path = env.instrukt_home().join("companies/acme/company.yaml");
+    let company_before = std::fs::read(&company_path).unwrap();
+    let company_rev = Revision::of(&company_before).to_string();
+    let company_patch_fail = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--company",
+                "acme",
+                "--revision",
+                &company_rev,
+                "--yaml",
+                "nats:\n  cluster:\n    url: tls://nats.example.test:443\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&company_path).unwrap(), company_before);
+    let mut company_with_nats = String::from_utf8(company_before.clone()).unwrap();
+    company_with_nats.push_str("nats:\n  cluster:\n    url: tls://nats.example.test:443\n");
+    std::fs::write(&company_path, company_with_nats).unwrap();
+    let company_val_fail = env
+        .run(env.home(), ["config", "validate", "--company", "acme"])
+        .failure();
+    refusal_transcript.push_str(&format!(
+        "=== company-home ===\npatch:\n{}validate:\n{}",
+        stderr(&env, &company_patch_fail),
+        stdout(&env, &company_val_fail)
+    ));
+
+    insta::assert_snapshot!(refusal_transcript, @"
+    === local-tls ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.local.url: expected nats://127.0.0.1:<port>
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.local.url: expected nats://127.0.0.1:<port>
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === missing-port ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === zero-port ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === path ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === query ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === fragment ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === https-scheme ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === credentials ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === project-layer ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/app/instrukt.yaml: nats.cluster.url: not permitted in the project layer (global layer only)
+    validate:
+    [TMP]/app/instrukt.yaml: nats.cluster.url: not permitted in the project layer (global layer only)
+    === company-home ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/companies/acme/company.yaml: nats.cluster.url: not permitted in a company home (global layer only)
+    validate:
+    [TMP]/home/.instrukt/companies/acme/company.yaml: nats.cluster.url: not permitted in a company home (global layer only)
+    ");
 }

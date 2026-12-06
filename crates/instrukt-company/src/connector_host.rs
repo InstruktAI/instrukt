@@ -1,10 +1,12 @@
 //! The connector host of `instrukt run` (`slack-connector` and
 //! `conversations` specs): hosts and admits declared company connectors,
 //! manages their tasks and connection state, runs each connector's
-//! listen/reconnect loop, and delegates per-connection supervision workers to
-//! `_workers`. Each connector is opened from the admitted generation current
-//! at each pass, its secrets resolved from that generation: no connector reads
-//! a company's files.
+//! listen/reconnect loop publishing inbound messages directly to
+//! `INSTRUKT_CONVERSATIONS`, and delegates per-connection supervision workers
+//! (status, unavailable notices, private MCP sign-in DMs, and watermark
+//! reconnect read-back) to `_workers`. Each connector is opened from the
+//! admitted generation current at each pass, its secrets resolved from that
+//! generation: no connector reads a company's files.
 mod _workers;
 
 use std::sync::Arc;
@@ -18,14 +20,17 @@ use tokio::task::{JoinHandle, block_in_place};
 use instrukt_connector::{
     Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind, SecretResolver,
 };
-use instrukt_core::config::{Admitted, AdmittedSecrets, ConnectorAdmit, Current, SessionScope};
+use instrukt_core::config::{Admitted, AdmittedSecrets, Current, Env};
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, RoleName};
+use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
+use instrukt_runner::interfaces::ConversationPublisher;
 use jiff::Timestamp;
 use serde_yaml_ng::Value;
 
-use crate::conversations::{self, ConnectionState};
+use crate::conversations::{
+    self, ConnectionState, EphemeralTracker, InboundConversationMessage, message_id,
+};
 
 /// The target every log statement of the host carries: the module the host
 /// and Slack shared before the cut, so the same settings select it.
@@ -34,9 +39,9 @@ const LOG_TARGET: &str = "instrukt_runner::connectors";
 /// The pause between one connection's end and the next opening.
 const RECONNECT: Duration = Duration::from_secs(1);
 
-/// How long a whole loop (admission, the connection, read-back, an intake
-/// pass) waits after a failure that carries no wait: a local failure or a
-/// defect. A fixed supervision recheck, not a backoff.
+/// How long a whole loop (admission, the connection, read-back) waits after a
+/// failure that carries no wait: a local failure or a defect. A fixed
+/// supervision recheck, not a backoff.
 const RECHECK: Duration = Duration::from_secs(60);
 
 /// When a whole loop tries again after a failure: at the outside gate's
@@ -243,7 +248,9 @@ struct Connection {
     home: Home,
     current: Current,
     connectors: Arc<dyn Connectors>,
-    wake: AsyncSender<()>,
+    ephemeral: Arc<EphemeralTracker>,
+    publisher: Arc<dyn ConversationPublisher>,
+    env: Env,
     company: ProjectSlug,
     key: String,
 }
@@ -259,41 +266,47 @@ impl Connection {
     }
 }
 
+/// Parameters for starting hosted company connector supervision.
+pub struct StartConnections<'a> {
+    pub home: &'a Home,
+    pub current: &'a Current,
+    pub connectors: Arc<dyn Connectors>,
+    pub ephemeral: Arc<EphemeralTracker>,
+    pub publisher: Arc<dyn ConversationPublisher>,
+    pub env: Env,
+    pub supervise: AsyncSender<()>,
+}
+
 /// The connections `instrukt run` holds open, supervised by the run loop.
 pub struct Connections {
     runtime: &'static Runtime,
     home: Home,
     current: Current,
     connectors: Arc<dyn Connectors>,
-    wake: AsyncSender<()>,
+    ephemeral: Arc<EphemeralTracker>,
+    publisher: Arc<dyn ConversationPublisher>,
+    env: Env,
     supervise: AsyncSender<()>,
     hosted: Vec<Hosted>,
-    observed: std::collections::HashSet<ConnectorKey>,
     published: Vec<(String, String)>,
 }
 
 impl Connections {
-    /// Open one connection per declared connector. `wake` tells the relay
-    /// that retained work arrived; `supervise` tells the run loop that a
-    /// connection task ended.
-    pub fn start(
-        home: &Home,
-        current: &Current,
-        connectors: Arc<dyn Connectors>,
-        wake: AsyncSender<()>,
-        supervise: AsyncSender<()>,
-    ) -> Result<Self, conversations::ConversationError> {
+    /// Open one connection per admitted connector. `supervise` tells the run
+    /// loop that a connection task ended.
+    pub fn start(args: StartConnections<'_>) -> Result<Self, conversations::ConversationError> {
         let runtime = instrukt_outside::runtime::runtime()
             .map_err(|error| ConnectorError::new(error.to_string()))?;
         let mut connections = Self {
             runtime,
-            home: home.clone(),
-            current: current.clone(),
-            connectors,
-            wake,
-            supervise,
+            home: args.home.clone(),
+            current: args.current.clone(),
+            connectors: args.connectors,
+            ephemeral: args.ephemeral,
+            publisher: args.publisher,
+            env: args.env,
+            supervise: args.supervise,
             hosted: Vec::new(),
-            observed: Default::default(),
             published: Vec::new(),
         };
         connections.check();
@@ -305,7 +318,9 @@ impl Connections {
             home: self.home.clone(),
             current: self.current.clone(),
             connectors: Arc::clone(&self.connectors),
-            wake: self.wake.clone(),
+            ephemeral: Arc::clone(&self.ephemeral),
+            publisher: Arc::clone(&self.publisher),
+            env: self.env.clone(),
             company: company.clone(),
             key: key.clone(),
         });
@@ -325,7 +340,6 @@ impl Connections {
                 () = admit_connector(&connection) => true,
             };
             if admitted {
-                // Serialize readiness publication with a concurrent stop.
                 let stopping = shutdown.borrow();
                 if !*stopping {
                     connection.connectors.set_ready(
@@ -333,7 +347,6 @@ impl Connections {
                         &connection.key,
                         Some(admitted_identity),
                     );
-                    let _ = connection.wake.try_send(());
                 }
             }
             if admitted {
@@ -364,27 +377,6 @@ impl Connections {
     /// Reconcile hosted connections with the admitted generation.
     pub fn check(&mut self) {
         let admitted = self.current.get();
-        let declared = conversations::demand(&self.home).unwrap_or_default();
-        self.observed.retain(|(company, key)| {
-            declared
-                .iter()
-                .any(|(owner, entry)| owner == company && entry.key == *key)
-        });
-        for (company, declared) in declared {
-            if self
-                .observed
-                .insert((company.clone(), declared.key.clone()))
-                && let Err(error) = conversations::read_back::observe(
-                    &self.home,
-                    &company,
-                    &declared.key,
-                    self.connectors.now(),
-                )
-            {
-                self.observed.remove(&(company, declared.key));
-                tracing::warn!(target: LOG_TARGET, event = "connector_read_back_unrecorded", %error);
-            }
-        }
         let demand = conversations::admitted_demand(&admitted);
         for hosted in &self.hosted {
             if identity(&admitted, &hosted.company, &hosted.key).as_ref() != Some(&hosted.identity)
@@ -468,8 +460,6 @@ impl Drop for Connections {
                 }
             }
         };
-        // Drain hosted tasks before returning whenever the caller can block:
-        // synchronously, or via `block_in_place` on a multi-thread Tokio worker.
         match Handle::try_current() {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
                 tokio::task::block_in_place(|| self.runtime.block_on(finish));
@@ -496,70 +486,28 @@ fn state(
     }
 }
 
-fn connector_policy(
-    admitted: &Admitted,
-    company: &ProjectSlug,
-    key: &str,
-) -> Result<(RoleName, ConnectorAdmit, SessionScope), ConnectorError> {
-    admitted
-        .company(company)
-        .and_then(|company| company.connectors.iter().find(|c| c.key == key))
-        .map(|declared| {
-            (
-                declared.role.clone(),
-                declared.admit,
-                declared.session_scope,
-            )
-        })
-        .ok_or_else(|| {
-            ConnectorError::new(format!(
-                "connector `{key}` is not admitted for company `{company}`"
-            ))
-        })
-}
-
-fn connector_admit(
-    admitted: &Admitted,
-    company: &ProjectSlug,
-    key: &str,
-) -> Option<ConnectorAdmit> {
-    admitted
-        .company(company)
-        .and_then(|company| company.connectors.iter().find(|c| c.key == key))
-        .map(|declared| declared.admit)
-}
-
-/// The host's side of one connection: what it retains is recorded and the
-/// intake nudged; the connection's state follows what the connector reports.
+/// Thin protocol adapter inbox: publishes each addressed `Incoming` message
+/// onto `INSTRUKT_CONVERSATIONS` with deterministic `Nats-Msg-Id` before
+/// returning `Ok(())` so Socket Mode acknowledges only after JetStream
+/// persists the message.
 struct HostInbox {
     connection: Arc<Connection>,
-    intake: Arc<Notify>,
     read_back: Arc<Notify>,
 }
 
 impl Inbox for HostInbox {
     fn retain(&self, incoming: Incoming) -> Result<(), ConnectorError> {
         let Connection {
-            home,
-            current,
-            company,
-            key,
-            connectors,
-            ..
+            company, publisher, ..
         } = self.connection.as_ref();
-        let (role, _, session_scope) = connector_policy(&current.get(), company, key)?;
-        block_in_place(|| {
-            conversations::retain_with_policy(
-                home,
-                company,
-                &incoming,
-                &role,
-                session_scope,
-                connectors.now(),
-            )
+        let msg_id = message_id(company.as_str(), &incoming);
+        let payload = serde_json::to_vec(&InboundConversationMessage {
+            company: company.to_string(),
+            incoming,
         })
         .map_err(|error| ConnectorError::new(error.to_string()))?;
-        self.intake.notify_one();
+        block_in_place(|| publisher.publish(&msg_id, payload))
+            .map_err(|error| ConnectorError::new(error.to_string()))?;
         Ok(())
     }
 
@@ -575,19 +523,16 @@ impl Inbox for HostInbox {
 }
 
 /// Keep one company's connection open until `stop`: a refused or dropped
-/// connection is recorded and retried, and retained intake work continues
-/// while it is down.
+/// connection is recorded and retried.
 async fn listen(
     connection: &Arc<Connection>,
     mut shutdown: watch::Receiver<bool>,
-    intake: Arc<Notify>,
     read_back: Arc<Notify>,
 ) {
     while !*shutdown.borrow() {
         connection.state(ConnectionState::Connecting, None);
         let inbox: Arc<dyn Inbox> = Arc::new(HostInbox {
             connection: Arc::clone(connection),
-            intake: Arc::clone(&intake),
             read_back: Arc::clone(&read_back),
         });
         let result = match connection.open() {

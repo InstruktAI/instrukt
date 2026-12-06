@@ -12,9 +12,7 @@ use super::{LayerKind, Node, Rule, SHIPPED_BLUEPRINT_ENGINES, Shape, schema};
 /// project layer with: a key only the global layer may hold is absent, and
 /// every map admits exactly the keys validation admits.
 pub fn editor_schema() -> serde_json::Value {
-    let mut schema = layer_json_schema(LayerKind::Project);
-    schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
-    schema
+    layer_json_schema(LayerKind::Project)
 }
 
 /// JSON Schema of `layer` (`Global`, `Project`, or `Company`), generated from
@@ -41,8 +39,14 @@ pub fn layer_json_schema(layer: LayerKind) -> serde_json::Value {
         head.extend(std::mem::take(object));
         *object = head;
     }
-    if layer == LayerKind::Project {
-        schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
+    match layer {
+        LayerKind::Global => {
+            schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
+        }
+        LayerKind::Project => {
+            schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
+        }
+        LayerKind::Company => {}
     }
     schema
 }
@@ -356,9 +360,13 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::NatsUrl => {
             json!({ "type": "string", "pattern": "^nats://127\\.0\\.0\\.1:[1-9][0-9]*$" })
         }
-        Shape::NatsClusterUrl => {
-            json!({ "type": "string", "pattern": "^nats://[^/@:]+:[1-9][0-9]*$" })
-        }
+        Shape::NatsClusterUrl => described(
+            json!({
+                "type": "string",
+                "pattern": super::super::_nats::NATS_CLUSTER_URL_PATTERN,
+            }),
+            "The shared cluster NATS server address: plain `nats://<host>:<port>` or explicit TLS-first `tls://<host>:<port>` (with certificate and hostname verification and no downgrade), without credentials, path, query, or fragment.",
+        ),
         Shape::SchemaVersion => described(
             json!({ "type": "integer", "minimum": layer.baseline_schema_version() }),
             "The schema version this document is written in; `instrukt config init` writes \

@@ -4,6 +4,8 @@
 //! repeat dropping. A reaction is acknowledged after it succeeds.
 
 mod _activation;
+mod _conversation_host;
+mod _keyed;
 mod _parking;
 mod _reader;
 mod _review_delivery;
@@ -23,6 +25,12 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
 pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
+pub(crate) use _conversation_host::{ConversationConsumerHost, LiveConversationPublisher};
+pub use _keyed::{
+    CONVERSATION_MAX_ACK_PENDING, CONVERSATION_MAX_DELIVER, DeliveryMode, KeyedConsumerConfig,
+    KeyedConsumerRuntime, KeyedDelivery, KeyedHandler, KeyedOutcome, KeyedWorkers,
+    prepare_keyed_consumer,
+};
 pub(crate) use _review_delivery::consumer as review_delivery_consumer;
 
 /// The runner's retained consumers, shared by `instrukt run`/`tick`,
@@ -184,20 +192,29 @@ impl ConsumerRuntime {
             })
     }
 
-    /// Prepare the readers of `scope`'s stream, before this invocation's
-    /// local producers run.
-    pub fn prepare_scope(&self, scope: EventScope) -> bool {
-        let mut ready = true;
+    /// Prepare the readers of `scope`'s stream, returning deduplicated concrete
+    /// failure causes for callers that surface them in installation findings.
+    fn prepare_scope_failures(&self, scope: EventScope) -> Vec<String> {
+        let mut failures = Vec::new();
         for (consumer, gate, selected) in self.readers() {
             if selected != scope {
                 continue;
             }
             if let Err(error) = _reader::Reader::new(self, consumer, gate, scope).prepare() {
-                ready = false;
                 tracing::warn!(event = "consumer_prepare_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error);
+                let detail = format!("the {} messaging endpoint: {error}", scope.as_str());
+                if !failures.contains(&detail) {
+                    failures.push(detail);
+                }
             }
         }
-        ready
+        failures
+    }
+
+    /// Prepare the readers of `scope`'s stream, before this invocation's
+    /// local producers run.
+    pub fn prepare_scope(&self, scope: EventScope) -> bool {
+        self.prepare_scope_failures(scope).is_empty()
     }
 
     /// One bounded pending-first opportunity for every independent reader.
@@ -340,17 +357,53 @@ fn activation_runtime(
     )?)
 }
 
-/// Prepare the runner's retained readers on both endpoints before
-/// installation admits producers, as ordinary runner startup prepares them.
-pub(crate) fn prepare_installation(home: &instrukt_core::home::Home) -> anyhow::Result<()> {
+/// Prepare the requested runner readers before installation admits producers,
+/// as ordinary runner startup prepares them. `events` prepares event readers on
+/// both endpoints; `conversations` prepares `INSTRUKT_CONVERSATIONS` and the
+/// local `company-conversations` keyed consumer without touching domain event
+/// streams or the cluster endpoint.
+pub(crate) fn prepare_installation(
+    home: &instrukt_core::home::Home,
+    events: bool,
+    conversations: bool,
+) -> anyhow::Result<()> {
+    if !events && !conversations {
+        return Ok(());
+    }
     let config = instrukt_core::config::Configuration::load_global(home)?;
     let computer = instrukt_core::machine::machine_id(home)?;
-    let runtime = activation_runtime(home, &config, &computer)?;
-    let local = runtime.prepare_scope(EventScope::Local);
-    let cluster = runtime.prepare_scope(EventScope::Cluster);
+    let mut failures = Vec::new();
+    if events {
+        let runtime = activation_runtime(home, &config, &computer)?;
+        failures.extend(runtime.prepare_scope_failures(EventScope::Local));
+        failures.extend(runtime.prepare_scope_failures(EventScope::Cluster));
+    }
+    if conversations {
+        let transport = EventTransport::from_config(&config)?;
+        if let Err(error) = _keyed::prepare_keyed_consumer(
+            &transport,
+            &KeyedConsumerConfig::conversations(),
+            computer.as_str(),
+        ) {
+            tracing::warn!(
+                event = "consumer_prepare_failed",
+                consumer = crate::transport::CONVERSATIONS_CONSUMER,
+                scope = EventScope::Local.as_str(),
+                %error
+            );
+            let detail = format!(
+                "the {} messaging endpoint: {error}",
+                EventScope::Local.as_str()
+            );
+            if !failures.contains(&detail) {
+                failures.push(detail);
+            }
+        }
+    }
     anyhow::ensure!(
-        local && cluster,
-        "retained reader preparation failed; restore the messaging endpoints and rerun instrukt install"
+        failures.is_empty(),
+        "retained reader preparation failed ({}); restore the messaging endpoints and rerun instrukt install",
+        failures.join("; ")
     );
     Ok(())
 }
@@ -370,9 +423,10 @@ fn scope_slot(scope: EventScope) -> usize {
     }
 }
 
-fn inspect_scope(
+fn inspect_streams_on(
     transport: &EventTransport,
     scope: EventScope,
+    streams: &[&str],
     findings: &mut Vec<String>,
 ) -> ScopeInspection {
     let client = match transport.endpoint(scope) {
@@ -386,11 +440,7 @@ fn inspect_scope(
         }
     };
     let mut dead_letters = None;
-    for stream in [
-        scope.stream(),
-        scope.dead_letters(),
-        crate::transport::ADVISORY_STREAM,
-    ] {
+    for &stream in streams {
         match client.stream_info(stream) {
             Ok(Some(info)) if stream == scope.dead_letters() => {
                 dead_letters = Some(info.state.messages);
@@ -416,7 +466,7 @@ fn inspect_scope(
     }
 }
 
-/// Each of the runner's readers as its endpoint shows it: consumer identity,
+/// Each requested runner reader as its endpoint shows it: consumer identity,
 /// reachability, its stream and reader, the messages it has in flight and not
 /// yet read, and the dead letters kept for its stream. Shared endpoint and
 /// stream checks are reported once per scope; each missing reader is reported
@@ -424,52 +474,144 @@ fn inspect_scope(
 pub(crate) fn inspect(
     home: &instrukt_core::home::Home,
     config: &instrukt_core::config::Configuration,
+    events: bool,
+    conversations: bool,
 ) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
+    if !events && !conversations {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let computer = instrukt_core::machine::existing_machine_id(home)?.ok_or_else(|| {
         anyhow::anyhow!("machine identity missing; run instrukt install before reader inspection")
     })?;
-    let runtime = activation_runtime(home, config, &computer)?;
     let mut scopes: [Option<ScopeInspection>; 2] = [None, None];
     let mut readings = Vec::new();
     let mut findings = Vec::new();
-    for (consumer, gate, scope) in runtime.readers() {
-        let slot = scope_slot(scope);
-        let inspected = scopes[slot]
-            .get_or_insert_with(|| inspect_scope(&runtime.transport, scope, &mut findings));
+    let transport = Arc::new(EventTransport::from_config(config)?);
+    if events {
+        let state = RunnerState::new(home);
+        let (wakeup, _) = tokio::sync::mpsc::channel(1);
+        let runtime = ConsumerRuntime::new(
+            state.clone(),
+            Arc::clone(&transport),
+            computer.as_str(),
+            runner_consumers(home, &state, wakeup)?,
+        )?;
+        for (consumer, gate, scope) in runtime.readers() {
+            let slot = scope_slot(scope);
+            let inspected = scopes[slot].get_or_insert_with(|| {
+                let streams = [
+                    scope.stream(),
+                    scope.dead_letters(),
+                    crate::transport::ADVISORY_STREAM,
+                ];
+                inspect_streams_on(&transport, scope, &streams, &mut findings)
+            });
+            match inspected {
+                ScopeInspection::Reachable {
+                    client,
+                    dead_letters,
+                } => {
+                    let reader = _reader::Reader::new(&runtime, consumer, gate, scope);
+                    match reader.inspect_on(client, *dead_letters) {
+                        Ok((reading, missing)) => {
+                            findings.extend(missing.into_iter().map(|missing| {
+                                format!(
+                                    "the {} endpoint lacks {missing}; run instrukt install",
+                                    scope.as_str()
+                                )
+                            }));
+                            readings.push(reading);
+                        }
+                        Err(error) => {
+                            findings.push(format!(
+                                "the {} messaging endpoint: {error}",
+                                scope.as_str()
+                            ));
+                            *inspected = ScopeInspection::Unreachable;
+                            readings.push(serde_json::json!({
+                                "consumer": consumer.name,
+                                "scope": scope.as_str(),
+                                "reachable": false,
+                            }));
+                        }
+                    }
+                }
+                ScopeInspection::Unreachable => {
+                    readings.push(serde_json::json!({
+                        "consumer": consumer.name,
+                        "scope": scope.as_str(),
+                        "reachable": false,
+                    }));
+                }
+            }
+        }
+    }
+    if conversations {
+        let conv = KeyedConsumerConfig::conversations();
+        let slot = scope_slot(EventScope::Local);
+        let already_checked_local = scopes[slot].is_some();
+        let inspected = scopes[slot].get_or_insert_with(|| {
+            let streams = [
+                crate::transport::CONVERSATIONS_STREAM,
+                EventScope::Local.dead_letters(),
+                crate::transport::ADVISORY_STREAM,
+            ];
+            inspect_streams_on(&transport, EventScope::Local, &streams, &mut findings)
+        });
+        if already_checked_local && let ScopeInspection::Reachable { client, .. } = inspected {
+            match client.stream_info(crate::transport::CONVERSATIONS_STREAM) {
+                Ok(Some(_)) => {}
+                Ok(None) => findings.push(format!(
+                    "the {} endpoint lacks the stream {}; run instrukt install",
+                    EventScope::Local.as_str(),
+                    crate::transport::CONVERSATIONS_STREAM
+                )),
+                Err(error) => {
+                    findings.push(format!(
+                        "the {} messaging endpoint: {}",
+                        EventScope::Local.as_str(),
+                        TransportError::from(error)
+                    ));
+                    *inspected = ScopeInspection::Unreachable;
+                }
+            }
+        }
         match inspected {
             ScopeInspection::Reachable {
                 client,
                 dead_letters,
-            } => {
-                let reader = _reader::Reader::new(&runtime, consumer, gate, scope);
-                match reader.inspect_on(client, *dead_letters) {
-                    Ok((reading, missing)) => {
-                        findings.extend(missing.into_iter().map(|missing| {
-                            format!(
-                                "the {} endpoint lacks {missing}; run instrukt install",
-                                scope.as_str()
-                            )
-                        }));
-                        readings.push(reading);
-                    }
-                    Err(error) => {
-                        findings.push(format!(
-                            "the {} messaging endpoint: {error}",
-                            scope.as_str()
-                        ));
-                        *inspected = ScopeInspection::Unreachable;
-                        readings.push(serde_json::json!({
-                            "consumer": consumer.name,
-                            "scope": scope.as_str(),
-                            "reachable": false,
-                        }));
-                    }
+            } => match _keyed::inspect_keyed_consumer(
+                client,
+                &conv,
+                computer.as_str(),
+                *dead_letters,
+            ) {
+                Ok((reading, missing)) => {
+                    findings.extend(missing.into_iter().map(|missing| {
+                        format!(
+                            "the {} endpoint lacks {missing}; run instrukt install",
+                            EventScope::Local.as_str()
+                        )
+                    }));
+                    readings.push(reading);
                 }
-            }
+                Err(error) => {
+                    findings.push(format!(
+                        "the {} messaging endpoint: {error}",
+                        EventScope::Local.as_str()
+                    ));
+                    *inspected = ScopeInspection::Unreachable;
+                    readings.push(serde_json::json!({
+                        "consumer": conv.name,
+                        "scope": EventScope::Local.as_str(),
+                        "reachable": false,
+                    }));
+                }
+            },
             ScopeInspection::Unreachable => {
                 readings.push(serde_json::json!({
-                    "consumer": consumer.name,
-                    "scope": scope.as_str(),
+                    "consumer": conv.name,
+                    "scope": EventScope::Local.as_str(),
                     "reachable": false,
                 }));
             }
@@ -488,7 +630,7 @@ pub(crate) fn acknowledged(
     stream: &str,
     sequence: u64,
 ) -> anyhow::Result<bool> {
-    let Some(scope) = EventScope::of_stream(stream) else {
+    let Some(scope) = EventScope::dlq_scope_of_stream(stream) else {
         return Ok(false);
     };
     let Some(computer) = instrukt_core::machine::existing_machine_id(home)? else {

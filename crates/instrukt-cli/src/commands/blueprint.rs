@@ -24,9 +24,9 @@ use crate::context::Ctx;
 pub(crate) const UNAVAILABLE: &str =
     "blueprint unavailable: no graph of this project to answer from; explore by hand";
 
-/// The refusal when the module is off.
-pub(crate) const MODULE_OFF: &str =
-    "the blueprint module is off; switch it on with `modules.blueprint: true` in instrukt.yaml";
+/// The refusal when blueprint is off (blueprint is enabled implicitly whenever
+/// `modules.todos` is active for an adopted project).
+pub(crate) const MODULE_OFF: &str = "blueprint is off (enabled whenever `modules.todos` is active for an adopted project; remove `modules.todos: false` or set `modules.todos: true` in instrukt.yaml)";
 
 /// How long a forwarded `query` or `explain` may take.
 const QUESTION_TIMEOUT: Duration = Duration::from_secs(300);
@@ -88,10 +88,10 @@ pub fn run(args: BlueprintArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// Refuses when the blueprint module is off.
+/// Refuses when blueprint is off (blueprint follows `modules.todos`).
 pub(crate) fn require_module(ctx: &Ctx, root: Option<&Path>) -> anyhow::Result<()> {
-    let enabled = config::module_enabled(&ctx.home, root, Module::Blueprint)
-        .context("cannot read the blueprint module switch")?;
+    let enabled = config::module_enabled(&ctx.home, root, Module::Todos)
+        .context("cannot read the todos module switch")?;
     if !enabled {
         bail!(MODULE_OFF);
     }

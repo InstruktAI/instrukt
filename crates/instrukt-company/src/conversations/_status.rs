@@ -1,15 +1,16 @@
-//! Connector and relay status as reported to the operator.
-use instrukt_core::config::Agents;
+//! Connector and conversation status as reported to the operator.
+use std::collections::BTreeMap;
+
+use instrukt_core::config::{Agents, Layer, inspect_layer};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
+use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::_intake::demand;
-use super::_store::Stage;
-use super::{ConversationError, read_back};
+use super::ConversationError;
 
 /// A connector's connection state, as `instrukt events status` shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,8 +56,18 @@ pub fn connector_state(
 ) -> Result<(), ConversationError> {
     RunnerState::new(home).write::<_, StateError>(|tx| {
         tx.execute(
-            "INSERT INTO connector_states VALUES (?1,?2,?3,?4,?5) ON CONFLICT(company,connector) DO UPDATE SET state=excluded.state,failure=excluded.failure,updated_at=excluded.updated_at",
-            params![company.as_str(), connector, status.as_str(), failure, Timestamp::now().to_string()],
+            "INSERT INTO connector_states VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(company,connector) DO UPDATE SET
+                state=excluded.state,
+                failure=excluded.failure,
+                updated_at=excluded.updated_at",
+            params![
+                company.as_str(),
+                connector,
+                status.as_str(),
+                failure,
+                Timestamp::now().to_string()
+            ],
         )
         .map_err(state::sql(&state::db_path(tx)))?;
         Ok(())
@@ -118,22 +129,21 @@ pub struct ConnectorStatus {
     pub state: ConnectionState,
     pub failure: Option<FailureStatus>,
 }
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ConversationStatus {
     pub company: String,
     pub connector: String,
     pub conversation: String,
     pub pending_messages: i64,
-    pub pending_refusals: i64,
     /// Every outstanding failure with its cause: of observing a conversation,
-    /// of delivering or reading a message, or of posting a terminal error reply
-    /// or refusal.
+    /// of delivering or reading a message, or of terminal failure within the
+    /// 7-day visibility window.
     pub failures: Vec<String>,
 }
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
-    /// Why the finished-turn relay serving conversations is not running.
-    pub relay_failure: Option<FailureStatus>,
     pub connectors: Vec<ConnectorStatus>,
     /// The conversations with pending work or failures; `None` while the
     /// state database that records them cannot be read.
@@ -144,19 +154,30 @@ pub struct Status {
     /// (`project/instrukt/spec/feature/company/conversations`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_database: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub missed_messages: Vec<read_back::Missed>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub read_back_failures: Vec<read_back::Failure>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub read_back_channel_gaps: Vec<read_back::ChannelGap>,
 }
 
-/// Connection states, conversations with pending messages or refusals, and
-/// their outstanding failures with their cause; no conversation text or
-/// credentials. A connector the running runner does not host is stopped,
-/// whatever an earlier run recorded for it, and a declared connector no run
-/// ever hosted is listed as stopped too.
+fn local_connector_finding(
+    home: &Home,
+    company: &ProjectSlug,
+    connector: &str,
+    role: &str,
+    agents: Option<&Agents>,
+    global: Option<&serde_yaml_ng::Value>,
+) -> Option<String> {
+    instrukt_core::config::connector_nats_finding(home, company, global)
+        .or_else(|| {
+            instrukt_core::config::connector_role_procedure_finding(
+                home, company, connector, role, agents,
+            )
+        })
+        .map(|finding| finding.message)
+}
+
+/// Connection states, conversations with pending turns, and their outstanding
+/// failures with their cause; no conversation text or credentials. A connector
+/// the running runner does not host is stopped, whatever an earlier run
+/// recorded for it, and a declared connector no run ever hosted is listed as
+/// stopped too.
 pub fn status(home: &Home) -> Result<Status, ConversationError> {
     status_at(home, Timestamp::now())
 }
@@ -165,15 +186,42 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
     let state = RunnerState::new(home);
     let hosted = instrukt_runner::runner::hosted(home);
     if let Some(finding) = unreadable(&state)? {
-        return unavailable(home, &hosted, finding, now);
+        return unavailable(home, &hosted, finding);
     }
+    let watermark_failures: BTreeMap<(String, String), String> = state
+        .read(|conn, path| {
+            let mut q = conn
+                .prepare(
+                    "SELECT company,connector,failure FROM connector_watermarks
+                     WHERE failure IS NOT NULL",
+                )
+                .map_err(state::sql(path))?;
+            q.query_map([], |r| {
+                Ok((
+                    (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(state::sql(path))?
+            .collect::<Result<BTreeMap<_, _>, _>>()
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or_default();
     let mut connectors = state
         .read(|conn, path| {
             let mut q = conn
-                .prepare("SELECT company,connector,state,failure FROM connector_states ORDER BY company,connector")
+                .prepare(
+                    "SELECT company,connector,state,failure FROM connector_states
+                     ORDER BY company,connector",
+                )
                 .map_err(state::sql(path))?;
             q.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
             })
             .map_err(state::sql(path))?
             .collect::<Result<Vec<_>, _>>()
@@ -181,41 +229,63 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
         })?
         .unwrap_or_default()
         .into_iter()
-        .map(|(company, connector, state, failure)| {
-            let state = ConnectionState::parse(&state)
-                .ok_or_else(|| ConversationError::Refused(format!("unknown connection state `{state}`")))?;
+        .map(|(company, connector, state_str, failure)| {
+            let state = ConnectionState::parse(&state_str).ok_or_else(|| {
+                ConversationError::Refused(format!("unknown connection state `{state_str}`"))
+            })?;
             let live = hosted.contains(&(company.clone(), connector.clone()));
+            let combined = failure
+                .or_else(|| {
+                    watermark_failures
+                        .get(&(company.clone(), connector.clone()))
+                        .cloned()
+                })
+                .map(FailureStatus::Cause);
             Ok(ConnectorStatus {
                 company,
                 connector,
-                state: if live { state } else { ConnectionState::Stopped },
-                failure: failure.map(FailureStatus::Cause),
+                state: if live {
+                    state
+                } else {
+                    ConnectionState::Stopped
+                },
+                failure: combined,
             })
         })
         .collect::<Result<Vec<_>, ConversationError>>()?;
     let agents = Agents::load(home).ok();
+    let global = inspect_layer(home, &Layer::Global)
+        .ok()
+        .and_then(|view| view.value().cloned());
     for (company, declared) in demand(home)? {
-        let failure = instrukt_core::config::connector_role_procedure_finding(
+        let local_failure = local_connector_finding(
             home,
             &company,
             &declared.key,
             declared.role.as_str(),
             agents.as_ref(),
+            global.as_ref(),
         )
-        .map(|finding| FailureStatus::Cause(finding.message));
+        .map(FailureStatus::Cause);
+        let watermark_failure = watermark_failures
+            .get(&(company.to_string(), declared.key.clone()))
+            .cloned()
+            .map(FailureStatus::Cause);
         if let Some(known) = connectors
             .iter_mut()
             .find(|known| known.company == company.as_str() && known.connector == declared.key)
         {
-            if failure.is_some() && known.state == ConnectionState::Stopped {
-                known.failure = failure;
+            if local_failure.is_some() && known.state == ConnectionState::Stopped {
+                known.failure = local_failure;
+            } else if known.failure.is_none() && watermark_failure.is_some() {
+                known.failure = watermark_failure;
             }
         } else {
             connectors.push(ConnectorStatus {
                 company: company.to_string(),
                 connector: declared.key,
                 state: ConnectionState::Stopped,
-                failure,
+                failure: local_failure.or(watermark_failure),
             });
         }
     }
@@ -224,61 +294,63 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
     let rows = state
         .read(|conn, path| {
             let mut q = conn
-                .prepare("WITH addresses AS (SELECT company,connector,conversation FROM connected_conversations UNION SELECT company,connector,conversation FROM conversation_messages UNION SELECT company,connector,conversation FROM conversation_refusals) SELECT a.company,a.connector,a.conversation,(SELECT count(*) FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND m.state NOT IN (?1,?2) AND m.superseded_at IS NULL AND m.send_unknown_at IS NULL),(SELECT count(*) FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND r.reason IN ('not_own','not_admin') AND r.replied_at IS NULL),(SELECT json_group_array(f) FROM (SELECT failure AS f FROM connected_conversations c WHERE c.company=a.company AND c.connector=a.connector AND c.conversation=a.conversation AND failure IS NOT NULL UNION ALL SELECT failure FROM conversation_messages m WHERE m.company=a.company AND m.connector=a.connector AND m.conversation=a.conversation AND failure IS NOT NULL AND m.superseded_at IS NULL AND (m.terminal_error_queued_at IS NULL OR julianday(m.terminal_error_queued_at) >= julianday(?3)) UNION ALL SELECT failure FROM conversation_refusals r WHERE r.company=a.company AND r.connector=a.connector AND r.conversation=a.conversation AND failure IS NOT NULL)) FROM addresses a ORDER BY a.company,a.connector,a.conversation")
+                .prepare(
+                    "WITH addresses AS (
+                        SELECT company,connector,conversation FROM connected_conversations
+                        UNION
+                        SELECT company,connector,conversation FROM conversation_turns
+                     )
+                     SELECT a.company,
+                            a.connector,
+                            a.conversation,
+                            (SELECT count(*) FROM conversation_turns t
+                             WHERE t.company=a.company AND t.connector=a.connector
+                               AND t.conversation=a.conversation AND t.settled_at IS NULL),
+                            (SELECT json_group_array(f) FROM (
+                                SELECT failure AS f FROM connected_conversations c
+                                WHERE c.company=a.company AND c.connector=a.connector
+                                  AND c.conversation=a.conversation AND failure IS NOT NULL
+                                UNION ALL
+                                SELECT failure FROM conversation_turns t
+                                WHERE t.company=a.company AND t.connector=a.connector
+                                  AND t.conversation=a.conversation AND t.failure IS NOT NULL
+                                  AND (t.settled_at IS NULL OR julianday(t.settled_at) >= julianday(?1))
+                            ))
+                     FROM addresses a
+                     ORDER BY a.company,a.connector,a.conversation",
+                )
                 .map_err(state::sql(path))?;
-            q.query_map(
-                params![Stage::Answered.as_str(), Stage::Refused.as_str(), terminal_cutoff],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, i64>(4)?,
-                        r.get::<_, String>(5)?,
-                    ))
-                },
-            )
+            q.query_map(params![terminal_cutoff], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
             .map_err(state::sql(path))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(state::sql(path))
         })?
         .unwrap_or_default();
     let mut conversations = Vec::new();
-    for (company, connector, conversation, pending_messages, pending_refusals, failures) in rows {
+    for (company, connector, conversation, pending_messages, failures) in rows {
         let failures: Vec<String> = serde_json::from_str(&failures)?;
-        if pending_messages > 0 || pending_refusals > 0 || !failures.is_empty() {
+        if pending_messages > 0 || !failures.is_empty() {
             conversations.push(ConversationStatus {
                 company,
                 connector,
                 conversation,
                 pending_messages,
-                pending_refusals,
                 failures,
             });
         }
     }
-    let relay_failure = state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT failure FROM conversation_relay WHERE id=1",
-                [],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map_err(state::sql(path))
-        })?
-        .flatten()
-        .flatten()
-        .map(FailureStatus::Cause);
     Ok(Status {
-        relay_failure,
         connectors,
         conversations: Some(conversations),
         state_database: None,
-        missed_messages: read_back::missed(home, now)?,
-        read_back_failures: read_back::failures(home)?,
-        read_back_channel_gaps: read_back::channel_gaps(home, now)?,
     })
 }
 
@@ -299,26 +371,28 @@ fn unreadable(state: &RunnerState) -> Result<Option<String>, ConversationError> 
 
 /// Status while the state database cannot be read: a connector a running
 /// runner hosts has its connection state unavailable, one none hosts stays
-/// stopped, the conversations and the failures the state database records
-/// are unavailable, and what the configuration and the read-back store
-/// answer is shown.
+/// stopped, and the conversations and failures stored in the state database
+/// are unavailable while local configuration findings still surface.
 fn unavailable(
     home: &Home,
     hosted: &[(String, String)],
     finding: String,
-    now: Timestamp,
 ) -> Result<Status, ConversationError> {
     let agents = Agents::load(home).ok();
+    let global = inspect_layer(home, &Layer::Global)
+        .ok()
+        .and_then(|view| view.value().cloned());
     let mut connectors = demand(home)?
         .into_iter()
         .map(|(company, declared)| {
             let live = hosted.contains(&(company.to_string(), declared.key.clone()));
-            let configured = instrukt_core::config::connector_role_procedure_finding(
+            let configured = local_connector_finding(
                 home,
                 &company,
                 &declared.key,
                 declared.role.as_str(),
                 agents.as_ref(),
+                global.as_ref(),
             );
             ConnectorStatus {
                 company: company.to_string(),
@@ -328,20 +402,14 @@ fn unavailable(
                 } else {
                     ConnectionState::Stopped
                 },
-                failure: Some(configured.map_or(FailureStatus::Unavailable, |finding| {
-                    FailureStatus::Cause(finding.message)
-                })),
+                failure: Some(configured.map_or(FailureStatus::Unavailable, FailureStatus::Cause)),
             }
         })
         .collect::<Vec<_>>();
     connectors.sort_by(|a, b| (&a.company, &a.connector).cmp(&(&b.company, &b.connector)));
     Ok(Status {
-        relay_failure: Some(FailureStatus::Unavailable),
         connectors,
         conversations: None,
         state_database: Some(finding),
-        missed_messages: read_back::missed(home, now)?,
-        read_back_failures: read_back::failures(home)?,
-        read_back_channel_gaps: read_back::channel_gaps(home, now)?,
     })
 }

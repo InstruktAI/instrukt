@@ -299,6 +299,15 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         ("state/index.yaml", b"index"),
         ("state/blueprint/p/g.json", b"graph"),
         ("state/instrukt.db.corrupt.1", b"corrupt"),
+        ("state/connector-read-back.sqlite", b"legacy read-back"),
+        (
+            "state/connector-read-back.sqlite-wal",
+            b"legacy read-back wal",
+        ),
+        (
+            "state/connector-read-back.sqlite-shm",
+            b"legacy read-back shm",
+        ),
         ("locks/docs.lock", b""),
     ] {
         let p = home.join(rel);
@@ -415,6 +424,9 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "state/index.yaml",
         "state/blueprint/p/g.json",
         "state/instrukt.db.corrupt.1",
+        "state/connector-read-back.sqlite",
+        "state/connector-read-back.sqlite-wal",
+        "state/connector-read-back.sqlite-shm",
         "state/known-issues/demo.lock",
         "state/company-replies.db",
         "state/company-replies.lock",

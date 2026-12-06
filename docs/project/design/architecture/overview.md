@@ -10,10 +10,10 @@ instrukt is a context-engineering module: a single
 CLI that makes documentation the way agents are instructed and, when switched
 on, runs the work those docs describe. It has no consumer daemon beside its runner; with a company's connector declared, an owned service keeps the runner running. Core operations are commands; enabled events also
 have a narrow standalone loopback webhook receiver on the designated ingress.
-Commands, independent event readers and the company conversation relay work
-against files, git, GitHub, scoped NATS and the chosen runtime's public
+Commands, independent event readers and the keyed company conversation consumer
+work against files, git, GitHub, scoped NATS and the chosen runtime's public
 interfaces. Later work is triggered by git hooks, the OS scheduler or retained
-events.
+NATS JetStream messages.
 Doctrine comes from adopted docs repositories. Publication also supplies the
 narrow company-base release source defined by
 `project/instrukt/spec/domain/publication`.
@@ -41,10 +41,10 @@ runtime adapter and consumed as facts by publication.
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
 | `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
-| `blueprint` | blueprint | on/off | a graph engine adapter |
-| `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter, global `llm.screening` |
-| `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only, independently of events |
-| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `blueprint` | blueprint | implicit under `modules.todos` (project-only) | a graph engine adapter (shipped `graphify` converged with todos demand, or configured `blueprint.engine`) |
+| `todos` | work, workflow; runner dispatching todos; runtime | `modules.todos` (project-only, default on for adopted repos); `runner.autostart` | GitHub, a runtime adapter, global `llm.screening` |
+| `history` | runner history extraction, retained search and merged queries; runtime cold text source | `modules.history` (global-only, default on) | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | always active when `runner.runtime` is configured (or receive-only ingress) | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
 
@@ -348,7 +348,7 @@ under `project/instrukt/adr/0003-two-store-sqlite-ceiling` and
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |
-| `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`company` context); single writer is `instrukt company status` (`project/instrukt/spec/domain/company`) | Low: working indicator degrades to the default calm line | Bounded single-record atomic JSON file written whole with symlink refusal and zero database or writer lock. Background company relay reads lock-free without mutating or unlinking the file and ignores entries whose session or turn input identity does not match the active turn. Scope: per-home, excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`); at most one small file per conversation binding |
+| `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`company` context); single writer is `instrukt company status` (`project/instrukt/spec/domain/company`) | Low: working indicator degrades to the default calm line | Bounded single-record atomic JSON file written whole with symlink refusal and zero database or writer lock. The connector host's status loop reads lock-free without mutating or unlinking the file and ignores entries whose session or turn input identity does not match the active turn. Scope: per-home, excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`); at most one small file per conversation binding |
 
 Home backup adds two bounded single-writer state files under `state/`, kept
 outside `state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`),
@@ -386,9 +386,12 @@ Living workspaces and the external git clone cache live outside
 The state directory is resolved to its canonical location once, and every path and
 lock above derives from it, so a home reached through a link keeps one authority;
 a link at the database file itself is refused
-(`project/instrukt/spec/feature/work/state-database`). The state database also holds
-the read-back cursor of each connector (`connector_read_back`) and each conversation
-message's no-work interval. Runner background worker failures live under
+(`project/instrukt/spec/feature/work/state-database`). The state database holds
+only the minimal restart-surviving conversation state (`connected_conversations`,
+`conversation_turns`, `connector_watermarks`, and `connector_states`); refusal
+dedupe and no-work outage intervals live ephemerally in runner process memory,
+and no `state/connector-read-back.sqlite` store exists. Runner background worker
+failures live under
 `state/runner-workers/` beside `state/computer-fleet.json`, and wake-loop admission
 and skipped-wake state live in `state/runner-admission.json` and
 `state/runner-skipped-wake.json`, outside
@@ -868,6 +871,33 @@ unavailable homes fail there.
 Runtime delivery retains procedure-first briefing, untrusted event provenance and
 session-fixed timing through A3's bounded batch log.
 
+Company inbound messages share the same local NATS JetStream infrastructure on
+a structurally separate stream (`INSTRUKT_CONVERSATIONS`, subject
+`instrukt.local.conversations`) without entering `INSTRUKT_LOCAL`,
+`INSTRUKT_EVENTS`, or the SQLite `events` table:
+
+```mermaid
+flowchart LR
+  S[Slack Socket Mode / reconnect watermark scan] --> P["Thin connector host: publish with deterministic Nats-Msg-Id"]
+  P --> CS["Local JetStream: INSTRUKT_CONVERSATIONS (7d dedupe)"]
+  CS --> KC["Runner keyed consumer: company-conversations (max_ack_pending > 1)"]
+  KC --> AD[Admit sender + in-memory refusal dedupe]
+  AD --> CT[Fresh context capture + conversation_turns correlation]
+  CT --> RT[RuntimeAdapter start/send + read_state with AckKind::Progress]
+  RT -->|failed turn| NAK["AckKind::Nak(backoff), release key slot"]
+  RT -->|exhausted| DLQ["Best-effort error reply + INSTRUKT_LOCAL_DLQ + anomaly"]
+```
+
+Independent conversation bindings run concurrently across keys while active
+work for one binding key is serialized in memory using `AckKind::Progress`
+heartbeats (never consuming `max_deliver` via busy-key `Nak`). A failed turn
+returns `AckKind::Nak(Some(delay))` and releases its key slot so newer ready
+messages for that binding proceed ahead of the deferred retry
+(`project/instrukt/spec/feature/runner/event-consumers`,
+`project/instrukt/spec/feature/company/conversations`). In per-company Linux
+guest isolation (`project/instrukt/design/architecture/company-hosting`), each
+company guest runs its own `instrukt-runner` and local NATS server.
+
 ### Review gate
 
 On a project that opts in, every commit GitHub checks before the canonical
@@ -1059,13 +1089,21 @@ reading runner's files or contacting remote storage.
 - **Runtime identity or delivery is uncertain:** preserve the event and captured native launch request/IDs; recover through
   native fixed-key receipt replay. A failed
   observation or send never requests a replacement session.
-- **Company relay or addressed turn fails:** the company relay retains its
-  in-flight delivery state, retries failed turns up to its declared retry
-  bound, and upon exhaustion or terminal completion without an explicit reply
-  settles the message with one standard member-facing error reply, records the
-  real cause on `instrukt events status`, and raises one per-message operator
-  anomaly (`project/instrukt/spec/domain/company`,
+- **Keyed conversation consumer or addressed turn fails:** the keyed
+  `company-conversations` consumer extends `ack_wait` via `AckKind::Progress`
+  while observing active turns, uses delayed JetStream negative
+  acknowledgements (`AckKind::Nak(Some(delay))`) to schedule bounded failed-turn
+  retries while releasing the binding key's active slot for newer ready
+  messages, re-attaches via `conversation_turns` and `RuntimeAdapter::read_state`
+  across runner restarts without duplicating an in-flight or settled turn, and
+  upon retry exhaustion or confirmed idle-without-reply posts one best-effort
+  standard member-facing error reply directly through the connector, records the
+  real cause for `instrukt events status`, raises one per-message operator
+  anomaly, and settles the message (parking onto host-local `INSTRUKT_LOCAL_DLQ`
+  under the standard dead-letter contract when retries exhaust)
+  (`project/instrukt/spec/domain/company`,
   `project/instrukt/spec/feature/company/conversations`,
+  `project/instrukt/spec/feature/runner/event-consumers`,
   `project/instrukt/spec/feature/runner/anomaly-notification`).
 - **A checkout has no runtime project of its own:** launch adds one at exactly
   that checkout and starts there; it never runs in a project rooted at an

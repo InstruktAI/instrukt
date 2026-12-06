@@ -691,9 +691,8 @@ impl Connector for Slack {
         &self,
         from: Timestamp,
         position: Option<String>,
-        gaps: &[instrukt_connector::ReadBackGap],
     ) -> Result<instrukt_connector::ReadBackPage, instrukt_connector::ReadBackError> {
-        self.history_page(from, position, gaps).await
+        self.history_page(from, position).await
     }
 
     fn limits(&self) -> instrukt_connector::Limits {
@@ -742,44 +741,21 @@ impl Connector for Slack {
         conversation: &str,
         message: &str,
         text: &str,
-        excluded: &std::collections::HashSet<String>,
-        readable: &(dyn Fn(instrukt_connector::ContextSnapshot) + Send + Sync),
     ) -> Result<Captured, ConnectorError> {
         let limit = usize::try_from(self.context_messages).unwrap_or(usize::MAX);
-        let (messages, stopped_early, complete_from) =
-            read_context(self, conversation, message, excluded, limit)
-                .await
-                .map_err(slack_failed)?;
-        let messages = Arc::new(messages);
-        let cached_messages = Arc::clone(&messages);
-        let names = Arc::clone(&self.names);
-        let cached_text = text.to_owned();
-        let me = self.cached_identity();
-        let cached_me = me.clone();
-        readable(Box::new(move || {
-            let mut captured = cached_names(&names, |lookup| {
-                render_context(
-                    &cached_text,
-                    &cached_messages,
-                    limit,
-                    cached_me.as_ref(),
-                    lookup,
-                )
-            });
-            captured.accompanying.stopped_early = stopped_early;
-            captured.accompanying.complete_from = complete_from;
-            captured
-        }));
-        let me = match me {
+        let me = match self.cached_identity() {
             Some(me) => Some(me),
             None => self.me().await.ok(),
         };
+        let (messages, left_out) = read_context(self, conversation, message, me.as_ref(), limit)
+            .await
+            .map_err(slack_failed)?;
         let mut names = self.names();
         for user in referenced_users(text, &messages) {
             let _ = names.of(user).await;
         }
         let mut captured = cached_names(&self.names, |lookup| {
-            render_context(text, &messages, limit, me.as_ref(), lookup)
+            render_context(text, &messages, limit, left_out, me.as_ref(), lookup)
         });
         let (channel, thread) = split_conversation(conversation);
         let info = self
@@ -811,8 +787,6 @@ impl Connector for Slack {
             }
             None => None,
         };
-        captured.accompanying.stopped_early = stopped_early;
-        captured.accompanying.complete_from = complete_from;
         Ok(captured)
     }
 
@@ -898,17 +872,83 @@ impl Connector for Slack {
 /// History is newest first. Replies are oldest first within a time range,
 /// so visit recent ranges first and split a full range before trusting its
 /// first page to contain the most recent replies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextCut {
+    /// First tag in a channel starting a thread: no prior-addressed cutoff.
+    ChannelHistory,
+    /// Follow-up tag inside a channel thread: stop after the prior newly-written tag.
+    ThreadReply,
+    /// Direct message conversation: stop after the prior newly-written member DM.
+    DirectMessage,
+}
+
+fn is_prior_addressed(message: &Value, cut: ContextCut, me: Option<&Me>) -> bool {
+    let Some(me) = me else {
+        return false;
+    };
+    if own_message(message, me)
+        || message.get("bot_id").is_some()
+        || !message["user"].as_str().is_some_and(|u| !u.is_empty())
+    {
+        return false;
+    }
+    let subtype_ok = message
+        .get("subtype")
+        .and_then(Value::as_str)
+        .is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype));
+    match cut {
+        ContextCut::ChannelHistory => false,
+        ContextCut::DirectMessage => subtype_ok,
+        ContextCut::ThreadReply => {
+            newly_written(message)
+                && message["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains(&format!("<@{}>", me.user)))
+        }
+    }
+}
+
+/// Selects up to `limit` most recent eligible messages (oldest first) from
+/// `earlier` (also oldest first), excluding notices, `instrukt_private` DMs,
+/// and anything at or before the prior addressed message when `cut` applies.
+fn select_context(
+    earlier: Vec<Value>,
+    cut: ContextCut,
+    me: Option<&Me>,
+    limit: usize,
+) -> (Vec<Value>, bool) {
+    let eligible: Vec<Value> = earlier
+        .into_iter()
+        .filter(|m| !notice(m) && !is_instrukt_private(m))
+        .collect();
+    let start_idx = eligible
+        .iter()
+        .rposition(|m| is_prior_addressed(m, cut, me))
+        .map_or(0, |idx| idx + 1);
+    let slice = &eligible[start_idx..];
+    if slice.len() > limit {
+        (slice[slice.len() - limit..].to_vec(), true)
+    } else {
+        (slice.to_vec(), false)
+    }
+}
+
 async fn read_context(
     slack: &Slack,
     conversation: &str,
     message: &str,
-    excluded: &std::collections::HashSet<String>,
+    me: Option<&Me>,
     limit: usize,
-) -> Result<(Vec<Value>, bool, Option<Timestamp>), SlackError> {
+) -> Result<(Vec<Value>, bool), SlackError> {
     use std::collections::BTreeMap;
 
-    let (channel, thread) = split_conversation(conversation);
-    let thread = thread.filter(|thread| *thread != message);
+    let (channel, raw_thread) = split_conversation(conversation);
+    let cut = match raw_thread {
+        None => ContextCut::DirectMessage,
+        Some(thread) if thread == message => ContextCut::ChannelHistory,
+        Some(_) => ContextCut::ThreadReply,
+    };
+    let thread = raw_thread.filter(|thread| *thread != message);
     let method = if thread.is_some() {
         "conversations.replies"
     } else {
@@ -977,35 +1017,51 @@ async fn read_context(
             messages.insert(at, message.clone());
         }
 
-        if (thread.is_none() || !more)
-            && messages
+        if thread.is_none() || !more {
+            let mut eligible_after_cut = 0usize;
+            let mut hit_cut = false;
+            for (_, m) in messages
                 .range((
                     std::ops::Bound::Excluded(lower.unwrap_or(i64::MIN)),
                     std::ops::Bound::Excluded(current_upper),
                 ))
-                .filter(|(_, m)| m["ts"].as_str().is_some_and(|id| !excluded.contains(id)))
-                .take(limit.saturating_add(1))
-                .count()
-                > limit
-        {
-            let stopped_early = more || !earlier.is_empty();
-            let complete_from =
-                lower.and_then(|low| Timestamp::from_microsecond(low.saturating_add(1)).ok());
-            return Ok((
-                messages.into_values().collect(),
-                stopped_early,
-                complete_from,
-            ));
+                .rev()
+            {
+                if is_prior_addressed(m, cut, me) {
+                    hit_cut = true;
+                    break;
+                }
+                eligible_after_cut += 1;
+                if eligible_after_cut > limit {
+                    return Ok(select_context(
+                        messages.into_values().collect(),
+                        cut,
+                        me,
+                        limit,
+                    ));
+                }
+            }
+            if hit_cut {
+                return Ok(select_context(
+                    messages.into_values().collect(),
+                    cut,
+                    me,
+                    limit,
+                ));
+            }
         }
         if !more {
             let Some(next) = earlier.pop() else {
-                return Ok((messages.into_values().collect(), false, None));
+                return Ok(select_context(
+                    messages.into_values().collect(),
+                    cut,
+                    me,
+                    limit,
+                ));
             };
             range = next;
             cursor = None;
         } else if let Some(low) = lower.filter(|low| upper.saturating_sub(*low) > 2) {
-            // Keep the part we already read for expiry, but don't count it
-            // as a complete newest-first selection until its range is read.
             let mid = low.midpoint(upper);
             earlier.push((Some(low), mid.saturating_add(1)));
             range = (Some(mid), upper);
@@ -1041,6 +1097,7 @@ fn render_context(
     text: &str,
     earlier: &[Value],
     limit: usize,
+    left_out: bool,
     me: Option<&Me>,
     lookup: &mut dyn FnMut(&str) -> UserProfile,
 ) -> Captured {
@@ -1082,8 +1139,7 @@ fn render_context(
         accompanying: Accompanying {
             messages,
             limit: Some(limit),
-            left_out: false,
-            ..Accompanying::default()
+            left_out,
         },
     }
 }
@@ -1248,5 +1304,34 @@ mod tests {
         assert_eq!(incoming.connector, "assistant-two");
         assert_eq!(incoming.conversation, "C1/1700000001.000100");
         assert_eq!(incoming.sender, "U1");
+    }
+
+    #[test]
+    fn select_context_trims_excludes_private_and_stops_at_prior_addressed_message() {
+        use super::{ContextCut, select_context};
+        let me = me();
+        let messages = vec![
+            json!({"ts": "1.1", "user": "U1", "text": "before tag"}),
+            json!({"ts": "1.2", "user": "U1", "text": "<@UAGENT> first tag"}),
+            json!({"ts": "1.3", "user": "UAGENT", "bot_id": "BAGENT", "text": "agent reply"}),
+            json!({"ts": "1.4", "user": "U1", "text": "edited <@UAGENT>", "edited": {"ts": "1.41"}}),
+            json!({"ts": "1.5", "user": "UAGENT", "metadata": {"event_type": "instrukt_private"}, "text": "sign in link"}),
+            json!({"ts": "1.6", "user": "U2", "text": "follow up"}),
+            json!({"ts": "1.7", "subtype": "channel_join", "user": "U3", "text": "joined"}),
+        ];
+        // Thread reply with limit=2 drops `before tag`, `first tag`, `instrukt_private`,
+        // `channel_join`, trims `agent reply` (setting left_out=true), and keeps `edited` + `follow up`.
+        let (selected, left_out) =
+            select_context(messages.clone(), ContextCut::ThreadReply, Some(&me), 2);
+        assert!(left_out);
+        let ts: Vec<&str> = selected.iter().filter_map(|m| m["ts"].as_str()).collect();
+        assert_eq!(ts, vec!["1.4", "1.6"]);
+
+        // Channel history has no prior-tag cutoff and still excludes instrukt_private + notices.
+        let (selected, left_out) =
+            select_context(messages, ContextCut::ChannelHistory, Some(&me), 10);
+        assert!(!left_out);
+        let ts: Vec<&str> = selected.iter().filter_map(|m| m["ts"].as_str()).collect();
+        assert_eq!(ts, vec!["1.1", "1.2", "1.3", "1.4", "1.6"]);
     }
 }

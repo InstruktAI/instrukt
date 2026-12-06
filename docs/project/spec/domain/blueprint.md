@@ -11,9 +11,12 @@ of that revision, keeps the graph under the revision's SHA in the home, and
 answers questions from the latest complete graph: which code depends on a set
 of changed files, how one part reaches another, and, where the engine can, free
 questions and explanations. Agents only ever call `instrukt blueprint …`; the
-engine stays underneath. The context is a switchable module. It does not own
-the git hook that starts generation, the module switch or engine setting, the
-use-case bindings that trace joins with the graph, or the engine's extraction.
+engine stays underneath. Blueprint has no separate configuration toggle: it is
+enabled automatically whenever `modules.todos` is active for an adopted project
+and off whenever `modules.todos` is `false` (or outside an adopted project). It
+does not own the git hook that starts generation, the `modules.todos` switch or
+`blueprint.engine` setting, the use-case bindings that trace joins with the
+graph, or the engine's extraction.
 
 ## Ubiquitous language
 
@@ -65,8 +68,9 @@ use-case bindings that trace joins with the graph, or the engine's extraction.
   of the latest graph; blast radius, path, and forwarding query and explain to
   an engine that offers them; use-case trace joins against specs inventory and bindings.
 - **Does not own** — hook sections and detecting pushes or pulls advancing main
-  (repository, `project/instrukt/spec/domain/repository`); the module
-  switch and the engine setting (configuration,
+  (repository, `project/instrukt/spec/domain/repository`); the project-only
+  `modules.todos` switch (which implicitly governs blueprint) and the
+  `blueprint.engine` setting (configuration,
   `project/instrukt/spec/domain/configuration`); use-case inventory and bindings (specs, `project/instrukt/spec/domain/specs`); the
   engine's extraction itself; the blast-radius procedure agents follow (the
   flavor's documentation).
@@ -74,7 +78,7 @@ use-case bindings that trace joins with the graph, or the engine's extraction.
   `instrukt blueprint path <A> <B>`, `instrukt blueprint query`,
   `instrukt blueprint explain`; `instrukt blueprint status`; `instrukt specs trace <spec_id> <UC-id>` and `instrukt specs trace --file <path> [--file <path> …]`; the generation entry repository hooks start for pushes and pulls advancing main; forward and backward traversal over the latest graph, used by
   blueprint trace.
-- **Allowed dependencies** — configuration (switch, engine, project slug); specs (published inventory and bindings for trace);
+- **Allowed dependencies** — configuration (project-only `modules.todos`, `blueprint.engine`, project slug); specs (published inventory and bindings for trace);
   repository (hook invocation for push or pull advances of main and the obtained SHA); the configured engine through
   its adapter (anti-corruption layer).
 - **Implementation roots** — `crates/instrukt-blueprint/`;
@@ -143,7 +147,7 @@ This context emits no events.
 
 ## Context map position
 
-- **configuration** — Customer / Supplier. Configuration supplies the module switch and the engine setting.
+- **configuration** — Customer / Supplier. Configuration supplies project-only `modules.todos` (which implicitly governs blueprint) and `blueprint.engine`.
 - **repository** — Customer / Supplier. Blueprint supplies generation to repository hooks for push and pull advances of main; the CLI wires the core-declared handoff interface.
 - **specs** — Customer / Supplier. Specs supplies inventory and bindings; blueprint is their customer and owns the trace join.
 - **Engine** — Anti-corruption layer at the adapter. The engine's output is translated to the graph contract and validated before it is stored.

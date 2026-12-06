@@ -4,8 +4,9 @@
 
 use crate::common;
 use crate::fixtures::event_transport as transport_support;
+use crate::fixtures::webhooks::Receiver;
 use crate::fixtures::workflow;
-use common::nats::NatsServer;
+use common::nats::{NatsServer, TlsTestPki, client_with_seed};
 use common::nats_proxy::{NatsGate, Rule};
 use instrukt_runner::transport::EventScope;
 use transport_support::Computer;
@@ -291,10 +292,7 @@ fn a_commands_fact_is_on_its_stream_when_the_command_finishes() {
     let mut server = NatsServer::new();
     let global_path = project.env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&global_path).unwrap();
-    global.push_str(&format!(
-        "modules: {{events: true}}\n{}",
-        server.declaration(&project.env, None)
-    ));
+    global.push_str(&server.declaration(&project.env, None));
     std::fs::write(global_path, global).unwrap();
     project.env.run(crew.root(), ["sync"]).success();
     project.create("held", "change", "Wait for a person's word.");
@@ -332,10 +330,7 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
     let mut server = NatsServer::new();
     let global_path = project.env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&global_path).unwrap();
-    global.push_str(&format!(
-        "modules: {{events: true}}\n{}",
-        server.declaration(&project.env, None)
-    ));
+    global.push_str(&server.declaration(&project.env, None));
     std::fs::write(global_path, global).unwrap();
     project.env.run(crew.root(), ["sync"]).success();
     project.env.run(crew.root(), ["tick"]).success();
@@ -427,4 +422,384 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
             .id,
         id
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/event-transport UC-ET9
+#[test]
+fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_or_local_fallback()
+{
+    // 1. Distinct per-computer NKeys (no shared seed across ingress, client, and unauthorized).
+    let ingress_key = nkeys::KeyPair::new_user();
+    let ingress_seed = ingress_key.seed().unwrap();
+    let ingress_pub = ingress_key.public_key();
+
+    let client_key = nkeys::KeyPair::new_user();
+    let client_seed = client_key.seed().unwrap();
+    let client_pub = client_key.public_key();
+
+    let unauthorized_key = nkeys::KeyPair::new_user();
+    let unauthorized_seed = unauthorized_key.seed().unwrap();
+
+    let cluster = NatsServer::with_authorized_keys(&[&ingress_pub, &client_pub]);
+    let local = NatsServer::with_authorized_keys(&[&client_pub]);
+
+    let pki = TlsTestPki::new();
+    let trusted_proxy = pki.trusted_proxy(cluster.port(), "localhost");
+    let untrusted_proxy = pki.untrusted_proxy(cluster.port(), "localhost");
+    let wrong_host_proxy = pki.trusted_proxy(cluster.port(), "wrong.example.test");
+
+    // Separate ingress computer authenticated with its own distinct NKey.
+    let ingress_env = common::TestEnv::new();
+    let ingress_home = instrukt_core::home::Home::at_user_home(ingress_env.home().into());
+    instrukt_core::config::set_secret(&ingress_home, "INSTRUKT_NATS_SEED", &ingress_seed).unwrap();
+    std::fs::create_dir_all(ingress_env.instrukt_home()).unwrap();
+    std::fs::write(
+        ingress_env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nticks: 'off'\nnats:\n  local: {{url: '{}'}}\n  cluster: {{url: '{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            cluster.url,
+            cluster.url
+        ),
+    )
+    .unwrap();
+    ingress_env.run(&ingress_env.path(""), ["tick"]).success();
+    let ingress_machine =
+        std::fs::read_to_string(ingress_env.instrukt_home().join("state/machine-id"))
+            .unwrap()
+            .trim()
+            .to_owned();
+    let receiver = Receiver::start_for_env(&ingress_env, &ingress_machine, true);
+
+    // Client computer with its own distinct NKey, isolated plain local NATS, and per-child trust store.
+    let mut client = Computer::new();
+    let _t3 = crate::fixtures::t3::FakeT3::install(&mut client.env);
+    client
+        .env
+        .set_env("SSL_CERT_FILE", pki.ca_cert_path().to_str().unwrap());
+    let client_home = instrukt_core::home::Home::at_user_home(client.env.home().into());
+    instrukt_core::config::set_secret(&client_home, "INSTRUKT_NATS_SEED", &client_seed).unwrap();
+    let write_client_config = |cluster_url: &str| {
+        std::fs::write(
+            client.env.instrukt_home().join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\nticks: 'off'\nnats:\n  local: {{url: '{}'}}\n  cluster: {{url: '{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\ningress:\n  computer: '{ingress_machine}'\n  url: '{}'\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+                local.url,
+                cluster_url,
+                receiver.url()
+            ),
+        )
+        .unwrap();
+    };
+
+    // 2. Verified TLS-first connection + distinct NKeys + shared MCP sign-in return.
+    write_client_config(&trusted_proxy.tls_url());
+    client
+        .env
+        .run(
+            client.env.home(),
+            ["install", "--module", "events", "--json"],
+        )
+        .success();
+
+    let checked = client
+        .env
+        .run(&client.env.path(""), ["mcp", "check-ingress", "--json"])
+        .success();
+    let check_json: serde_json::Value =
+        serde_json::from_slice(&checked.get_output().stdout).unwrap();
+    assert_eq!(check_json["ok"], true);
+    assert_eq!(check_json["cluster_reachable"], true);
+    assert_eq!(check_json["callback_verified"], true);
+
+    let healthy_status = client
+        .env
+        .run(&client.env.path(""), ["events", "status", "--json"])
+        .success();
+    let healthy_json: serde_json::Value =
+        serde_json::from_slice(&healthy_status.get_output().stdout).unwrap();
+    let readers = healthy_json["transport"].as_array().unwrap();
+    assert!(
+        readers
+            .iter()
+            .any(|r| r["scope"] == "local" && r["reachable"] == true)
+    );
+    assert!(
+        readers
+            .iter()
+            .any(|r| r["scope"] == "cluster" && r["reachable"] == true)
+    );
+    assert_eq!(healthy_json["findings"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        healthy_json["infrastructure"]["findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Local event publication works independently on local NATS and never creates cluster streams there.
+    client.tick();
+    client.change();
+    client.tick();
+    let local_client = client_with_seed(&local.url, &client_seed);
+    assert_eq!(
+        local_client
+            .stream_info(EventScope::Local.stream())
+            .unwrap()
+            .unwrap()
+            .state
+            .messages,
+        1
+    );
+    assert!(
+        local_client
+            .stream_info(EventScope::Cluster.stream())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        local_client
+            .stream_info("INSTRUKT_SIGN_IN")
+            .unwrap()
+            .is_none()
+    );
+
+    let normalize = |text: &str| {
+        text.replace(&trusted_proxy.port.to_string(), "<PORT>")
+            .replace(&untrusted_proxy.port.to_string(), "<PORT>")
+            .replace(&wrong_host_proxy.port.to_string(), "<PORT>")
+            .replace(&cluster.port().to_string(), "<PORT>")
+            .replace(&client.computer(), "<MACHINE_ID>")
+    };
+    let mut failure_transcript = String::new();
+
+    // 3. Untrusted CA rejection + install/status observability + local isolation.
+    write_client_config(&untrusted_proxy.tls_url());
+    let untrusted_mcp = client
+        .env
+        .run(&client.env.path(""), ["mcp", "check-ingress"])
+        .failure();
+    let untrusted_check = client
+        .env
+        .run(
+            client.env.home(),
+            ["install", "--check", "--module", "events", "--json"],
+        )
+        .failure();
+    let untrusted_check_json: serde_json::Value =
+        serde_json::from_slice(&untrusted_check.get_output().stdout).unwrap();
+    assert!(
+        !untrusted_check_json["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let untrusted_install = client
+        .env
+        .run(
+            client.env.home(),
+            ["install", "--module", "events", "--json"],
+        )
+        .failure();
+    let untrusted_install_json: serde_json::Value =
+        serde_json::from_slice(&untrusted_install.get_output().stdout).unwrap();
+    assert!(
+        !untrusted_install_json["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let untrusted_status = client
+        .env
+        .run(&client.env.path(""), ["events", "status", "--json"])
+        .success();
+    let untrusted_status_json: serde_json::Value =
+        serde_json::from_slice(&untrusted_status.get_output().stdout).unwrap();
+    let status_readers = untrusted_status_json["transport"].as_array().unwrap();
+    assert!(
+        status_readers
+            .iter()
+            .any(|r| r["scope"] == "local" && r["reachable"] == true)
+    );
+    assert!(
+        status_readers
+            .iter()
+            .all(|r| r["scope"] != "cluster" || r["reachable"] == false)
+    );
+    assert!(
+        !untrusted_status_json["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Local NATS stays isolated and continues publishing local events without cluster fallback.
+    client.change();
+    client.tick();
+    assert_eq!(
+        local_client
+            .stream_info(EventScope::Local.stream())
+            .unwrap()
+            .unwrap()
+            .state
+            .messages,
+        2
+    );
+    assert!(
+        local_client
+            .stream_info(EventScope::Cluster.stream())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        local_client
+            .stream_info("INSTRUKT_SIGN_IN")
+            .unwrap()
+            .is_none()
+    );
+
+    failure_transcript.push_str(&format!(
+        "=== untrusted-ca ===\nmcp-check-ingress:\n{}install:\n{}\ninstall-check:\n{}\nevents-status-findings:\n{}\n",
+        normalize(&String::from_utf8_lossy(&untrusted_mcp.get_output().stderr)),
+        normalize(&serde_json::to_string_pretty(&untrusted_install_json["findings"]).unwrap()),
+        normalize(&serde_json::to_string_pretty(&untrusted_check_json["findings"]).unwrap()),
+        normalize(&serde_json::to_string_pretty(&untrusted_status_json["findings"]).unwrap()),
+    ));
+
+    // 4. Hostname mismatch rejection (trusted CA, wrong SAN).
+    write_client_config(&wrong_host_proxy.tls_url());
+    let wrong_host_mcp = client
+        .env
+        .run(&client.env.path(""), ["mcp", "check-ingress"])
+        .failure();
+    let wrong_host_status = client
+        .env
+        .run(&client.env.path(""), ["events", "status", "--json"])
+        .success();
+    let wrong_host_json: serde_json::Value =
+        serde_json::from_slice(&wrong_host_status.get_output().stdout).unwrap();
+    let wrong_readers = wrong_host_json["transport"].as_array().unwrap();
+    assert!(
+        wrong_readers
+            .iter()
+            .any(|r| r["scope"] == "local" && r["reachable"] == true)
+    );
+    assert!(
+        wrong_readers
+            .iter()
+            .all(|r| r["scope"] != "cluster" || r["reachable"] == false)
+    );
+    assert!(
+        local_client
+            .stream_info(EventScope::Cluster.stream())
+            .unwrap()
+            .is_none()
+    );
+    failure_transcript.push_str(&format!(
+        "=== hostname-mismatch ===\nmcp-check-ingress:\n{}events-status-findings:\n{}\n",
+        normalize(&String::from_utf8_lossy(
+            &wrong_host_mcp.get_output().stderr
+        )),
+        normalize(&serde_json::to_string_pretty(&wrong_host_json["findings"]).unwrap()),
+    ));
+
+    // 5. Plaintext / downgrade rejection (tls:// pointed directly at plain nats-server).
+    write_client_config(&format!("tls://localhost:{}", cluster.port()));
+    let plaintext_mcp = client
+        .env
+        .run(&client.env.path(""), ["mcp", "check-ingress"])
+        .failure();
+    let plaintext_status = client
+        .env
+        .run(&client.env.path(""), ["events", "status", "--json"])
+        .success();
+    let plaintext_json: serde_json::Value =
+        serde_json::from_slice(&plaintext_status.get_output().stdout).unwrap();
+    let plain_readers = plaintext_json["transport"].as_array().unwrap();
+    assert!(
+        plain_readers
+            .iter()
+            .any(|r| r["scope"] == "local" && r["reachable"] == true)
+    );
+    assert!(
+        plain_readers
+            .iter()
+            .all(|r| r["scope"] != "cluster" || r["reachable"] == false)
+    );
+    client.change();
+    client.tick();
+    assert_eq!(
+        local_client
+            .stream_info(EventScope::Local.stream())
+            .unwrap()
+            .unwrap()
+            .state
+            .messages,
+        3
+    );
+    assert!(
+        local_client
+            .stream_info(EventScope::Cluster.stream())
+            .unwrap()
+            .is_none()
+    );
+    failure_transcript.push_str(&format!(
+        "=== plaintext-downgrade ===\nmcp-check-ingress:\n{}events-status-findings:\n{}\n",
+        normalize(&String::from_utf8_lossy(&plaintext_mcp.get_output().stderr)),
+        normalize(&serde_json::to_string_pretty(&plaintext_json["findings"]).unwrap()),
+    ));
+
+    // 6. Unauthorized NKey rejection through verified TLS-first proxy without seed disclosure.
+    write_client_config(&trusted_proxy.tls_url());
+    instrukt_core::config::set_secret(&client_home, "INSTRUKT_NATS_SEED", &unauthorized_seed)
+        .unwrap();
+    let unauth_mcp = client
+        .env
+        .run(&client.env.path(""), ["mcp", "check-ingress"])
+        .failure();
+    failure_transcript.push_str(&format!(
+        "=== unauthorized-nkey ===\nmcp-check-ingress:\n{}",
+        normalize(&String::from_utf8_lossy(&unauth_mcp.get_output().stderr)),
+    ));
+
+    insta::assert_snapshot!(failure_transcript, @r#"
+    === untrusted-ca ===
+    mcp-check-ingress:
+    instrukt: MCP server `ingress` reports a failure: the cluster NATS endpoint is not reachable locally: cannot connect to the cluster NATS server with this computer's key: IO error: invalid peer certificate: UnknownIssuer
+    install:
+    [
+      "nats: retained reader preparation failed (the cluster messaging endpoint: cannot connect to the cluster NATS server with this computer's key: IO error: invalid peer certificate: UnknownIssuer); restore the messaging endpoints and rerun instrukt install",
+      "fleet NATS: cannot connect to the cluster NATS server with this computer's key: IO error: invalid peer certificate: UnknownIssuer; let this computer's key provision and use the fleet query's stream and membership bucket on the cluster NATS endpoint, then run `instrukt install`"
+    ]
+    install-check:
+    [
+      "nats: the cluster messaging endpoint: cannot connect to the cluster NATS server with this computer's key: IO error: invalid peer certificate: UnknownIssuer",
+      "fleet NATS: cannot connect to the cluster NATS server with this computer's key: IO error: invalid peer certificate: UnknownIssuer; let this computer's key provision and use the fleet query's stream and membership bucket on the cluster NATS endpoint, then run `instrukt install`"
+    ]
+    events-status-findings:
+    [
+      "NATS: the cluster messaging endpoint: cannot connect to the cluster NATS server with this computer's key: IO error: invalid peer certificate: UnknownIssuer"
+    ]
+    === hostname-mismatch ===
+    mcp-check-ingress:
+    instrukt: MCP server `ingress` reports a failure: the cluster NATS endpoint is not reachable locally: cannot connect to the cluster NATS server with this computer's key: TLS error: the certificate of "tls://localhost:<PORT>" is not valid for "localhost": it is issued for "wrong.example.test"; tls_server_name() sets the name every server is verified against
+    events-status-findings:
+    [
+      "NATS: the cluster messaging endpoint: cannot connect to the cluster NATS server with this computer's key: TLS error: the certificate of \"tls://localhost:<PORT>\" is not valid for \"localhost\": it is issued for \"wrong.example.test\"; tls_server_name() sets the name every server is verified against"
+    ]
+    === plaintext-downgrade ===
+    mcp-check-ingress:
+    instrukt: MCP server `ingress` reports a failure: the cluster NATS endpoint is not reachable locally: cannot connect to the cluster NATS server with this computer's key: IO error: received corrupt message of type InvalidContentType
+    events-status-findings:
+    [
+      "NATS: the cluster messaging endpoint: cannot connect to the cluster NATS server with this computer's key: IO error: received corrupt message of type InvalidContentType"
+    ]
+    === unauthorized-nkey ===
+    mcp-check-ingress:
+    instrukt: MCP server `ingress` reports a failure: the cluster NATS endpoint is not reachable locally: cannot connect to the cluster NATS server with this computer's key: authorization violation: nats: authorization violation
+    "#);
 }

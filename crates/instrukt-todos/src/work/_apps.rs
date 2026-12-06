@@ -916,27 +916,12 @@ where
 
 fn build_octocrab(
     base_uri: &str,
-    configure: impl FnOnce(
-        octocrab::OctocrabBuilder<
-            octocrab::NoSvc,
-            octocrab::DefaultOctocrabBuilderConfig,
-            octocrab::NoAuth,
-            octocrab::NotLayerReady,
-        >,
-    ) -> octocrab::OctocrabBuilder<
-        octocrab::NoSvc,
-        octocrab::DefaultOctocrabBuilderConfig,
-        octocrab::NoAuth,
-        octocrab::NotLayerReady,
-    >,
+    configure: impl FnOnce(super::_github::BaseOctocrabBuilder) -> super::_github::BaseOctocrabBuilder,
 ) -> Result<octocrab::Octocrab, AppError> {
-    let rt = instrukt_outside::runtime::runtime().map_err(|_| AppError::Unreachable)?;
-    let _guard = rt.enter();
-    let builder =
-        super::_github::octocrab_builder(base_uri).map_err(|_| setup("invalid github.api_url"))?;
-    configure(builder)
-        .build()
-        .map_err(|_| AppError::Unreachable)
+    super::_github::build_octocrab_with(base_uri, configure).map_err(|err| match err {
+        super::_github::OctocrabBuildError::InvalidBaseUri(_) => setup("invalid github.api_url"),
+        super::_github::OctocrabBuildError::Transport(_) => AppError::Unreachable,
+    })
 }
 
 fn build_bearer_octocrab(base_uri: &str, bearer: &str) -> Result<octocrab::Octocrab, AppError> {
@@ -974,14 +959,8 @@ pub(super) fn api_base(config: &Configuration) -> Result<String, AppError> {
 /// Unauthenticated GET against the configured GitHub API origin through
 /// [`octocrab::Octocrab`], used for public account lookup.
 pub(super) fn public_get(api: &str, route: &str) -> Result<(u16, http::HeaderMap, String), String> {
-    let rt = instrukt_outside::runtime::runtime().map_err(|err| err.to_string())?;
-    let crab = {
-        let _guard = rt.enter();
-        super::_github::octocrab_builder(api)
-            .map_err(|err| err.to_string())?
-            .build()
-            .map_err(|err| err.to_string())?
-    };
+    let crab = super::_github::build_octocrab_with(api, |builder| builder)
+        .map_err(super::_github::OctocrabBuildError::into_message)?;
     let route = route.to_owned();
     instrukt_outside::runtime::block_on(async move {
         tokio::time::timeout(REQUEST_TIMEOUT, async move {

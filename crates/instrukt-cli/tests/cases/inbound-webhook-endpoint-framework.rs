@@ -221,14 +221,19 @@ fn authentication_precedes_even_malformed_body_parsing() {
 }
 
 fn invalid_declaration(declaration: &str, snapshot: &str) {
-    let (computer, _nats, _receiver) = setup();
-    declare(&computer, declaration);
-    let result = computer
-        .env
-        .run(computer.project.path(), ["config", "validate"])
-        .failure();
+    let env = common::TestEnv::new();
+    let project = env.git_repo("fork");
+    project.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: fork\nmodules: {{todos: false}}\nwebhooks: {declaration}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    let result = env.run(project.path(), ["config", "validate"]).failure();
     let stdout = String::from_utf8_lossy(&result.get_output().stdout)
-        .replace(computer.project.path().to_str().unwrap(), "[PROJECT]");
+        .replace(project.path().to_str().unwrap(), "[PROJECT]");
+    assert!(result.get_output().stderr.is_empty());
     insta::assert_snapshot!(snapshot, stdout);
 }
 
@@ -241,79 +246,20 @@ fn literal_signing_material_is_refused_without_echoing_it() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn a_missing_required_reference_is_refused() {
-    invalid_declaration("{erp: {}}", "missing-reference");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn source_home_overrides_are_refused() {
+fn unknown_declaration_fields_do_not_disclose_the_rejected_input() {
     invalid_declaration(
-        "{erp: {home: person, secret: '${HOOK_KEY}'}}",
-        "unsupported-home",
+        "{erp: {literal-signing-material: person, secret: '${HOOK_KEY}'}}",
+        "malformed-declaration",
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn github_names_cannot_be_overridden() {
+fn unknown_verification_schemes_are_named_findings() {
     invalid_declaration(
-        "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
-        "github-name-override",
+        "{billing: {verify: stripe, secret: '${HOOK_KEY}', name_from: type}}",
+        "unknown-verification",
     );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn sources_cannot_be_nested_under_a_direction_or_sources_key() {
-    invalid_declaration(
-        "{sources: {erp: {secret: '${HOOK_KEY}'}}}",
-        "unsupported-source-nesting",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn a_declared_previous_reference_cannot_be_null() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
-        "null-previous-reference",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn conflicting_name_sources_are_findings() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
-        "conflicting-names",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn generic_hmac_requires_a_signature_header() {
-    invalid_declaration(
-        "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
-        "missing-generic-header",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn fixed_names_must_match_the_name_grammar() {
-    invalid_declaration(
-        "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
-        "invalid-fixed-name",
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn declared_domains_must_be_single_valid_segments() {
-    invalid_declaration("{er.p: {secret: '${HOOK_KEY}'}}", "invalid-domain");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF20
@@ -630,62 +576,6 @@ fn literal_dollar_signs_in_dotenv_material_never_expand_process_variables() {
     assert_eq!(events(&nats).len(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn source_declarations_with_events_off_are_a_finding_and_create_no_endpoint() {
-    let (computer, nats, receiver) = setup();
-    computer.project.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: fork\nmodules: {{events: false, todos: false}}\nwebhooks: {{erp: {{secret: '${{HOOK_KEY}}'}}}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
-    );
-    let result = computer
-        .env
-        .run(computer.project.path(), ["config", "validate"])
-        .failure();
-    insta::assert_snapshot!(
-        "events-off-source",
-        String::from_utf8_lossy(&result.get_output().stdout)
-            .replace(computer.project.path().to_str().unwrap(), "[PROJECT]")
-    );
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 404);
-    assert!(events(&nats).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn an_invalid_source_patch_is_atomic() {
-    let (computer, _nats, _receiver) = setup();
-    let revision = computer
-        .env
-        .run(computer.project.path(), ["config", "get", "--revision"])
-        .success();
-    let revision = String::from_utf8_lossy(&revision.get_output().stdout)
-        .trim()
-        .to_owned();
-    let before = std::fs::read(computer.project.path().join("instrukt.yaml")).unwrap();
-    computer
-        .env
-        .run(
-            computer.project.path(),
-            [
-                "config",
-                "patch",
-                "--revision",
-                &revision,
-                "--yaml",
-                "webhooks: {erp: {secret: literal-material}}\n",
-            ],
-        )
-        .failure();
-    assert_eq!(
-        std::fs::read(computer.project.path().join("instrukt.yaml")).unwrap(),
-        before
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF28
 #[test]
 fn non_ingress_computers_validate_references_without_project_signing_values() {
@@ -959,15 +849,6 @@ fn domains_select_independent_secrets_subjects_and_publication_claims() {
     assert_ne!(events[0].event_type, events[1].event_type);
     assert_ne!(events[0].subject, events[1].subject);
     assert_ne!(events[0].id, events[1].id);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
-fn unknown_verification_schemes_are_named_findings() {
-    invalid_declaration(
-        "{billing: {verify: stripe, secret: '${HOOK_KEY}', name_from: type}}",
-        "unknown-verification",
-    );
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF34

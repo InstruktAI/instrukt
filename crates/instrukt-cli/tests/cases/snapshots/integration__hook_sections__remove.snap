@@ -8,4 +8,4 @@ post-commit: removed
 post-merge: removed
 post-rewrite: removed
 post-checkout: removed
-pre-push: absent
+pre-push: removed

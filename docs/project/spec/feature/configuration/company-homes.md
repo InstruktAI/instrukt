@@ -225,6 +225,17 @@ admission findings, including provider permission checks
 (`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked at
 entry rather than discovered by the running runner):
 
+- a `nats` declaration in the machine's global configuration layer so the local
+  NATS server carries the connector's inbound conversation stream
+  (`project/instrukt/spec/feature/configuration/layered-configuration`,
+  `project/instrukt/spec/feature/runner/module-installation`). To avoid an
+  onboarding deadlock (since `instrukt install` writes `nats` once a company
+  home declares a connector), `instrukt config patch --company <name>` permits
+  declaring a connector before `nats` is written in the global layer;
+  `instrukt config validate --company <name>` reports missing global `nats` as
+  a local prerequisite finding naming `instrukt install` as the repair door,
+  and runner configuration admission withholds the connector with that finding
+  without affecting unrelated modules or non-runner commands;
 - a valid `role` (default `company-agent`) that is configured in `agents.yaml`
   or declared by a delivered published procedure on that computer, together with
   a delivered published procedure declaring that role (or declaring

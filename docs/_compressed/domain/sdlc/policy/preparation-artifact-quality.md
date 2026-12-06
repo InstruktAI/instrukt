@@ -1,6 +1,6 @@
 ---
-source_sha256: 77c2341cac96d4e9399f190ddaa7fa62ebc9475dcc84013efda4e835998f29ec
-model: gpt-6.2-sol
+source_sha256: 79078c4e7cb6e1420054e441e753500a48f8ac776c12a70d72ed5a451ad5484b
+model: gemini-4-neon
 ---
 ## Referencing upstream intent
 
@@ -95,6 +95,7 @@ model: gpt-6.2-sol
 ## PRD quality
 
 - MUST PRD state what/why never how, product contract natural sections preserve authorized horizon, better target and why here, consequential inclusions/exclusions with inspectable premise | named assumption, meaningful deferrals/triggers, observable success outcomes, unresolved genuinely human decisions; semantic shaping outcomes for independent audit and rerunning questions for omissions, not process proof.
+- MUST open human decision have >=2 distinct realizations each honoring standing principles and system's existing standard path | proving concrete gap where standard path fails, diverging on genuinely human-owned axis (product/business/strategic/exposure); backward-compatibility/version-tolerance fallback for unmigrated owned data instead of forward-migrating once (`sdlc/policy/backward-compatibility-hygiene`) | unproven departure from existing standard path (`sdlc/policy/definition-of-done-lanes`) = inadmissible option; only one compliant realization -> state aligned decision as decided scope with grounded basis, never ask human to pick between standard path and exception/fallback.
 - implementation leakage defects = specific dirs/files/locations, config fields/YAML keys/DB columns, signatures/classes/module structure, implementation counts/minimums/thresholds not observable product constraints, internal taxonomy fields/ids when governing contract referencable.
 - discriminator = could different sound implementation meet outcome? real product constraint MAY narrow solution space; unverified mechanism NEVER.
 - MUST review decision-bearing clause (human ruling, approved intent, restated prior contract) against actual source not just internal coherence or spirit; added qualifier/condition to unconditional source = defect regardless of plausibility.
@@ -113,7 +114,7 @@ model: gpt-6.2-sol
 
 ## Delivery and review awareness
 
-- PRD owns observable outcomes; architecture owns technical reconciliation; MUST plan name delivering task per outcome and architecture constraint, concrete deliverable each task; unless project opts out under `sdlc/policy/testing`, name scenario-bound test for task binding scenario under project testing contract.
+- PRD owns observable outcomes; architecture owns technical reconciliation; MUST plan name delivering task per outcome and architecture constraint, concrete deliverable each task; unless project opts out under `sdlc/policy/testing`, name scenario-bound test for task delivering scenario; internal change -> admitted owner-level proof or why no additional test warranted.
 - NEVER preparation prescribe log records/runtime delivery evidence (runtime log judgment integrator after activation); PRD mechanism-free no DoD-implications block.
 - MUST changed operation caller waits on -> plan state per caller what waits for, shared resources operation holds and who else holds them, whether outcome arrives within deadline (`sdlc/policy/code-quality-practices`, Concurrency); plan review check before build, build review check code against it.
 - MUST plan state and review verify task composition on shared surface; any two tasks changing | newly calling same function/predicate/record read together in applied order: after both land each still meets scenario.

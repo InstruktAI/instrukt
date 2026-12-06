@@ -1,7 +1,6 @@
 //! The runner context: module-aware dispatch, standing agents, event
 //! sources, the sessions facade and task timing
-//! (`docs/project/spec/domain/runner.md`). Shared by the `todos` and `events`
-//! modules; depends on core only.
+//! (`docs/project/spec/domain/runner.md`). Depends on core only.
 //!
 //! - [`interfaces`] — what the runner reads from work and workflow and
 //!   writes through work's command contract. The todos crate implements
@@ -79,6 +78,5 @@ pub use _attention::deliver_approval_attention;
 pub mod assignments;
 
 pub mod mcp;
-pub(crate) mod relay;
 
 pub mod installation;

@@ -7,7 +7,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use instrukt_core::config::{Configuration, Module, REVIEW_PROCEDURE, REVIEW_ROLE};
+use instrukt_core::config::{Configuration, REVIEW_PROCEDURE, REVIEW_ROLE};
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, SessionRef, SnippetId};
@@ -327,15 +327,15 @@ fn failed(error: impl std::fmt::Display) -> AskError {
     AskError::Failed(error.to_string())
 }
 
-/// Events: the project enables `modules.events` so `runner.review_requested`
+/// Events: the machine configures `runner.runtime` so `runner.review_requested`
 /// and `runner.review_recorded` travel over the runner's NATS event spine.
 pub(super) fn events(config: &Configuration) -> Result<(), AskError> {
-    if config.module_enabled(Module::Events).map_err(failed)? {
+    if config.runner_runtime_configured().map_err(failed)? {
         return Ok(());
     }
     Err(refused(
         Check::Events,
-        "requested reviews require `modules.events` to be enabled; set `modules.events: true` in project or global configuration and run `instrukt install`",
+        "requested reviews require `runner.runtime` to be configured in global configuration and `instrukt install` to have been run",
     ))
 }
 

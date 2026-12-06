@@ -435,3 +435,68 @@ impl WebhookSource {
         self.subject_from.as_deref()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfigError, parse};
+
+    fn refuses(declaration: &str, key: &str) {
+        let raw = serde_yaml_ng::from_str(declaration).unwrap();
+        match parse(Some(&raw)).unwrap_err() {
+            ConfigError::InvalidValue {
+                key: actual_key, ..
+            } => assert_eq!(actual_key, key),
+            error => panic!("unexpected finding: {error}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_secret_reference_is_refused() {
+        refuses("{erp: {}}", "webhooks");
+    }
+
+    #[test]
+    fn github_names_cannot_be_overridden() {
+        refuses(
+            "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
+            "webhooks.github",
+        );
+    }
+
+    #[test]
+    fn a_declared_previous_reference_cannot_be_null() {
+        refuses(
+            "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
+            "webhooks",
+        );
+    }
+
+    #[test]
+    fn conflicting_name_sources_are_findings() {
+        refuses(
+            "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
+            "webhooks.erp",
+        );
+    }
+
+    #[test]
+    fn generic_hmac_requires_a_signature_header() {
+        refuses(
+            "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
+            "webhooks.erp",
+        );
+    }
+
+    #[test]
+    fn fixed_names_must_match_the_name_grammar() {
+        refuses(
+            "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
+            "webhooks.erp",
+        );
+    }
+
+    #[test]
+    fn declared_domains_must_be_single_valid_segments() {
+        refuses("{er.p: {secret: '${HOOK_KEY}'}}", "webhooks");
+    }
+}

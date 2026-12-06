@@ -1093,6 +1093,7 @@ webhooks:
     assert!(repo.git(["status", "--porcelain"]).is_empty());
 
     // A clone with no secrets.env renders byte-identical AGENTS.md offline.
+    let pushed_head = repo.head();
     let remote = env.bare_remote("company-acme-cap");
     repo.git(["push", "--quiet", remote.to_str().unwrap(), "main"]);
     let clone = env.clone_repo(&remote, "company-acme-cap-clone");
@@ -1173,7 +1174,9 @@ webhooks:
     let hook_status = stdout(&env, &env.run(repo.path(), ["hooks", "status"]).success());
     insta::assert_snapshot!(
         "company_capabilities_pre_commit_invalid_v7_status",
-        hook_status.replace(&repo.head(), "[SHA]")
+        hook_status
+            .replace(&repo.head(), "[SHA]")
+            .replace(&pushed_head, "[PUSHED_SHA]")
     );
     assert_eq!(repo.read("company.yaml"), invalid_v7);
     assert_eq!(repo.read("AGENTS.md"), before_agents);
