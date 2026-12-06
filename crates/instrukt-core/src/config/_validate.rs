@@ -1322,9 +1322,9 @@ connectors:
             .unwrap_or_else(|| {
                 panic!("expected ConnectorsNeedTransport finding, got: {findings:?}")
             });
-        assert_eq!(
+        insta::assert_snapshot!(
             transport_finding.message,
-            "company `acme` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
+            @"company `acme` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
         );
 
         // Once global `nats` is declared, the transport finding clears.
