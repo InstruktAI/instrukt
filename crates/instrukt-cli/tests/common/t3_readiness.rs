@@ -14,6 +14,42 @@ use std::{
     time::Duration,
 };
 
+/// The access grant and purpose recorded by the fixture's native issuer.
+#[derive(serde::Deserialize)]
+pub struct IssuedSession {
+    pub label: SessionLabel,
+    pub scope: SessionScope,
+    pub revoked: bool,
+}
+
+impl IssuedSession {
+    pub fn read(path: &Path) -> Self {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+pub enum SessionLabel {
+    #[serde(rename = "instrukt-readiness")]
+    Readiness,
+    #[serde(rename = "instrukt-keyed-launch")]
+    KeyedLaunch,
+    #[serde(rename = "instrukt-launch-metadata")]
+    LaunchMetadata,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+pub enum SessionScope {
+    #[serde(rename = "orchestration:read")]
+    Read,
+    #[serde(rename = "orchestration:operate")]
+    Operate,
+    #[serde(other)]
+    Other,
+}
+
 pub struct Server {
     address: std::net::SocketAddr,
     stop: Arc<AtomicBool>,
@@ -254,9 +290,8 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
     }
     if request["tag"] == "orchestration.dispatchCommand" {
         let sid = authenticated.unwrap();
-        let token = std::fs::read(dir.join(format!("tokens/{sid}.json"))).unwrap();
-        let token: Value = serde_json::from_slice(&token).unwrap();
-        assert_eq!(token["scope"], "orchestration:operate");
+        let token = IssuedSession::read(&dir.join(format!("tokens/{sid}.json")));
+        assert_eq!(token.scope, SessionScope::Operate);
         let exit = dispatch(dir, home, &request["payload"]);
         let reply = json!({"_tag":"Exit","requestId":request["id"],"exit":exit});
         let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
@@ -267,12 +302,9 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
     // A held read stays open until the test releases it, every held read or
     // this one by its number, unless its client gives up first: it is
     // recorded when it arrived, and whether the client ended it.
-    let session_record: Value = serde_json::from_slice(
-        &std::fs::read(dir.join(format!("tokens/{}.json", authenticated.as_ref().unwrap())))
-            .unwrap(),
-    )
-    .unwrap();
-    if dir.join("hold-read").exists() && session_record["label"] != "instrukt-launch-metadata" {
+    let sid = authenticated.as_ref().unwrap();
+    let session_record = IssuedSession::read(&dir.join(format!("tokens/{sid}.json")));
+    if dir.join("hold-read").exists() && session_record.label != SessionLabel::LaunchMetadata {
         let number = held.fetch_add(1, Ordering::SeqCst) + 1;
         let record = dir.join("held-reads").join(number.to_string());
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
@@ -300,13 +332,12 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
     }
     let value: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("snapshot.json")).unwrap()).unwrap();
-    let response = if dir.join("malformed").exists()
-        && session_record["label"] != "instrukt-launch-metadata"
-    {
-        json!({"unknown":true})
-    } else {
-        json!({"_tag":"Exit","requestId":request["id"],"exit":{"_tag":"Success","value":value}})
-    };
+    let response =
+        if dir.join("malformed").exists() && session_record.label != SessionLabel::LaunchMetadata {
+            json!({"unknown":true})
+        } else {
+            json!({"_tag":"Exit","requestId":request["id"],"exit":{"_tag":"Success","value":value}})
+        };
     let _ = socket.send(tungstenite::Message::Text(response.to_string().into()));
     let _ = socket.close(None);
 }

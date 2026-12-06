@@ -106,7 +106,6 @@
       "UC-GH8": 2
     },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
-      "UC-IF19": 12,
       "UC-IF22": 3,
       "UC-IF23": 2,
       "UC-IF24": 2,
@@ -145,7 +144,7 @@
     },
     "project/instrukt/spec/feature/runner/session-continuity": {
       "UC-SS10": 3,
-      "UC-SS13": 4,
+      "UC-SS13": 3,
       "UC-SS17": 4,
       "UC-SS18": 2,
       "UC-SS20": 2,
@@ -159,7 +158,6 @@
       "UC-TT4": 4
     },
     "project/instrukt/spec/feature/runner/work-dispatch": {
-      "UC-RD1": 26,
       "UC-RD2": 2
     },
     "project/instrukt/spec/feature/specs/binding-reservation": {
