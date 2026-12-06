@@ -2616,7 +2616,8 @@ fn cockpit_views(project: &Project) -> Vec<Value> {
     let fields = project.github.project_field_details("acme", 1);
     let mut views=project.github.project_views("acme",1).into_iter().map(|view| {
         let columns=view["vertical_group_by"].as_array().unwrap().iter().map(|id|fields.iter().find(|f|f["databaseId"]==*id).unwrap()["name"].clone()).collect::<Vec<_>>();
-        serde_json::json!({"name":view["name"],"layout":view["layout"],"filter":view["filter"],"columns":columns})
+        let sort_by=view["sort_by"].as_array().unwrap().iter().map(|sort|serde_json::json!([fields.iter().find(|f|f["databaseId"]==sort[0]).unwrap()["name"],sort[1]])).collect::<Vec<_>>();
+        serde_json::json!({"name":view["name"],"layout":view["layout"],"filter":view["filter"],"columns":columns,"sort_by":sort_by})
     }).collect::<Vec<_>>();
     views.sort_by_key(|view| view["name"].as_str().unwrap().to_owned());
     views
@@ -2733,7 +2734,7 @@ fn cockpit_drifted_owned_views_and_options_are_repaired_and_missing_ones_recreat
         views.iter().find(|v| v["name"] == "Needs you").unwrap()["filter"],
         "needs-you:Yes"
     );
-    let expected = cockpit_views(&project);
+    let mut expected = cockpit_views(&project);
     insta::assert_json_snapshot!("cockpit-views-repaired", expected);
     let field = project
         .github
@@ -2771,6 +2772,11 @@ fn cockpit_drifted_owned_views_and_options_are_repaired_and_missing_ones_recreat
     project.github.remove_project_view("acme", 1, "Needs you");
     project.ok(["update", "repair-cockpit", "--release"]);
     project.tick();
+    // The recreated view receives the creation default, unlike the repaired one.
+    expected
+        .iter_mut()
+        .find(|view| view["name"] == "Needs you")
+        .unwrap()["sort_by"] = serde_json::json!([["Updated", "desc"]]);
     assert_eq!(cockpit_views(&project), expected);
 }
 

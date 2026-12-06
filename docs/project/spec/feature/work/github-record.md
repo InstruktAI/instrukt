@@ -239,6 +239,10 @@ withdrawn). Its owned cockpit views are:
   column per option).
 - `Needs you`: table layout, filter `needs-you:Yes`.
 
+Newly created cockpit views default to sorting by GitHub's built-in `Updated`
+field, newest first, when the field is available. Reflection does not enforce
+sorting on existing views; developers can change it in GitHub's view settings.
+
 The owned single-select `Needs you` field has exactly one option: `Yes`, red,
 with description `Waiting on a person; instrukt will not move it.` An item has
 this option when its record status is held, or a current approval gate waits

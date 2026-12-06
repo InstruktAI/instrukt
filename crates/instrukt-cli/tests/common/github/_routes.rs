@@ -135,12 +135,26 @@ pub(super) fn route(state: &mut State, method: &str, path: &str, query: &str, bo
         }) {
             return Reply::invalid("unknown column field");
         }
+        let Some(sort_by) = input
+            .get("sort_by")
+            .map_or(Some(Vec::new()), |v| v.as_array().cloned())
+        else {
+            return Reply::invalid("invalid sort configuration");
+        };
+        if sort_by.iter().any(|sort| {
+            sort.as_array().is_none_or(|pair| pair.len() != 2)
+                || sort[0].as_u64() != Some(project.updated_field_id())
+                || !matches!(sort[1].as_str(), Some("asc" | "desc"))
+        }) {
+            return Reply::invalid("invalid sort field or direction");
+        }
         let view = project.add_view(
             id,
             input["name"].clone(),
             input["layout"].clone(),
             input["filter"].as_str().unwrap_or(""),
             Value::Array(columns),
+            Value::Array(sort_by),
         );
         return Reply::created(view);
     }
