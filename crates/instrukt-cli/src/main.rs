@@ -265,6 +265,11 @@ fn run() -> ExitCode {
             if let Some(root) = root {
                 layers.push(instrukt_core::config::Layer::Project(root));
             }
+            if let Command::Config(config_args) = &cli.command
+                && let Some(company) = config_args.validated_company()
+            {
+                layers.push(instrukt_core::config::Layer::Company(company.clone()));
+            }
             for layer in layers {
                 if let Some(notice) =
                     instrukt_core::config::inspect_layer(&ctx.home, &layer)?.migration
