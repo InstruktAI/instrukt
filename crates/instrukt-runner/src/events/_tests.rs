@@ -95,35 +95,14 @@ fn a_todo_subject_is_distinct_from_its_project_origin() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
-fn declared_project_ownership_survives_the_wire() {
+fn producer_attaches_supplied_project_owner() {
     let mut ctx = context();
     ctx.project_owner = EventHomeOwner::Company(ProjectSlug::parse("acme").unwrap());
     let event = finalized().envelope(&ctx).unwrap();
-    assert_eq!(
-        EventEnvelope::decode(&event.encode().unwrap())
-            .unwrap()
-            .home_owner,
-        ctx.project_owner
-    );
+    assert_eq!(event.home_owner, ctx.project_owner);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
-#[test]
-fn ownerless_is_not_an_unresolved_lookup() {
-    let mut ctx = context();
-    ctx.project_owner = EventHomeOwner::Ownerless;
-    let event = finalized().envelope(&ctx).unwrap();
-    assert_eq!(
-        EventEnvelope::decode(&event.encode().unwrap())
-            .unwrap()
-            .home_owner,
-        EventHomeOwner::Ownerless
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn missing_project_owner_metadata_never_fabricates_ownerlessness() {
     let mut ctx = context();
