@@ -1,5 +1,5 @@
 ---
-source_sha256: f90b477cc43fc48274aa02fb285e3d432797d8e1dd1d555e8e2bfdf75d563d6c
+source_sha256: bb0633f3a69cde71f491bac6fd6516b25379ff2498befb7f4338eacbcdae8e2e
 model: gemini-4-neon
 ---
 - Required reads = [general/policy/onboarding](../../policy/onboarding.md).
@@ -15,13 +15,13 @@ model: gemini-4-neon
 - same-backend clone mode -> export quiesced image from stopped source, import on destination keeping runner/runtime stopped/disabled (verify destination isolation per `general/procedure/company/hosting` Step 3), then Step 5.
 - state-bundle mode (`~/.instrukt/` route matching source config):
   - Route A (offsite encrypted backup configured) -> record `~/.instrukt/state/machine-id`, run `instrukt backup run` against quiesced home, record published validated generation key.
-  - Route B (no offsite backup configured) -> verify `PRAGMA integrity_check` on every `*.db` and `*.sqlite` under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`; stage encrypted direct transfer (e.g. `scp`/`rsync` over private overlay) of irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, company home local files `company.yaml`, `secrets.env`, `.instrukt/`), omitting regenerable caches and published docs.
+  - Route B (no offsite backup configured) -> verify `PRAGMA integrity_check` on every `*.db` and `*.sqlite` under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`; stage encrypted direct transfer (e.g. `scp`/`rsync` over private overlay) of irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, company home local files `secrets.env` and `.instrukt/` -- `company.yaml` travels in company repo git commits), omitting regenerable caches and published docs.
 - state-bundle mode (runtime + logins from same quiesced cut point) -> copy runtime data dir (e.g. `~/.t3/userdata`) and provider CLI login dirs (e.g. `~/.claude`, `~/.codex`) over encrypted host-to-host channel preserving `0700`/`0600` perms.
 4. MUST restore state bundle into destination guest (state-bundle mode only):
 - Route A -> with runner stopped, read `instrukt config -h`, `instrukt secrets -h`, `instrukt backup restore -h` (`general/policy/context-retrieval`); configure matching offsite `backup` settings and store bucket credentials via private secret entry; run `instrukt backup restore` targeting recorded source machine ID or exact generation key with age private identity via private path/stdin; confirm every restored SQLite DB passed integrity verification.
 - Route B -> place copied `~/.instrukt/` preserving `0700`/`0600` perms; run `PRAGMA integrity_check` on every restored `*.db` and `*.sqlite` before continuing; NEVER invoke `instrukt backup restore` on Route B.
 - runtime + logins -> place transferred dirs preserving owner-only perms.
-- git checkouts -> reconstruct company and project repos to recorded HEADs without overwriting restored gitignored local files (`company.yaml`, `secrets.env`, `.instrukt/`); confirm clean tracked trees matching recorded HEADs.
+- git checkouts -> reconstruct company (carrying committed `company.yaml`) and project repos to recorded HEADs without overwriting restored gitignored local files (`secrets.env`, `.instrukt/`); confirm clean tracked trees matching recorded HEADs.
 5. MUST converge destination and cut over: re-verify on source host box that both source `instrukt` runner (incl. OS boot/wake-up registrations) and agent runtime service remain stopped and disabled; inside destination enable and start agent runtime service first and confirm local reachability (while `instrukt` runner and connectors remain stopped); adopt/publish doctrine (`instrukt sync`), validate config (`instrukt config validate`), run `instrukt install` (converges runtime project against running runtime and starts/restarts managed runner and connectors) + install check with zero findings; confirm `instrukt events status` shows all connectors healthy; re-link operator remote runtime UI (and verify owner direct link if used).
 6. MUST verify transferred state and live operation before retiring source: inspect prior runtime threads/projects visible, `instrukt status` clean, repo HEADs match Step 3; prove >=1 live interaction (connector answer + member-login tool call); confirm offsite `instrukt backup run` succeeds when configured; ONLY THEN remove stopped source guest and prune stale remote link (`general/policy/shared-machine-resources`).
 ## Outputs

@@ -589,6 +589,7 @@ selects a bot actor.
 
 ### Company home documents
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 A company home's `company.yaml` is a document of its own beside the two
 layers (`project/instrukt/spec/feature/configuration/company-homes`). It
 carries `schema_version`, `company` and the keys the layer rules permit in a
@@ -597,6 +598,18 @@ no layer: a read with `--company <name>` answers from that document alone. It
 is validated, patched, revision-checked and migrated like a layer document, and
 as a machine-owned file it converts only at the upgrade boundary
 (`project/instrukt/spec/feature/configuration/owned-files`).
+<!-- change:company-yaml-committed-capabilities -->
+A company home's `company.yaml` is a committed document of its own beside the
+two layers (`project/instrukt/spec/feature/configuration/company-homes`). It
+carries `schema_version`, `company` and the keys the layer rules permit in a
+company home; any other key there is a finding naming the key. It combines with
+no layer: a read with `--company <name>` answers from that document alone. It
+is validated, patched, revision-checked and migrated like a committed
+repository document: writing verbs and `pre-commit` convert an older valid
+document in the checkout, and every read-only path converts it in memory
+without writing to disk
+(`project/instrukt/spec/feature/configuration/owned-files`).
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ### Effective configuration
 
@@ -670,12 +683,22 @@ as an invalid `backup` declaration withholding only home backup).
   that kind's version, so documents of the other kinds stay current as written
   (`sdlc/policy/backward-compatibility-hygiene`: a shape read across a
   multi-version fleet moves once its slowest reader has caught up).
+<!-- planned-change:company-yaml-committed-capabilities -->
 - An older document converts with its settings preserved. Which path
   converts it follows `project/instrukt/spec/feature/configuration/owned-files`:
   the machine's documents only at the upgrade boundary, every other path but
   the diagnostic reads refusing them with the `instrukt install` door; a
   committed project layer in memory on every path, and persisted only in a
   commit.
+<!-- change:company-yaml-committed-capabilities -->
+- An older document converts with its settings preserved. Which path
+  converts it follows `project/instrukt/spec/feature/configuration/owned-files`:
+  the machine's global layer only at the upgrade boundary, every other path
+  but the diagnostic reads refusing it with the `instrukt install` door;
+  committed repository documents (`instrukt.yaml` and a company repository's
+  `company.yaml`) in memory on read-only paths, and persisted in the checkout
+  by `instrukt config` writing verbs and in `pre-commit`.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - A document already at its kind's current version is left untouched.
 
 The global schema's forward conversion consumes and removes the retired
@@ -901,9 +924,17 @@ But patching llm.screening into validity or disabling modules.todos is accepted
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting
   (`project/instrukt/spec/feature/publication/editor-schemas`).
+<!-- planned-change:company-yaml-committed-capabilities -->
 - An older machine document is refused, directing to `instrukt install`, on
   every path but the upgrade boundary and the diagnostic reads; a committed
   project layer is read converted. All commands refuse a newer schema version. For a project's layer they print the
+<!-- change:company-yaml-committed-capabilities -->
+- An older machine global document is refused, directing to `instrukt install`,
+  on every path but the upgrade boundary and the diagnostic reads; committed
+  repository documents (`instrukt.yaml` and `company.yaml`) are read converted
+  in memory. All commands refuse a newer schema version. For a committed
+  repository document they print the
+<!-- /planned-change:company-yaml-committed-capabilities -->
   command that installs the current instrukt,
   `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`.
   A machine layer of a newer schema cannot be loaded: every command names
