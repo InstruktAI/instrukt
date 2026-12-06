@@ -95,9 +95,11 @@ findings a key the position does not allow (`agents` outside
 `docs/general/index.yaml` among them), an id that names no delivered snippet
 or a snippet of another position,
 an `agents` key that names no agent runtime instrukt deploys to, a `listed` id already in the
-closure of `expanded`, and an `index.yaml` anywhere but a position's root; sync
-refuses on them. A domain without `index.yaml` is a notice: it is
-absent from the global file and found only through `instrukt docs index`.
+closure of `expanded`, a `listed` id whose target procedure declares
+`activation_trigger` or `subscriptions`, and an `index.yaml` anywhere but a
+position's root; sync refuses on them. A domain without `index.yaml` is a
+notice: it is absent from the global file and found only through `instrukt docs
+index`.
 
 What each rendering carries — the global agent files, `instrukt docs get
 --domain <x>`, the project's root `AGENTS.md` — is owned by

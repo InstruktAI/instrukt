@@ -1,5 +1,5 @@
 ---
-source_sha256: 4406e00696aae48f32b53446406508d3b32303a6a214974e2b4575c916b85733
+source_sha256: 7e4740874fafe8378971f4d4950cae30d4453992e70aac1cb09ce5537178a452
 model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
@@ -18,7 +18,7 @@ model: gemini-4-neon
 - `expanded` = ids rendered in full with transitive closure once each; `listed` = one line id/description with get command on line or heading; `description` = domain line in every global file naming `instrukt docs get --domain <x>`.
 - `agents` = deployed runtime name -> ordinary `policy` ids appended only to that runtime global file.
 - MUST index only own position snippets, including general (`general/policy/referencing-doc-snippets`); `compression` optional ordered scope selects own position independent of workspace configuration.
-- `instrukt docs validate` and sync findings = disallowed key (incl `agents` outside `docs/general/index.yaml`), id not delivered | other position, undeployed runtime `agents` key, `listed` id already in `expanded` closure, non-root `index.yaml`; sync refuses; domain missing index = notice, absent global file, found only by `instrukt docs index`.
+- `instrukt docs validate` and sync findings = disallowed key (incl `agents` outside `docs/general/index.yaml`), id not delivered | other position, undeployed runtime `agents` key, `listed` id already in `expanded` closure, `listed` id naming procedure with `activation_trigger` | `subscriptions`, non-root `index.yaml`; sync refuses; domain missing index = notice, absent global file, found only by `instrukt docs index`.
 - rendering content owner = `general/policy/agent-artifact-governance`.
 - company sources = ordinary project position taxonomy, identity, index, optional schema; no separate grammar.
 ## Schema

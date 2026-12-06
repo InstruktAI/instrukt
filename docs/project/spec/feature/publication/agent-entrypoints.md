@@ -85,10 +85,12 @@ headed listing-line form, and their lines carry no command; the root
 
 Within one rendered file, a snippet appears in full at most once. A
 triggered procedure keeps its trigger wherever it appears and leads to its
-`instrukt docs get <id> --closure` command: rendered in full, its trigger
-line stands directly under its heading; listed, its listing line is the
-triggered form (trigger, and `--closure` on the line or in its heading)
-rather than the plain `get <id>` form; it is not listed a second time.
+`instrukt docs get <id> --closure` command: rendered in full in the selection
+(`expanded` and its closure), its trigger line stands directly under its
+heading and it is omitted from Triggered procedures; otherwise it appears under
+Triggered procedures. Rendering does not silently move or deduplicate
+triggered procedures out of `listed` (which position-index validation
+rejects under `project/instrukt/spec/feature/docs/position-index`).
 A rendering never inlines a pending snippet and drops planned material
 (`project/instrukt/spec/feature/publication/project-publication`).
 Only references outside code are resolved; a reference inside a code span or

@@ -13,6 +13,7 @@ Do the held thing.
 ## Listed — read each with `instrukt docs get <id>`
 
 - general/policy/plain: What general/policy/plain says.
+- general/procedure/listed: What general/procedure/listed says.
 
 ## Triggered procedures — read each with `instrukt docs get <id> --closure`
 

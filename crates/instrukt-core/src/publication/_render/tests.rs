@@ -705,3 +705,27 @@ fn a_domain_line_without_a_description_is_its_command() {
         domain_line(&domain, None)
     );
 }
+
+#[test]
+fn render_tree_excludes_only_expanded_triggered_procedures_not_listed_ones() {
+    let procedure = |name: &str, trigger: &str| {
+        format!(
+            "---\ndescription: {name} work.\nactivation_trigger: {trigger}\n---\n\n# {name} — Procedure\n\n## Goal\n\nDo {name} work.\n"
+        )
+    };
+    let expanded = procedure("Expanded", "When expanded.");
+    let listed = procedure("Listed", "When listed.");
+    let other = procedure("Other", "When other.");
+    let plan = rendered(Committed::of(&[
+        (CONFIG_FILE_NAME, LAYER),
+        (
+            "docs/project/index.yaml",
+            "compression: off\nexpanded:\n  - project/demo/procedure/expanded\nlisted:\n  - project/demo/procedure/listed\n",
+        ),
+        ("docs/project/procedure/expanded.md", &expanded),
+        ("docs/project/procedure/listed.md", &listed),
+        ("docs/project/procedure/other.md", &other),
+    ]));
+    assert_eq!(plan.findings, []);
+    insta::assert_snapshot!(root(&plan).text);
+}
