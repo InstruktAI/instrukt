@@ -20,11 +20,10 @@ use crate::ids::ProjectSlug;
 pub const COMPANY_DOCUMENT: &str = "company.yaml";
 
 /// What a company home keeps on the computer and its repository ignores:
-/// the settings document, the secrets file, the other checkouts and
-/// instrukt's local state, as the home's `.gitignore` lines
+/// the secrets file, the other checkouts and instrukt's local state, as the
+/// home's `.gitignore` lines
 /// (`project/instrukt/spec/feature/configuration/company-homes`).
-pub(crate) const COMPANY_IGNORED: [&str; 4] =
-    ["/company.yaml", "/secrets.env", "/projects/", "/.instrukt/"];
+pub(crate) const COMPANY_IGNORED: [&str; 3] = ["/secrets.env", "/projects/", "/.instrukt/"];
 
 /// The settings document of company `name`'s home, `company.yaml`, or
 /// `None` when the home holds none. A link there is refused.
@@ -142,7 +141,8 @@ pub(super) fn init_company(
 }
 
 /// What the company home `name` keeps on the computer that its repository
-/// tracks or does not ignore, each a finding naming the path
+/// tracks or does not ignore, and whether `company.yaml` is untracked or
+/// ignored, each a finding naming the path
 /// (`project/instrukt/spec/feature/configuration/company-homes`, "What
 /// stays out of the repository"). Nothing outside a git working tree.
 pub(super) fn local_material(
@@ -173,6 +173,25 @@ pub(super) fn local_material(
             document: path,
             key: "repository".into(),
             kind: FindingKind::LeavesTheComputer,
+            message,
+        });
+    }
+    let tracked = !crate::git::run(&dir, ["ls-files", "--", COMPANY_DOCUMENT])?
+        .trim()
+        .is_empty();
+    let ignored =
+        crate::git::succeeds(&dir, ["check-ignore", "-q", "--no-index", COMPANY_DOCUMENT])?;
+    if !tracked || ignored {
+        let message = match (tracked, ignored) {
+            (false, true) => "the home's repository ignores and does not track it; remove `/company.yaml` from `.gitignore`, stage `company.yaml`, and commit".to_owned(),
+            (false, false) => "the home's repository does not track it; stage `company.yaml` and commit".to_owned(),
+            (true, true) => "the home's repository ignores it in `.gitignore`; remove `/company.yaml` from `.gitignore` and commit".to_owned(),
+            (true, false) => unreachable!(),
+        };
+        found.push(Finding {
+            document: dir.join(COMPANY_DOCUMENT),
+            key: "repository".into(),
+            kind: FindingKind::CompanyDocumentNotTracked,
             message,
         });
     }
@@ -286,5 +305,38 @@ mod tests {
             resolve(&home, &acme()),
             Err(ConfigError::LinkedCompanyDocument { .. })
         ));
+    }
+
+    #[test]
+    fn local_material_flags_untracked_or_ignored_company_yaml_and_tracked_secrets() {
+        let (_root, home, dir) = home_with(&[]);
+        crate::git::run(&dir, ["init", "-q"]).unwrap();
+        crate::git::run(&dir, ["config", "user.email", "test@example.com"]).unwrap();
+        crate::git::run(&dir, ["config", "user.name", "Test"]).unwrap();
+        write_company_settings(&dir, &acme()).unwrap();
+
+        // Untracked company.yaml is a finding.
+        let findings = super::local_material(&home, &acme()).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].kind,
+            super::FindingKind::CompanyDocumentNotTracked
+        );
+
+        // Tracking company.yaml clears the finding.
+        crate::git::run(&dir, ["add", ".gitignore", COMPANY_DOCUMENT]).unwrap();
+        crate::git::run(&dir, ["commit", "-q", "-m", "initial"]).unwrap();
+        assert!(super::local_material(&home, &acme()).unwrap().is_empty());
+
+        // Adding /company.yaml back to .gitignore while tracked still reports it (--no-index).
+        let mut ignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        ignore.push_str("/company.yaml\n");
+        std::fs::write(dir.join(".gitignore"), ignore).unwrap();
+        let findings = super::local_material(&home, &acme()).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].kind,
+            super::FindingKind::CompanyDocumentNotTracked
+        );
     }
 }

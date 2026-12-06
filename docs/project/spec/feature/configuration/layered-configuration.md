@@ -299,24 +299,23 @@ layer or company home never decides or overrides a machine's release channel
 | `schema_version` | each document | configuration |
 | `agents.<name>.git_author` | global only | commit composition |
 | `backup` (required `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, `age_recipient`; optional `prefix`, `keep`, `time`) | global only | runner home backup |
-| `modules.todos` (boolean; defaults on for adopted project repositories and off outside one; implicitly enables blueprint) | project only | todos & blueprint |
-| `modules.history` (boolean; defaults on) | global only | history |
+| `modules: {blueprint, todos, events, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint and events default off; core has no switch) | both (project overrides global; either overrides defaults) | each module |
 | `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
 | `events.watch: [{remote, ref}]` | project only | runner |
 | `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
 | `company` | company home only; equals the home folder's name | configuration |
 | `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
 | `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |
-| `connectors.<name>` (optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
+| `connectors.<name>` (required non-blank `handle`, optional non-blank `purpose`, optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
 | `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
 | `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
-| `nats` (optional `local.url`, a plain `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, either a plain `nats://<host>:<port>` address or an explicit TLS-first `tls://<host>:<port>` address with no embedded credentials, path, query, or fragment naming the cluster endpoint, the local endpoint when left out; `tls://` uses the existing key under the current global `schema_version` with no migration required for plain or single-computer layers) | global only; written by installation wherever a runner-enabled host or module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) and event transport (`project/instrukt/spec/feature/runner/event-transport`) |
+| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
 | `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
 | `runner.notify` | global only | the runner |
-| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter for CLI caller lookup without enabling runner events or NATS) | global only | runtime |
+| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
 | `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
 | `runner.autostart` (mapping `{enabled, prep: {enabled, feature, change, bug, task}, work: {enabled, feature, change, bug, task}}`, every leaf boolean, no extra keys) | both; the project overrides | runner and work build-entry gate |
@@ -583,13 +582,15 @@ selects a bot actor.
 
 ### Company home documents
 
-A company home's `company.yaml` is a document of its own beside the two
-layers (`project/instrukt/spec/feature/configuration/company-homes`). It
+A company home's `company.yaml` is a committed document of its own beside the
+two layers (`project/instrukt/spec/feature/configuration/company-homes`). It
 carries `schema_version`, `company` and the keys the layer rules permit in a
 company home; any other key there is a finding naming the key. It combines with
 no layer: a read with `--company <name>` answers from that document alone. It
-is validated, patched, revision-checked and migrated like a layer document, and
-as a machine-owned file it converts only at the upgrade boundary
+is validated, patched, revision-checked and migrated like a committed
+repository document: writing verbs and `pre-commit` convert an older valid
+document in the checkout, and every read-only path converts it in memory
+without writing to disk
 (`project/instrukt/spec/feature/configuration/owned-files`).
 
 ### Effective configuration
@@ -666,10 +667,11 @@ as an invalid `backup` declaration withholding only home backup).
   multi-version fleet moves once its slowest reader has caught up).
 - An older document converts with its settings preserved. Which path
   converts it follows `project/instrukt/spec/feature/configuration/owned-files`:
-  the machine's documents only at the upgrade boundary, every other path but
-  the diagnostic reads refusing them with the `instrukt install` door; a
-  committed project layer in memory on every path, and persisted only in a
-  commit.
+  the machine's global layer only at the upgrade boundary, every other path
+  but the diagnostic reads refusing it with the `instrukt install` door;
+  committed repository documents (`instrukt.yaml` and a company repository's
+  `company.yaml`) in memory on read-only paths, and persisted in the checkout
+  by `instrukt config` writing verbs and in `pre-commit`.
 - A document already at its kind's current version is left untouched.
 
 The global schema's forward conversion consumes and removes the retired
@@ -938,9 +940,11 @@ Then validation reports the offending setting and configuration writes refuse it
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting
   (`project/instrukt/spec/feature/publication/editor-schemas`).
-- An older machine document is refused, directing to `instrukt install`, on
-  every path but the upgrade boundary and the diagnostic reads; a committed
-  project layer is read converted. All commands refuse a newer schema version. For a project's layer they print the
+- An older machine global document is refused, directing to `instrukt install`,
+  on every path but the upgrade boundary and the diagnostic reads; committed
+  repository documents (`instrukt.yaml` and `company.yaml`) are read converted
+  in memory. All commands refuse a newer schema version. For a committed
+  repository document they print the
   command that installs the current instrukt,
   `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`.
   A machine layer of a newer schema cannot be loaded: every command names
