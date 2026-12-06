@@ -545,7 +545,7 @@ impl ConversationHandler {
                 let _ = clear_rejected_dispatch(
                     state,
                     k,
-                    "re-attaching after session succession",
+                    Some("re-attaching after session succession"),
                     self.now(),
                 );
             } else {
@@ -615,7 +615,7 @@ impl ConversationHandler {
                 let _ = clear_rejected_dispatch(
                     state,
                     k,
-                    "previous dispatch command was rejected by runtime",
+                    Some("previous dispatch command was rejected by runtime"),
                     self.now(),
                 );
                 ReattachDecision::RetryLoop
@@ -650,7 +650,7 @@ impl ConversationHandler {
                     Ok(Err(error)) => {
                         let cause = diagnostic_for(adapter.as_ref(), &error);
                         if is_rejected_send(adapter.as_ref(), &session, &error) {
-                            let _ = clear_rejected_dispatch(state, k, &cause, self.now());
+                            let _ = clear_rejected_dispatch(state, k, Some(&cause), self.now());
                             if sleep_or_stop(Instant::now() + RETRY_POLL, shutdown).await {
                                 ReattachDecision::Interrupted
                             } else {
