@@ -651,6 +651,7 @@ responsibility is distinct from its configured role class.
 - **Root entity:** The current invocation.
 - **Contains:** Effective module enablement and todo pickup policy, and the
   work selected for dispatch during that execution.
+<!-- planned-change:retire-modules-events-toggle -->
 - **Invariants:** Execution follows the enabled modules. Todo pickup mode
   controls todos only; event activation remains independently switchable.
   One process handles those enabled responsibilities. It runs only with the
@@ -658,6 +659,17 @@ responsibility is distinct from its configured role class.
   (`sdlc/principle/design-fundamentals`, Fail Fast); a long-lived runner part
   that depends on a service outside instrukt retries transient outages until
   that service returns (`project/instrukt/design/architecture/outside-gate`).
+<!-- change:retire-modules-events-toggle -->
+- **Invariants:** Execution follows the enabled modules and whether
+  `runner.runtime` (or receive-only ingress) activates events. Todo pickup mode
+  controls todos only; event activation runs automatically on runner-enabled
+  hosts independently of `modules.todos` and todo pickup mode. One process
+  handles those active responsibilities. It runs only with the prerequisites it
+  admitted at its start or at a later wake
+  (`sdlc/principle/design-fundamentals`, Fail Fast); a long-lived runner part
+  that depends on a service outside instrukt retries transient outages until
+  that service returns (`project/instrukt/design/architecture/outside-gate`).
+<!-- /planned-change:retire-modules-events-toggle -->
 - **Identifier:** The invocation itself; no new durable invocation identifier
   is established by this contract.
 - **Lifecycle:** Begins at a runner entry point and ends when that invocation
@@ -1300,6 +1312,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
 (`project/instrukt/spec/feature/runner/self-update`,
 `project/instrukt/design/architecture/homes`):
 
+<!-- planned-change:retire-modules-events-toggle -->
 - **Wake-up integration and lock isolation:** Self-update runs outside
   `state/runner.lock` and `state/writer.lock` (after `instrukt tick` releases
   `state/runner.lock`, and in a bounded deferred background pass in
@@ -1310,6 +1323,19 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   on) and hosts with `todos`, `events`, or company connectors inherit the
   existing shared minute wake-up or runner service
   (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- change:retire-modules-events-toggle -->
+- **Wake-up integration and lock isolation:** Self-update runs outside
+  `state/runner.lock` and `state/writer.lock` (after `instrukt tick` releases
+  `state/runner.lock`, and in a bounded deferred background pass in
+  `instrukt run`, matching worktree reclamation), serialized per home by
+  non-blocking `state/self-update.lock`. Plain non-runner CLI installations
+  without `runner.runtime` (and not receive-only ingress), with global
+  `modules.history: false` and no enabled projects or company connectors,
+  retain `TickMode::NoDemand`; default installations (global `modules.history`
+  on) and hosts with `runner.runtime`, project `modules.todos`, or company
+  connectors inherit the existing shared minute wake-up or runner service
+  (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- /planned-change:retire-modules-events-toggle -->
 - **Deployment-authority binary guard:** Under
   `project/instrukt/policy/deployment-authority`, self-update resolves its
   target executable from `$INSTRUKT_INSTALL_DIR/instrukt` when set, else the

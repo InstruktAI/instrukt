@@ -79,6 +79,7 @@ graph, or the engine's extraction.
   selection and contract validation of engine output; generation per remote-main revision obtained by push or pull, its serialization and supersession; storage per SHA and the choice
   of the latest graph; blast radius, path, and forwarding query and explain to
   an engine that offers them; use-case trace joins against specs inventory and bindings.
+<!-- planned-change:retire-modules-events-toggle -->
 - **Does not own** — hook sections and detecting pushes or pulls advancing main
   (repository, `project/instrukt/spec/domain/repository`); the module
   switch and the engine setting (configuration,
@@ -92,6 +93,22 @@ graph, or the engine's extraction.
 - **Allowed dependencies** — configuration (switch, engine, project slug); specs (published inventory and bindings for trace);
   repository (hook invocation for push or pull advances of main and the obtained SHA); the configured engine through
   its adapter (anti-corruption layer).
+<!-- change:retire-modules-events-toggle -->
+- **Does not own** — hook sections and detecting pushes or pulls advancing main
+  (repository, `project/instrukt/spec/domain/repository`); the project-only
+  `modules.todos` switch (which implicitly governs blueprint) and the
+  `blueprint.engine` setting (configuration,
+  `project/instrukt/spec/domain/configuration`); use-case inventory and bindings (specs, `project/instrukt/spec/domain/specs`); the
+  engine's extraction itself; the blast-radius procedure agents follow (the
+  flavor's documentation).
+- **Published contracts** — `instrukt blueprint affected <files…>`,
+  `instrukt blueprint path <A> <B>`, `instrukt blueprint query`,
+  `instrukt blueprint explain`; `instrukt blueprint status`; `instrukt specs trace <spec_id> <UC-id>` and `instrukt specs trace --file <path> [--file <path> …]`; the generation entry repository hooks start for pushes and pulls advancing main; forward and backward traversal over the latest graph, used by
+  blueprint trace.
+- **Allowed dependencies** — configuration (project-only `modules.todos`, `blueprint.engine`, project slug); specs (published inventory and bindings for trace);
+  repository (hook invocation for push or pull advances of main and the obtained SHA); the configured engine through
+  its adapter (anti-corruption layer).
+<!-- /planned-change:retire-modules-events-toggle -->
 - **Implementation roots** — `crates/instrukt-blueprint/`;
   `crates/instrukt-cli/` (command surface).
 
@@ -158,7 +175,11 @@ This context emits no events.
 
 ## Context map position
 
+<!-- planned-change:retire-modules-events-toggle -->
 - **configuration** — Customer / Supplier. Configuration supplies the module switch and the engine setting.
+<!-- change:retire-modules-events-toggle -->
+- **configuration** — Customer / Supplier. Configuration supplies project-only `modules.todos` (which implicitly governs blueprint) and `blueprint.engine`.
+<!-- /planned-change:retire-modules-events-toggle -->
 - **repository** — Customer / Supplier. Blueprint supplies generation to repository hooks for push and pull advances of main; the CLI wires the core-declared handoff interface.
 - **specs** — Customer / Supplier. Specs supplies inventory and bindings; blueprint is their customer and owns the trace join.
 - **Engine** — Anti-corruption layer at the adapter. The engine's output is translated to the graph contract and validated before it is stored.

@@ -511,8 +511,14 @@ This context emits no events.
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug
   identifying the inventory and bindings.
+<!-- planned-change:retire-modules-events-toggle -->
 - **Blueprint** — customer / supplier: configuration supplies its module
   switch and engine selection.
+<!-- change:retire-modules-events-toggle -->
+- **Blueprint** — customer / supplier: configuration supplies project-only
+  `modules.todos` (which implicitly governs blueprint) and `blueprint.engine`
+  selection.
+<!-- /planned-change:retire-modules-events-toggle -->
 - **Work, workflow, runner** — customer / supplier: configuration supplies
   board, approval gates, runtime choice and runner settings, and to runner the
   company homes with their settings and resolved secrets.

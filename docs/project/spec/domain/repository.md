@@ -400,10 +400,18 @@ This context emits no events.
 
 ## Context map position
 
+<!-- planned-change:retire-modules-events-toggle -->
 - **configuration** — Customer / Supplier. Configuration supplies the project
   slug, runtime choice, role/App references, non-bot agent git authors and the
   blueprint switch. Bot author resolution follows
   `project/instrukt/spec/feature/work/github-apps`, consumed through CLI wiring.
+<!-- change:retire-modules-events-toggle -->
+- **configuration** — Customer / Supplier. Configuration supplies the project
+  slug, runtime choice, role/App references, non-bot agent git authors and the
+  project-only `modules.todos` switch (which implicitly governs blueprint). Bot
+  author resolution follows `project/instrukt/spec/feature/work/github-apps`,
+  consumed through CLI wiring.
+<!-- /planned-change:retire-modules-events-toggle -->
 - **docs** — Customer / Supplier. `instrukt repo commit` invokes docs
   validation over the staged index whenever staged changes touch `docs/` in an
   adopted project (`project/instrukt/spec/feature/repository/attributed-commit`).
@@ -425,8 +433,14 @@ This context emits no events.
 
 - **workflow** — Customer / Supplier. Repository supplies candidate integration
   branches and exact-commit main advancement.
+<!-- planned-change:retire-modules-events-toggle -->
 - Core declares the optional todo-existence and graph-generation interfaces;
   the CLI wires work and blueprint implementations when their modules are on.
+<!-- change:retire-modules-events-toggle -->
+- Core declares the optional todo-existence and graph-generation interfaces;
+  the CLI wires work and blueprint implementations whenever project-only
+  `modules.todos` is on.
+<!-- /planned-change:retire-modules-events-toggle -->
 - **work's GitHub boundary** — Customer / Supplier. Company home adoption has
   the company's repository created, its administrator made and its default
   branch set through an interface core declares and the CLI wires

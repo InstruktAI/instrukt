@@ -140,6 +140,7 @@ inspects no sessions or records on a timer to find out whether anything changed
   `project/instrukt/spec/feature/runner/procedure-standing-agent`.
 - What is an anomaly, and how the operator is told of one, belongs to
   `project/instrukt/spec/feature/runner/anomaly-notification`.
+<!-- planned-change:retire-modules-events-toggle -->
 - Fleet attention follows the events switch and is independent of todo pickup
   mode (`project/instrukt/spec/feature/runner/work-dispatch`).
 
@@ -157,6 +158,26 @@ Then no attention event is produced
 But while a todo's orchestrator has ended its turn with a role attempt of that todo still live
 Then that orchestrator receives no recovery input and no attention event is produced for it
 ```
+<!-- change:retire-modules-events-toggle -->
+- Fleet attention is active whenever `runner.runtime` is configured on the
+  machine (events active) and is independent of todo pickup mode
+  (`project/instrukt/spec/feature/runner/work-dispatch`).
+
+## Use cases
+
+### UC-FA1: A developer's stuck work is attended to without their watching
+
+```gherkin
+Given a developer's project has active todos on a runner-enabled machine (runner.runtime configured)
+And a standing procedure of that project subscribes to fleet attention
+When one of those todos meets an attention condition
+Then that procedure's standing agent receives the condition once, with the todo and the session it concerns
+But while every todo progresses, waits on a person's approval or has released its execution
+Then no attention event is produced
+But while a todo's orchestrator has ended its turn with a role attempt of that todo still live
+Then that orchestrator receives no recovery input and no attention event is produced for it
+```
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## Known caveats
 
