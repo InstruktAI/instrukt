@@ -11,31 +11,23 @@ This repository applies `sdlc/policy/testing` and adapts the generic Rust
 discipline in `sdlc/policy/rust/testing` to instrukt's CLI and repository
 boundaries.
 
-- Pure logic has colocated unit tests: frontmatter, interpolation, runtime
-  selection, index patching and configuration-layer validation. These are the
-  Rust unit-test exception and do not require use-case bindings.
-- Feature-spec behavior has integration tests that run the real `instrukt`
-  binary, following the command-line rules of `sdlc/policy/rust/testing`.
-  They use the CLI crate's single `crates/instrukt-cli/tests/integration.rs`
-  target, with feature cases in `crates/instrukt-cli/tests/cases/<feature>.rs`;
-  only that package's tests can locate the built binary. Live configuration,
-  agent entrypoints and settings are never test destinations.
+- Put fast value decisions and deterministic in-memory interactions in the owning Rust module. Use `crates/<owner>/tests/` for focused integration through a crate's public interface, including tests needing an isolated store, loopback service or subprocess. Keep these out of the fast commit checks. Shared process state and test fixtures must be isolated under parallel execution.
+- Bind each use case at the smallest real caller surface that shows every promised outcome. At a crate's public surface use its spec-mirrored test file. When the outcome depends on the real command, runner, restart or their assembly, use the CLI crate's `crates/instrukt-cli/tests/integration.rs` target and `crates/instrukt-cli/tests/cases/<feature>.rs`. Only that package's tests can locate the built binary. Use isolated tool locations for every such test. Live configuration, agent entrypoints and settings are never test destinations.
 - Logging is isolated through the library's production `INSTRUKT_LOG_DIR`
   variable, set to a per-test directory and shared by subprocesses, hooks,
   background runners and log readers. The logger creates it when writing;
   inspection leaves it absent. Log isolation changes neither `HOME` nor XDG
   bases (`sdlc/policy/testing`).
-- CLI behavior uses no in-process mocks. For GitHub, the only legitimate fake
+- Real-binary tests use no in-process mocks. For GitHub, the only legitimate fake
   is a local HTTP server standing in for GitHub's API at the network line;
   the client remains real (`sdlc/concept/functional-test-boundary`). The GitHub
   API address is configurable (`github.api_url`, global layer) so tests and
   self-hosted GitHub can point it elsewhere.
-- Tests bind feature-spec use cases authored before the build by someone other
+- Acceptance tests bind feature-spec use cases authored before the build by someone other
   than the builder. Rust bindings use `// spec: <spec_id> <UC-id>`.
-  `instrukt specs coverage --check` checks them in CI once the command exists;
-  until then, review checks them by hand.
-- `insta` is limited to CLI text output, the contract agents read. `proptest`
-  exercises invariants such as patch idempotence. There is no coverage gate.
+  `instrukt specs coverage --check` enforces the binding ratchet. Review establishes whether the test actually proves its claimed scenario.
+- `insta` records CLI text output and the output boundaries listed under Exceptions. `proptest`
+  exercises invariants such as patch idempotence. The binding ratchet measures scenario coverage separately from source-code coverage.
 
 ### Checks and release
 
@@ -50,9 +42,7 @@ this suite; missing prerequisites fail a selected run. The pre-commit hook and t
 default test commands run without a T3 release or provider.
 Each feature use case is realized by exactly one named test checking its
 complete situation and outcomes (`sdlc/policy/testing`, rule 8). The binding
-allowances in `instrukt-coverage-baseline.json` only shrink: a further test for
-a use case merges into that case's one test or binds a use case of its own, and
-a change never leaves the baseline with a raised or added allowance.
+allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal failure belongs at its owner without that ID.
 
 
 - This repository's pre-commit check runs what the content of the commit
@@ -200,8 +190,7 @@ so a missing record fails the test as a written one does. Two refusals leave
 no trace in the record: one by a process stopped between refusing a write and
 recording it, and one whose record can be neither appended to nor removed. In
 both the write that was attempted did not land. Independently authored use cases supply the expected outcomes;
-pure-logic units and property tests cover the Rust exception without replacing
-feature-level evidence.
+owner-level tests exercise internal decisions and interactions. Starting the runner for each variation adds cost while a test of a helper alone can miss a broken handoff.
 
 A missing tool is installed, not asked for: installing it is idempotent, and
 a refusal would only make a developer run the command the check could have
@@ -239,5 +228,5 @@ isolation, network-boundary fakes and scenario provenance.
 - In pure colocated unit tests, equality between a whole returned identifier, path or node id and the expected value is a value assertion, not a `TQ-07` string-content assertion. Substring, prefix, suffix or pattern assertions on such values remain `TQ-07` findings, and rendered text and messages stay governed by `TQ-07` and the CLI snapshot rule.
 - In CLI-crate integration tests, an `insta` snapshot may record the GitHub state the local GitHub fake holds after a command (issues, comments, project board fields and items), because that state is the outcome a developer sees on GitHub. It never records the requests themselves, never replaces assertions on CLI output, and never snapshots instrukt's internal state.
 - In CLI-crate integration tests, an `insta` snapshot may record a file a command writes for a developer to read, such as the evaluation report, because that file is the command's output. The test makes the file deterministic (a controlled clock and fixed inputs), and the snapshot never records instrukt's internal state.
-- In CLI-crate integration tests, an `insta` snapshot may record the input a conversation delivered to the runtime fake, because that input is what the company's agent reads. The test makes it deterministic (fixed message times and names, the delivery's boundary token replaced by a placeholder). The snapshot never records the requests to a provider, the messages a provider fake holds or instrukt's internal state.
-- In CLI-crate integration tests, an `insta` snapshot may record the messages the Slack fake received in a conversation, because those posts are what a person sees. The test makes them deterministic; the snapshot never records the requests themselves or instrukt's internal state.
+- At the actual runtime delivery boundary, an `insta` snapshot may record the input a conversation delivered to the runtime fake, because that input is what the company's agent reads. The test makes it deterministic (fixed message times and names, the delivery's boundary token replaced by a placeholder). The snapshot never records the requests to a provider, the messages a provider fake holds or instrukt's internal state.
+- At the actual Slack posting boundary, an `insta` snapshot may record the messages the Slack fake received in a conversation, because those posts are what a person sees. The test makes them deterministic; the snapshot never records the requests themselves or instrukt's internal state.
