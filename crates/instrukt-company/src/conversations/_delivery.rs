@@ -523,18 +523,14 @@ pub(super) fn send_to_bound_session(
         Ok(()) => Ok(()),
         Err(DispatchError::BeforeWrite(error) | DispatchError::BeforeFrame(error)) => {
             if marked {
-                let conv_err: ConversationError = error.into();
-                let cause = diagnostic_for(adapter, &conv_err);
-                let _ = clear_rejected_dispatch(&state, &turn_key, &cause, now);
-                return Err(conv_err);
+                let _ = clear_rejected_dispatch(&state, &turn_key, None, now);
             }
             Err(error.into())
         }
         Err(DispatchError::AfterFrame(error)) => {
             let conv_err: ConversationError = error.into();
             if is_rejected_send(adapter, session, &conv_err) {
-                let cause = diagnostic_for(adapter, &conv_err);
-                clear_rejected_dispatch(&state, &turn_key, &cause, now)?;
+                clear_rejected_dispatch(&state, &turn_key, None, now)?;
             }
             Err(conv_err)
         }

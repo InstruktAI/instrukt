@@ -143,7 +143,7 @@ impl ConversationHandler {
                     let _ = clear_rejected_dispatch(
                         &state,
                         &k,
-                        "re-delivering after session succession",
+                        Some("re-delivering after session succession"),
                         self.now(),
                     );
                     return ObserveOutcome::Redispatch;
