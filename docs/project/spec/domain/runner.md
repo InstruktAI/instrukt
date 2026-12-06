@@ -13,11 +13,13 @@ orchestration, operational session inspection, event-source translation and
 time eligibility, including anomaly reporting. It executes the enabled modules'
 work in one process, entered through `instrukt run` or `instrukt tick` and
 woken by the OS scheduler. The long-lived `instrukt run` also hosts, through
-hosting the company context implements, that context's connectors and
-connected-conversation relay (`project/instrukt/spec/domain/company`);
-scheduled `tick` does not. It has no consumer daemon beside the runner;
-with a company's connector declared, an owned service keeps `instrukt run`
-itself running.
+hosting the company context implements, that context's thin protocol connectors
+and the runner's shared keyed-concurrency JetStream consumer
+(`company-conversations` on `INSTRUKT_CONVERSATIONS`,
+`project/instrukt/spec/domain/company`); scheduled `tick` does not. It has no
+consumer daemon beside the runner; with a company's connector declared, an
+owned service keeps `instrukt run` itself running alongside the local NATS
+server.
 A separate opt-in loopback webhook receiver accepts signed external events,
 and the returns of people's sign-ins to MCP servers, on the designated ingress
 computer. The work context owns work content, artifacts
@@ -767,15 +769,20 @@ responsibility is distinct from its configured role class.
 
 ### Events and conversations
 
-Two paths bring the outside world to agents, and they never cross. Events carry
-facts: signed webhooks and observed state become events, published procedures
-subscribe to them, and standing agents answer in the home the event names.
-Conversations carry a person talking to a company's agent and belong to the
+Two paths bring the outside world to agents over the shared local NATS
+JetStream spine, and their streams never cross. Domain events carry facts on
+`INSTRUKT_LOCAL` and `INSTRUKT_EVENTS`: signed webhooks and observed state
+become events, published procedures subscribe to them, and standing agents
+answer in the home the event names. Company conversations carry a person
+talking to a company's agent over the structurally isolated local stream
+`INSTRUKT_CONVERSATIONS` (`instrukt.local.conversations`) and belong to the
 company context (`project/instrukt/spec/domain/company`). A connector emits no
-event and activates no subscribed
-procedure: the conversation's session starts from the company-assistance procedure
-(`project/instrukt/spec/feature/company/conversations`), and an event never
-reaches a conversation session.
+domain event into `INSTRUKT_LOCAL` or `events`, and `procedure-activation`
+never attaches to `INSTRUKT_CONVERSATIONS`, so no subscribed procedure
+(including wildcard `*`) is ever activated by a conversation message, and no
+domain event reaches a conversation session
+(`project/instrukt/spec/feature/company/conversations`,
+`project/instrukt/spec/feature/runner/event-transport`).
 
 ### Event-platform boundary
 
@@ -794,13 +801,29 @@ one published procedure runs in each company's own home, wherever its publishing
 project is checked out.
 A project-local subscribed procedure reaches only that project's origin.
 
-`instrukt run` hosts independent event readers. `instrukt tick` gives each a
-bounded pending-then-new drain, retaining durable readers on the server between
-invocations. A scheduled-only computer reacts to retained instrukt events on its
-next wake, within stream retention.
-One consumer's slow handler or unreachable endpoint does not block unrelated
-readers or local work. SQLite writer-lock ownership is limited to local write
-sections; network waits and reactions run outside it.
+`instrukt run` hosts independent durable consumers on the shared consumer
+runtime supporting two delivery modes
+(`project/instrukt/spec/feature/runner/event-consumers`):
+
+- **Serialized (`max_ack_pending: 1`)** for domain event consumers
+  (`procedure-activation`, `review-delivery`), which `instrukt tick` also
+  drains in bounded pending-then-new passes when `instrukt run` is absent.
+- **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
+  `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
+  only, never `instrukt tick`), executing distinct binding keys concurrently
+  while serializing active work per key in an in-memory per-key queue with
+  `AckKind::Progress` heartbeats (never burning `max_deliver` with busy-key
+  `Nak`). A failed attempt returns `AckKind::Nak(Some(delay))` and releases
+  the key's active slot immediately so newer ready messages for that key
+  proceed ahead of the deferred retry.
+
+Declaring any company connector demands the local NATS server (`nats.local`)
+and prepares `INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`,
+`INSTRUKT_ADVISORIES`, and `company-conversations` independently of
+`modules.events`, and `instrukt events status` inspects that consumer whenever
+connectors are declared. One consumer's slow handler or unreachable endpoint
+does not block unrelated readers or local work. SQLite writer-lock ownership
+is limited to local write sections; network waits and reactions run outside it.
 
 A1's local event log remains the one local record. NATS JetStream owns delivery
 bookkeeping: positions, bounded replay, attempts, dropping a repeated event ID
@@ -1794,8 +1817,8 @@ reference.
 | docs → runner | Customer / Supplier | Procedures and their event subscriptions |
 | publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
 | work → runner | Customer / Supplier | The state database's file, writer lock and migrations, holding the runner's tables |
-| company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
-| runner → company | Customer / Supplier | Keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
 
 Carrying a company's knowledge proposals adds these crossings:

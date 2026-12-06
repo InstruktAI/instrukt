@@ -22,8 +22,9 @@ changes this map in the same delivery.
 | What travels | How it travels |
 |---|---|
 | Work inside a todo, between an orchestrator and its workers | The runtime. The orchestrator starts a worker, instructs it and receives its end. The worker's stamp in the work record is the evidence of what it did. |
-| A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner. |
+| A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner over `INSTRUKT_LOCAL` / `INSTRUKT_EVENTS`. |
 | A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to when `modules.events` carries it, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention or the runner's one recovery input) without requiring `modules.events`. |
+| An addressed company member message for a company conversation session | Published by the thin protocol connector to the isolated local NATS JetStream conversation stream (`INSTRUKT_CONVERSATIONS`) and delivered by the runner's shared keyed-concurrency consumer (`company-conversations`), structurally separate from domain event streams so `procedure-activation` never receives conversation traffic. |
 
 ### Homes
 
@@ -130,11 +131,9 @@ listed here is reported to the dispatcher.
 |---|---|
 | Approvals and gate decisions reach the orchestrator through approval attention, with a table of its own. | `project/instrukt/spec/feature/runner/session-continuity` (Approval attention and execution observation), `project/instrukt/spec/feature/work/state-database` (`approval_attention`) |
 | The input log accepts approval attention as a direct writer (`modules.todos`-local admitted GitHub mentions and the runner's one recovery input are declared home entries in `Lanes` and `Homes`, not divergences). | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
-| A member's message reaches the company agent through company's own queue and retry schedule. | `project/instrukt/spec/feature/company/conversations` |
 | Board setup checks and repairs the owned fields, options and views at the start of every reflection pass that writes a card. | `project/instrukt/spec/feature/work/github-record` |
-| Connector offline gap scans persist to a dedicated `state/connector-read-back.sqlite` database. | `project/instrukt/spec/feature/company/conversations`, `project/instrukt/design/architecture/overview` |
 | Live runner diagnostics (`state/computer-fleet.json`, `state/runner-workers/*.json`, `state/runner-skipped-wake.json`, `state/runner-admission.json`) are written to disk files for status commands to read instead of live runner queries. | `project/instrukt/spec/domain/runner`, `project/instrukt/design/architecture/overview` |
-| Active-turn working status (`state/company-turn-status/*.json`) is written to disk files by `instrukt company status` for the background company relay to read instead of a live command handoff. | `project/instrukt/spec/domain/company`, `project/instrukt/design/architecture/overview` |
+| Active-turn working status (`state/company-turn-status/*.json`) is written to disk files by `instrukt company status` for the connector host's status loop to read instead of a live command handoff. | `project/instrukt/spec/domain/company`, `project/instrukt/design/architecture/overview` |
 
 ## See Also
 

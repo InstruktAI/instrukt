@@ -1223,13 +1223,21 @@ pub struct RunnerWiring {
 #[error("{0}")]
 pub struct CompanyError(pub String);
 
-/// What caused a pass of the company conversation relay.
-#[derive(Clone, Copy)]
-pub enum CompanyRelayPass {
-    /// Startup, intake or a native source change.
-    CatchUp,
-    /// The retry timer, which serves only conversations with work remaining.
-    Retry,
+/// Publishes raw addressed company inbound messages to the local NATS
+/// JetStream conversation stream (`INSTRUKT_CONVERSATIONS`) with deterministic
+/// `Nats-Msg-Id` deduplication.
+pub trait ConversationPublisher: Send + Sync {
+    fn publish(&self, msg_id: &str, payload: Vec<u8>) -> Result<(), String>;
+}
+
+/// Dependencies supplied by `instrukt run` when building the keyed conversation
+/// consumer handler.
+pub struct ConversationConsumerContext {
+    pub home: instrukt_core::home::Home,
+    pub current: instrukt_core::config::Current,
+    pub env: instrukt_core::config::Env,
+    pub runtimes: crate::runtime::RuntimeRegistry,
+    pub clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
 }
 
 /// The environment whose cold dialogue a company owner can classify.
@@ -1319,37 +1327,43 @@ pub trait CompanyPorts: Send + Sync {
             "hosted company history catalog is unavailable".into(),
         ))
     }
-    /// Retires old offline coverage when the runner starts, even with no
-    /// admitted connectors.
-    fn maintain_read_back(
+    /// Runs bounded periodic conversation maintenance (settled
+    /// `conversation_turns` retention pruning and removed-connector cleanup).
+    fn maintain_conversations(
         &self,
         _home: &instrukt_core::home::Home,
+        _admitted: &instrukt_core::config::Admitted,
         _now: jiff::Timestamp,
     ) -> Result<(), CompanyError> {
         Ok(())
+    }
+    /// Pre-reads `MAX(retained_until)` per `(company, connector)` read-only
+    /// from legacy `state/connector-read-back.sqlite` (refusing symlinks;
+    /// empty map when absent) for atomic schema v51 watermark reconciliation.
+    fn legacy_read_back_watermarks(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<std::collections::BTreeMap<(String, String), i64>, CompanyError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+    /// Computes the compact masked `packet_ref` digest from `(source, boundary)`
+    /// for cold-history membership and v51 backfill.
+    fn packet_ref(&self, _source: &str, _boundary: &str) -> Option<String> {
+        None
     }
     /// Whether `admitted` hosts any company's connector.
     fn demand(&self, admitted: &instrukt_core::config::Admitted) -> bool;
     /// Opens the hosted connections and supervises them. Each connector kind
     /// is built here, once; a setting a kind refuses is the error, and stops
-    /// the runner at its start. `wake` tells the relay a message arrived;
-    /// `supervise` tells the run loop a connection thread ended.
+    /// the runner at its start. `supervise` tells the run loop a connection
+    /// thread ended.
     fn start(&self, start: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError>;
-    /// One pass of conversation work beside links: explicit replies ingested
-    /// and posted, active turns reconciled, and the next message delivered.
-    /// Before [`CompanyPorts::start`] it does nothing.
-    fn relay(
+    /// Builds the keyed-concurrency consumer handler serving
+    /// `INSTRUKT_CONVERSATIONS` inside `instrukt run`.
+    fn conversation_handler(
         &self,
-        home: &instrukt_core::home::Home,
-        admitted: &instrukt_core::config::Admitted,
-        adapter: Arc<dyn crate::runtime::RuntimeAdapter>,
-        pass: CompanyRelayPass,
-    ) -> Result<(), CompanyError>;
-    /// Whether conversation work is outstanding.
-    fn outstanding(&self, home: &instrukt_core::home::Home) -> Result<bool, CompanyError>;
-    /// Records whether the relay serving conversations runs: its failure, or
-    /// none.
-    fn relay_state(&self, home: &instrukt_core::home::Home, failure: Option<&str>);
+        ctx: ConversationConsumerContext,
+    ) -> Result<Arc<dyn crate::consumers::KeyedHandler>, CompanyError>;
     /// The conversations section of the inspection report.
     fn status(
         &self,
@@ -1455,7 +1469,7 @@ pub struct CompanyStart<'a> {
     pub env: &'a instrukt_core::config::Env,
     /// The operator's clock, as the connectors read it.
     pub clock: std::sync::Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
-    pub wake: tokio::sync::mpsc::Sender<()>,
+    pub publisher: Arc<dyn ConversationPublisher>,
     pub supervise: tokio::sync::mpsc::Sender<()>,
 }
 

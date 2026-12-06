@@ -374,6 +374,16 @@ computer; its todos and history are unaffected
 (`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked
 where they enter, never discovered by the running runner).
 
+A company home declaring `connectors:` likewise requires a global `nats`
+declaration for local conversation transport
+(`project/instrukt/spec/feature/configuration/company-homes`, What a company's
+connector needs): unlike `modules.events`, `instrukt config patch --company <name>`
+permits declaring a connector before `instrukt install` writes `nats` so
+company onboarding never deadlocks, while `instrukt config validate --company <name>`
+and `instrukt install --check` report missing `nats` with the `instrukt install`
+repair door and runner configuration admission withholds the company's
+connectors without affecting unrelated modules or non-runner commands.
+
 `ingress.computer` is the existing stable instrukt machine ID. `ingress.reactions`
 names, by the same kind of ID, the one computer that activates procedures for
 external facts; left out, the ingress reacts (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). All participating

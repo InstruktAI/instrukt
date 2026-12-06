@@ -1,0 +1,928 @@
+//! Keyed-concurrency JetStream handler (`DeliveryMode::Keyed`) for company
+//! inbound conversations (`INSTRUKT_CONVERSATIONS`).
+mod _observe;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use instrukt_connector::{Admission, Captured, ConnectorError, Incoming, RefusalReason, Sender};
+use instrukt_core::config::{Admitted, ConnectorAdmit, Current, Env, SessionScope};
+use instrukt_core::home::Home;
+use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
+use instrukt_outside::Wait;
+use instrukt_runner::consumers::{KeyedDelivery, KeyedHandler, KeyedOutcome};
+use instrukt_runner::runtime::{Presence, RuntimeAdapter, RuntimeRegistry, SendEvidence};
+use instrukt_runner::state::RunnerState;
+use jiff::Timestamp;
+use tokio::sync::watch;
+
+use crate::connector_host::Connectors;
+
+use super::_delivery::{
+    DeliveryContext, DispatchStep, diagnostic_for, dispatch_once_blocking, execute_succeed,
+    frame_delivery, is_rejected_send, replay_dispatched_send,
+};
+use super::_ephemeral::{ActiveTurnRef, EphemeralTracker};
+use super::_intake::InboundConversationMessage;
+use super::_outbound::{post_direct_pieces, split};
+use super::_store::{
+    AttemptStatus, Conversation, TurnKey, TurnRecord, binding_key_for, clear_rejected_dispatch,
+    delete_undispatched_turn, ensure_binding, load_turn, lock, micros, record_waiting_failure,
+    set_binding_failure,
+};
+use super::_turns::{STANDARD_ERROR_REPLY, find_recent_turn, matches_active};
+use super::{ConversationError, LOG_TARGET};
+
+const TURN_POLL: Duration = Duration::from_millis(250);
+const RETRY_POLL: Duration = Duration::from_secs(2);
+const READY_POLL: Duration = Duration::from_millis(100);
+
+/// Keyed JetStream handler owning inbound company conversation delivery.
+pub struct ConversationHandler {
+    home: Home,
+    current: Current,
+    connectors: Arc<dyn Connectors>,
+    ephemeral: Arc<EphemeralTracker>,
+    env: Env,
+    runtimes: Arc<RuntimeRegistry>,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+}
+
+pub(super) struct HandlerArgs {
+    pub home: Home,
+    pub current: Current,
+    pub connectors: Arc<dyn Connectors>,
+    pub ephemeral: Arc<EphemeralTracker>,
+    pub env: Env,
+    pub runtimes: Arc<RuntimeRegistry>,
+    pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+}
+
+impl ConversationHandler {
+    pub(super) fn new(args: HandlerArgs) -> Self {
+        Self {
+            home: args.home,
+            current: args.current,
+            connectors: args.connectors,
+            ephemeral: args.ephemeral,
+            env: args.env,
+            runtimes: args.runtimes,
+            clock: args.clock,
+        }
+    }
+
+    fn now(&self) -> Timestamp {
+        (self.clock)()
+    }
+
+    fn adapter(&self, admitted: &Admitted) -> Result<Arc<dyn RuntimeAdapter>, ConversationError> {
+        Ok(self
+            .runtimes
+            .adapter(admitted.global().runner_runtime()?.name(), &self.env)?)
+    }
+
+    fn connector_policy(
+        &self,
+        admitted: &Admitted,
+        company: &ProjectSlug,
+        connector: &str,
+    ) -> Option<(RoleName, ConnectorAdmit, SessionScope)> {
+        admitted
+            .company(company)
+            .and_then(|c| c.connectors.iter().find(|entry| entry.key == connector))
+            .map(|entry| (entry.role.clone(), entry.admit, entry.session_scope))
+    }
+
+    fn clear_ephemeral(&self, k: &TurnKey<'_>) {
+        self.ephemeral
+            .clear_message(k.company, k.connector, k.conversation, k.message);
+    }
+
+    fn mark_outage(&self, k: &TurnKey<'_>) {
+        self.mark_outage_at(k, self.now());
+    }
+
+    fn mark_outage_at(&self, k: &TurnKey<'_>, at: Timestamp) {
+        self.ephemeral
+            .mark_unavailable(k.company, k.connector, k.conversation, k.message, at);
+    }
+
+    fn attach_active(
+        &self,
+        k: &TurnKey<'_>,
+        binding_conversation: &str,
+        session: &SessionRef,
+        input_id: Option<&str>,
+    ) {
+        self.ephemeral.set_active_turn(
+            k.company,
+            k.connector,
+            k.conversation,
+            k.message,
+            ActiveTurnRef {
+                binding_conversation,
+                session,
+                input_id,
+            },
+        );
+    }
+
+    async fn wait_for_ready(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> bool {
+        loop {
+            if *shutdown.borrow() {
+                return false;
+            }
+            let admitted = self.current.get();
+            if self.connectors.ready(&admitted, company, connector)
+                && self
+                    .connector_policy(&admitted, company, connector)
+                    .is_some()
+            {
+                return true;
+            }
+            if sleep_or_stop(Instant::now() + READY_POLL, shutdown).await {
+                return false;
+            }
+        }
+    }
+
+    async fn admit_sender(
+        &self,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Option<Option<Sender>> {
+        let state = RunnerState::new(&self.home);
+        loop {
+            if *shutdown.borrow() {
+                return None;
+            }
+            let admitted_gen = self.current.get();
+            let Some((_, admit_policy, _)) =
+                self.connector_policy(&admitted_gen, k.company, k.connector)
+            else {
+                if sleep_or_stop(Instant::now() + READY_POLL, shutdown).await {
+                    return None;
+                }
+                continue;
+            };
+            let connector = match self.connectors.open(&admitted_gen, k.company, k.connector) {
+                Ok(connector) => connector,
+                Err(error) => {
+                    let _ = record_waiting_failure(
+                        &state,
+                        k,
+                        &incoming.sender,
+                        incoming.is_direct,
+                        &error.to_string(),
+                        self.now(),
+                    );
+                    if sleep_or_stop(wait_until(error.wait.as_ref()), shutdown).await {
+                        return None;
+                    }
+                    continue;
+                }
+            };
+            match classify_admission(connector.admit(&incoming.sender).await, admit_policy) {
+                AdmitDecision::Admitted(sender) => return Some(Some(sender)),
+                AdmitDecision::Refused(reason) => {
+                    let _ = delete_undispatched_turn(&state, k);
+                    self.clear_ephemeral(k);
+                    if self.ephemeral.claim_refusal(
+                        k.company,
+                        k.connector,
+                        k.conversation,
+                        &incoming.sender,
+                        reason,
+                    ) && let Err(error) = connector.turn_away(k.conversation, reason).await
+                    {
+                        tracing::warn!(target: LOG_TARGET, event = "conversation_refusal_post_failed", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str(), %error);
+                    }
+                    tracing::info!(target: LOG_TARGET, event = "conversation_sender_refused", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str());
+                    return Some(None);
+                }
+                AdmitDecision::Waiting(error) => {
+                    let _ = record_waiting_failure(
+                        &state,
+                        k,
+                        &incoming.sender,
+                        incoming.is_direct,
+                        &error.to_string(),
+                        self.now(),
+                    );
+                    if sleep_or_stop(wait_until(error.wait.as_ref()), shutdown).await {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn capture_cached(
+        &self,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        cached: &mut Option<Captured>,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Option<Captured> {
+        if let Some(captured) = cached.as_ref() {
+            return Some(captured.clone());
+        }
+        let state = RunnerState::new(&self.home);
+        loop {
+            if *shutdown.borrow() {
+                return None;
+            }
+            let admitted_gen = self.current.get();
+            let result = match self.connectors.open(&admitted_gen, k.company, k.connector) {
+                Ok(connector) => {
+                    connector
+                        .capture(k.conversation, k.message, &incoming.text)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(captured) => {
+                    *cached = Some(captured.clone());
+                    return Some(captured);
+                }
+                Err(error) => {
+                    let now = self.now();
+                    self.mark_outage_at(k, now);
+                    let _ = record_waiting_failure(
+                        &state,
+                        k,
+                        &incoming.sender,
+                        incoming.is_direct,
+                        &error.to_string(),
+                        now,
+                    );
+                    if sleep_or_stop(wait_until(error.wait.as_ref()), shutdown).await {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn pause_after_outage(
+        &self,
+        state: &RunnerState,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        cause: &str,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> bool {
+        tracing::warn!(target: LOG_TARGET, event = "conversation_delivery_failed", company = %k.company, connector = k.connector, conversation = k.conversation, message = k.message, error = %cause);
+        let now = self.now();
+        self.mark_outage_at(k, now);
+        let _ = record_waiting_failure(state, k, &incoming.sender, incoming.is_direct, cause, now);
+        sleep_or_stop(Instant::now() + RETRY_POLL, shutdown).await
+    }
+
+    async fn pause_binding_outage(
+        &self,
+        state: &RunnerState,
+        binding: &Conversation,
+        k: &TurnKey<'_>,
+        cause: &str,
+        delay: Duration,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> bool {
+        self.mark_outage(k);
+        let _ = set_binding_failure(state, binding, Some(cause));
+        sleep_or_stop(Instant::now() + delay, shutdown).await
+    }
+
+    async fn dispatch_or_reattach(
+        &self,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        sender: &Sender,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> DispatchLoopOutcome {
+        let state = RunnerState::new(&self.home);
+        let mut cached_capture: Option<Captured> = None;
+
+        loop {
+            if *shutdown.borrow() {
+                return DispatchLoopOutcome::Interrupted;
+            }
+            let admitted_gen = self.current.get();
+            let Some((role, _, scope)) =
+                self.connector_policy(&admitted_gen, k.company, k.connector)
+            else {
+                if sleep_or_stop(Instant::now() + READY_POLL, shutdown).await {
+                    return DispatchLoopOutcome::Interrupted;
+                }
+                continue;
+            };
+            let adapter = match self.adapter(&admitted_gen) {
+                Ok(adapter) => adapter,
+                Err(error) => {
+                    if self
+                        .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
+                        .await
+                    {
+                        return DispatchLoopOutcome::Interrupted;
+                    }
+                    continue;
+                }
+            };
+            let binding = match ensure_binding(
+                &state,
+                k.company,
+                k.connector,
+                k.conversation,
+                &role,
+                scope,
+            ) {
+                Ok(binding) => binding,
+                Err(error) => {
+                    if self
+                        .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
+                        .await
+                    {
+                        return DispatchLoopOutcome::Interrupted;
+                    }
+                    continue;
+                }
+            };
+            let existing = match load_turn(&state, k) {
+                Ok(turn) => turn,
+                Err(error) => {
+                    if self
+                        .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
+                        .await
+                    {
+                        return DispatchLoopOutcome::Interrupted;
+                    }
+                    continue;
+                }
+            };
+            if let Some(ref turn) = existing {
+                if turn.attempt_status == AttemptStatus::Settled {
+                    return DispatchLoopOutcome::AlreadySettled;
+                }
+                if turn.attempt_status == AttemptStatus::Dispatched && binding.session.is_some() {
+                    if turn.replied_at.is_some() {
+                        self.clear_ephemeral(k);
+                        return DispatchLoopOutcome::Attached(binding);
+                    }
+                    match self
+                        .reattach_dispatched(
+                            ReattachArgs {
+                                state: &state,
+                                admitted_gen: &admitted_gen,
+                                adapter: &adapter,
+                                binding: &binding,
+                                turn,
+                                key: k,
+                                incoming,
+                                sender,
+                            },
+                            &mut cached_capture,
+                            shutdown,
+                        )
+                        .await
+                    {
+                        ReattachDecision::Attached(updated) => {
+                            return DispatchLoopOutcome::Attached(updated);
+                        }
+                        ReattachDecision::RetryLoop => continue,
+                        ReattachDecision::Interrupted => return DispatchLoopOutcome::Interrupted,
+                    }
+                }
+            }
+
+            let Some(captured) = self
+                .capture_cached(k, incoming, &mut cached_capture, shutdown)
+                .await
+            else {
+                return DispatchLoopOutcome::Interrupted;
+            };
+            let framed = match frame_delivery(&state, &binding, incoming, sender, &captured) {
+                Ok(framed) => framed,
+                Err(error) => {
+                    if self
+                        .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
+                        .await
+                    {
+                        return DispatchLoopOutcome::Interrupted;
+                    }
+                    continue;
+                }
+            };
+
+            let (home, admitted_clone, incoming_clone, sender_clone, now) = (
+                self.home.clone(),
+                admitted_gen.clone(),
+                incoming.clone(),
+                sender.clone(),
+                self.now(),
+            );
+            let step = tokio::task::spawn_blocking(move || {
+                dispatch_once_blocking(&DeliveryContext {
+                    home: &home,
+                    admitted: &admitted_clone,
+                    adapter: adapter.as_ref(),
+                    binding: &binding,
+                    incoming: &incoming_clone,
+                    sender: &sender_clone,
+                    framed: &framed,
+                    now,
+                })
+            })
+            .await;
+
+            match step {
+                Ok(DispatchStep::Dispatched {
+                    binding,
+                    session,
+                    command_id,
+                }) => {
+                    self.attach_active(k, &binding.conversation, &session, command_id.as_deref());
+                    return DispatchLoopOutcome::Attached(*binding);
+                }
+                Ok(DispatchStep::WaitHealthy) => {
+                    if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
+                        return DispatchLoopOutcome::Interrupted;
+                    }
+                }
+                Ok(DispatchStep::Failed(cause)) => {
+                    if self
+                        .pause_after_outage(&state, k, incoming, &cause, shutdown)
+                        .await
+                    {
+                        return DispatchLoopOutcome::Interrupted;
+                    }
+                }
+                Err(join_err) => {
+                    if self
+                        .pause_after_outage(
+                            &state,
+                            k,
+                            incoming,
+                            &format!("dispatch task failed: {join_err}"),
+                            shutdown,
+                        )
+                        .await
+                    {
+                        return DispatchLoopOutcome::Interrupted;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn trigger_succession(
+        &self,
+        admitted: Admitted,
+        adapter: Arc<dyn RuntimeAdapter>,
+        binding: Conversation,
+    ) {
+        let (home, now) = (self.home.clone(), self.now());
+        let _ = tokio::task::spawn_blocking(move || {
+            let st = RunnerState::new(&home);
+            if let Ok(_guard) = lock(&home, &binding) {
+                let _ = execute_succeed(&home, &admitted, adapter.as_ref(), &st, &binding, now);
+            }
+        })
+        .await;
+    }
+
+    async fn reattach_dispatched(
+        &self,
+        args: ReattachArgs<'_>,
+        cached_capture: &mut Option<Captured>,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> ReattachDecision {
+        let ReattachArgs {
+            state,
+            admitted_gen,
+            adapter,
+            binding,
+            turn,
+            key: k,
+            incoming,
+            sender,
+        } = args;
+        let Some(session) = binding.session.clone() else {
+            return ReattachDecision::RetryLoop;
+        };
+        let (adapter_read, session_read) = (Arc::clone(adapter), session.clone());
+        let thread =
+            match tokio::task::spawn_blocking(move || adapter_read.read_state(&session_read)).await
+            {
+                Ok(Ok(thread)) => thread,
+                Ok(Err(error)) => {
+                    let cause = adapter
+                        .diagnostic("conversation turn observation", &error)
+                        .to_string();
+                    return if self
+                        .pause_binding_outage(state, binding, k, &cause, RETRY_POLL, shutdown)
+                        .await
+                    {
+                        ReattachDecision::Interrupted
+                    } else {
+                        ReattachDecision::RetryLoop
+                    };
+                }
+                Err(_) => return ReattachDecision::Interrupted,
+            };
+        if thread.presence() != Presence::Present {
+            if matches!(thread.presence(), Presence::Archived | Presence::Absent) {
+                self.trigger_succession(admitted_gen.clone(), Arc::clone(adapter), binding.clone())
+                    .await;
+                let _ = clear_rejected_dispatch(
+                    state,
+                    k,
+                    "re-attaching after session succession",
+                    self.now(),
+                );
+            } else {
+                self.mark_outage(k);
+                if sleep_or_stop(Instant::now() + RETRY_POLL, shutdown).await {
+                    return ReattachDecision::Interrupted;
+                }
+            }
+            return ReattachDecision::RetryLoop;
+        }
+        if matches_active(turn, &thread)
+            || find_recent_turn(turn, &thread.recent_turns).is_some()
+            || turn.observed_run_id.is_some()
+        {
+            self.attach_active(
+                k,
+                &binding.conversation,
+                &session,
+                turn.dispatch_command_id.as_deref(),
+            );
+            return ReattachDecision::Attached(binding.clone());
+        }
+        let Some(cmd_id) = turn.dispatch_command_id.clone() else {
+            return ReattachDecision::Attached(binding.clone());
+        };
+        let Some(captured) = self
+            .capture_cached(k, incoming, cached_capture, shutdown)
+            .await
+        else {
+            return ReattachDecision::Interrupted;
+        };
+        let framed = match frame_delivery(state, binding, incoming, sender, &captured) {
+            Ok(framed) => framed,
+            Err(error) => {
+                return if self
+                    .pause_after_outage(state, k, incoming, &error.to_string(), shutdown)
+                    .await
+                {
+                    ReattachDecision::Interrupted
+                } else {
+                    ReattachDecision::RetryLoop
+                };
+            }
+        };
+        let content = match turn.boundary.as_deref() {
+            Some(existing_boundary) => framed.content.replace(&framed.boundary, existing_boundary),
+            None => framed.content,
+        };
+        let (adapter_obs, session_obs, cmd_obs, content_obs) = (
+            Arc::clone(adapter),
+            session.clone(),
+            cmd_id.clone(),
+            content.clone(),
+        );
+        match tokio::task::spawn_blocking(move || {
+            adapter_obs.observe_send(&session_obs, &content_obs, Some(&cmd_obs))
+        })
+        .await
+        {
+            Ok(Ok(
+                SendEvidence::Accepted | SendEvidence::Presence(_) | SendEvidence::Unresolved,
+            )) => {
+                self.attach_active(k, &binding.conversation, &session, Some(&cmd_id));
+                ReattachDecision::Attached(binding.clone())
+            }
+            Ok(Ok(SendEvidence::Rejected)) => {
+                let _ = clear_rejected_dispatch(
+                    state,
+                    k,
+                    "previous dispatch command was rejected by runtime",
+                    self.now(),
+                );
+                ReattachDecision::RetryLoop
+            }
+            Ok(Ok(SendEvidence::IdleWithoutInput)) => {
+                let (home, adapter_replay, binding_clone, session_replay, cmd_replay, now) = (
+                    self.home.clone(),
+                    Arc::clone(adapter),
+                    binding.clone(),
+                    session.clone(),
+                    cmd_id.clone(),
+                    self.now(),
+                );
+                match tokio::task::spawn_blocking(move || {
+                    let _guard = lock(&home, &binding_clone)?;
+                    replay_dispatched_send(
+                        &home,
+                        adapter_replay.as_ref(),
+                        &binding_clone,
+                        &session_replay,
+                        &cmd_replay,
+                        &content,
+                        now,
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(())) => {
+                        self.attach_active(k, &binding.conversation, &session, Some(&cmd_id));
+                        ReattachDecision::Attached(binding.clone())
+                    }
+                    Ok(Err(error)) => {
+                        let cause = diagnostic_for(adapter.as_ref(), &error);
+                        if is_rejected_send(adapter.as_ref(), &session, &error) {
+                            let _ = clear_rejected_dispatch(state, k, &cause, self.now());
+                            if sleep_or_stop(Instant::now() + RETRY_POLL, shutdown).await {
+                                ReattachDecision::Interrupted
+                            } else {
+                                ReattachDecision::RetryLoop
+                            }
+                        } else if self
+                            .pause_after_outage(state, k, incoming, &cause, shutdown)
+                            .await
+                        {
+                            ReattachDecision::Interrupted
+                        } else {
+                            ReattachDecision::RetryLoop
+                        }
+                    }
+                    Err(_) => ReattachDecision::Interrupted,
+                }
+            }
+            Ok(Err(error)) => {
+                let cause = adapter
+                    .diagnostic("conversation delivery", &error)
+                    .to_string();
+                if self
+                    .pause_after_outage(state, k, incoming, &cause, shutdown)
+                    .await
+                {
+                    ReattachDecision::Interrupted
+                } else {
+                    ReattachDecision::RetryLoop
+                }
+            }
+            Err(_) => ReattachDecision::Interrupted,
+        }
+    }
+}
+
+impl KeyedHandler for ConversationHandler {
+    fn key(&self, payload: &[u8]) -> Result<String, String> {
+        let wire: InboundConversationMessage = serde_json::from_slice(payload)
+            .map_err(|err| format!("invalid conversation message: {err}"))?;
+        let company = ProjectSlug::parse(&wire.company)
+            .map_err(|err| format!("invalid company `{}`: {err}", wire.company))?;
+        let admitted = self.current.get();
+        let scope = self
+            .connector_policy(&admitted, &company, &wire.incoming.connector)
+            .map_or(SessionScope::Conversation, |(_, _, scope)| scope);
+        binding_key_for(
+            &RunnerState::new(&self.home),
+            &company,
+            &wire.incoming.connector,
+            &wire.incoming.conversation,
+            scope,
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    fn order_key(&self, payload: &[u8]) -> Option<i64> {
+        let wire: InboundConversationMessage = serde_json::from_slice(payload).ok()?;
+        Some(micros(wire.incoming.written_at))
+    }
+
+    fn handle(
+        &self,
+        delivery: KeyedDelivery,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> Pin<Box<dyn Future<Output = KeyedOutcome> + Send + '_>> {
+        Box::pin(async move {
+            let wire: InboundConversationMessage = match serde_json::from_slice(&delivery.payload) {
+                Ok(wire) => wire,
+                Err(error) => {
+                    return KeyedOutcome::DeadLetter {
+                        failure: format!("invalid conversation message payload: {error}"),
+                    };
+                }
+            };
+            let company = match ProjectSlug::parse(&wire.company) {
+                Ok(company) => company,
+                Err(error) => {
+                    return KeyedOutcome::DeadLetter {
+                        failure: format!("invalid company slug `{}`: {error}", wire.company),
+                    };
+                }
+            };
+            let incoming = wire.incoming;
+            let state = RunnerState::new(&self.home);
+            let k = TurnKey {
+                company: &company,
+                connector: &incoming.connector,
+                conversation: &incoming.conversation,
+                message: &incoming.message,
+            };
+
+            let existing = match load_turn(&state, &k) {
+                Ok(turn) => turn,
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, event = "conversation_turn_load_failed", %error);
+                    return KeyedOutcome::Interrupted;
+                }
+            };
+            if let Some(ref turn) = existing
+                && turn.attempt_status == AttemptStatus::Settled
+            {
+                self.clear_ephemeral(&k);
+                return KeyedOutcome::Ack;
+            }
+            if !self
+                .wait_for_ready(&company, &incoming.connector, &mut shutdown)
+                .await
+            {
+                return KeyedOutcome::Interrupted;
+            }
+
+            let sender = if let Some(ref turn) = existing
+                && turn.attempt_status == AttemptStatus::Dispatched
+                && let Some(name) = turn.sender_name.clone()
+            {
+                if turn.replied_at.is_some() {
+                    self.clear_ephemeral(&k);
+                } else {
+                    self.ephemeral.register_admitted(
+                        &company,
+                        &incoming.connector,
+                        &incoming.conversation,
+                        &incoming.message,
+                        &incoming.sender,
+                        turn.updated_at,
+                    );
+                }
+                Sender {
+                    name,
+                    email: turn.sender_email.clone(),
+                    is_admin: turn.sender_is_admin,
+                }
+            } else {
+                match self.admit_sender(&k, &incoming, &mut shutdown).await {
+                    Some(Some(sender)) => {
+                        self.ephemeral.register_admitted(
+                            &company,
+                            &incoming.connector,
+                            &incoming.conversation,
+                            &incoming.message,
+                            &incoming.sender,
+                            self.now(),
+                        );
+                        sender
+                    }
+                    Some(None) => return KeyedOutcome::Ack,
+                    None => return KeyedOutcome::Interrupted,
+                }
+            };
+
+            loop {
+                let binding = match self
+                    .dispatch_or_reattach(&k, &incoming, &sender, &mut shutdown)
+                    .await
+                {
+                    DispatchLoopOutcome::Attached(binding) => binding,
+                    DispatchLoopOutcome::AlreadySettled => {
+                        self.clear_ephemeral(&k);
+                        return KeyedOutcome::Ack;
+                    }
+                    DispatchLoopOutcome::Interrupted => return KeyedOutcome::Interrupted,
+                };
+                match self
+                    .observe_until_exit(&delivery, binding, &incoming, &mut shutdown)
+                    .await
+                {
+                    ObserveOutcome::Finish(outcome) => return outcome,
+                    ObserveOutcome::Redispatch => continue,
+                }
+            }
+        })
+    }
+
+    fn on_exhausted(&self, payload: &[u8], failure: &str) {
+        let (Ok(wire), state) = (
+            serde_json::from_slice::<InboundConversationMessage>(payload),
+            RunnerState::new(&self.home),
+        ) else {
+            return;
+        };
+        let Ok(company) = ProjectSlug::parse(&wire.company) else {
+            return;
+        };
+        let incoming = wire.incoming;
+        let k = TurnKey {
+            company: &company,
+            connector: &incoming.connector,
+            conversation: &incoming.conversation,
+            message: &incoming.message,
+        };
+        if let Ok(Some(turn)) = load_turn(&state, &k)
+            && turn.attempt_status == AttemptStatus::Settled
+        {
+            return;
+        }
+        let reference = format!("{company}:{}:{}", incoming.connector, incoming.conversation);
+        let (admitted, now) = (self.current.get(), self.now());
+        let post_err = self
+            .connectors
+            .open(&admitted, k.company, k.connector)
+            .map_err(ConversationError::from)
+            .and_then(|connector| {
+                let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
+                post_direct_pieces(connector.as_ref(), k.conversation, &parts, now)
+            })
+            .err();
+        let _ = self
+            .finish_terminal_settlement(&admitted, &k, &incoming, &reference, failure, post_err);
+    }
+}
+
+struct ReattachArgs<'a> {
+    state: &'a RunnerState,
+    admitted_gen: &'a Admitted,
+    adapter: &'a Arc<dyn RuntimeAdapter>,
+    binding: &'a Conversation,
+    turn: &'a TurnRecord,
+    key: &'a TurnKey<'a>,
+    incoming: &'a Incoming,
+    sender: &'a Sender,
+}
+
+enum AdmitDecision {
+    Admitted(Sender),
+    Refused(RefusalReason),
+    Waiting(ConnectorError),
+}
+
+enum DispatchLoopOutcome {
+    Attached(Conversation),
+    AlreadySettled,
+    Interrupted,
+}
+
+enum ReattachDecision {
+    Attached(Conversation),
+    RetryLoop,
+    Interrupted,
+}
+
+enum ObserveOutcome {
+    Finish(KeyedOutcome),
+    Redispatch,
+}
+
+fn classify_admission(admission: Admission, admit: ConnectorAdmit) -> AdmitDecision {
+    match admission {
+        Admission::Admitted(sender) if admit == ConnectorAdmit::AdminsOnly && !sender.is_admin => {
+            AdmitDecision::Refused(RefusalReason::NotAdmin)
+        }
+        Admission::Admitted(sender) => AdmitDecision::Admitted(sender),
+        Admission::NotOwn => AdmitDecision::Refused(match admit {
+            ConnectorAdmit::Members => RefusalReason::NotOwn,
+            ConnectorAdmit::AdminsOnly => RefusalReason::NotAdmin,
+        }),
+        Admission::Undecided { cause, wait } => {
+            AdmitDecision::Waiting(ConnectorError { cause, wait })
+        }
+    }
+}
+
+fn wait_until(wait: Option<&Wait>) -> Instant {
+    wait.map_or_else(|| Instant::now() + RETRY_POLL, Wait::until)
+}
+
+async fn sleep_or_stop(until: Instant, shutdown: &mut watch::Receiver<bool>) -> bool {
+    if *shutdown.borrow() {
+        return true;
+    }
+    tokio::select! {
+        biased;
+        res = shutdown.changed() => res.is_err() || *shutdown.borrow(),
+        () = tokio::time::sleep_until(until.into()) => *shutdown.borrow(),
+    }
+}

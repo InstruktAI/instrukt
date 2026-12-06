@@ -247,11 +247,16 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let config = Configuration::load_global(request.home)?;
     let global = config.get(None, request.env)?;
     let configured = global.get(instrukt_core::config::NATS_KEY).is_some();
-    let readers = if demand.events.is_empty() || !configured {
+    let readers = if (demand.events.is_empty() && demand.conversations.is_empty()) || !configured {
         vec![]
     } else {
-        let (readers, findings) = crate::consumers::inspect(request.home, &config)
-            .map_err(|e| inspection_error("messaging endpoints", e))?;
+        let (readers, findings) = crate::consumers::inspect(
+            request.home,
+            &config,
+            !demand.events.is_empty(),
+            !demand.conversations.is_empty(),
+        )
+        .map_err(|e| inspection_error("messaging endpoints", e))?;
         for finding in findings {
             report.finding("NATS", finding);
         }

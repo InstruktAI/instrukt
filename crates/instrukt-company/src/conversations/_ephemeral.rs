@@ -1,0 +1,379 @@
+//! Process-local ephemeral coordination state for company conversations:
+//! refusal deduplication, active unfinished message tracking, in-memory outage
+//! intervals and one-attempt notice markers, and per-message anomaly dedupe.
+//!
+//! All state here is intentionally ephemeral (`sdlc/policy/state-storage`) and
+//! resets on runner restart.
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Mutex, PoisonError};
+
+use instrukt_connector::{RefusalReason, Status};
+use instrukt_core::home::Home;
+use instrukt_core::ids::{ProjectSlug, SessionRef};
+use jiff::Timestamp;
+use tokio::sync::Notify;
+
+use super::_availability::{NOTICE_AFTER, Notice, NoticeStep, Unfinished};
+use super::_turn_status::{TurnStatusIdentity, read_turn_status};
+
+type MessageKey = (ProjectSlug, String, String, String);
+type SenderKey = (ProjectSlug, String, String, String);
+type RefusalKey = (ProjectSlug, String, String, String, &'static str);
+
+#[derive(Debug, Clone)]
+struct ActiveMessage {
+    sender: String,
+    admitted_at: Timestamp,
+    unavailable_since: Option<Timestamp>,
+    binding_conversation: Option<String>,
+    session: Option<SessionRef>,
+    input_id: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    refusals: HashSet<RefusalKey>,
+    unfinished: BTreeMap<MessageKey, ActiveMessage>,
+    outage_notices: HashSet<SenderKey>,
+    anomalies: HashSet<MessageKey>,
+}
+
+impl State {
+    fn retire_recovered_notices(&mut self, company: &ProjectSlug, connector: &str) {
+        let still_out: HashSet<(String, String)> = self
+            .unfinished
+            .iter()
+            .filter(|((c, k, _, _), msg)| {
+                c == company && k == connector && msg.unavailable_since.is_some()
+            })
+            .map(|((_, _, conv, _), msg)| (conv.clone(), msg.sender.clone()))
+            .collect();
+        self.outage_notices.retain(|(c, k, conv, sender)| {
+            !(c == company && k == connector) || still_out.contains(&(conv.clone(), sender.clone()))
+        });
+    }
+}
+
+/// Active turn identity attached to an unfinished message in [`EphemeralTracker`].
+pub struct ActiveTurnRef<'a> {
+    pub binding_conversation: &'a str,
+    pub session: &'a SessionRef,
+    pub input_id: Option<&'a str>,
+}
+
+/// Shared in-memory tracker coordinating `connector_host` workers
+/// (`status_worker`, `notice_worker`) with `ConversationHandler`.
+#[derive(Default)]
+pub struct EphemeralTracker {
+    state: Mutex<State>,
+    status_notify: Notify,
+}
+
+impl EphemeralTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Wait until an admission or state transition nudges the status worker.
+    pub async fn status_notified(&self) {
+        self.status_notify.notified().await;
+    }
+
+    /// Record a sender refusal if not already attempted in this runner lifetime.
+    /// Returns `true` the first time so the caller performs one best-effort
+    /// `Connector::turn_away`.
+    pub fn claim_refusal(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        sender: &str,
+        reason: RefusalReason,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.refusals.insert((
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            sender.to_owned(),
+            reason.as_str(),
+        ))
+    }
+
+    /// Record an operator anomaly notification if not already raised for this
+    /// message in this runner lifetime.
+    pub fn claim_anomaly(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        message: &str,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.anomalies.insert((
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            message.to_owned(),
+        ))
+    }
+
+    /// Register an admitted message in unfinished tracking, preserving any
+    /// earlier `admitted_at` or open `unavailable_since` if already tracked.
+    pub fn register_admitted(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        message: &str,
+        sender: &str,
+        admitted_at: Timestamp,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            message.to_owned(),
+        );
+        state.unfinished.entry(key).or_insert(ActiveMessage {
+            sender: sender.to_owned(),
+            admitted_at,
+            unavailable_since: None,
+            binding_conversation: None,
+            session: None,
+            input_id: None,
+        });
+        drop(state);
+        self.status_notify.notify_waiters();
+    }
+
+    /// Attach the active turn's identity (so `status_worker` can read curated
+    /// updates from `state/company-turn-status/`) and close any open outage
+    /// interval for this message.
+    pub fn set_active_turn(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        message: &str,
+        turn: ActiveTurnRef<'_>,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            message.to_owned(),
+        );
+        if let Some(entry) = state.unfinished.get_mut(&key) {
+            entry.binding_conversation = Some(turn.binding_conversation.to_owned());
+            entry.session = Some(turn.session.clone());
+            if let Some(id) = turn.input_id {
+                entry.input_id = Some(id.to_owned());
+            }
+            entry.unavailable_since = None;
+        }
+        state.retire_recovered_notices(company, connector);
+        drop(state);
+        self.status_notify.notify_waiters();
+    }
+
+    /// Open the in-memory outage interval for an already-admitted message if
+    /// not already open.
+    pub fn mark_unavailable(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        message: &str,
+        at: Timestamp,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            message.to_owned(),
+        );
+        if let Some(entry) = state.unfinished.get_mut(&key) {
+            entry
+                .unavailable_since
+                .get_or_insert(at.max(entry.admitted_at));
+        }
+        drop(state);
+        self.status_notify.notify_waiters();
+    }
+
+    /// Clear the in-memory outage interval for one message and rearm the
+    /// sender's notice if none of their remaining messages are unavailable.
+    pub fn clear_unavailable(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        message: &str,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            message.to_owned(),
+        );
+        if let Some(entry) = state.unfinished.get_mut(&key) {
+            entry.unavailable_since = None;
+        }
+        state.retire_recovered_notices(company, connector);
+        drop(state);
+        self.status_notify.notify_waiters();
+    }
+
+    /// Remove a message once settled (answered, terminal error, or refused)
+    /// and rearm the sender's outage notice when no outage remains.
+    pub fn clear_message(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        message: &str,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            message.to_owned(),
+        );
+        state.unfinished.remove(&key);
+        state.retire_recovered_notices(company, connector);
+        drop(state);
+        self.status_notify.notify_waiters();
+    }
+
+    /// Snapshot unfinished admitted messages for `(company, connector)` with
+    /// their current status line (`Unavailable`, curated `Update`, or `Working`).
+    pub fn unfinished_for(
+        &self,
+        home: &Home,
+        company: &ProjectSlug,
+        connector: &str,
+    ) -> Vec<Unfinished> {
+        let snapshot: Vec<(String, String, ActiveMessage)> = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .unfinished
+                .iter()
+                .filter(|((c, k, _, _), _)| c == company && k == connector)
+                .map(|((_, _, conv, msg), entry)| (conv.clone(), msg.clone(), entry.clone()))
+                .collect()
+        };
+        snapshot
+            .into_iter()
+            .map(|(conversation, message, entry)| {
+                let status = if entry.unavailable_since.is_some() {
+                    Status::Unavailable
+                } else if let (Some(binding_conv), Some(session), Some(input_id)) = (
+                    entry.binding_conversation.as_deref(),
+                    entry.session.as_ref(),
+                    entry.input_id.as_deref(),
+                ) {
+                    match read_turn_status(
+                        home,
+                        company.as_str(),
+                        connector,
+                        binding_conv,
+                        &conversation,
+                        &message,
+                        TurnStatusIdentity { session, input_id },
+                    ) {
+                        Some(curated) => Status::Update(curated),
+                        None => Status::Working,
+                    }
+                } else {
+                    Status::Working
+                };
+                Unfinished {
+                    conversation,
+                    message,
+                    sender: entry.sender,
+                    since: entry.unavailable_since,
+                    status,
+                }
+            })
+            .collect()
+    }
+
+    /// Return overdue unavailable notices for `(company, connector)` after
+    /// retiring markers whose sender has recovered.
+    pub fn due_notices(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        now: Timestamp,
+    ) -> Vec<Notice> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.retire_recovered_notices(company, connector);
+        let mut due = BTreeSet::new();
+        for ((c, k, conv, _), entry) in &state.unfinished {
+            if c == company
+                && k == connector
+                && entry
+                    .unavailable_since
+                    .is_some_and(|since| since + NOTICE_AFTER <= now)
+            {
+                due.insert((conv.clone(), entry.sender.clone()));
+            }
+        }
+        due.into_iter()
+            .filter(|(conv, sender)| {
+                !state.outage_notices.contains(&(
+                    company.clone(),
+                    connector.to_owned(),
+                    conv.clone(),
+                    sender.clone(),
+                ))
+            })
+            .map(|(conversation, sender)| Notice {
+                conversation,
+                sender,
+            })
+            .collect()
+    }
+
+    /// Re-verify eligibility under lock and claim the one best-effort notice
+    /// attempt for this outage before provider I/O.
+    pub fn claim_notice(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        notice: &Notice,
+        now: Timestamp,
+    ) -> NoticeStep {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.retire_recovered_notices(company, connector);
+        let overdue = state.unfinished.iter().any(|((c, k, conv, _), entry)| {
+            c == company
+                && k == connector
+                && conv == &notice.conversation
+                && entry.sender == notice.sender
+                && entry
+                    .unavailable_since
+                    .is_some_and(|since| since + NOTICE_AFTER <= now)
+        });
+        if !overdue {
+            return NoticeStep::Cancelled;
+        }
+        let inserted = state.outage_notices.insert((
+            company.clone(),
+            connector.to_owned(),
+            notice.conversation.clone(),
+            notice.sender.clone(),
+        ));
+        if inserted {
+            NoticeStep::Post
+        } else {
+            NoticeStep::Cancelled
+        }
+    }
+}
