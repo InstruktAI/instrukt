@@ -60,7 +60,8 @@ implementation mechanism, and concrete proof to downstream phases.
    - Its authorized horizon is explicit and consistent with the source intent.
    - Every consequential product or business detail stays within what the
      input carries; a detail beyond it is scope the PRD added on its own
-     authority. If another reasonable realization could satisfy the input while
+     authority. If another admissible realization
+     (`sdlc/policy/preparation-artifact-quality`) could satisfy the input while
      omitting or varying that detail, it is unspecified and cannot enter the
      PRD as decided scope. This test decides: a stated reason for a detail,
      including that it follows from the input's outcome, never stands in for
@@ -73,6 +74,13 @@ implementation mechanism, and concrete proof to downstream phases.
      deferral trigger.
    - Observable outcomes are complete and mechanism-free.
    - Human-owned judgments remain visible instead of being invented or hidden.
+   - Every open decision meets the open-decision admissibility bar
+     (`sdlc/policy/preparation-artifact-quality`): evaluate its listed options
+     against the existing-path, forward-migration, and fallback checks
+     (`sdlc/policy/definition-of-done-lanes`) on the same footing as settled
+     scope, recording a finding under the applicable lane severity whenever an
+     option fails them rather than treating the open-decision framing as an
+     exemption.
 4. Compare the independent shaping pass with the PRD. A plausible omission is
    a finding only when existing authority makes it part of the outcome; a
    desirable addition requiring fresh product or business judgment is an open

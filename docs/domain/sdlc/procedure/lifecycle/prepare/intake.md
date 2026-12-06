@@ -316,12 +316,13 @@ acquire intent authority merely because a pattern is common.
 
 A consequential product or business detail the input does not carry is not
 promoted to a PRD requirement on intake's own authority. Ask whether another
-reasonable realization could satisfy the stated intent while omitting or varying
-the
-detail; if so, record it as an open human-owned decision or exclude it from
-contract scope. Technical choices required for safe and correct delivery remain
-the concern of plan, build, and their reviews; they do not become PRD
-requirements merely because intake can foresee them.
+admissible realization (`sdlc/policy/preparation-artifact-quality`) could satisfy
+the stated intent while omitting or varying the detail; if so, record it as an
+open human-owned decision or exclude it from contract scope, and otherwise
+state the sole aligned realization with its grounded basis. Technical choices
+required for safe and correct delivery remain the concern of plan, build, and
+their reviews; they do not become PRD requirements merely because intake can
+foresee them.
 
 Route attention through the few perspectives the situation earns. A
 perspective is a focused question—security, operations, usability, migration,
