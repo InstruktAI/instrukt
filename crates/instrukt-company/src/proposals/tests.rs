@@ -6,7 +6,10 @@ use instrukt_runner::mcp::Speaker;
 
 use crate::conversations::SpeakerError;
 
-use super::{Admission, Holding, Recorded, SpeakerDecision, admission, decide_speaker, retired};
+use super::{
+    Admission, Holding, Recorded, SpeakerDecision, admission, decide_speaker,
+    knowledge_paths_admission, retired,
+};
 
 fn acme() -> ProjectSlug {
     ProjectSlug::parse("acme").unwrap()
@@ -160,6 +163,48 @@ fn a_head_adding_nothing_is_not_admitted() {
         admission(&[], &recorded(&[]), &[]),
         Admission::NothingToAdmit
     );
+}
+
+#[test]
+fn knowledge_paths_admission_admits_company_knowledge_and_rendered_entrypoint() {
+    assert_eq!(
+        knowledge_paths_admission(
+            &commits(&["h1"]),
+            &paths(&[
+                "docs/project/concept/a.md",
+                "docs/project/index.yaml",
+                "docs/project/schema.yaml",
+                "AGENTS.md",
+            ]),
+        ),
+        Admission::Admitted
+    );
+}
+
+#[test]
+fn knowledge_paths_admission_rejects_empty_commits() {
+    assert_eq!(
+        knowledge_paths_admission(&[], &paths(&["docs/project/concept/a.md"])),
+        Admission::NothingToAdmit
+    );
+}
+
+#[test]
+fn knowledge_paths_admission_rejects_non_knowledge_paths() {
+    for outside in [
+        ".github/workflows/ci.yml",
+        "instrukt.yaml",
+        "company.yaml",
+        "scripts/run.sh",
+    ] {
+        assert_eq!(
+            knowledge_paths_admission(
+                &commits(&["h1"]),
+                &paths(&["docs/project/concept/a.md", outside]),
+            ),
+            Admission::OutsideKnowledge(PathBuf::from(outside))
+        );
+    }
 }
 
 #[test]
