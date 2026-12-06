@@ -192,20 +192,29 @@ impl ConsumerRuntime {
             })
     }
 
-    /// Prepare the readers of `scope`'s stream, before this invocation's
-    /// local producers run.
-    pub fn prepare_scope(&self, scope: EventScope) -> bool {
-        let mut ready = true;
+    /// Prepare the readers of `scope`'s stream, returning deduplicated concrete
+    /// failure causes for callers that surface them in installation findings.
+    fn prepare_scope_failures(&self, scope: EventScope) -> Vec<String> {
+        let mut failures = Vec::new();
         for (consumer, gate, selected) in self.readers() {
             if selected != scope {
                 continue;
             }
             if let Err(error) = _reader::Reader::new(self, consumer, gate, scope).prepare() {
-                ready = false;
                 tracing::warn!(event = "consumer_prepare_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error);
+                let detail = format!("the {} messaging endpoint: {error}", scope.as_str());
+                if !failures.contains(&detail) {
+                    failures.push(detail);
+                }
             }
         }
-        ready
+        failures
+    }
+
+    /// Prepare the readers of `scope`'s stream, before this invocation's
+    /// local producers run.
+    pub fn prepare_scope(&self, scope: EventScope) -> bool {
+        self.prepare_scope_failures(scope).is_empty()
     }
 
     /// One bounded pending-first opportunity for every independent reader.
@@ -363,12 +372,11 @@ pub(crate) fn prepare_installation(
     }
     let config = instrukt_core::config::Configuration::load_global(home)?;
     let computer = instrukt_core::machine::machine_id(home)?;
-    let mut ready = true;
+    let mut failures = Vec::new();
     if events {
         let runtime = activation_runtime(home, &config, &computer)?;
-        let local = runtime.prepare_scope(EventScope::Local);
-        let cluster = runtime.prepare_scope(EventScope::Cluster);
-        ready &= local && cluster;
+        failures.extend(runtime.prepare_scope_failures(EventScope::Local));
+        failures.extend(runtime.prepare_scope_failures(EventScope::Cluster));
     }
     if conversations {
         let transport = EventTransport::from_config(&config)?;
@@ -377,18 +385,25 @@ pub(crate) fn prepare_installation(
             &KeyedConsumerConfig::conversations(),
             computer.as_str(),
         ) {
-            ready = false;
             tracing::warn!(
                 event = "consumer_prepare_failed",
                 consumer = crate::transport::CONVERSATIONS_CONSUMER,
                 scope = EventScope::Local.as_str(),
                 %error
             );
+            let detail = format!(
+                "the {} messaging endpoint: {error}",
+                EventScope::Local.as_str()
+            );
+            if !failures.contains(&detail) {
+                failures.push(detail);
+            }
         }
     }
     anyhow::ensure!(
-        ready,
-        "retained reader preparation failed; restore the messaging endpoints and rerun instrukt install"
+        failures.is_empty(),
+        "retained reader preparation failed ({}); restore the messaging endpoints and rerun instrukt install",
+        failures.join("; ")
     );
     Ok(())
 }
