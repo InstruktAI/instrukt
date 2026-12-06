@@ -834,6 +834,29 @@ retain retryable publication status and coordinates so a committed fact is
 published later with its original ID. This supplies no separate outbox/inbox service and
 no accepted ingress buffering during a cluster outage.
 
+<!-- planned:secure-remote-nats-cluster -->
+Every cluster-scoped runner capability — cluster event transport, computer fleet
+membership and queries, merged history search, and MCP sign-in returns — shares
+the runner's single cluster NATS client boundary supplied with configuration's
+typed endpoint transport classification (`project/instrukt/spec/domain/configuration`,
+`project/instrukt/spec/feature/runner/event-transport`). When `nats.cluster.url`
+declares explicit TLS-first transport (`tls://<host>:<port>`), the runner
+establishes TLS immediately on TCP connect before reading any NATS protocol
+greeting, sends SNI and verifies the server certificate chain and hostname
+against system root certificates, ignores backend-advertised server-discovery
+addresses on the TLS-first cluster connection, authenticates inside the TLS
+tunnel with this computer's own NKey signing key, and fails closed with no
+plaintext downgrade and no silent fallback to the local NATS server. The local
+loopback endpoint (`nats.local.url`) remains plain and isolated on its own
+independent connection slot so cluster verification, authentication, or
+connectivity failures leave local event streams, local company conversations,
+and unrelated local work unaffected while surfacing visibly without secret
+disclosure across `instrukt install`, `instrukt install --check`, `instrukt
+events status`, and cluster operations
+(`project/instrukt/spec/feature/runner/module-installation`,
+`sdlc/policy/security-awareness`).
+<!-- /planned:secure-remote-nats-cluster -->
+
 ### Mechanical canonical checkout maintenance
 
 Each tick observes and fetches canonical main before dispatch for considered

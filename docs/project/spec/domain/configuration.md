@@ -176,6 +176,29 @@ be absent outside that runtime and does not change runtime selection.
 - **Implementation roots** — the configuration module of the `instrukt-core`
   crate; its module layout is set by the architecture design.
 
+<!-- planned:secure-remote-nats-cluster -->
+Global messaging endpoint configuration extends this boundary
+(`project/instrukt/spec/feature/configuration/layered-configuration`):
+
+- **Owns** — global-only placement and value validation for `nats`: strictly
+  plain loopback `nats://127.0.0.1:<port>` for `nats.local.url`, `${NAME}`
+  secret-reference grammar and redaction for `nats.seed`, and explicit
+  cluster-endpoint grammar for `nats.cluster.url` admitting plain
+  `nats://<host>:<port>` and explicit TLS-first `tls://<host>:<port>` (with no
+  embedded credentials, path, query, or fragment), plus the matching JSON Schema
+  pattern and typed plain-versus-TLS-first transport classification published
+  to runner consumers. Declaring `tls://` on `nats.cluster.url` uses the
+  existing key under the current global `schema_version`, requiring no
+  migration for plain cluster or single-computer machine layers
+  (`sdlc/policy/backward-compatibility-hygiene`). Validation findings name the
+  offending key and expected form without echoing credential-bearing or secret
+  values (`sdlc/policy/security-awareness`).
+- **Does not own** — TLS handshaking, system root certificate loading,
+  certificate/hostname verification, NKey authentication, or cluster
+  reachability checks (all owned by `runner`,
+  `project/instrukt/spec/domain/runner`).
+<!-- /planned:secure-remote-nats-cluster -->
+
 Adding a company extends this boundary
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation):
 
