@@ -270,7 +270,7 @@ mod tests {
     fn parse_nats_cluster_url_admits_plain_and_tls_first_hosts_and_boundary_ports() {
         let cases = [
             ("nats://cluster.example.test:4222", NatsTransport::Plain),
-            ("tls://nats.srv.instrukt.ai:443", NatsTransport::TlsFirst),
+            ("tls://nats.example.test:443", NatsTransport::TlsFirst),
             ("nats://127.0.0.1:1", NatsTransport::Plain),
             ("tls://192.0.2.10:65535", NatsTransport::TlsFirst),
             ("tls://[::1]:443", NatsTransport::TlsFirst),
