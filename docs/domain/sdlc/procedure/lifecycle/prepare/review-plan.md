@@ -354,8 +354,9 @@ execution gate. For each deliverable-producing lane, identify the artifact and
 its producing phase; name a plan task only when work produces it. The key ones
 to pre-satisfy:
 
-- **Tests**: name the governing project testing contract. Unless the project
-  opts out under `sdlc/policy/testing`, name the task and scenario-bound test it delivers.
+- **Tests** — Apply the project ruling and `sdlc/policy/testing` to the plan's
+  test evidence. Check each scenario's binding and each internal test's eligibility
+  and owner. Where a task adds no test, assess its reason against the same contract.
 - **Security**: name the validation point, the auth check, and the task that
   adds them.
 - **Documentation (hard gate)**: name the prepare-authored pending snippet and

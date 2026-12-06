@@ -1,5 +1,5 @@
 ---
-source_sha256: d624ecbc64c2804ac12fb5550ac5720ba649b49ad7b82a0365aac99ced3bcb0d
+source_sha256: 53628d43aed1921a8f6cd08c30954d2358f66a9a40748cac16e57a53f6fbbd06
 model: gpt-6.2-astra
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
@@ -122,7 +122,7 @@ model: gpt-6.2-astra
 ### 4. Anticipate review lanes
 
 - MUST DoD-driven review awareness per preparation quality: complete report one line every lane in `sdlc/policy/definition-of-done-lanes`, triggered/how satisfied | `N/A`/reason; silence no coverage; N/A full compliance, never add work just to tick lane.
-- MUST deliverable lanes tests/security/docs/config/browser/UI/ADR name task and artifact (docs via 4b); tests line governing project contract and opted-in scenario-binding tasks.
+- MUST deliverable lanes tests/security/docs/config/browser/UI/ADR name task and artifact (docs via 4b); tests line governing project contract and relevant tasks' test evidence.
 - MUST no-artifact lanes `code` Duplication, `paradigm` Component reuse, `simplify` check own `referenced-paths`, no task re-derives/mirrors/reimplements existing cited symbol; shared logic extract once/task then others call; duplicating symbol defect fix before plan complete; diagnosis census verdict every entry not just chosen paths; `simplify` also smallest alternative achieving same outcome via existing paths (`sdlc/policy/substrate-anchoring`), name it and reason each extra task/file/mechanism.
 - MUST size budget from smallest alternative: net production lines, every new durable state/storage file/dependency tied to criterion served; line decomposition builder's choice; separate test lines budget vs bound use cases; budget binds build (`sdlc/policy/preparation-artifact-quality`).
 
