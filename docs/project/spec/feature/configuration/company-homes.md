@@ -178,6 +178,7 @@ admission findings, including provider permission checks
 (`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked at
 entry rather than discovered by the running runner):
 
+<!-- planned-change:route-company-inbound-via-nats -->
 - a valid `role` (default `company-agent`) that is configured in `agents.yaml`
   or declared by a delivered published procedure on that computer, together with
   a delivered published procedure declaring that role (or declaring
@@ -189,6 +190,30 @@ entry rather than discovered by the running runner):
 - at admission, the provider permissions the connector requires, as the provider
   reports them for the connector's own token
   (`project/instrukt/spec/feature/company/slack-connector`).
+<!-- change:route-company-inbound-via-nats -->
+- a `nats` declaration in the machine's global configuration layer so the local
+  NATS server carries the connector's inbound conversation stream
+  (`project/instrukt/spec/feature/configuration/layered-configuration`,
+  `project/instrukt/spec/feature/runner/module-installation`). To avoid an
+  onboarding deadlock (since `instrukt install` writes `nats` once a company
+  home declares a connector), `instrukt config patch --company <name>` permits
+  declaring a connector before `nats` is written in the global layer;
+  `instrukt config validate --company <name>` reports missing global `nats` as
+  a local prerequisite finding naming `instrukt install` as the repair door,
+  and runner configuration admission withholds the connector with that finding
+  without affecting unrelated modules or non-runner commands;
+- a valid `role` (default `company-agent`) that is configured in `agents.yaml`
+  or declared by a delivered published procedure on that computer, together with
+  a delivered published procedure declaring that role (or declaring
+  `company-agent` when the role is configured in `agents.yaml` without a
+  dedicated procedure of its own) — publishing it is part of setting the company
+  up;
+- a value in the home's secrets file for each secret the declaration references,
+  not blank;
+- at admission, the provider permissions the connector requires, as the provider
+  reports them for the connector's own token
+  (`project/instrukt/spec/feature/company/slack-connector`).
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 A token the provider refuses after admission is the provider's availability, not
 a missing prerequisite: the connector retries it and reports it to the operator.

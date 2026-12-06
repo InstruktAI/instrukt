@@ -366,6 +366,7 @@ Approvers are not configured: a project layer that still declares
 Credentials remain references and expanded values are masked in reads and
 findings.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 Where the effective configuration turns event responses on and the machine layer
 has no `nats` declaration, that is a finding at `modules.events`: `config patch`
 refuses it, `config validate` and `install --check` report it, and a project layer
@@ -373,6 +374,25 @@ that arrives with it through a commit is not admitted for event responses on tha
 computer; its todos and history are unaffected
 (`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked
 where they enter, never discovered by the running runner).
+<!-- change:route-company-inbound-via-nats -->
+Where the effective configuration turns event responses on and the machine layer
+has no `nats` declaration, that is a finding at `modules.events`: `config patch`
+refuses it, `config validate` and `install --check` report it, and a project layer
+that arrives with it through a commit is not admitted for event responses on that
+computer; its todos and history are unaffected
+(`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked
+where they enter, never discovered by the running runner).
+
+A company home declaring `connectors:` likewise requires a global `nats`
+declaration for local conversation transport
+(`project/instrukt/spec/feature/configuration/company-homes`, What a company's
+connector needs): unlike `modules.events`, `instrukt config patch --company <name>`
+permits declaring a connector before `instrukt install` writes `nats` so
+company onboarding never deadlocks, while `instrukt config validate --company <name>`
+and `instrukt install --check` report missing `nats` with the `instrukt install`
+repair door and runner configuration admission withholds the company's
+connectors without affecting unrelated modules or non-runner commands.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 `ingress.computer` is the existing stable instrukt machine ID. `ingress.reactions`
 names, by the same kind of ID, the one computer that activates procedures for

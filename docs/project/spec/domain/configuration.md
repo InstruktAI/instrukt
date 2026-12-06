@@ -111,10 +111,21 @@ be absent outside that runtime and does not change runtime selection.
   company homes, their settings documents and their own protected secrets
   (`project/instrukt/spec/feature/configuration/company-homes`), enforcing
   symlink confinement across company settings resolution;
+<!-- planned-change:route-company-inbound-via-nats -->
   a company home's `connectors:` map and its validation against the connector
   declarations the binary carries, which the CLI installs once when it starts,
   before any configuration is read (a document read without them finds no
   connector kind supported); layer rules; validation of a layer
+<!-- change:route-company-inbound-via-nats -->
+  a company home's `connectors:` map and its validation against the connector
+  declarations the binary carries, which the CLI installs once when it starts,
+  before any configuration is read (a document read without them finds no
+  connector kind supported), together with the local connector prerequisites
+  (including the global `nats` declaration required at validation and runner
+  admission while permitting `instrukt config patch --company` to declare a
+  connector before `instrukt install` writes `nats`); layer rules; validation
+  of a layer
+<!-- /planned-change:route-company-inbound-via-nats -->
   document (including cross-setting `modules.todos` validation requiring valid
   global `llm.screening` and resolved optional `api_key` secret); schema
   versions and migration; the effective configuration;

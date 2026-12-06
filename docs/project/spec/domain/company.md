@@ -177,27 +177,37 @@ snapshot, rather than opening conversation tables. This boundary follows
     (`project/instrukt/spec/feature/company/conversations`).
 <!-- change:route-company-inbound-via-nats -->
   - On each delivery (first attempt or JetStream redelivery), the handler
-    captures fresh accompanying context up to `context_messages` without a
-    durable context-receipt ledger, persists minimal active-turn correlation in
-    `conversation_turns` before runtime dispatch, and observes live turn
+    checks `conversation_turns` first: an `attempt_status = 'settled'` or
+    `replied_at IS NOT NULL` row settles and acknowledges immediately; an
+    `attempt_status = 'dispatched'` row indicates a runner restart or uncertain
+    send and reuses its persisted `dispatch_command_id` to re-attach via
+    `runtime`'s `read_state` without starting a second turn; an
+    `attempt_status = 'retry_pending'` row indicates a confirmed failed prior
+    turn returning from delayed JetStream backoff and mints a fresh
+    `dispatch_command_id`, `boundary`, and `packet_ref` after capturing fresh
+    accompanying context up to `context_messages` (without a durable
+    context-receipt ledger). While a turn runs, the handler observes live
     completion and failure through `runtime`'s `read_state` (including bounded
     recent turn history and pre-start grace) while extending JetStream's
-    `ack_wait` via `AckKind::Progress`. On runner restart, redelivery checks
-    `conversation_turns` and `read_state` to re-attach to an in-flight or
-    already-settled turn without duplicating dispatch.
-  - A failed turn without an explicit reply returns a delayed negative
-    acknowledgement (`AckKind::Nak(Some(delay))`) so JetStream schedules
-    bounded exponential backoff while releasing the binding key's active slot
-    for newer ready messages; each addressed message completes or exhausts
-    retries independently without cross-message supersession. Upon retry
-    exhaustion or confirmed idle-without-reply completion, the handler makes
-    one best-effort direct post of the standard member-facing error reply,
-    records the real failure cause on company's status surface, raises one
-    per-message operator anomaly through
-    `project/instrukt/spec/feature/runner/anomaly-notification`, clears the
-    in-memory outage interval, and settles the JetStream message (parking
-    sanitized metadata onto `INSTRUKT_LOCAL_DLQ` when retries exhaust)
-    (`project/instrukt/spec/feature/company/conversations`).
+    `ack_wait` via `AckKind::Progress`.
+  - When live `read_state` confirms a turn failed without an explicit reply
+    while retries remain, the handler transitions `conversation_turns` to
+    `attempt_status = 'retry_pending'` and increments `retry_count` (preserving
+    `ColdMembership`'s `Confirmed` / `NotMember` / `Unavailable` distinction
+    across retried messages), then returns a delayed negative acknowledgement
+    (`AckKind::Nak(Some(delay))`) so JetStream schedules bounded exponential
+    backoff while releasing the binding key's active slot for newer ready
+    messages; each addressed message completes or exhausts retries
+    independently without cross-message supersession. Upon retry exhaustion or
+    confirmed idle-without-reply completion, the handler makes one best-effort
+    direct post of the standard member-facing error reply, records the real
+    failure cause on company's status surface, raises one per-message operator
+    anomaly through `project/instrukt/spec/feature/runner/anomaly-notification`,
+    clears the in-memory outage interval, and settles the JetStream message
+    (parking onto host-local `INSTRUKT_LOCAL_DLQ` under the standard consumer
+    parking contract when retries exhaust)
+    (`project/instrukt/spec/feature/company/conversations`,
+    `project/instrukt/spec/feature/runner/event-consumers`).
 <!-- /planned-change:route-company-inbound-via-nats -->
   - `instrukt company status` is admitted under the `company-reply` capability
     action (`project/instrukt/spec/feature/configuration/roles-and-capabilities`),
@@ -569,7 +579,7 @@ Knowledge proposals extend this boundary:
   | Store | Nature | Owner | Loss cost | Medium and write isolation | Scope, bound and retirement |
   | --- | --- | --- | --- | --- | --- |
   | `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`session`, `input_id`, `company`, `connector`, `conversation`, validated non-empty bounded single-line `text`, and `updated_at`), where `<binding-digest>` is the lowercase hexadecimal SHA-256 of `<company>\0<connector>\0<binding_conversation>`. | This context; single writer is `instrukt company status`. | Low: working indicator degrades to the default calm line. | Bounded single-record atomic JSON file written whole with owner-only permissions, symlink refusal, and zero database or writer lock. The connector host's status loop reads lock-free without mutating or unlinking the file, ignores entries whose `(session, input_id)` do not match the active turn, and warns and falls back to the default calm line on malformed or unknown-schema JSON. | Per home (`INSTRUKT_HOME`), excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`). Bounded to at most one small file per conversation binding, overwritten in place by later status updates. |
-  | Minimal restart-surviving conversation tables in `state/instrukt.db` (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) | Authoritative conversation-to-session bindings, active-turn speaker correlation and post-effect reply settlement (`conversation_turns`, carrying zero message body text), per-connector reconnect watermarks (`connector_watermarks`), and cross-process connector connection status (`connector_states`) (`project/instrukt/spec/feature/work/state-database`). Inbound queuing, deduplication, and failed-turn retry timing live on NATS JetStream (`INSTRUKT_CONVERSATIONS`); refusal dedupe, unavailable intervals, and active unfinished status tracking live ephemerally in runner process memory. | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost conversation-to-session bindings and active-turn speaker correlation; `connector_watermarks` loss falls back to the bounded reconnect scan relying on JetStream's 7-day deduplication window; must be preserved. | Shared SQLite WAL state database written in short transactions under `state/writer.lock` strictly outside external network I/O by the connector host, the keyed conversation consumer handler, and post-effect settlement in `instrukt company reply`. No dedicated `state/connector-read-back.sqlite` database exists. Read-only and non-settling synchronous callers (`instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company status`, `instrukt company targets`, `instrukt company message`) read lock-free via WAL snapshot and never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Bounded by active bindings, connectors, and active/cold-history turns (with legacy `state/connector-read-back.sqlite` and retired SQLite queue/receipt/refusal/answer/relay tables retired at schema migration 51). |
+  | Minimal restart-surviving conversation tables in `state/instrukt.db` (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) | Authoritative conversation-to-session bindings (`connected_conversations`, retaining the captured opening `RuntimeStart` request for idempotent keyed start replay and opening-turn `ColdMembership`), active-turn speaker correlation, retry/attempt disambiguation, and post-effect reply settlement (`conversation_turns`, carrying zero raw message body text), per-connector reconnect watermarks (`connector_watermarks`, absent/`NULL` until a brand-new connector's first scan completes), and cross-process connector connection status (`connector_states`) (`project/instrukt/spec/feature/work/state-database`). Inbound queuing, deduplication, and failed-turn retry timing live on NATS JetStream (`INSTRUKT_CONVERSATIONS`); refusal dedupe, unavailable intervals, and active unfinished status tracking live ephemerally in runner process memory. | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost conversation-to-session bindings and active-turn speaker correlation; `connector_watermarks` loss falls back to the bounded reconnect scan relying on JetStream's 7-day deduplication window; must be preserved. | Shared SQLite WAL state database written in short transactions under `state/writer.lock` strictly outside external network I/O by the connector host, the keyed conversation consumer handler, and post-effect settlement in `instrukt company reply`. No dedicated `state/connector-read-back.sqlite` database exists. Read-only and non-settling synchronous callers (`instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company status`, `instrukt company targets`, `instrukt company message`) read lock-free via WAL snapshot and never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). `connector_watermarks` and `connector_states` are strictly 1 row per declared `(company, connector)` (pruned on connector removal). `conversation_turns` separates current unsettled turns (`settled_at IS NULL`, bounded by `max_ack_pending`, never pruned by retention) from settled history (`settled_at IS NOT NULL`, bounded to 30 days after `settled_at` — exceeding the 7-day status failure window — and at most 1,000 settled rows per binding, pruned in bounded batches of up to 100 rows per periodic maintenance pass while marking `connected_conversations.turns_pruned = 1` so `ColdMembership` fails safe to `Unavailable`, and pruned on connector removal). Legacy `state/connector-read-back.sqlite` and 7 retired SQLite tables retire at schema migration 51. |
   | `.instrukt/proposals/<commit_sha>.json` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation (and legacy upgrade migration). | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | Lock-free per-commit atomic JSON files written whole beside their previous version and renamed into place with owner-only permissions (`0600` files in `0700` directory) and symlink refusal — zero SQLite database, lock file, or schema migration. Concurrent committing sessions produce distinct commit SHAs and never contend on a shared file or lock. | The company's home, self-contained and isolated from host `state/instrukt.db` so it moves with Tier-2 containers and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired by unlinking under the Lifecycle rule above. Any legacy `.instrukt/knowledge-proposals.db` from an earlier release is migrated to flat JSON files and removed at the backup-first upgrade boundary (`instrukt install`, `project/instrukt/spec/feature/runner/module-installation`); an unreadable file or unmigrated legacy database fails closed and is left as found, since nothing rebuilds it. |
 <!-- /planned-change:route-company-inbound-via-nats -->
 

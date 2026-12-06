@@ -134,8 +134,10 @@ Ingress claims share the cluster stream's duplicate window.
 
 Company inbound messages use a dedicated file-backed JetStream stream
 `INSTRUKT_CONVERSATIONS` on the local NATS endpoint alone (never on the cluster
-endpoint), provisioned when any company home declares a connector regardless of
-whether `modules.events` is enabled:
+endpoint). Whenever any company home declares a connector — even when
+`modules.events` is off — local NATS provisioning prepares
+`INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`, `INSTRUKT_ADVISORIES`, and the
+`company-conversations` consumer:
 
 - **Subject and isolation:** Single subject `instrukt.local.conversations`,
   disjoint from `instrukt.local.events` and `instrukt.cluster.events`. Event
@@ -155,13 +157,17 @@ whether `modules.events` is enabled:
   `INSTRUKT_CONVERSATIONS` (`instrukt tick` never reads it). Bounded retries
   and delayed negative acknowledgements live on JetStream
   (`project/instrukt/spec/feature/runner/event-consumers`). When retries
-  exhaust, `company-conversations` parks sanitized failure metadata (stream
-  coordinates, consumer name, company/connector/conversation/message identity,
-  and failure reason — never conversation message text or credentials) onto
-  `INSTRUKT_LOCAL_DLQ` (with `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>`
-  captured by `INSTRUKT_ADVISORIES` for crash recovery), making conversation
-  dead letters visible through `instrukt events dead-letters` without writing
-  conversation text into `events`.
+  exhaust, `company-conversations` parks the exhausted entry onto the
+  local-only `INSTRUKT_LOCAL_DLQ` under the standard dead-letter record
+  contract of `project/instrukt/spec/feature/runner/event-consumers` (retaining
+  the original stream payload inside the host-local dead-letter stream, with
+  `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>` captured by
+  `INSTRUKT_ADVISORIES` for crash recovery). Operator inspection summaries
+  (`instrukt events dead-letters`, `instrukt events status`), anomaly
+  notifications (`runner.notify`), and the `instrukt.system.event.dead_lettered`
+  announcement in `events` carry only stream coordinates, consumer identity,
+  attempt counts, and sanitized failure causes — never conversation message
+  text or credentials.
 - **Status inspection:** `instrukt events status` inspects the local NATS
   endpoint and the `company-conversations` consumer whenever any company home
   declares a connector, even when `modules.events` is off.
