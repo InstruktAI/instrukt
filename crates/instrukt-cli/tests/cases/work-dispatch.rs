@@ -11,7 +11,7 @@ use crate::fixtures::runtime;
 use crate::fixtures::work;
 use common::TestEnv;
 use flavor::Tracked;
-use runtime::{FakeRuntime, global_layer};
+use runtime::FakeRuntime;
 
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
@@ -80,9 +80,9 @@ fn create_change(project: &Tracked) {
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn a_project_choosing_automatic_pickup_in_its_own_layer_is_dispatched_by_the_machines_wake_up() {
-    // The machine's global layer leaves work tracking off; only the
-    // project's own layer switches it on.
-    let project = Tracked::with_global_modules(true, "todos: false");
+    // Work tracking is project-scoped (`modules.todos: true`); the machine's
+    // wake-up dispatches it.
+    let project = Tracked::new(true);
     create_change(&project);
 
     project.tick();
@@ -93,16 +93,16 @@ fn a_project_choosing_automatic_pickup_in_its_own_layer_is_dispatched_by_the_mac
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD3
 #[test]
 fn todos_are_picked_up_when_a_projects_event_responses_are_not_admitted() {
-    // The project switches event responses on in its own layer; the
-    // machine has no event transport, so only its todos are admitted.
-    let project = Tracked::with_project_modules(true, "todos: true, events: true");
+    // The machine configures `runner.runtime` without `nats:`, so runner event
+    // responses are withheld (`EventsNeedTransport`) while todos remain admitted.
+    let project = Tracked::without_nats(true);
     create_change(&project);
 
     project.tick();
 
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
-    // The computer's status names the project's event responses as not
-    // admitted, with the setting they need.
+    // The computer's status names runner event responses as not admitted,
+    // with the setting they need.
     let out = project
         .env
         .run(project.env.home(), ["events", "status", "--json"])
@@ -110,7 +110,8 @@ fn todos_are_picked_up_when_a_projects_event_responses_are_not_admitted() {
     let status: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     let admission = serde_json::to_string_pretty(&status["admission"])
         .unwrap()
-        .replace(&project.repo.path().display().to_string(), "[REPO]");
+        .replace(&project.repo.path().display().to_string(), "[REPO]")
+        .replace(&project.env.instrukt_home().display().to_string(), "[HOME]");
     insta::assert_snapshot!("events-not-admitted-in-status", admission);
 }
 
@@ -138,7 +139,16 @@ fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
 fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both() {
     let mut env = TestEnv::new();
     let rt = FakeRuntime::new(&env, "rt", false);
-    global_layer(&env, "todos: false, events: false, history: false", &[&rt]);
+    let global = env.instrukt_home().join("instrukt.yaml");
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    std::fs::write(
+        &global,
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
@@ -162,7 +172,7 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     // refusing.
     let slack = crate::fixtures::slack::FakeSlack::start();
     env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
-    let _source = crate::fixtures::history::T3Store::new(&env);
+    let _source = crate::fixtures::history::T3Store::create(&env);
     crate::fixtures::conversing::company_home(
         &env,
         "acme",
@@ -193,12 +203,16 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     let mut env = TestEnv::new();
     let slack = crate::fixtures::slack::FakeSlack::start();
     env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
-    let _source = crate::fixtures::history::T3Store::new(&env);
-    // Every module is off: only a company's connector gives `instrukt run`
-    // something to serve.
+    let _source = crate::fixtures::history::T3Store::create(&env);
+    // Every module and runner runtime is off: only a company's connector gives
+    // `instrukt run` something to serve.
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\nmodules: {todos: false, events: false, history: false}\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     crate::fixtures::conversing::company_home(
@@ -219,7 +233,7 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     std::fs::write(
         &machine,
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{todos: true}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nbogus: 1\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nbogus: 1\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -1039,7 +1053,11 @@ fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD4
 #[test]
 fn runner_wake_loop_updates_proceed_while_writer_lock_is_held() {
-    let mut p = Tracked::with_global_modules(false, "history: false, todos: true");
+    let mut p = Tracked::without_nats(false);
+    let global_path = p.env.instrukt_home().join("instrukt.yaml");
+    let mut global_text = std::fs::read_to_string(&global_path).unwrap();
+    global_text.push_str("modules: {history: false}\n");
+    std::fs::write(&global_path, global_text).unwrap();
     let home = instrukt_core::home::Home::at_user_home(p.env.home().into());
     let clock = p.env.path("wake-loop-clock");
     let mut now: jiff::Timestamp = "2030-02-01T00:00:00Z".parse().unwrap();

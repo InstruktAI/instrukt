@@ -632,30 +632,6 @@ fn literal_dollar_signs_in_dotenv_material_never_expand_process_variables() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
 #[test]
-fn source_declarations_with_events_off_are_a_finding_and_create_no_endpoint() {
-    let (computer, nats, receiver) = setup();
-    computer.project.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: fork\nmodules: {{events: false, todos: false}}\nwebhooks: {{erp: {{secret: '${{HOOK_KEY}}'}}}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
-    );
-    let result = computer
-        .env
-        .run(computer.project.path(), ["config", "validate"])
-        .failure();
-    insta::assert_snapshot!(
-        "events-off-source",
-        String::from_utf8_lossy(&result.get_output().stdout)
-            .replace(computer.project.path().to_str().unwrap(), "[PROJECT]")
-    );
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 404);
-    assert!(events(&nats).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF19
-#[test]
 fn an_invalid_source_patch_is_atomic() {
     let (computer, _nats, _receiver) = setup();
     let revision = computer

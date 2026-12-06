@@ -58,7 +58,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{events: true}}\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

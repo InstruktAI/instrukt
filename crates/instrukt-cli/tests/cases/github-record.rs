@@ -808,8 +808,14 @@ fn switching_todos_on_for_code_hosted_elsewhere_is_refused_in_plain_words() {
     // The machine has a runtime for todo dispatch: only where the code is
     // kept stands in the way.
     let rt = runtime::FakeRuntime::new(&env, "rt", false);
-    runtime::global_layer(&env, "todos: false", &[&rt]);
+    runtime::global_layer(&env, "", &[&rt]);
     let repo = hosted_elsewhere(&env);
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
+        ),
+    );
     let before = repo.read("instrukt.yaml");
     let revision = config_revision(&env, repo.path());
 
@@ -844,7 +850,7 @@ fn todos_on_from_the_machine_for_code_hosted_elsewhere_refuse_and_validation_say
     std::fs::write(
         &global,
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules:\n  todos: true\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
         ),
     )
     .unwrap();

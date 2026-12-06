@@ -291,10 +291,7 @@ fn a_commands_fact_is_on_its_stream_when_the_command_finishes() {
     let mut server = NatsServer::new();
     let global_path = project.env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&global_path).unwrap();
-    global.push_str(&format!(
-        "modules: {{events: true}}\n{}",
-        server.declaration(&project.env, None)
-    ));
+    global.push_str(&server.declaration(&project.env, None));
     std::fs::write(global_path, global).unwrap();
     project.env.run(crew.root(), ["sync"]).success();
     project.create("held", "change", "Wait for a person's word.");
@@ -332,10 +329,7 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
     let mut server = NatsServer::new();
     let global_path = project.env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&global_path).unwrap();
-    global.push_str(&format!(
-        "modules: {{events: true}}\n{}",
-        server.declaration(&project.env, None)
-    ));
+    global.push_str(&server.declaration(&project.env, None));
     std::fs::write(global_path, global).unwrap();
     project.env.run(crew.root(), ["sync"]).success();
     project.env.run(crew.root(), ["tick"]).success();

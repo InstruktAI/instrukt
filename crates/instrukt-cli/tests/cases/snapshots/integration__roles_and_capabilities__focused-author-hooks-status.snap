@@ -14,3 +14,5 @@ post-rewrite: current
   last run: none
 post-checkout: current
   last run: none
+pre-push: current
+  last run: none

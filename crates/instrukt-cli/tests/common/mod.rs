@@ -609,10 +609,10 @@ impl TestEnv {
         cmd
     }
 
-    /// `instrukt install`, the upgrade boundary, limited to a module whose
+    /// `instrukt install`, the upgrade boundary, limited to a scope whose
     /// infrastructure no test home demands, so it converges nothing else.
     pub fn upgrade(&self) -> Assert {
-        self.run(self.home(), ["install", "--module", "blueprint"])
+        self.run(self.home(), ["install", "--module", "conversations"])
     }
 
     /// Runs `instrukt <args>` in `cwd` and returns the assertion handle.

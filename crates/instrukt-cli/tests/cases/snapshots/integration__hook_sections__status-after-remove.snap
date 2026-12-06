@@ -20,3 +20,6 @@ post-checkout: absent
   add this line to the tool that manages [TMP]/demo/.git/hooks/post-checkout: instrukt hooks run post-checkout "$@" || true
   the file is not executable, so git does not run it
   last run: none
+pre-push: absent
+  add this line to the tool that manages [TMP]/demo/.git/hooks/pre-push: instrukt hooks run pre-push "$@" || true
+  last run: none

@@ -243,7 +243,7 @@ pub fn publish_company_procedure(env: &TestEnv) {
             (
                 "instrukt.yaml",
                 format!(
-                    "schema_version: {}\nproject: assistance-docs\nmodules: {{history: false, todos: false}}\n",
+                    "schema_version: {}\nproject: assistance-docs\nmodules: {{todos: false}}\n",
                     instrukt_core::config::PROJECT_SCHEMA_VERSION
                 ),
             ),
@@ -288,12 +288,17 @@ impl Company {
     /// procedure declares the role its conversations start under yet.
     pub fn without_procedure(env: TestEnv, modules: &str, machine: &str, extra: &str) -> Self {
         let company = Self::with_fakes(env);
+        let trimmed_modules = modules.trim_start_matches(", ").trim();
+        let modules_line = if trimmed_modules.is_empty() {
+            String::new()
+        } else {
+            format!("modules: {{{trimmed_modules}}}\n")
+        };
         std::fs::write(
             company.env.instrukt_home().join("instrukt.yaml"),
             format!(
-                "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{{}}}\n{machine}",
+                "schema_version: {}\nrunner: {{runtime: t3}}\n{modules_line}{machine}",
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION,
-                modules.trim_start_matches(", ")
             ),
         )
         .unwrap();
