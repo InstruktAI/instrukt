@@ -41,7 +41,10 @@ use super::_patch::Contribution;
 use super::_source::{Committed, EntryIndex};
 use super::_units::{self, Decision, Fallback, RepositoryUnits, UnitFinding, UnitFindingKind};
 use super::{CompressionScope, HomeUnitResolver, PublicationError};
-use crate::config::{CONFIG_FILE_NAME, RootDocument, classify_root};
+use crate::config::{
+    COMPANY_DOCUMENT, CONFIG_FILE_NAME, RootDocument, classify_root,
+    committed_company_capabilities, company_key_from_repository,
+};
 use crate::docs::{
     self, Corpus, DocsError, Entry, INDEX_FILE, InFull, Lens, Listing, Named, Notice, NoticeCode,
     Position, PositionIndex, RefTarget, Reference, RenderContext, Rendered, Selection, SourceFile,
@@ -1055,6 +1058,33 @@ fn render_project(
     plan: &mut RenderPlan,
 ) -> Result<(), PublicationError> {
     let path = PathBuf::from(AGENTS_FILE);
+    let capabilities = if company {
+        if tree.is_link(COMPANY_DOCUMENT) {
+            plan.findings.push(RenderFinding {
+                path: PathBuf::from(COMPANY_DOCUMENT),
+                kind: RenderFindingKind::CompanyDocument {
+                    reason: "is a symbolic link, and nothing is read through a link; replace it with the regular file itself".to_owned(),
+                },
+            });
+            return Ok(());
+        }
+        let expected_company = project.and_then(company_key_from_repository);
+        match committed_company_capabilities(tree.file(COMPANY_DOCUMENT), expected_company.as_ref())
+        {
+            Ok(capabilities) => Some(capabilities),
+            Err(finding) => {
+                plan.findings.push(RenderFinding {
+                    path: PathBuf::from(COMPANY_DOCUMENT),
+                    kind: RenderFindingKind::CompanyDocument {
+                        reason: finding.to_string(),
+                    },
+                });
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
     let index_path = project_index_path();
     let bytes = match tree.entry_index(&index_path) {
         EntryIndex::Absent => {
@@ -1129,7 +1159,7 @@ fn render_project(
         project,
         index: &index,
     };
-    let (text, units) = match rendering.root_agents(&project_index) {
+    let (mut text, units) = match rendering.root_agents(&project_index) {
         Ok(rendered) => rendered,
         Err(PublicationError::UnitFindings { findings }) => {
             plan.findings
@@ -1186,6 +1216,13 @@ fn render_project(
     if !unit_findings.is_empty() {
         plan.findings.extend(unit_findings);
         return Ok(());
+    }
+    if let Some(section) = capabilities.as_ref().and_then(super::_capabilities::render) {
+        text = if text.is_empty() {
+            finish(&section)
+        } else {
+            finish(&format!("{text}\n{section}"))
+        };
     }
     if let Some(reference) = kept_references(&text).into_iter().next() {
         plan.findings.push(RenderFinding {

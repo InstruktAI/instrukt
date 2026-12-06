@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/agent-entrypoints.rs
+expression: "shown(&env, &hook_run.get_output().stderr)"
+---
+instrukt pre-commit: refused; nothing was written: [TMP]/company-acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)

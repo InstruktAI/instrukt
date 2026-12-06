@@ -223,16 +223,17 @@ pub fn skeleton_layer(key: &ProjectSlug, name: &CompanyName) -> Result<Value, Co
     Ok(Value::Mapping(layer))
 }
 
-/// Writes the company skeleton's project layer and ignore lines into the
-/// working tree at `root`: `instrukt.yaml` as [`skeleton_layer`], through
-/// the project layer's own writer, and the company's ignore lines in
-/// `.gitignore`.
+/// Writes the company skeleton's project layer, initial `company.yaml`, and
+/// ignore lines into the working tree at `root`: `.gitignore` and initial
+/// `company.yaml` through [`write_company_settings`](super::_company_document::write_company_settings),
+/// and `instrukt.yaml` as [`skeleton_layer`] through the project layer's own
+/// writer.
 pub fn write_skeleton(
     root: &Path,
     key: &ProjectSlug,
     name: &CompanyName,
 ) -> Result<(), ConfigError> {
-    super::_company_document::ignore_local_material(root)?;
+    super::_company_document::write_company_settings(root, key)?;
     super::_layer::write(
         &root.join(super::CONFIG_FILE_NAME),
         &[],

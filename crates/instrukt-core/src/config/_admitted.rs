@@ -1287,7 +1287,7 @@ mod tests {
         std::fs::write(
             company_dir.join(super::super::COMPANY_DOCUMENT),
             format!(
-                "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    app_token: '${{SLACK_APP}}'\n    bot_token: '${{SLACK_BOT}}'\n",
+                "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${{SLACK_APP}}'\n    bot_token: '${{SLACK_BOT}}'\n",
                 super::super::COMPANY_SCHEMA_VERSION
             ),
         )

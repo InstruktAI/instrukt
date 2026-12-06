@@ -15,6 +15,15 @@ pub const COMPANY_NAME_KEY: &str = "company_name";
 /// The prefix generation gives a company's repository (`company-<key>`).
 const REPOSITORY_PREFIX: &str = "company-";
 
+/// The company key (`<key>`) derived from a company repository slug
+/// (`company-<key>`), or `None` when `slug` does not carry that prefix or the
+/// remainder is not a valid slug.
+pub fn company_key_from_repository(slug: &ProjectSlug) -> Option<ProjectSlug> {
+    slug.as_str()
+        .strip_prefix(REPOSITORY_PREFIX)
+        .and_then(|key| ProjectSlug::parse(key).ok())
+}
+
 /// The name people write a company by: one line of text that is not blank.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompanyName(String);
@@ -349,6 +358,19 @@ mod tests {
             catalog_owner(Some(b"project: demo\n")),
             Err(CatalogOwnerFinding::RepositoryMissing)
         );
+    }
+
+    #[test]
+    fn company_key_from_repository_strips_prefix_and_validates_slug() {
+        let repo = ProjectSlug::parse("company-acme").unwrap();
+        assert_eq!(
+            super::company_key_from_repository(&repo),
+            Some(ProjectSlug::parse("acme").unwrap())
+        );
+        let plain = ProjectSlug::parse("acme").unwrap();
+        assert_eq!(super::company_key_from_repository(&plain), None);
+        let empty = ProjectSlug::parse("company-").unwrap();
+        assert_eq!(super::company_key_from_repository(&empty), None);
     }
 
     #[test]
