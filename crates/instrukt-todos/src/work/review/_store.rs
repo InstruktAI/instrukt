@@ -661,33 +661,6 @@ pub(super) fn retire(
     Ok(())
 }
 
-/// The commit of `project` whose standing verdict has a version whose report
-/// digest equals `digest`, breaking ties to the most recently recorded version.
-/// Read-only and unlocked once the store is at its current schema.
-pub(super) fn commit_with_report(
-    home: &Home,
-    project: &ProjectSlug,
-    digest: &ContentDigest,
-) -> Result<Option<CommitSha>, ReviewError> {
-    let Some(conn) = reader(home)? else {
-        return Ok(None);
-    };
-    let head: Option<String> = conn
-        .query_row(
-            "SELECT s.commit_id
-             FROM review_versions v
-             JOIN review_settlements s ON s.id = v.settlement_id
-             WHERE s.project = ?1 AND s.standing = 'stands' AND v.name = ?2
-             ORDER BY julianday(v.recorded_at) DESC, v.settlement_id DESC, v.number DESC
-             LIMIT 1",
-            params![project.as_str(), digest.as_str()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    head.map(|sha| CommitSha::parse(&sha).map_err(|_| ReviewError::Record("head".into())))
-        .transpose()
-}
-
 /// The commits of `project` whose evidence was last changed before
 /// `cutoff`: those a recording command asks git whether the canonical
 /// branch contains.
@@ -735,10 +708,8 @@ mod tests {
     }
 
     #[test]
-    fn record_appends_review_recorded_atomically_in_state_db_transaction() {
+    fn record_persists_verdict_in_state_db_without_legacy_stores() {
         use instrukt_core::git;
-        use instrukt_runner::event_log::DbEventLog;
-        use instrukt_runner::state::RunnerState;
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
@@ -766,12 +737,10 @@ mod tests {
         let home = Home::at_user_home(dir.path().join("user"));
         std::fs::create_dir_all(home.root()).unwrap();
         let now: Timestamp = "2026-12-05T12:00:00Z".parse().unwrap();
-        let log = DbEventLog::new(RunnerState::new(&home), now);
         let project = super::super::project(ProjectSlug::parse("demo").unwrap(), &root);
 
         let recorded = super::super::record(
             &home,
-            &instrukt_core::config::Env::default(),
             &project,
             &super::super::RecordRequest {
                 head: head.clone(),
@@ -780,37 +749,24 @@ mod tests {
                 report: "# Review\n\nLooks good.\n".into(),
                 caller: Some(SessionRef::parse("t3:reviewer-1").unwrap()),
             },
-            Some(&log),
             &|| now,
         )
         .unwrap();
         assert_eq!(recorded.version, 1);
 
+        let evidence =
+            super::super::evidence(&home, &project.slug, &CommitSha::parse(&head).unwrap())
+                .unwrap();
+        let current = evidence.current().unwrap();
+        assert_eq!(current.number, 1);
+        assert_eq!(current.verdict, Verdict::Approve);
+        assert_eq!(current.name, ContentDigest::of("# Review\n\nLooks good.\n"));
+
         let conn = reader(&home).unwrap().unwrap();
-        let (event_name, event_head, event_verdict): (String, String, String) = conn
-            .query_row(
-                "SELECT name, json_extract(payload, '$.head'), json_extract(payload, '$.verdict')
-                 FROM events WHERE name = 'runner.review_recorded'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+        let event_count: i64 = conn
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(event_name, instrukt_runner::events::Event::REVIEW_RECORDED);
-        assert_eq!(event_head, head);
-        assert_eq!(event_verdict, Verdict::Approve.as_str());
-        assert_eq!(
-            commit_with_report(
-                &home,
-                &project.slug,
-                &ContentDigest::of("# Review\n\nLooks good.\n"),
-            )
-            .unwrap(),
-            Some(CommitSha::parse(&head).unwrap())
-        );
-        assert_eq!(
-            commit_with_report(&home, &project.slug, &ContentDigest::of("# Other\n")).unwrap(),
-            None
-        );
+        assert_eq!(event_count, 0);
         assert!(!home.state_dir().join("review.db").exists());
         assert!(!home.state_dir().join("review-publication.db").exists());
     }
