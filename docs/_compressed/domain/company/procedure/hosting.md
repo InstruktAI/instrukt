@@ -1,9 +1,9 @@
 ---
-source_sha256: b6587e3898fd448cd02557fc37cecdb990dc5844fc1e46af3726c0009768e240
+source_sha256: dd7b0acc2e1968effd937ced419342e175fa7b0b28cfbbb6c59f56a127f8e8d6
 model: gemini-4-neon
 ---
-- Required reads = [general/policy/onboarding](../../policy/onboarding.md).
-- goal = stand up one isolated Linux guest for a single company on a host box (standard Linux, systemd, native Docker, `instrukt`, local NATS, agent runtime, private remote access) with verified filesystem and network isolation, ready for `general/procedure/company/onboarding/overview`; uniform `Host Box -> 1 Linux guest per company` across operator workstation, company owner machine, and cloud host.
+- Required reads = [general/policy/onboarding](../../../general/policy/onboarding.md).
+- goal = stand up one isolated Linux guest for a single company on a host box (standard Linux, systemd, native Docker, `instrukt`, local NATS, agent runtime, private remote access) with verified filesystem and network isolation, ready for `company/procedure/onboarding/overview`; uniform `Host Box -> 1 Linux guest per company` across operator workstation, company owner machine, and cloud host.
 - preconditions = operator access on target host box (Apple Silicon macOS | bare-metal/nested-KVM Linux | Linux cloud VPS); unique company slug `<key>` (lowercase letters, digits, dashes); private overlay network (e.g. Tailscale) when remote or shared.
 ## Steps
 1. MUST inspect host OS and Linux `/dev/kvm` and kernel support, and select qualified guest backend:
@@ -17,7 +17,7 @@ model: gemini-4-neon
 - runtime/container readiness = confirm `systemctl` running, and for software-building workloads execute a real container run (e.g. `docker run --rm hello-world`) without host Docker socket access (`docker info` alone is not proof).
 4. MUST bootstrap single-company stack inside guest: install `instrukt`, selected runtime (e.g. T3), and agent CLIs; read subcommand `-h` help (`general/policy/context-retrieval`); run `instrukt config init`, `instrukt install`, and adopt/publish doctrine repos (`instrukt sync`); configure company `~/.instrukt/agents.yaml` and sign each agent CLI in once under company BYOS subscription via private secret entry only (`general/policy/onboarding`), NEVER log/echo credentials; configure offsite backup (`instrukt backup`) for `~/.instrukt/`.
 5. MUST wire remote access: require per-guest auth on runtime port, expose only over host loopback | operator private overlay (e.g. Tailscale), link into operator runtime UI (e.g. `t3 environment link`), NEVER record pairing tokens, private IPs, or hostnames in repos/logs; optional technical company owner pairs personal account directly inside own guest alone (e.g. `t3 connect`) with zero host/sibling reach.
-6. MUST confirm inside guest `instrukt status` reports configured global settings with no findings, `instrukt install` check passes, and operator reaches guest from runtime UI; then read and run `general/procedure/company/onboarding/overview` inside guest.
+6. MUST confirm inside guest `instrukt status` reports configured global settings with no findings, `instrukt install` check passes, and operator reaches guest from runtime UI; then read and run `company/procedure/onboarding/overview` inside guest.
 ## Outputs
 - running isolated Linux guest for `<key>` with verified filesystem isolation, egress blocking, systemd, native container execution (when software building admitted), single-company `instrukt`/runtime linked, company BYOS sign-in complete, offsite backup configured, ready for company onboarding.
 ## Recovery

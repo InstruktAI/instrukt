@@ -423,7 +423,7 @@ Then it is refused naming the operator's door, and nothing is restored or migrat
 - `company-agent` is a `standing` role, so its grants shape its help and
   briefing and refuse nothing: an instrukt command outside `read`, `tools` and
   `report` is held back by its procedure
-  (`general/procedure/company-assistance`), not refused by this layer.
+  (`company/procedure/assistance`), not refused by this layer.
 - A `focused` role without `code-commit`, such as a reviewer, is refused the
   hook run a commit of its own triggers, and that commit is made without what
   instrukt generates. Every shipped `focused` role that commits holds
