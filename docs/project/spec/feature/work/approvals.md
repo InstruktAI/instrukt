@@ -36,17 +36,19 @@ The evidence and provenance envelope belongs to
 `project/instrukt/spec/feature/work/stamps`.
 
 <!-- planned:hitl-irreversibility-gate -->
-An irreversibility sign-off is an approval record of the same kind, binding
-the todo's current preparation evidence; the gate it satisfies is specified in
-`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`. Besides
-the two sources above, a project owner signs off with one action on GitHub:
-releasing the todo's hold from its issue while it waits for that sign-off. The
-record attributes the sign-off to the owner's GitHub login and the action, and
-binds the evidence current when the action was taken. The same release by a
+An irreversibility sign-off is a human approval record binding the todo's
+current preparation evidence; the gate it satisfies, and which revisions leave
+it stale, are specified in
+`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`. It comes
+from either source above. As a `Human action on GitHub` it can also be one
+action by a project owner on the todo's issue, carrying no comment and no
+words: the record retains the identity GitHub reports for that action, the
+action itself and the evidence current when it was taken. The same action by a
 collaborator who is not an owner records no sign-off; who is an owner belongs
 to `project/instrukt/spec/feature/work/github-record`.
 <!-- /planned:hitl-irreversibility-gate -->
 
+<!-- planned-change:hitl-irreversibility-gate -->
 Every recorded approval is eligible for carry only on a current independent
 reviewer's conclusion, under
 `project/instrukt/spec/feature/workflow/preparation`. Carry retains the
@@ -58,6 +60,19 @@ refused. A carry is recorded with
 the new digest; the new stamp records `carried_from`, so the original approver
 stays attributed. Without that verdict the carry is refused, naming the missing
 verdict.
+<!-- change:hitl-irreversibility-gate -->
+Every recorded PRD or task-plan approval is eligible for carry only on a
+current independent reviewer's conclusion, under
+`project/instrukt/spec/feature/workflow/preparation`. Carry retains the
+earlier source, identity and evidence and binds the current target. Only a
+human's approval is carried; carrying a peer approval recorded earlier is
+refused. A carry is recorded with
+`instrukt todo stamp <slug> --prd-approved --carry-from <stamp-id>` (or
+`--task-approved`), accepted only when a current review verdict `approve` binds
+the new digest; the new stamp records `carried_from`, so the original approver
+stays attributed. Without that verdict the carry is refused, naming the missing
+verdict. An irreversibility sign-off is never carried.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 ### Intent check
 
@@ -164,9 +179,9 @@ Then the record identifies the checked digest, the checking actor and the suppli
 
 ```gherkin
 Given a project owner reviews a todo on GitHub that waits for their irreversibility sign-off
-When they release it from its issue with one action
+When they sign it off from its issue with one action
 Then the record attributes a sign-off of the todo's current preparation to their GitHub login
-But when a collaborator who is not a project owner releases it
+But when a collaborator who is not a project owner takes that action
 Then no sign-off is recorded
 ```
 <!-- /planned:hitl-irreversibility-gate -->

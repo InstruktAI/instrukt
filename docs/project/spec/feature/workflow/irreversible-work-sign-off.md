@@ -50,15 +50,22 @@ preparation is recorded:
 - the todo waits for a person, which the ledger and its GitHub `Needs you`
   marker show (`project/instrukt/spec/feature/work/github-record`).
 
+The wait and its sign-off apply the same way whether it begins at build entry
+or, for a todo classified after its build started, at hand-off.
+
 A refusal names the door: a human sign-off of the current preparation
 (`general/principle/trust-and-guardrails`).
 
 ### Currency
 
-A sign-off is bound to the preparation it signed off. Revising that
-preparation leaves the sign-off stale, and the gate waits for a new one. The
-gate reads the classification and the setting when build starts and at
-hand-off, so a change to either takes effect at the next of those points.
+A sign-off is bound to the preparation it signed off. A new version of any of
+the todo's intent or preparation artifacts — intent, requirements, diagnosis,
+architecture or plan, whichever the todo carries, on a planned or a
+fast-tracked todo — leaves the sign-off stale, and the gate waits for a new
+one; a sign-off is never carried to revised preparation. Build commits leave a
+current sign-off current. The gate reads the classification and the setting
+when build starts and at hand-off, so a change to either takes effect at the
+next of those points.
 
 ### Who signs off
 
