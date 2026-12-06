@@ -177,11 +177,15 @@ snapshot, rather than opening conversation tables. This boundary follows
     (`project/instrukt/spec/feature/company/conversations`).
 <!-- change:route-company-inbound-via-nats -->
   - On each delivery (first attempt or JetStream redelivery), the handler
-    checks `conversation_turns` first: an `attempt_status = 'settled'` or
-    `replied_at IS NOT NULL` row settles and acknowledges immediately; an
-    `attempt_status = 'dispatched'` row indicates a runner restart or uncertain
-    send and reuses its persisted `dispatch_command_id` to re-attach via
-    `runtime`'s `read_state` without starting a second turn; an
+    checks `conversation_turns` first: an `attempt_status = 'settled'` row
+    acknowledges immediately; an `attempt_status = 'dispatched'` row indicates
+    a runner restart or uncertain send and reuses its persisted
+    `dispatch_command_id` to re-attach via `runtime`'s `read_state` without
+    starting a second turn — including when `replied_at IS NOT NULL`, in which
+    case member-facing working, curated, and unavailable status clears while
+    the binding key remains held and active-turn speaker correlation stays
+    intact under `AckKind::Progress` until `read_state` confirms the active
+    turn has exited before settling and acknowledging; an
     `attempt_status = 'retry_pending'` row indicates a confirmed failed prior
     turn returning from delayed JetStream backoff and mints a fresh
     `dispatch_command_id`, `boundary`, and `packet_ref` after capturing fresh
