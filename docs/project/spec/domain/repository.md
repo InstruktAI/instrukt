@@ -161,6 +161,7 @@ Company home adoption extends this boundary:
   and the staging checkout, their resumption and their removal; composition of the root commit; the clone
   of the company's repository as the home; the hook sections in the home; the
   generation lock under which adoptions take turns on a computer.
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **Does not own** — whether the home is created, checked out or refused,
   the repository's name and the skeleton's project layer and ignore lines
   (configuration, `project/instrukt/spec/domain/configuration`); the rendered
@@ -169,6 +170,17 @@ Company home adoption extends this boundary:
   every call to GitHub (work's GitHub boundary,
   `project/instrukt/spec/domain/work`); the credentials git pushes and clones
   with, which are the computer's own, as for every git operation instrukt runs.
+<!-- change:company-yaml-committed-capabilities -->
+- **Does not own** — whether the home is created, checked out or refused,
+  the repository's name and the skeleton's project layer, initial committed
+  `company.yaml`, and ignore lines
+  (configuration, `project/instrukt/spec/domain/configuration`); the rendered
+  `AGENTS.md`, the company's skill and catalog, the project layer's modeline
+  and the sync (publication, `project/instrukt/spec/domain/publication`);
+  every call to GitHub (work's GitHub boundary,
+  `project/instrukt/spec/domain/work`); the credentials git pushes and clones
+  with, which are the computer's own, as for every git operation instrukt runs.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - **Published contracts** — `instrukt init --company <key> [--name <name>]
   [--admin <login>]`
   (`project/instrukt/spec/feature/repository/project-initialization`).
@@ -275,8 +287,17 @@ runner (`project/instrukt/spec/domain/runner`,
     atomically. It names the owning organisation, the repository, the company's
     name and its GitHub administrator, and it is what every later step of that
     creation reads them from, a resumed one included.
+<!-- planned-change:company-yaml-committed-capabilities -->
   - The root commit is composed in the staging checkout, holding the skeleton
     configuration and publication supply, before the repository is created.
+<!-- change:company-yaml-committed-capabilities -->
+  - The root commit is composed in the staging checkout, holding the skeleton
+    configuration (project layer `instrukt.yaml`, initial committed
+    `company.yaml`, and `.gitignore` for `secrets.env`, `projects/`, and
+    `.instrukt/`) and publication supply, before the repository is created.
+    Checkout preserves the cloned `company.yaml` when present and writes an
+    initial one only when checking out a pre-existing repository that lacks it.
+<!-- /planned-change:company-yaml-committed-capabilities -->
   - An adoption that finds a creation intent for the company resumes it
     before it reads anything else, with the organisation, repository and
     administrator the intent names. It asks GitHub to create the repository and
@@ -340,6 +361,7 @@ project), no integrator restriction blocks canonical-branch commits.
 
 ### Company generation consumer
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 Creation writes the ordinary company project skeleton supplied by the company
 source contract and invokes publication's entrypoint-only operation on the
 company-owned project selection. Shared company-base instructions enter only
@@ -348,6 +370,21 @@ No copy of that base is seeded. Creation renders no skill or catalog. Root
 commit composition, creation intent, generation lock, identity and resumption
 retain this context's
 adoption contract.
+<!-- change:company-yaml-committed-capabilities -->
+Creation writes the ordinary company project skeleton supplied by the company
+source contract (including initial committed `company.yaml` and ignore lines
+keeping `secrets.env`, `projects/`, and `.instrukt/` local) and invokes
+publication's entrypoint-only operation on the company-owned project selection
+and committed `company.yaml`. Shared company-base instructions enter only CI
+skill delivery, not the new home's root entrypoint or local unit inventory. No
+copy of that base is seeded. Creation renders no skill or catalog. Root commit
+composition, creation intent, generation lock, identity and resumption retain
+this context's adoption contract. During commits in a company repository,
+instrukt's `pre-commit` section brings older committed `company.yaml` to the
+current schema alongside committed `instrukt.yaml`
+(`project/instrukt/spec/feature/configuration/owned-files`) and stages the root
+`AGENTS.md` rendered from the staged index including committed `company.yaml`.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 Existing adoption preserves authored sources and converts no company prose
 into taxonomy. An unready target's

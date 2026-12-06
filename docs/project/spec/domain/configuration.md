@@ -26,12 +26,22 @@ meaning belongs to the context or module that reads it.
 : One `instrukt.yaml` document: the **global layer** of the machine or the
 **project layer** of a repository.
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 **Company home**
 : The folder `~/.instrukt/companies/<name>/` whose settings document and
 secrets file make a company exist on the machine. It is the checkout of the
 company's repository, which holds the company's knowledge; its settings
 document, secrets file and local state are kept out of that repository. Its document is read on its
 own and is no layer.
+<!-- change:company-yaml-committed-capabilities -->
+**Company home**
+: The folder `~/.instrukt/companies/<name>/` whose committed settings document
+(`company.yaml`) and machine-local secrets file (`secrets.env`) make a company
+exist on the machine. It is the checkout of the company's private repository,
+which holds the company's knowledge and committed `company.yaml`, while
+`secrets.env`, `projects/`, and `.instrukt/` stay out of that repository. Its
+document is read on its own and is no layer.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 **Company repository**
 : A repository whose project layer declares `company_repository`: the
@@ -128,6 +138,7 @@ be absent outside that runtime and does not change runtime selection.
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`);
   configuration owns the composed grants, with admission consuming owner-supplied
   assignment facts.
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **Does not own** — what any key does: docs and publication read
   `project`; repository decides when publication runs and its commit
   composition reads adapter caller identity and `agents.<name>.git_author` and decides the
@@ -163,6 +174,54 @@ be absent outside that runtime and does not change runtime selection.
   refused), consumed by publication's offline runtime entrypoint budget check;
   the runtime selection and adapter caller-identity lookup used by commit
   composition.
+<!-- change:company-yaml-committed-capabilities -->
+- **Does not own** — what any key does: docs and publication read
+  `project`; repository decides when publication runs and its commit
+  composition reads adapter caller identity and `agents.<name>.git_author` and decides the
+  commit author and trailers, including the selected App bot author for bound
+  bot roles; the GitHub boundary owns installation-token issuance and actor
+  verification; the fields each connector kind's declaration takes are
+  declared by its connector (`project/instrukt/spec/domain/company`);
+  blueprint, work, workflow, runner and company read the
+  keys and module switches governing their capabilities; the flavor's
+  procedures run the checks the project documents. Configuration owns its
+  documents' conversion and the order they convert in. A machine-owned document
+  (the global layer) converts only when the upgrade boundary invokes that
+  operation; every other path refuses an older one, directing to
+  `instrukt install`, except the diagnostic reads, which read it converted in
+  memory (`project/instrukt/spec/feature/configuration/owned-files`). Committed
+  repository configuration documents (a project layer `instrukt.yaml` and a
+  company home's committed `company.yaml`) convert in memory on read, and in a
+  commit or checkout writing command.
+- **Published contracts** — `instrukt config get [<path>] [--global]`,
+  `instrukt config patch --revision <rev> [--global]`,
+  `instrukt config init [--global]`, `instrukt config validate [--global]`,
+  each also addressing a company home with `--company <name>`, and `get` and
+  `patch` addressing the agents file with `--agents`;
+  the machine-configuration migration the upgrade boundary (`instrukt
+  install`, `instrukt backup restore`) invokes, and the check by which every
+  other entry path refuses an older machine-owned document; the
+  configuration schema type the editor schema of `instrukt.yaml` is generated
+  from (`project/instrukt/spec/feature/publication/editor-schemas`); a
+  read-only offline defaults-only project-layer configuration view constructed
+  from checkout project-layer bytes (global layer absent, in-memory forward
+  schema upcycle only, no machine-local layer, home handle, secrets, or
+  admitted runner state; an absent project layer yields shipped defaults alone,
+  while an unreadable document, non-mapping, company settings document,
+  unknown or newer `schema_version`, or project-layer schema finding is
+  refused), consumed by publication's offline runtime entrypoint budget check;
+  a read-only offline committed company-capabilities projection constructed
+  from committed `company.yaml` bytes and optional expected company key
+  (in-memory forward schema conversion only, no machine-local layer,
+  `agents.yaml`, `secrets.env`, or home handle; refusing absent, unreadable,
+  non-mapping, unknown/unsupported/newer `schema_version`, company-schema
+  findings, missing or mismatched `company`, or invalid `profiles` syntax and
+  returning only the strictly whitelisted non-secret projected connectors,
+  services, and people in deterministic key order), consumed by publication
+  for company root entrypoint and CI company-skill rendering;
+  the runtime selection and adapter caller-identity lookup used by commit
+  composition.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - **Allowed dependencies** — the company context's connector declarations and
   the runtime context's `RuntimeDeclaration` catalog (`project/instrukt/spec/domain/runtime`),
   each installed once at CLI startup as published data; configuration depends
@@ -175,6 +234,7 @@ be absent outside that runtime and does not change runtime selection.
 Adding a company extends this boundary
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation):
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **Owns** — the generation decision for a company's key: the owning
   organisation `github.org` and its rule that it names a GitHub organisation,
   checked where it is written and again where a company is added; the
@@ -182,6 +242,16 @@ Adding a company extends this boundary
   repository, checked out by contract or refused; the identity generation
   takes; the content of the skeleton's project layer and ignore lines; and
   the project layer's `company_repository` declaration.
+<!-- change:company-yaml-committed-capabilities -->
+- **Owns** — the generation decision for a company's key: the owning
+  organisation `github.org` and its rule that it names a GitHub organisation,
+  checked where it is written and again where a company is added; the
+  repository name `company-<name>`; whether the home is created with its
+  repository, checked out by contract or refused; the identity generation
+  takes; the content of the skeleton's project layer, initial committed
+  `company.yaml`, and ignore lines (`secrets.env`, `projects/`, `.instrukt/`);
+  and the project layer's `company_repository` declaration.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - **Owns** (company identity) — the company identity a company repository's
   project layer declares, its keys' grammar, its finding against the events
   module, and the operation that reads it from a project-layer document,
@@ -357,6 +427,7 @@ state supply no identity.
   and its secrets file. The committed project layer at the root of the
   home's repository is that repository's layer document, not part of this
   aggregate.
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **Invariants:**
   - `company` equals the folder's name.
   - References in its settings resolve only from its own secrets file.
@@ -379,6 +450,39 @@ state supply no identity.
   --company <name>` writes the settings document alone. Changed by `patch` and
   the secrets commands; converted and migrated like a layer document, at the
   upgrade boundary only (`project/instrukt/spec/feature/configuration/owned-files`); never deleted by instrukt.
+<!-- change:company-yaml-committed-capabilities -->
+- **Invariants:**
+  - `company` equals the folder's name (and in offline repository reads, the
+    committed company identity key when present).
+  - References in its settings resolve only from its own secrets file.
+  - Every declared connector carries a required non-blank channel `handle` and
+    an optional non-blank `purpose`.
+  - An email address is listed by at most one of its members.
+  - It combines with no layer and names no project.
+  - It holds one committed settings document, `company.yaml`, with zero raw
+    secrets.
+  - Each document has its own write lock: the settings document and the
+    project layer beside it in the same folder never wait on each other.
+  - `company.yaml` is tracked and not ignored in the home's repository;
+    `secrets.env`, `projects/` and `.instrukt/` are ignored and untracked.
+    Validation reports an untracked or ignored `company.yaml` and any tracked
+    or unignored local-only path.
+- **Identifier:** the company name, unique among the machine's company homes.
+- **Lifecycle:** generated when the company is added: configuration decides,
+  from the company's key, the computer's `github.org` and whether the
+  company's repository exists, whether the home is created with its
+  repository, checked out by contract or refused
+  (`project/instrukt/spec/feature/configuration/company-homes`, Generation),
+  and repository's company home adoption commits an initial `company.yaml` in
+  the skeleton's root commit and checks out the repository
+  (`project/instrukt/spec/domain/repository`). `instrukt config init
+  --company <name>` writes the settings document and local ignore lines alone.
+  Changed by pure `patch` (with callers committing and pushing `main` via
+  normal git) and the secrets commands; read converted in memory on every path
+  when an older valid schema is found, and converted in a commit or checkout
+  writing verb (`project/instrukt/spec/feature/configuration/owned-files`);
+  never converted by `instrukt install` and never deleted by instrukt.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 #### Layer document (aggregate)
 
@@ -473,6 +577,7 @@ This context emits no events.
 
 - **Docs** — customer / supplier: configuration supplies read-time
   interpolation through the CLI.
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **Publication** — customer / supplier: configuration supplies the project
   slug, runtime choice, the configuration schema type the editor schema of
   `instrukt.yaml` is generated from, and a read-only offline defaults-only
@@ -486,6 +591,22 @@ This context emits no events.
   not a configuration key. What a project publishes
   follows from its `docs/general/` and `docs/domain/<x>/` positions, never from
   a configuration key.
+<!-- change:company-yaml-committed-capabilities -->
+- **Publication** — customer / supplier: configuration supplies the project
+  slug, runtime choice, the configuration schema type the editor schema of
+  `instrukt.yaml` is generated from, the offline defaults-only project-layer
+  configuration view for `instrukt docs budget`, the committed company identity
+  read from a repository's project layer, and the read-only offline committed
+  `company.yaml` capability-projection read (in-memory forward schema
+  conversion, company-document schema validation, deterministic non-secret
+  projected connectors, services, and people, with zero machine-local,
+  `agents.yaml`, or `secrets.env` reads) consumed by company root entrypoint
+  and CI company-skill rendering. Publication is refused by configuration, with
+  the `instrukt install` door, while the machine-owned global document is older;
+  that check is a callable contract, not a configuration key. What a project
+  publishes follows from its `docs/general/` and `docs/domain/<x>/` positions,
+  never from a configuration key.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug

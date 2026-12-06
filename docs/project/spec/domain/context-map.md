@@ -221,6 +221,7 @@ Adding a company adds these crossings; its contract is
 `project/instrukt/spec/feature/configuration/company-homes` (Generation), and
 repository's company home adoption carries it out.
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | work GitHub boundary → configuration | Customer / Supplier | Whether a login names an organisation, a personal account or nothing, through an interface configuration declares and the CLI wires |
@@ -228,12 +229,22 @@ repository's company home adoption carries it out.
 | configuration → repository | Customer / Supplier | Generation decision, skeleton project layer/ignore lines, prepared authored overview source and settings-document operation |
 | publication → repository | Customer / Supplier | The skeleton's entrypoint-only rendering, modeline and sync; CI separately owns skill/catalog output |
 | publication → docs | Customer / Supplier | Company release-source values; ordinary project validation uses the same docs-owned source model |
+<!-- change:company-yaml-committed-capabilities -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| work GitHub boundary → configuration | Customer / Supplier | Whether a login names an organisation, a personal account or nothing, through an interface configuration declares and the CLI wires |
+| work GitHub boundary → repository | Customer / Supplier | Creating the company's private repository in the owning organisation, making its GitHub administrator an administrator and setting its default branch, through an interface core declares and the CLI wires |
+| configuration → repository | Customer / Supplier | Generation decision, skeleton project layer, committed initial `company.yaml`, local-only ignore lines, prepared authored overview source and settings-document conversion/init operation |
+| publication → repository | Customer / Supplier | The skeleton's entrypoint-only rendering, modeline and sync; CI separately owns skill/catalog output |
+| publication → docs | Customer / Supplier | Company release-source values; ordinary project validation uses the same docs-owned source model |
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 Carrying a company's knowledge to its default branch adds these crossings;
 their contracts are `project/instrukt/spec/feature/runner/pull-request-review`
 and `project/instrukt/spec/feature/workflow/integration-gate` (A company
 home's candidate).
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | company → repository | Customer / Supplier | The proposal recording the `post-commit` hook run invokes, through an interface core declares and the CLI wires |
@@ -243,6 +254,17 @@ home's candidate).
 | runner → workflow | Published language | `runner.proposal_approved` wakes the company's integrator to integrate an approved admitted proposal's exact head |
 | configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares, with its finding |
 | publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
+<!-- change:company-yaml-committed-capabilities -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| company → repository | Customer / Supplier | The proposal recording the `post-commit` hook run invokes, through an interface core declares and the CLI wires |
+| company → runner | Customer / Supplier | The proposal lookups runner declares and company implements: whether a head is an admitted proposal, the unestablished entries on remote-tracking branches, the store's condition, and upgrade-boundary discovery and migration of legacy `knowledge-proposals.db` stores into per-commit JSON files |
+| work GitHub boundary → runner | Customer / Supplier | The readiness of the proposal pull-request credential, whether any pull request has a commit as its head, and opening a pull request for a branch under the proposal pull-request credential |
+| configuration → runner | Customer / Supplier | A company repository's company identity, whose finding withholds the home's event responses |
+| runner → workflow | Published language | `runner.proposal_approved` wakes the company's integrator to integrate an approved admitted proposal's exact head |
+| configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares and the offline non-secret capability projection of its committed `company.yaml`, each with its findings |
+| publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 Thread retention adds these crossings; its contract is
 `project/instrukt/spec/feature/runner/thread-retention`.
@@ -367,6 +389,7 @@ repository consumes it only through company-home generation.
 
 ### Standalone knowledge publication crossings
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-only shipped skill values for declared-key validation/substitution |
@@ -375,6 +398,16 @@ repository consumes it only through company-home generation.
 | publication → company | Customer / Supplier | Ordinary knowledge-source classification; company owns admission |
 | publication → repository, workflow | Customer / Supplier | Entrypoint-only operation for generation and parent-tree reproduction |
 | publication → external skill clients | Conformist | Agent Skills main/references and Claude root catalog entry |
+<!-- change:company-yaml-committed-capabilities -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → docs | Customer / Supplier | Read-only shipped skill values for declared-key validation/substitution |
+| configuration → publication | Customer / Supplier | Committed identity/catalog metadata and offline non-secret `company.yaml` capability projection without local configuration |
+| docs → publication | Customer / Supplier | Ordinary source model and standalone admitted selection/structured slots |
+| publication → company | Customer / Supplier | Ordinary knowledge-source classification; company owns admission |
+| publication → repository, workflow | Customer / Supplier | Entrypoint-only operation for generation and parent-tree reproduction |
+| publication → external skill clients | Conformist | Agent Skills main/references and Claude root catalog entry |
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 The relationships compose through
 `project/instrukt/design/architecture/knowledge-publication`.

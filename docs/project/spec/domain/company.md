@@ -49,6 +49,7 @@ unavailable evidence. A retired generation does not lose its membership merely
 because the current binding moved. The answer carries no surrounding channel
 history or authority to interpret runtime message provenance.
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 The host catalog publishes locally accessible hosted company identities and
 their confined Instrukt home locations on the current host, opened read-only
 (`Opening::Quiet`) through the same composition boundary. It uses the
@@ -63,6 +64,22 @@ search under `project/instrukt/spec/feature/runner/history`; the catalog grants
 no host-side upgrade, migration or mutation, and both the membership snapshot
 and hosted-home reads refuse behind stores or older company documents rather
 than converting them.
+<!-- change:company-yaml-committed-capabilities -->
+The host catalog publishes locally accessible hosted company identities and
+their confined Instrukt home locations on the current host, opened read-only
+(`Opening::Quiet`) through the same composition boundary. It uses the
+company-home contract, not filesystem searches for arbitrary database files.
+Independently hosted Linux guests
+(`project/instrukt/design/architecture/company-hosting`) hold their own
+`state/history.db` inside each guest and are searched locally inside that guest;
+the host catalog does not traverse remote runtime peer links to read unmounted
+guests. Runner
+owns the history files within that location and the read-only attributed host
+search under `project/instrukt/spec/feature/runner/history`; the catalog grants
+no host-side upgrade, migration or mutation, reading a valid older committed
+company settings document converted in memory without writing to disk and
+refusing behind stores or unsupported, newer or invalid company documents.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 Company membership selects which bound runtime dialogue history can admit;
 it neither selects a retention inventory nor redefines native project
@@ -164,10 +181,18 @@ snapshot, rather than opening conversation tables. This boundary follows
 
 - **Root entity:** One company's named connector declaration of a registered
   kind.
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **Contains:** Its declared name, its registered kind (defaulting to the name
   when omitted), its role (default `company-agent`), its admission policy
   (`members` or `admins_only`), its session scope (`conversation` or `company`),
   its kind-specific settings, and its connection state.
+<!-- change:company-yaml-committed-capabilities -->
+- **Contains:** Its declared name, its required non-blank channel `handle`, its
+  optional non-blank plain-language `purpose`, its registered kind (defaulting
+  to the name when omitted), its role (default `company-agent`), its admission
+  policy (`members` or `admins_only`), its session scope (`conversation` or
+  `company`), its kind-specific settings, and its connection state.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - **Invariants:** A connector carries messages for the one company home that
   declares it; one company home may declare multiple named connectors of the
   same kind with isolated identities and provider rate limits. Explicit
