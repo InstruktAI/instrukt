@@ -101,13 +101,12 @@ impl ConversationHandler {
     }
 
     fn mark_outage(&self, k: &TurnKey<'_>) {
-        self.ephemeral.mark_unavailable(
-            k.company,
-            k.connector,
-            k.conversation,
-            k.message,
-            self.now(),
-        );
+        self.mark_outage_at(k, self.now());
+    }
+
+    fn mark_outage_at(&self, k: &TurnKey<'_>, at: Timestamp) {
+        self.ephemeral
+            .mark_unavailable(k.company, k.connector, k.conversation, k.message, at);
     }
 
     fn attach_active(
@@ -256,15 +255,16 @@ impl ConversationHandler {
                     return Some(captured);
                 }
                 Err(error) => {
+                    let now = self.now();
+                    self.mark_outage_at(k, now);
                     let _ = record_waiting_failure(
                         &state,
                         k,
                         &incoming.sender,
                         incoming.is_direct,
                         &error.to_string(),
-                        self.now(),
+                        now,
                     );
-                    self.mark_outage(k);
                     if sleep_or_stop(wait_until(error.wait.as_ref()), shutdown).await {
                         return None;
                     }
@@ -282,15 +282,9 @@ impl ConversationHandler {
         shutdown: &mut watch::Receiver<bool>,
     ) -> bool {
         tracing::warn!(target: LOG_TARGET, event = "conversation_delivery_failed", company = %k.company, connector = k.connector, conversation = k.conversation, message = k.message, error = %cause);
-        let _ = record_waiting_failure(
-            state,
-            k,
-            &incoming.sender,
-            incoming.is_direct,
-            cause,
-            self.now(),
-        );
-        self.mark_outage(k);
+        let now = self.now();
+        self.mark_outage_at(k, now);
+        let _ = record_waiting_failure(state, k, &incoming.sender, incoming.is_direct, cause, now);
         sleep_or_stop(Instant::now() + RETRY_POLL, shutdown).await
     }
 
@@ -303,8 +297,8 @@ impl ConversationHandler {
         delay: Duration,
         shutdown: &mut watch::Receiver<bool>,
     ) -> bool {
-        let _ = set_binding_failure(state, binding, Some(cause));
         self.mark_outage(k);
+        let _ = set_binding_failure(state, binding, Some(cause));
         sleep_or_stop(Instant::now() + delay, shutdown).await
     }
 
