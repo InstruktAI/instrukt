@@ -653,10 +653,12 @@ responsibility is distinct from its configured role class.
 - **Root entity:** The current invocation.
 - **Contains:** Effective module enablement and todo pickup policy, and the
   work selected for dispatch during that execution.
-- **Invariants:** Execution follows the enabled modules. Todo pickup mode
-  controls todos only; event activation remains independently switchable.
-  One process handles those enabled responsibilities. It runs only with the
-  prerequisites it admitted at its start or at a later wake
+- **Invariants:** Execution follows the enabled modules and whether
+  `runner.runtime` (or receive-only ingress) activates events. Todo pickup mode
+  controls todos only; event activation runs automatically on runner-enabled
+  hosts independently of `modules.todos` and todo pickup mode. One process
+  handles those active responsibilities. It runs only with the prerequisites it
+  admitted at its start or at a later wake
   (`sdlc/principle/design-fundamentals`, Fail Fast); a long-lived runner part
   that depends on a service outside instrukt retries transient outages until
   that service returns (`project/instrukt/design/architecture/outside-gate`).
@@ -1113,7 +1115,7 @@ Operators and agents inspect live fleet membership through
 `instrukt fleet members [--json]` and evaluate capability-removal readiness
 through `instrukt fleet check-removal <capability> [--json]`. Both are strict
 read-only inspection commands: they take no local lock, create no state or
-identity file, need no enabled events module, and read the fleet membership
+identity file, need no configured `runner.runtime`, and read the fleet membership
 record over the configured cluster NATS endpoint with this computer's key,
 needing no permission beyond what installation checks for the fleet query
 (`project/instrukt/spec/feature/runner/module-installation`). They are
@@ -1296,11 +1298,12 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   `state/runner.lock` and `state/writer.lock` (after `instrukt tick` releases
   `state/runner.lock`, and in a bounded deferred background pass in
   `instrukt run`, matching worktree reclamation), serialized per home by
-  non-blocking `state/self-update.lock`. Core-only installations with
-  `modules.history: false` and no enabled projects, companies, or global
-  `events` retain `TickMode::NoDemand`; default installations (`modules.history`
-  on) and hosts with `todos`, `events`, or company connectors inherit the
-  existing shared minute wake-up or runner service
+  non-blocking `state/self-update.lock`. Plain non-runner CLI installations
+  without `runner.runtime` (and not receive-only ingress), with global
+  `modules.history: false` and no enabled projects or company connectors,
+  retain `TickMode::NoDemand`; default installations (global `modules.history`
+  on) and hosts with `runner.runtime`, project `modules.todos`, or company
+  connectors inherit the existing shared minute wake-up or runner service
   (`project/instrukt/spec/feature/runner/module-installation`).
 - **Deployment-authority binary guard:** Under
   `project/instrukt/policy/deployment-authority`, self-update resolves its
@@ -1450,10 +1453,10 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
   and appends `instrukt.installation.release_held` to the local event log
   (`DbEventLog` in `state/instrukt.db`, `EventScope::Local`, once per
-  `(active_release, held_release)` pair) so enabled `events` publishes it to
-  `INSTRUKT_LOCAL` and activates any matching local platform standing
-  procedure. Whenever no local standing procedure will activate to handle the
-  hold — because global `modules.events` is off, because this computer only
+  `(active_release, held_release)` pair) so a runner-enabled host publishes it
+  to `INSTRUKT_LOCAL` and activates any matching local platform standing
+  procedure. Whenever no local standing procedure activates to handle the hold
+  — because `runner.runtime` is not configured, because this computer only
   receives (`global.receives_only(home)` holds), or because no active published
   `SubscriptionHome::Platform` procedure in `GlobalIndex` matches
   `instrukt.installation.release_held` (including an absent or unreadable
@@ -1468,7 +1471,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   under `INSTRUKT_HOME`) with no project slug and no company context, requiring
   no registered local `instrukt` git checkout
   (`project/instrukt/spec/feature/runner/procedure-standing-agent`). When
-  global `modules.events` is enabled and this computer activates standing
+  `runner.runtime` is configured and this computer activates standing
   procedures (excluding receive-only ingress computers where
   `global.receives_only(home)` holds, per
   `project/instrukt/spec/feature/runner/module-installation`), `instrukt
@@ -1476,9 +1479,10 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   root's runtime project (creating `<INSTRUKT_HOME>/platform/` when absent, or
   reporting it unmet under `install --check`); receive-only ingress computers
   demand neither `Feature::StandingAgents` nor a platform runtime project. When
-  global `modules.events` is enabled and no adopted project or company home
-  enables `events`, `instrukt install` records global platform `events` demand
-  so local NATS and the shared minute wake-up converge on checkout-free hosts.
+  `runner.runtime` is configured (or this computer is a receive-only ingress)
+  and no adopted project or company home contributes project-level events
+  demand, `instrukt install` records global platform `events` demand so local
+  NATS and the shared minute wake-up converge on checkout-free hosts.
 - **Local update standing query (`runner → publication`):** Runner implements
   the core-declared `SelfUpdateStanding` trait, reading global `channel`,
   compiled `BUILD_VERSION`, and `state/self-update.json` lock-free without

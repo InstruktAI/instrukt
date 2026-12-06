@@ -129,13 +129,19 @@ mod tests {
         assert_eq!(findings[0].key, CHANNEL_KEY);
         assert_eq!(findings[0].kind, FindingKind::InvalidValue);
 
-        let in_project = yaml("schema_version: 7\nproject: demo\nchannel: edge\n");
+        let in_project = yaml(&format!(
+            "schema_version: {}\nproject: demo\nchannel: edge\n",
+            crate::config::PROJECT_SCHEMA_VERSION
+        ));
         let findings = crate::config::_schema::check(&in_project, LayerKind::Project);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].key, CHANNEL_KEY);
         assert_eq!(findings[0].kind, FindingKind::NotPermittedInLayer);
 
-        let in_company = yaml("schema_version: 7\ncompany: acme\nchannel: stable\n");
+        let in_company = yaml(&format!(
+            "schema_version: {}\ncompany: acme\nchannel: stable\n",
+            crate::config::COMPANY_SCHEMA_VERSION
+        ));
         let findings = crate::config::_schema::check(&in_company, LayerKind::Company);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].key, CHANNEL_KEY);
@@ -178,7 +184,10 @@ mod tests {
             ))),
             Some((
                 "/unused/project".into(),
-                yaml("schema_version: 7\nproject: demo\nchannel: stable\n"),
+                yaml(&format!(
+                    "schema_version: {}\nproject: demo\nchannel: stable\n",
+                    crate::config::PROJECT_SCHEMA_VERSION
+                )),
             )),
         )
         .unwrap();

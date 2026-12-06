@@ -12,9 +12,7 @@ use super::{LayerKind, Node, Rule, SHIPPED_BLUEPRINT_ENGINES, Shape, schema};
 /// project layer with: a key only the global layer may hold is absent, and
 /// every map admits exactly the keys validation admits.
 pub fn editor_schema() -> serde_json::Value {
-    let mut schema = layer_json_schema(LayerKind::Project);
-    schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
-    schema
+    layer_json_schema(LayerKind::Project)
 }
 
 /// JSON Schema of `layer` (`Global`, `Project`, or `Company`), generated from
@@ -41,8 +39,14 @@ pub fn layer_json_schema(layer: LayerKind) -> serde_json::Value {
         head.extend(std::mem::take(object));
         *object = head;
     }
-    if layer == LayerKind::Project {
-        schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
+    match layer {
+        LayerKind::Global => {
+            schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
+        }
+        LayerKind::Project => {
+            schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
+        }
+        LayerKind::Company => {}
     }
     schema
 }

@@ -57,26 +57,18 @@ esac
     .unwrap();
     // The user's linger state: on unless a test switches it off.
     let loginctl = dir.join("loginctl");
-    std::fs::write(
-        &loginctl,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = show-user ]; then if [ -f '{dir}/linger-off' ]; then echo no; else echo yes; fi; fi\n",
-            dir = dir.display()
-        ),
-    )
-    .unwrap();
+    std::fs::write(&loginctl, format!(
+        "#!/bin/sh\nif [ \"$1\" = show-user ]; then if [ -f '{dir}/linger-off' ]; then echo no; else echo yes; fi; fi\n",
+        dir = dir.display()
+    )).unwrap();
     std::fs::set_permissions(loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_uv(env);
 }
 fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
-    let modules = if modules.contains("history:") {
+    let modules = if modules.contains("todos:") {
         modules.to_owned()
     } else {
-        modules.replacen("{", "{history: false, ", 1)
-    };
-    let modules = if modules.contains("todos:") {
-        modules
-    } else {
-        modules.replacen("{", "{todos: false, ", 1)
+        modules.replacen("{", "{todos: false", 1)
     };
     let repo = documented::project(env, slug, &[]);
     documented::sync(env, &repo);
@@ -85,13 +77,17 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: 6\nproject: {slug}\nmodules: {modules}\nrunner: {{runtime: t3}}\ngithub: {{repository: fixture/project}}\n"
+            "schema_version: {}\nproject: {slug}\nmodules: {modules}\ngithub: {{repository: fixture/project}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
     repo
@@ -133,16 +129,52 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     )
     .unwrap();
     env.run(env.home(), ["install", "--check"]).success();
-    let _core = project(&env, "core", "{todos: false, events: false}");
+    let _core = project(&env, "core", "{todos: false}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nmodules: {todos: true, events: false}\nllm: {screening: {url: http://127.0.0.1:1/v1, model: test-screener}}\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
     // Nothing is demanded, so nothing is registered or changed; reading the
     // crontab for this home's line is all a manager is asked.
     assert!(!env.path("runtime-bin/mutations").exists());
+    insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
+"no_demand"
+"#);
+
+    // Declaring project and company `webhooks:` on a plain non-runner CLI host
+    // (`runner.runtime` absent, `modules.history: false`) still incurs zero
+    // NATS, receiver, or scheduler demand.
+    let web = project(&env, "web", "{todos: false}");
+    web.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: web\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::create_dir_all(&company_dir).unwrap();
+    std::fs::write(
+        company_dir.join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\nwebhooks:\n  erp: {{secret: '${{COMPANY_HOOK}}'}}\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let installed = json(&env, &["install", "--json"]);
+    assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
+    assert_eq!(installed["resources"], serde_json::json!([]), "{installed}");
+    assert!(!env.path("runtime-bin/mutations").exists());
+    assert!(!env.instrukt_home().join("state/nats").exists());
+    let checked = json(&env, &["install", "--check", "--json"]);
+    assert_eq!(checked["findings"], serde_json::json!([]), "{checked}");
+    assert_eq!(checked["resources"], serde_json::json!([]), "{checked}");
     insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
 "no_demand"
 "#);
@@ -191,7 +223,10 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
     env.run(env.home(), ["install"]).success();
     first.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: first\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: first\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     second.write("instrukt.yaml", "invalid: [");
@@ -199,7 +234,10 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
     assert!(env.path("runtime-bin/active").exists());
     second.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: second\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: second\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     std::fs::write(env.instrukt_home().join("state/retained"), "pending work").unwrap();
     env.run(env.home(), ["install"]).success();
@@ -217,7 +255,10 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     env.run(env.home(), ["install"]).success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nticks: off\nrunner: {runtime: t3}\nllm: {screening: {url: http://127.0.0.1:1/v1, model: test-screener}}\n",
+        format!(
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -231,7 +272,7 @@ fn event_config(env: &TestEnv, ingress: Option<&str>) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\n{}{}",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{}{}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION,
             ingress.unwrap_or(""),
             env.nats_declaration()
@@ -244,7 +285,7 @@ fn event_config(env: &TestEnv, ingress: Option<&str>) {
 fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
+    let _repo = project(&env, "events", "{todos: false}");
     event_config(&env, None);
     // A filter to another module prepares no event readers.
     env.run(env.home(), ["install", "--module", "todos"])
@@ -262,12 +303,9 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
         .trim()
         .to_owned();
     let redact_machine = |value: &serde_json::Value| -> serde_json::Value {
-        serde_json::from_str(
-            &serde_json::to_string(value)
-                .unwrap()
-                .replace(&machine_id, "<MACHINE_ID>"),
-        )
-        .unwrap()
+        let text = masked(&env, &serde_json::to_string(value).unwrap())
+            .replace(&machine_id, "<MACHINE_ID>");
+        serde_json::from_str(&text).unwrap()
     };
     let unprovisioned = json(&env, &["events", "status", "--json"]);
     insta::assert_json_snapshot!(
@@ -316,7 +354,7 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
 fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
+    let _repo = project(&env, "events", "{todos: false}");
     // The local messaging endpoint is established, then its server goes down
     // while the cluster endpoint keeps working.
     let mut local = common::nats::NatsServer::new();
@@ -369,8 +407,8 @@ fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
 fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(&env, "events", "{events: true}");
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
+    let repo = project(&env, "events", "{todos: false}");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let health = ReceiverHealth::new(&env);
     event_config(
         &env,
@@ -446,12 +484,9 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     }
 
     // A company home's source alone keeps the events dependencies and the
-    // receiver while the machine's events switch is on, its signing value
-    // resolving from the company's own file.
+    // receiver while runner events are active, its signing value resolving
+    // from the company's own file.
     let global = env.instrukt_home().join("instrukt.yaml");
-    let mut machine_settings = std::fs::read_to_string(&global).unwrap();
-    machine_settings.push_str("modules: {events: true}\n");
-    std::fs::write(&global, machine_settings).unwrap();
     env.run(env.home(), ["config", "init", "--company", "acme"])
         .success();
     env.instrukt(env.home())
@@ -482,7 +517,10 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     .success();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: false}\n",
+        &format!(
+            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     assert!(receiver.is_file());
@@ -509,15 +547,20 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     env.run(env.home(), ["install", "--check"]).success();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n",
+        &format!(
+            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
-    // Where this computer reacts itself, its events run on the compiled
-    // runtime, which an unset `runner.runtime` is.
+    // Where this computer reacts itself, `runner.runtime` is configured.
     std::fs::write(
         &global,
-        reacting.replace(", reactions: '1111111111111111'", ""),
+        format!(
+            "runner: {{runtime: t3}}\n{}",
+            reacting.replace(", reactions: '1111111111111111'", "")
+        ),
     )
     .unwrap();
     env.run(env.home(), ["install", "--check"]).success();
@@ -528,11 +571,11 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
 fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(&env, "events", "{events: true}");
+    let repo = project(&env, "events", "{todos: false}");
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
         .write_stdin("diagnostic-test-key")
@@ -662,7 +705,7 @@ impl Drop for ReceiverHealth {
 fn receiver_restart_preserves_registration_and_port_change_starts_replacement_first() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(&env, "events", "{events: true}");
+    let repo = project(&env, "events", "{todos: false}");
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
@@ -671,7 +714,7 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let first = ReceiverHealth::new(&env);
     event_config(
         &env,
@@ -778,7 +821,10 @@ fi
     env.remove_env("REPLACEMENT_UNIT");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: false}\n",
+        &format!(
+            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     assert!(!pending.exists());
@@ -807,7 +853,7 @@ fi
         wrapper
             .replacen(
                 "operation=$1",
-                "operation=$1\nif [ \"$operation\" = show ]; then echo not-found; exit 0; fi",
+                "operation=$1\nif [ \"$operation\" = show ] && [ \"${3:-}\" = --property=LoadState ]; then echo not-found; exit 0; fi",
                 1,
             )
             .replace("loaded active running", "not-found active running"),
@@ -845,7 +891,10 @@ fi
     assert!(registration.exists());
     std::fs::write(
         another.join("instrukt.yaml"),
-        "schema_version: 12\nmodules: {history: false}\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.set_env("INSTRUKT_HOME", another.to_str().unwrap());
@@ -938,6 +987,9 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     let calls = env.path("native-cron.calls");
     std::fs::write(&crontab, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{1}'\ncase $1 in -l) if [ -f '{0}' ]; then /bin/cat '{0}'; else echo 'no crontab for fixture' >&2; exit 1; fi;; -) /bin/cat > '{0}';; esac\n", table.display(), calls.display())).unwrap();
     std::fs::set_permissions(crontab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_uv(&env);
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     env.set_env("PATH", "");
     env.run(env.home(), ["install"]).success();
     let installed = std::fs::read_to_string(&table).unwrap();
@@ -947,7 +999,10 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     std::fs::write(&table, foreign.as_bytes()).unwrap();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: cron-work\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     // The marked line is this home's whatever it now says: it is withdrawn,
     // and every other line is kept.
@@ -1070,7 +1125,7 @@ impl Drop for CachedLaunchd {
 fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket_custody() {
     let mut env = TestEnv::new();
     let fixture = CachedLaunchd::new(&mut env);
-    let repo = project(&env, "events", "{events: true}");
+    let repo = project(&env, "events", "{todos: false}");
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
@@ -1079,7 +1134,7 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
@@ -1178,10 +1233,14 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     )
     .unwrap();
     std::fs::set_permissions(crontab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_uv(&env);
     env.set_env("PATH", "");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let github = env.with_fake_github();
@@ -1295,7 +1354,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     let mut env = TestEnv::new();
     let fixture = CachedLaunchd::new(&mut env);
     env.set_env("PATH", "/usr/bin:/bin");
-    let repo = project(&env, "events", "{events: true}");
+    let repo = project(&env, "events", "{todos: false}");
     event_config(&env, Some("ticks: off\n"));
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
@@ -1304,7 +1363,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, todos: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     drop(socket);
@@ -1463,6 +1522,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
 
 fn github_installation() -> (TestEnv, Repo, common::github::FakeGitHub) {
     let env = TestEnv::new();
+    fake_uv(&env);
     let repo = project(&env, "github-ready", "{todos: true}");
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
@@ -1701,19 +1761,19 @@ fn github_readiness_checks_older_issue_artifacts_after_a_full_page_of_pull_reque
 fn history_fixture() -> (TestEnv, Repo) {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(
-        &env,
-        "history",
-        "{history: true, events: false, todos: false}",
-    );
+    let repo = project(&env, "history", "{todos: false}");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: history\nmodules: {events: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: 12\nrunner: {{runtime: t3}}\n{}",
+            "schema_version: {}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
             env.nats_declaration()
         ),
     )
@@ -1752,8 +1812,16 @@ fn background_maintenance_installs_only_its_dependencies() {
     };
     // Event responses with no sources: both endpoints checked, readers
     // prepared, the wake-up following tick policy, and no receiver.
-    let (env, repo) = history_fixture();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: history\nmodules: {history: false, events: true, todos: false}\n");
+    let (env, _repo) = history_fixture();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            env.nats_declaration()
+        ),
+    )
+    .unwrap();
     let events = json(&env, &["install", "--module", "events", "--json"]);
     assert!(
         events["findings"].as_array().unwrap().is_empty(),
@@ -1880,11 +1948,17 @@ fn background_maintenance_installs_only_its_dependencies() {
     // Retention adds no wake-up of its own: it runs where the runner already
     // runs.
     let (env, repo) = history_fixture();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: history\nmodules: {history: false, events: false, todos: false}\n");
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3, purge_finished_after: 90d}}\nmodules: {{history: false, events: false, todos: false}}\n",
+            "schema_version: {}\nrunner: {{purge_finished_after: 90d}}\nmodules: {{history: false}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -1900,7 +1974,23 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "work", "{todos: true}");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: work\nmodules: {todos: true}\ngithub: {repository: fixture/project}\n");
+    // Global leaves `modules.history` at its default (`true`) so full install
+    // demands NATS for history while `--module todos` stays scoped to todos.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: work\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
     env.run(env.home(), ["install", "--module", "todos"])
@@ -1946,6 +2036,7 @@ fn fake_uv(env: &TestEnv) {
     let script = format!(
         r#"#!/bin/sh
 set -eu
+PATH="/bin:/usr/bin:$PATH"
 [ "$1" = tool ] && [ "$2" = install ] && [ "$3" = 'graphifyy=={pin}' ]
 [ "$UV_TOOL_DIR" = '{root}/tools/uv' ]
 [ "$UV_TOOL_BIN_DIR" = '{root}/tools/bin' ]
@@ -1968,20 +2059,30 @@ chmod +x "$UV_TOOL_BIN_DIR/graphify"
 #[test]
 fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     let env = blueprint_machine();
-    let _repo = project(&env, "blueprint", "{blueprint: true}");
+    let _repo = project(&env, "blueprint", "{todos: true}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     fake_uv(&env);
     let before = common::Snapshot::over(vec![], vec![env.home().into()]);
-    env.run(env.home(), ["install", "--check", "--module", "blueprint"])
+    env.run(env.home(), ["install", "--check", "--module", "todos"])
         .failure();
     assert!(before.changed().is_empty(), "{:?}", before.changed());
-    env.run(env.home(), ["install", "--module", "blueprint"])
+    env.run(env.home(), ["install", "--module", "todos"])
         .success();
     let binary = env.instrukt_home().join("tools/bin/graphify");
     assert!(binary.is_file());
     let installed = std::fs::read(&binary).unwrap();
     // A matching install needs no package operation (nor a working uv).
     std::fs::write(env.path("runtime-bin/uv"), "#!/bin/sh\nexit 23\n").unwrap();
-    env.run(env.home(), ["install", "--module", "blueprint"])
+    env.run(env.home(), ["install", "--module", "todos"])
         .success();
     env.run(env.home(), ["install", "--check"]).success();
     assert!(!env.path("runtime-bin/calls").exists());
@@ -2004,7 +2105,17 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
 #[test]
 fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
     let env = blueprint_machine();
-    let repo = project(&env, "blueprint", "{blueprint: true}");
+    let repo = project(&env, "blueprint", "{todos: true}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     env.run(env.home(), ["install"]).failure();
     assert!(!env.instrukt_home().join("tools/bin/graphify").exists());
     fake_uv(&env);
@@ -2016,7 +2127,10 @@ fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
     let bytes = std::fs::read(&binary).unwrap();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: blueprint\nmodules: {history: false, todos: false, blueprint: false}\n",
+        &format!(
+            "schema_version: {}\nproject: blueprint\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
     env.run(env.home(), ["install"]).success();
@@ -2091,9 +2205,12 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     // earlier release registered under the default name.
     let second = c.env.path("second-home");
     std::fs::create_dir_all(&second).unwrap();
-    std::fs::copy(
-        c.env.instrukt_home().join("instrukt.yaml"),
+    std::fs::write(
         second.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let root = second.display().to_string();
@@ -2182,7 +2299,7 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     if !macos {
         default_manager.linger(true);
     }
-    let _repo = project(&env, "events", "{events: true}");
+    let _repo = project(&env, "events", "{todos: false}");
     event_config(&env, Some("ticks: off\n"));
     let elsewhere = env.path("elsewhere/.instrukt").display().to_string();
     let foreign = if macos {
@@ -2243,9 +2360,16 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
 fn installation_reports_event_responses_without_the_event_transport() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    // The project's layer arrives with event responses on; the machine names
-    // no event transport.
-    let _repo = project(&env, "events", "{events: true}");
+    // The machine configures `runner.runtime` without declaring `nats:`.
+    let _repo = project(&env, "events", "{todos: false}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     let checked = env
         .run(env.home(), ["install", "--check", "--json"])
         .failure();
@@ -2268,7 +2392,9 @@ fn installation_reports_event_responses_without_the_event_transport() {
     insta::assert_json_snapshot!(findings, @r#"
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
-      "[base]/events/instrukt.yaml `modules.events`: event responses need the event transport, and `nats` is not declared; declare it in the global layer first (`instrukt config patch --global`), then run `instrukt install`"
+      "nats: `nats` not written yet; run `instrukt install`",
+      "runtime project [base]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
+      "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
     ]
     "#);
 }
@@ -2600,7 +2726,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 12; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 13; run `instrukt install` to back it up and migrate it",
   "the state database ([DB]): schema version 45 is older than this build's 51; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -2660,7 +2786,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 12; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 13; migrate it with `instrukt install`");
         }
     }
     assert!(
@@ -2678,7 +2804,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     std::fs::write(&backups, b"occupied").unwrap();
     let refused = c
         .env
-        .run(&home, ["install", "--module", "blueprint"])
+        .run(&home, ["install", "--module", "conversations"])
         .failure();
     insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: live-home upgrade failed: refusing pre-migration backup at [BACKUPS]: path exists and is not a directory");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
@@ -2701,7 +2827,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let before = manager.launches().len();
     let installed = c
         .env
-        .run(&home, ["install", "--module", "blueprint", "--json"])
+        .run(&home, ["install", "--module", "conversations", "--json"])
         .success();
     let install_report: serde_json::Value =
         serde_json::from_slice(&installed.get_output().stdout).unwrap();
@@ -2715,7 +2841,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 12; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 13; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
@@ -3062,6 +3188,9 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         );
     }
     assert!(db_file.exists());
+    // Converge remaining full-scope resources (NATS for runner.runtime) so the
+    // home is completely current before testing retired file cleanup.
+    c.env.run(&home, ["install"]).success();
 
     // On an already-current home, legacy company-replies files leave status
     // commands and `install --check` clean, while `install` removes regular
@@ -3164,7 +3293,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         let report: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
 [
-  "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the runner service"
+  "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the runner service, the minute timer"
 ]
 "#);
         assert!(!instrukt(&c, &["install", "--check"]).status.success());
@@ -3364,7 +3493,6 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
                 "schema_version: {}",
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION
             ),
-            "runner: {runtime: t3}".to_owned(),
             // The backup timer alone: history's periodic maintenance and its
             // messaging stay out of this machine's demand.
             "modules: {history: false}".to_owned(),
@@ -3461,7 +3589,7 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
     std::fs::write(
         &global_path,
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n",
+            "schema_version: {}\nmodules: {{history: false}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -3501,10 +3629,22 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
 fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let history = "schema_version: 6\nproject: history\nmodules: {history: true, events: false, todos: false}\n";
-    let repo = project(&env, "history", "{history: true}");
-    repo.write("instrukt.yaml", history);
+    let history_project = format!(
+        "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+        instrukt_core::config::PROJECT_SCHEMA_VERSION
+    );
+    let repo = project(&env, "history", "{todos: false}");
+    repo.write("instrukt.yaml", &history_project);
     let global = env.instrukt_home().join("instrukt.yaml");
+    // Global leaves `modules.history` on (default `true`) with no `runner.runtime`.
+    std::fs::write(
+        &global,
+        format!(
+            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     // The fake service manager starts nothing: the server does not answer.
     env.run(env.home(), ["install"]).failure();
     let settings: serde_yaml_ng::Value =
@@ -3548,24 +3688,30 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     // runner stays in the computer fleet, which the server serves.
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
+    let with_github = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!("{with_github}\nmodules: {{history: false}}\n"),
+    )
+    .unwrap();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: history\nmodules: {history: false, events: false, todos: true}\ngithub: {repository: fixture/project}\n",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
     assert!(definition.is_file());
     drop(server);
-    repo.write(
-        "instrukt.yaml",
-        "schema_version: 6\nproject: history\nmodules: {history: false, events: false, todos: false}\n",
-    );
+    repo.write("instrukt.yaml", &history_project);
     env.run(env.home(), ["install"]).success();
     assert!(!definition.exists());
     assert!(dir.join("js").is_dir());
     // A restore returns the global layer as installation wrote it, without
     // `state/nats/` or the unit.
-    repo.write("instrukt.yaml", history);
+    repo.write("instrukt.yaml", &history_project);
     std::fs::write(&global, &written).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     env.run(env.home(), ["install"]).failure();
@@ -3583,12 +3729,15 @@ fn operator_supplied_nats_is_reused_unchanged() {
     manager(&mut env);
     let global = env.instrukt_home().join("instrukt.yaml");
     let declared = std::fs::read_to_string(&global).unwrap();
-    let repo = project(&env, "history", "{history: true}");
+    let repo = project(&env, "history", "{todos: false}");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: history\nmodules: {history: true, events: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
-    std::fs::write(&global, declared + "runner: {runtime: t3}\n").unwrap();
+    std::fs::write(&global, declared).unwrap();
     let installed = json(&env, &["install", "--json"]);
     let nats = installed["resources"]
         .as_array()
@@ -3621,7 +3770,11 @@ fn nats_home(cluster: Option<&common::nats::NatsServer>) -> (TestEnv, common::na
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        format!("schema_version: 12\n{}", local.declaration(&env, cluster)),
+        format!(
+            "schema_version: {}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            local.declaration(&env, cluster)
+        ),
     )
     .unwrap();
     (env, local)

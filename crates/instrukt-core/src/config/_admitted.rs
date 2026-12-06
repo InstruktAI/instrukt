@@ -47,8 +47,6 @@ pub struct Admitted {
     agents: Arc<Agents>,
     companies: Vec<AdmittedCompany>,
     projects: Vec<AdmittedProject>,
-    /// Some project is published here, admitted or not.
-    published: bool,
     /// The retention window admitted: `None` while it is off or withheld.
     thread_retention: Option<jiff::SignedDuration>,
     /// Whether global `backup` findings withheld home backup admission.
@@ -57,6 +55,12 @@ pub struct Admitted {
     llm_withheld: bool,
     /// Whether `TodosNeedScreening` withheld todos admission.
     todos_withheld: bool,
+    /// Whether event responses are active on this machine (`runner.runtime`
+    /// configured or receive-only ingress).
+    events_active: bool,
+    /// Whether event delivery is withheld (missing `nats` transport or
+    /// runtime lacking standing-agents capability).
+    events_withheld: bool,
 }
 
 /// A company home admitted with its generation.
@@ -105,18 +109,18 @@ pub struct AdmittedProject {
     pub slug: ProjectSlug,
     pub checkout: PathBuf,
     pub config: Configuration,
-    /// Todos or event responses switched on, admitted or not: the runner
-    /// considers the project (its `main` is kept current) whatever a finding
-    /// withholds, since a finding withholds only its module's own work.
+    /// Todos or event responses active, admitted or not: the runner considers
+    /// the project (its `main` is kept current) whatever a finding withholds,
+    /// since a finding withholds only its own capability's work.
     pub switched: bool,
     /// Todos switched on and admitted: no finding against `modules.todos`.
     pub todos: bool,
-    /// Event responses switched on and admitted: never true while the
-    /// project's layer has a finding against `modules.events`, as it does
-    /// without the event transport.
+    /// Event responses active and admitted: never true while event delivery is
+    /// withheld on this machine (missing transport or runtime capability) or
+    /// the project's layer has `NoCompanyIdentity`.
     pub events: bool,
-    /// History switched on and admitted: no finding against
-    /// `modules.history`, and the layer validates otherwise.
+    /// History switched on globally and admitted for this project: the project
+    /// layer validates without unrelated findings.
     pub history: bool,
     /// Automatic review switched on with event responses admitted and no
     /// finding at `review.automatic` that needs no GitHub. Whether the two
@@ -171,7 +175,6 @@ impl Admitted {
         };
         let agents = Arc::new(Agents::from_documents(agents_bytes)?);
         let records: Vec<PublishedRecord> = PublishedRecord::load_all(home)?;
-        let published = !records.is_empty();
         let mut layers = Vec::new();
         for record in &records {
             if !record.checkout.is_dir() {
@@ -215,6 +218,7 @@ impl Admitted {
         let mut backup_withheld = false;
         let mut llm_withheld = false;
         let mut todos_withheld = false;
+        let mut machine_events_withheld = false;
         if let Some(value) = &global_layer {
             let found = findings_given(home, &Layer::Global, &global_path, value, given)?;
             match admit_machine_layer(found) {
@@ -225,6 +229,7 @@ impl Admitted {
                     backup: withhold_backup,
                     llm: withhold_llm,
                     todos: withhold_todos,
+                    events: withhold_events,
                 } => {
                     if withhold_retention {
                         thread_retention = None;
@@ -232,6 +237,7 @@ impl Admitted {
                     backup_withheld = withhold_backup;
                     llm_withheld = withhold_llm;
                     todos_withheld = withhold_todos;
+                    machine_events_withheld = withhold_events;
                     findings.extend(found);
                 }
                 MachineLayer::Refused(found) => {
@@ -240,6 +246,17 @@ impl Admitted {
             }
         }
         let global = Configuration::from_layers(home, global_layer.clone(), None)?.pinned(&agents);
+        let events_active = global.events_active(home)?;
+        let missing_transport = events_active && global.nats_declaration()?.is_none();
+        if missing_transport {
+            findings.push(Finding {
+                document: global_path.clone(),
+                key: super::NATS_KEY.into(),
+                kind: FindingKind::EventsNeedTransport,
+                message: "event transport is not configured yet; run `instrukt install`".into(),
+            });
+        }
+        let events_withheld = machine_events_withheld || missing_transport;
         let mut complete = true;
         let mut companies = Vec::new();
         for (name, unreadable_folder) in super::company_folders(home)? {
@@ -287,11 +304,14 @@ impl Admitted {
             }
         }
         let mut projects = Vec::new();
-        let project_todos_withheld = todos_withheld || llm_withheld;
+        let gates = ProjectGates {
+            todos_withheld: todos_withheld || llm_withheld,
+            events_active,
+            events_withheld,
+        };
         for (record, value) in layers {
-            match value.and_then(|value| {
-                admit_project(home, record, value, &agents, given, project_todos_withheld)
-            }) {
+            match value.and_then(|value| admit_project(home, record, value, &agents, given, gates))
+            {
                 Ok((project, found)) => {
                     findings.extend(found);
                     projects.push(project);
@@ -309,15 +329,26 @@ impl Admitted {
                 agents,
                 companies,
                 projects,
-                published,
                 thread_retention,
                 backup_withheld,
                 llm_withheld,
                 todos_withheld,
+                events_active,
+                events_withheld,
             },
             findings,
             complete,
         })
+    }
+
+    /// Whether event responses are active and admitted on this machine.
+    pub fn events_admitted(&self) -> bool {
+        self.events_active && !self.events_withheld
+    }
+
+    /// Whether event responses are active on this machine but withheld.
+    pub fn events_withheld(&self) -> bool {
+        self.events_withheld
     }
 
     /// Whether global `backup` findings withheld home backup admission in this
@@ -407,29 +438,21 @@ impl Admitted {
         &self.projects
     }
 
-    /// Whether history extraction is on: the machine's switch while no
-    /// project is published here, otherwise any admitted project's; a
-    /// published project not admitted for history enables nothing.
+    /// Whether history extraction is on (machine-wide global setting).
     pub fn history_enabled(&self) -> Result<bool, ConfigError> {
-        if !self.published {
-            return self.global.module_enabled(Module::History);
-        }
-        Ok(self.projects.iter().any(|project| project.history))
+        self.global.module_enabled(Module::History)
     }
 
-    /// Whether `module` is on for the machine or any considered project.
+    /// Whether `module` is on for the machine (global-only `History`) or any
+    /// considered project (project-only `Todos`).
     pub fn module_anywhere(&self, module: Module) -> Result<bool, ConfigError> {
-        let global_enabled = match module {
-            Module::Todos => self.global.module_enabled(module)? && !self.todos_withheld,
-            _ => self.global.module_enabled(module)?,
-        };
-        Ok(global_enabled
-            || self.projects.iter().any(|project| match module {
-                Module::Todos => project.todos && !self.todos_withheld,
-                Module::Events => project.events,
-                Module::History => project.history,
-                _ => false,
-            }))
+        match module {
+            Module::Todos => Ok(self
+                .projects
+                .iter()
+                .any(|project| project.todos && !self.todos_withheld)),
+            Module::History => self.history_enabled(),
+        }
     }
 }
 
@@ -439,17 +462,24 @@ enum MachineLayer {
     /// No finding: the layer is admitted whole.
     Admitted,
     /// Only findings that withhold thread retention, home backup, LLM
-    /// screening, and/or todos: the layer is admitted with those capabilities
-    /// withheld, and these are reported.
+    /// screening, todos, and/or events: the layer is admitted with those
+    /// capabilities withheld, and these are reported.
     Withheld {
         findings: Vec<Finding>,
         thread_retention: bool,
         backup: bool,
         llm: bool,
         todos: bool,
+        events: bool,
     },
     /// Any other finding: nothing can run on the layer.
     Refused(Vec<Finding>),
+}
+
+/// Whether `finding` withholds event responses while leaving the rest of the
+/// global layer admitted (`runner.runtime` lacks `Feature::StandingAgents`).
+fn withholds_events(finding: &Finding) -> bool {
+    finding.key == "runner.runtime" && finding.kind == FindingKind::RuntimeCapabilityMissing
 }
 
 /// The admission of a machine layer with findings `found`
@@ -462,17 +492,20 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
             || super::withholds_backup(f)
             || super::withholds_llm(f)
             || super::withholds_todos(f)
+            || withholds_events(f)
     }) {
         let thread_retention = found.iter().any(super::withholds_thread_retention);
         let backup = found.iter().any(super::withholds_backup);
         let llm = found.iter().any(super::withholds_llm);
         let todos = found.iter().any(super::withholds_todos);
+        let events = found.iter().any(withholds_events);
         MachineLayer::Withheld {
             findings: found,
             thread_retention,
             backup,
             llm,
             todos,
+            events,
         }
     } else {
         MachineLayer::Refused(found)
@@ -566,13 +599,21 @@ fn admit_company(
 /// The published project of `record`, whose layer read `value` (`None`:
 /// it has none), as admitted with the findings that withhold a module of
 /// it, or why it is not admitted at all.
+/// Machine-level admission gates applied to each published project.
+#[derive(Debug, Clone, Copy)]
+struct ProjectGates {
+    todos_withheld: bool,
+    events_active: bool,
+    events_withheld: bool,
+}
+
 fn admit_project(
     home: &Home,
     record: &PublishedRecord,
     value: Option<Value>,
     agents: &Arc<Agents>,
     given: Given<'_>,
-    todos_withheld: bool,
+    gates: ProjectGates,
 ) -> Result<(AdmittedProject, Vec<Finding>), Finding> {
     let layer = Layer::Project(record.checkout.clone());
     let document = record.checkout.join(super::CONFIG_FILE_NAME);
@@ -596,15 +637,14 @@ fn admit_project(
     };
     let switched = Modules {
         todos: on(Module::Todos)?,
-        events: on(Module::Events)?,
         history: on(Module::History)?,
     };
-    let Modules {
-        todos,
-        events,
-        history,
-    } = switched.admitted(&findings);
-    let todos = todos && !todos_withheld;
+    let Modules { todos, history } = switched.admitted(&findings);
+    let todos = todos && !gates.todos_withheld;
+    let has_no_company_identity = findings
+        .iter()
+        .any(|f| f.kind == FindingKind::NoCompanyIdentity);
+    let events = gates.events_active && !gates.events_withheld && !has_no_company_identity;
     let review = events
         && config
             .review_automatic()
@@ -620,7 +660,7 @@ fn admit_project(
             slug: record.project.clone(),
             checkout: record.checkout.clone(),
             config,
-            switched: switched.todos || switched.events,
+            switched: switched.todos || gates.events_active,
             todos,
             events,
             history,
@@ -635,17 +675,16 @@ fn admit_project(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Modules {
     todos: bool,
-    events: bool,
     history: bool,
 }
 
 impl Modules {
     /// What is admitted of these switches, given the layer's findings: a
     /// finding against a module (`modules.<module>`) withholds that module
-    /// alone; a finding at `review.*` withholds automatic review alone, and
-    /// one at `regenerable` withholds worktree reclamation alone; a layer
-    /// that does not validate for any other reason withholds history, which
-    /// reads every adopted project, and nothing else.
+    /// alone; a finding at `review.*`, `NoCompanyIdentity`, or `regenerable`
+    /// withholds only its own capability; a layer that does not validate for
+    /// any other reason withholds history, which reads every adopted project,
+    /// and nothing else.
     fn admitted(self, findings: &[Finding]) -> Self {
         let against = |module: &str| {
             let key = format!("modules.{module}");
@@ -656,11 +695,11 @@ impl Modules {
         let invalid = findings.iter().any(|f| {
             !f.key.starts_with("modules.")
                 && !f.key.starts_with("review.")
+                && f.kind != FindingKind::NoCompanyIdentity
                 && !super::_regenerable::withholds_reclamation(f)
         });
         Self {
             todos: self.todos && !against("todos"),
-            events: self.events && !against("events"),
             history: self.history && !against("history") && !invalid,
         }
     }
@@ -721,7 +760,7 @@ pub fn serve(home: &Home, current: &Current) {
 }
 
 /// The generation served for `home` in this process, if any.
-pub(super) fn served(home: &Home) -> Option<Arc<Admitted>> {
+pub fn served(home: &Home) -> Option<Arc<Admitted>> {
     let served = match SERVED.read() {
         Ok(served) => served,
         Err(poisoned) => poisoned.into_inner(),
@@ -785,25 +824,14 @@ mod tests {
     fn a_finding_withholds_its_module_and_an_invalid_layer_withholds_history() {
         let switched = Modules {
             todos: true,
-            events: true,
             history: true,
         };
         assert_eq!(switched.admitted(&[]), switched);
-        // The event transport's finding withholds event responses alone.
-        assert_eq!(
-            switched.admitted(&[finding("modules.events")]),
-            Modules {
-                todos: true,
-                events: false,
-                history: true,
-            }
-        );
         // A layer that does not validate otherwise withholds history alone.
         assert_eq!(
             switched.admitted(&[finding("board")]),
             Modules {
                 todos: true,
-                events: true,
                 history: false,
             }
         );
@@ -813,7 +841,6 @@ mod tests {
             switched.admitted(&[finding("modules.todos")]),
             Modules {
                 todos: false,
-                events: true,
                 history: true,
             }
         );
@@ -822,16 +849,15 @@ mod tests {
     #[test]
     fn an_old_shape_company_layer_loads_with_its_event_responses_withheld() {
         // A company layer of the shape written before the company identity:
-        // schema 6, a company repository, no `company_name`.
+        // a company repository with no `company_name`.
         let old: Value = serde_yaml_ng::from_str(&format!(
-            "schema_version: {}\nproject: company-acme\ncompany_repository: true\nmodules: {{todos: false, events: true}}\nreview: {{automatic: true}}\n",
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\nmodules: {{todos: false}}\nreview: {{automatic: true}}\n",
             super::super::PROJECT_SCHEMA_VERSION
         ))
         .unwrap();
         let findings: Vec<Finding> =
             super::super::_validate::judge(&old, super::super::LayerKind::Project, None, None)
                 .into_iter()
-                .filter(|f| f.kind != FindingKind::EventsNeedTransport)
                 .map(|f| Finding {
                     document: PathBuf::from("instrukt.yaml"),
                     key: f.key,
@@ -844,18 +870,17 @@ mod tests {
                 .iter()
                 .map(|f| (f.key.as_str(), f.kind))
                 .collect::<Vec<_>>(),
-            vec![("modules.events", FindingKind::NoCompanyIdentity)]
+            vec![("company_name", FindingKind::NoCompanyIdentity)]
         );
+        // NoCompanyIdentity does not invalidate history on Modules::admitted.
         let switched = Modules {
             todos: false,
-            events: true,
             history: true,
         };
         assert_eq!(
             switched.admitted(&findings),
             Modules {
                 todos: false,
-                events: false,
                 history: true,
             }
         );
@@ -884,6 +909,7 @@ mod tests {
                 backup: false,
                 llm: false,
                 todos: false,
+                events: false,
             }
         );
     }
@@ -899,6 +925,7 @@ mod tests {
                 backup: true,
                 llm: false,
                 todos: false,
+                events: false,
             }
         );
         assert_eq!(
@@ -909,6 +936,7 @@ mod tests {
                 backup: true,
                 llm: false,
                 todos: false,
+                events: false,
             }
         );
     }
@@ -924,6 +952,7 @@ mod tests {
                 backup: false,
                 llm: true,
                 todos: false,
+                events: false,
             }
         );
     }
@@ -942,19 +971,44 @@ mod tests {
                 backup: false,
                 llm: false,
                 todos: true,
+                events: false,
             }
         );
     }
 
     #[test]
-    fn admit_project_without_project_yaml_respects_todos_withheld() {
-        let dir = scratch("admit-project-none");
+    fn a_machine_layer_with_runtime_standing_agents_capability_missing_withholds_events_alone() {
+        let events_finding = Finding {
+            kind: FindingKind::RuntimeCapabilityMissing,
+            ..finding("runner.runtime")
+        };
+        assert_eq!(
+            admit_machine_layer(vec![events_finding.clone()]),
+            MachineLayer::Withheld {
+                findings: vec![events_finding],
+                thread_retention: false,
+                backup: false,
+                llm: false,
+                todos: false,
+                events: true,
+            }
+        );
+    }
+
+    #[test]
+    fn admit_project_respects_todos_and_events_gates() {
+        let dir = scratch("admit-project-gates");
         let home = Home::at_user_home(dir.join("home"));
         let checkout = dir.join("bare");
         std::fs::create_dir_all(&checkout).unwrap();
         let global: Value = serde_yaml_ng::from_str(&format!(
-            "schema_version: {}\nmodules: {{todos: true}}\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
             super::super::GLOBAL_SCHEMA_VERSION
+        ))
+        .unwrap();
+        let project_doc: Value = serde_yaml_ng::from_str(&format!(
+            "schema_version: {}\nproject: bare\ngithub: {{repository: acme/bare}}\n",
+            super::super::PROJECT_SCHEMA_VERSION
         ))
         .unwrap();
         let agents = Arc::new(Agents::from_documents(None).unwrap());
@@ -971,13 +1025,37 @@ mod tests {
             projects: None,
             secrets: None,
         };
-        let (admitted, _) = admit_project(&home, &record, None, &agents, given, true).unwrap();
+        let (admitted, _) = admit_project(
+            &home,
+            &record,
+            Some(project_doc.clone()),
+            &agents,
+            given,
+            ProjectGates {
+                todos_withheld: true,
+                events_active: true,
+                events_withheld: true,
+            },
+        )
+        .unwrap();
         assert!(admitted.switched);
         assert!(!admitted.todos);
+        assert!(!admitted.events);
         assert!(admitted.history);
-        let (admitted_open, _) =
-            admit_project(&home, &record, None, &agents, given, false).unwrap();
-        assert!(admitted_open.todos);
+        let (admitted_open, _) = admit_project(
+            &home,
+            &record,
+            Some(project_doc),
+            &agents,
+            given,
+            ProjectGates {
+                todos_withheld: false,
+                events_active: true,
+                events_withheld: false,
+            },
+        )
+        .unwrap();
+        assert!(admitted_open.events);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1004,7 +1082,6 @@ mod tests {
     fn a_finding_at_the_regenerable_declaration_withholds_no_module() {
         let switched = Modules {
             todos: true,
-            events: true,
             history: true,
         };
         assert_eq!(
@@ -1013,8 +1090,8 @@ mod tests {
         );
     }
 
-    /// A generation with nothing in it but whether a project is published.
-    fn generation(published: bool) -> Admitted {
+    /// A generation with nothing in it but whether events are active.
+    fn generation(events_active: bool) -> Admitted {
         let home = Home::at_user_home(PathBuf::from("/nonexistent"));
         let agents = Arc::new(Agents::from_documents(None).unwrap());
         Admitted {
@@ -1023,11 +1100,12 @@ mod tests {
             agents,
             companies: Vec::new(),
             projects: Vec::new(),
-            published,
             thread_retention: None,
             backup_withheld: false,
             llm_withheld: false,
             todos_withheld: false,
+            events_active,
+            events_withheld: false,
         }
     }
 
@@ -1041,32 +1119,60 @@ mod tests {
             complete: false,
         };
         assert_eq!(current.offer(incomplete), Offer::Kept);
-        assert!(!holder.get().published);
+        assert!(!holder.get().events_admitted());
         let complete = Candidate {
             generation: generation(true),
             findings: Vec::new(),
             complete: true,
         };
         assert_eq!(current.offer(complete), Offer::Replaced);
-        assert!(holder.get().published);
+        assert!(holder.get().events_admitted());
     }
 
     #[test]
-    fn the_machines_history_switch_counts_only_while_no_project_is_published() {
+    fn the_machines_history_switch_is_global_only() {
         let home = Home::at_user_home(PathBuf::from("/nonexistent"));
-        let machine: Value = serde_yaml_ng::from_str(&format!(
+        let on: Value = serde_yaml_ng::from_str(&format!(
             "schema_version: {}\nmodules: {{history: true}}\n",
             super::super::GLOBAL_SCHEMA_VERSION
         ))
         .unwrap();
-        let with_switch = |published| Admitted {
+        let off: Value = serde_yaml_ng::from_str(&format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            super::super::GLOBAL_SCHEMA_VERSION
+        ))
+        .unwrap();
+        let with_machine = |machine: Value| Admitted {
             global: Configuration::from_layers(&home, Some(machine.clone()), None).unwrap(),
-            global_layer: Some(machine.clone()),
-            ..generation(published)
+            global_layer: Some(machine),
+            ..generation(false)
         };
-        assert!(with_switch(false).history_enabled().unwrap());
-        // A published project left out of the generation enables nothing.
-        assert!(!with_switch(true).history_enabled().unwrap());
+        assert!(with_machine(on).history_enabled().unwrap());
+        assert!(!with_machine(off).history_enabled().unwrap());
+    }
+
+    #[test]
+    fn admitted_load_withholds_events_non_blockingly_when_runner_runtime_lacks_nats() {
+        crate::config::_runtime::install_fixture();
+        let dir = scratch("events-need-transport");
+        let home = Home::at_user_home(dir.clone()).opened(crate::home::Opening::Diagnostic);
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete);
+        assert!(!candidate.generation.events_admitted());
+        assert!(candidate.generation.events_withheld());
+        assert!(candidate.findings.iter().any(|f| {
+            f.key == super::super::NATS_KEY && f.kind == FindingKind::EventsNeedTransport
+        }));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A directory of its own for one test, emptied.
@@ -1089,7 +1195,9 @@ mod tests {
         let schema = super::super::GLOBAL_SCHEMA_VERSION;
         std::fs::write(
             &machine,
-            format!("schema_version: {schema}\nrunner: {{runtime: t3}}\n"),
+            format!(
+                "schema_version: {schema}\nrunner: {{runtime: t3}}\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n"
+            ),
         )
         .unwrap();
         // agents.yaml is a FIFO: admission, having read the machine layer,

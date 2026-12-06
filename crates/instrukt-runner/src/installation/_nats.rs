@@ -4,10 +4,10 @@
 //! its health checked, or an operator-supplied server is checked unchanged;
 //! without that demand the owned unit is withdrawn.
 use super::_demand::Demand;
-use super::{_services, Disposition, Report, Request, ResourceKind};
+use super::{_services, Disposition, InstallScope, Report, Request, ResourceKind};
 use crate::install::Scheduler;
 use crate::transport::NatsClient;
-use instrukt_core::config::{self, Configuration, Layer, Module, NATS_KEY, NatsDeclaration};
+use instrukt_core::config::{self, Configuration, Layer, NATS_KEY, NatsDeclaration};
 use serde_yaml_ng::{Mapping, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -33,7 +33,7 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
     let result = (|| -> anyhow::Result<()> {
         let global = Configuration::load_global(request.home)?;
         if !demand.messaging(request, &global)? {
-            return match should_withdraw(request.module, request.conversations, demand.complete) {
+            return match should_withdraw(request.scope, demand.complete) {
                 true => withdraw(request, report),
                 false => Ok(()),
             };
@@ -44,10 +44,12 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
             report,
         )?;
         let events = !demand.events.is_empty()
-            && !request.conversations
-            && matches!(request.module, None | Some(Module::Events));
-        let conversations =
-            !demand.conversations.is_empty() && (request.conversations || request.module.is_none());
+            && matches!(request.scope, InstallScope::All | InstallScope::Events);
+        let conversations = !demand.conversations.is_empty()
+            && matches!(
+                request.scope,
+                InstallScope::All | InstallScope::Conversations
+            );
         match (events || conversations, request.check) {
             (false, _) => Ok(()),
             (true, true) => readers(request, events, conversations, report),
@@ -61,12 +63,12 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
     }
 }
 
-/// Only unfiltered installs withdraw local NATS: `--module conversations` sets
-/// `request.module = None` and `request.conversations = true`, and must never
-/// withdraw a local NATS server demanded by other modules (`events`, `history`,
-/// or `todos`).
-fn should_withdraw(module: Option<Module>, conversations: bool, complete: bool) -> bool {
-    module.is_none() && !conversations && complete
+/// Only unfiltered installs (`InstallScope::All`) withdraw local NATS:
+/// `--module conversations` sets `InstallScope::Conversations` and must never
+/// withdraw a local NATS server demanded by other capabilities (`events`,
+/// `history`, or `todos`).
+fn should_withdraw(scope: InstallScope, complete: bool) -> bool {
+    scope == InstallScope::All && complete
 }
 
 /// A home whose unit file is absent has no server to withdraw, and asks no
@@ -232,13 +234,13 @@ fn render(port: u16, store: &Path, public: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{InstallScope, should_withdraw};
 
     #[test]
     fn conversations_filter_with_no_connectors_never_withdraws_local_nats() {
-        assert!(!should_withdraw(None, true, true));
-        assert!(!should_withdraw(Some(Module::Events), false, true));
-        assert!(!should_withdraw(None, false, false));
-        assert!(should_withdraw(None, false, true));
+        assert!(!should_withdraw(InstallScope::Conversations, true));
+        assert!(!should_withdraw(InstallScope::Events, true));
+        assert!(!should_withdraw(InstallScope::All, false));
+        assert!(should_withdraw(InstallScope::All, true));
     }
 }

@@ -117,7 +117,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let status = super::runner::with_installation(
                 ctx,
                 true,
-                None,
+                instrukt_runner::installation::InstallScope::All,
                 instrukt_runner::installation::events_status,
             )?;
             if json {
@@ -131,7 +131,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let records = super::runner::with_installation(
                 ctx,
                 true,
-                None,
+                instrukt_runner::installation::InstallScope::All,
                 instrukt_runner::installation::dead_letters,
             )?;
             if json {

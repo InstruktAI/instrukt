@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    AdmissionError, Admitted, ConfigError, Configuration, Current, Env, Module, Offer,
+    AdmissionError, Admitted, ConfigError, Configuration, Current, Env, Offer,
 };
 use instrukt_core::fsx::FsError;
 use instrukt_core::github;
@@ -517,7 +517,7 @@ pub fn run(
         history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
         evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         let considered = considered(&admitted);
-        let events_enabled = admitted.module_anywhere(Module::Events).unwrap_or(false);
+        let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
             match event_platform(cx, &state, &admitted) {
                 Ok(Some(prepared)) => match prepared.runtime.start(Arc::clone(&clock)) {
@@ -788,15 +788,15 @@ struct EventPlatform {
     wakeups: tokio::sync::mpsc::Receiver<()>,
 }
 
-/// The event platform of an admitted generation: none while no event
-/// responses are admitted on the machine or any considered project. The
-/// gate guarantees the transport is configured whenever one is.
+/// The event platform of an admitted generation: none while event responses
+/// are not admitted on this machine. The gate guarantees the transport is
+/// configured whenever they are.
 fn event_platform(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     admitted: &Admitted,
 ) -> Result<Option<EventPlatform>, RunnerError> {
-    if !admitted.module_anywhere(Module::Events)? {
+    if !admitted.events_admitted() {
         return Ok(None);
     }
     let transport = Arc::new(EventTransport::from_config(admitted.global())?);

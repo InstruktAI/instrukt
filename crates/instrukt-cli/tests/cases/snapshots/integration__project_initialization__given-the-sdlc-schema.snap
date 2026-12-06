@@ -23,3 +23,4 @@ hook sections: created
   post-merge: written
   post-rewrite: written
   post-checkout: written
+  pre-push: written

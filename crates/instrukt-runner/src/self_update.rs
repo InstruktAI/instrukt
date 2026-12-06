@@ -14,7 +14,7 @@ mod _tests;
 use std::path::Path;
 use std::sync::Arc;
 
-use instrukt_core::config::{Configuration, Env, Module, ReleaseChannel};
+use instrukt_core::config::{Configuration, Env, ReleaseChannel};
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::Home;
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage};
@@ -85,7 +85,7 @@ pub fn clear_superseded_hold(state: &mut SelfUpdateState, active_release: &str) 
 /// Whether an active local platform standing procedure is published and enabled
 /// on this computer to handle `instrukt.installation.release_held`.
 pub fn has_active_platform_subscriber(home: &Home, config: &Configuration) -> bool {
-    if !config.module_enabled(Module::Events).unwrap_or(false) {
+    if !config.runner_runtime_configured().unwrap_or(false) {
         return false;
     }
     if config.receives_only(home) {

@@ -12,7 +12,7 @@ fn focused_reviewer() -> TestEnv {
         .success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        "schema_version: 13\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
@@ -348,11 +348,10 @@ fn standing_bind_own_never_reserves_another_project_home() {
         "other",
         &[(
             "instrukt.yaml",
-            "schema_version: 6
-project: other
-modules: {events: true}
-"
-            .into(),
+            format!(
+                "schema_version: {}\nproject: other\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
         )],
     );
     documented::sync(&h.computer.env, &other);
@@ -399,7 +398,10 @@ fn foreign_reservation(h: &handler::Handler) -> (common::Repo, serde_json::Value
         "other",
         &[(
             "instrukt.yaml",
-            "schema_version: 6\nproject: other\nmodules: {events: true}\n".into(),
+            format!(
+                "schema_version: {}\nproject: other\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
         )],
     );
     documented::sync(env, &other);
@@ -873,7 +875,7 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
 
     // A focused agent without installation-write is refused by its grants;
     // nothing is backed up or migrated, and no door to install is named.
-    let refused = run("author", &["install", "--module", "blueprint"]);
+    let refused = run("author", &["install", "--module", "conversations"]);
     assert!(!refused.status.success());
     insta::assert_snapshot!(shown(&refused.stderr), @"instrukt: role `knowledge-author` (focused) cannot perform installation-write on install with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact");
     assert_eq!(as_found(), (older.to_owned(), 45));
@@ -884,7 +886,7 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     assert!(help_behind.status.success());
     let validated = run("author", &["config", "validate", "--global"]);
     assert!(validated.status.success());
-    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 12; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 13; `instrukt install` converts it");
 
     // A company's session is refused restore with the operator's door.
     let restore = run("company", &["backup", "restore", "--yes"]);
@@ -894,7 +896,7 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     assert!(!backups.exists());
 
     // A focused agent holding installation-write is admitted.
-    let admitted = run("assessor", &["install", "--module", "blueprint"]);
+    let admitted = run("assessor", &["install", "--module", "conversations"]);
     assert!(
         admitted.status.success(),
         "{}",

@@ -64,7 +64,10 @@ impl Computer {
         };
         std::fs::write(
             self.env.instrukt_home().join("instrukt.yaml"),
-            format!("schema_version: 12\nmodules: {{events: true, todos: false}}\nrunner: {{runtime: t3}}\n{declaration}"),
+            format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
         )
         .unwrap();
     }

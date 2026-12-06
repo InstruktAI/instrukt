@@ -15,12 +15,22 @@ const AUTOSTART_SPLIT_GLOBAL: u64 = 11;
 /// (`bool | {<kind>: bool}`) with explicit `{enabled, prep, work}` controls.
 const AUTOSTART_SPLIT_PROJECT: u64 = 7;
 
+/// The global schema version that retired `modules.events` and
+/// `modules.blueprint` and restricted `modules.todos` to project layers.
+const MODULES_CONSOLIDATED_GLOBAL: u64 = 13;
+
+/// The project schema version that retired `modules.events` and
+/// `modules.blueprint` (and their `requires` entries) and restricted
+/// `modules.history` to the global layer.
+const MODULES_CONSOLIDATED_PROJECT: u64 = 8;
+
 /// `value`, a document of `kind` at an older schema version, converted to its
 /// kind's current version: the archive preference of an earlier global
 /// document retired with destructive retention off, legacy `runner.autostart`
 /// shapes converted to explicit `prep`/`work` controls (inheriting explicit
 /// global kind settings when `kind == LayerKind::Project` and `global` is
-/// supplied), every other setting kept, and the kind's version stamped.
+/// supplied), retired/cross-layer `modules.*` and `requires` entries stripped,
+/// every other setting kept, and the kind's version stamped.
 pub(super) fn upcycle(mut value: Value, kind: LayerKind, global: Option<&Value>) -> Value {
     let from = value.get("schema_version").and_then(Value::as_u64);
     if let Some(from) = from {
@@ -28,6 +38,7 @@ pub(super) fn upcycle(mut value: Value, kind: LayerKind, global: Option<&Value>)
             retire_archive_preference(&mut value, from);
         }
         migrate_autostart(&mut value, from, kind, global);
+        migrate_modules(&mut value, from, kind);
     }
     if let Value::Mapping(map) = &mut value {
         map.insert(
@@ -36,6 +47,41 @@ pub(super) fn upcycle(mut value: Value, kind: LayerKind, global: Option<&Value>)
         );
     }
     value
+}
+
+fn migrate_modules(value: &mut Value, from: u64, kind: LayerKind) {
+    let strip_modules: &[&str] = match kind {
+        LayerKind::Global if from < MODULES_CONSOLIDATED_GLOBAL => {
+            &["events", "blueprint", "todos"]
+        }
+        LayerKind::Project if from < MODULES_CONSOLIDATED_PROJECT => {
+            &["events", "blueprint", "history"]
+        }
+        _ => return,
+    };
+    let Some(root) = value.as_mapping_mut() else {
+        return;
+    };
+    if let Some(modules) = root.get_mut("modules").and_then(Value::as_mapping_mut) {
+        let mut removed = false;
+        for key in strip_modules {
+            if modules.remove(*key).is_some() {
+                removed = true;
+            }
+        }
+        if removed && modules.is_empty() {
+            root.remove("modules");
+        }
+    }
+    if kind == LayerKind::Project
+        && let Some(requires) = root.get_mut("requires").and_then(Value::as_sequence_mut)
+    {
+        let before = requires.len();
+        requires.retain(|item| !matches!(item.as_str(), Some("events" | "blueprint")));
+        if requires.len() != before && requires.is_empty() {
+            root.remove("requires");
+        }
+    }
 }
 
 fn migrate_autostart(value: &mut Value, from: u64, kind: LayerKind, global: Option<&Value>) {
@@ -164,7 +210,8 @@ backup:
         );
         let cfg = crate::config::Configuration::load_global(&home).unwrap();
         assert!(!cfg.ticks_enabled().unwrap());
-        assert!(cfg.module_enabled(crate::config::Module::Todos).unwrap());
+        assert!(!cfg.module_enabled(crate::config::Module::Todos).unwrap());
+        assert!(cfg.module_enabled(crate::config::Module::History).unwrap());
         assert_eq!(cfg.runner_runtime().unwrap().name(), "t3");
         assert!(cfg.llm_screening().unwrap().is_none());
         assert!(matches!(
@@ -176,6 +223,9 @@ backup:
             upcycled["schema_version"].as_u64(),
             Some(GLOBAL_SCHEMA_VERSION)
         );
+        assert!(upcycled["modules"].get("todos").is_none());
+        assert!(upcycled["modules"].get("events").is_none());
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(true));
         assert!(upcycled["runner"].get("archive_finished_after").is_none());
         assert_eq!(
             upcycled["runner"]["purge_finished_after"].as_str(),
@@ -186,6 +236,7 @@ backup:
             Some("https://s3.example.test")
         );
         assert!(upcycled.get("llm").is_none());
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
     }
 
     #[test]
@@ -506,16 +557,104 @@ github:
             Some(GLOBAL_SCHEMA_VERSION)
         );
         assert!(upcycled.get("channel").is_none());
-        assert_eq!(upcycled["modules"]["events"].as_bool(), Some(true));
+        assert!(upcycled["modules"].get("events").is_none());
+        assert!(upcycled["modules"].get("todos").is_none());
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(true));
         assert_eq!(
             upcycled["runner"]["autostart"]["work"]["enabled"].as_bool(),
             Some(false)
         );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
         let cfg = crate::config::Configuration::load_global(&home).unwrap();
         assert_eq!(
             cfg.release_channel().unwrap(),
             crate::config::ReleaseChannel::Stable
         );
-        assert!(cfg.module_enabled(crate::config::Module::Events).unwrap());
+        assert!(cfg.runner_runtime_configured().unwrap());
+        assert!(cfg.module_enabled(crate::config::Module::History).unwrap());
+    }
+
+    #[test]
+    fn golden_v12_global_document_strips_retired_and_project_only_modules_preserving_history() {
+        let golden_v12 = "\
+schema_version: 12
+modules:
+  events: true
+  blueprint: false
+  todos: false
+  history: false
+runner:
+  runtime: t3
+";
+        let upcycled = upcycle(yaml(golden_v12), LayerKind::Global, None);
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules:\n  history: false\nrunner:\n  runtime: t3\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
+
+        let only_stripped = "\
+schema_version: 12
+modules:
+  events: false
+  blueprint: true
+  todos: true
+ticks: 'off'
+";
+        let pruned = upcycle(yaml(only_stripped), LayerKind::Global, None);
+        assert_eq!(
+            pruned,
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nticks: 'off'\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&pruned, LayerKind::Global).is_empty());
+    }
+
+    #[test]
+    fn golden_v7_project_document_strips_retired_and_global_only_modules_and_requires() {
+        let golden_v7 = "\
+schema_version: 7
+project: demo
+modules:
+  events: true
+  blueprint: true
+  history: false
+  todos: false
+requires:
+  - events
+  - blueprint
+  - todos
+";
+        let upcycled = upcycle(yaml(golden_v7), LayerKind::Project, None);
+        assert_eq!(
+            upcycled,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\nrequires:\n  - todos\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Project).is_empty());
+
+        let only_stripped = "\
+schema_version: 7
+project: docs-only
+modules:
+  events: true
+  blueprint: false
+  history: true
+requires:
+  - events
+  - blueprint
+";
+        let pruned = upcycle(yaml(only_stripped), LayerKind::Project, None);
+        assert_eq!(
+            pruned,
+            yaml(&format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: docs-only\n"
+            ))
+        );
+        assert!(crate::config::_schema::check(&pruned, LayerKind::Project).is_empty());
     }
 }

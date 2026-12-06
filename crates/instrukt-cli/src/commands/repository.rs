@@ -434,7 +434,7 @@ fn status(ctx: &mut Ctx) -> anyhow::Result<()> {
     ))?;
     if let Some(reason) = &status.blueprint_unknown {
         ctx.out.line(&format!(
-            "pre-push: not shown; whether the blueprint module is on cannot be told: {reason}"
+            "pre-push: not shown; whether blueprint (`modules.todos`) is on cannot be told: {reason}"
         ))?;
     }
     for hook in &status.hooks {
@@ -566,7 +566,9 @@ fn hook_change_line(change: &HookChange) -> String {
         (SectionChange::Written, None) => "written".to_owned(),
         (SectionChange::Updated, _) => "updated".to_owned(),
         (SectionChange::AlreadyCurrent, _) => "already current".to_owned(),
-        (SectionChange::Removed, _) => "removed (blueprint is off)".to_owned(),
+        (SectionChange::Removed, _) => {
+            "removed (blueprint is off because `modules.todos` is off)".to_owned()
+        }
         (SectionChange::Absent, _) => "absent".to_owned(),
         (SectionChange::NotShell { interpreter }, _) => format!(
             "not written: {} runs with {interpreter}; add this line to it: {}",

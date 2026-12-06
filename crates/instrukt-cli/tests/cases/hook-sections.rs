@@ -171,22 +171,19 @@ fn with_blueprint_on_the_pre_push_section_is_installed_and_a_push_still_complete
     ]);
     repo.write(
         "instrukt.yaml",
-        &format!(
-            "{}modules:\n  blueprint: true\n",
-            repo.read("instrukt.yaml")
-        ),
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
     );
-    repo.commit("switch blueprint on");
+    repo.commit("switch todos on");
 
     let installed = env.run(repo.path(), ["hooks", "install"]).success();
     insta::assert_snapshot!("install-with-blueprint", stdout(&env, &installed));
     repo.git(["push", "--quiet", "origin", "main"]);
     assert_eq!(env.git(&remote, ["rev-parse", "main"]), repo.head());
 
-    let blueprint_on = repo.read("instrukt.yaml");
+    let todos_on = repo.read("instrukt.yaml");
     repo.write(
         "instrukt.yaml",
-        &blueprint_on.replace("blueprint: true", "blueprint: false"),
+        &todos_on.replace("todos: true", "todos: false"),
     );
     let reinstalled = env.run(repo.path(), ["hooks", "install"]).success();
     insta::assert_snapshot!("reinstall-with-blueprint-off", stdout(&env, &reinstalled));
@@ -224,12 +221,9 @@ fn a_pre_push_section_after_instrukts_reads_the_full_ref_list() {
     }
     repo.write(
         "instrukt.yaml",
-        &format!(
-            "{}modules:\n  blueprint: true\n",
-            repo.read("instrukt.yaml")
-        ),
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
     );
-    repo.commit("switch blueprint on");
+    repo.commit("switch todos on");
     let captured = env.path("captured");
     std::fs::create_dir_all(&captured).unwrap();
     // The developer's own section: keeps the ref list git sent, per remote.
@@ -346,12 +340,9 @@ fn push_with_failing_step(failure: &Failure) {
     ]);
     repo.write(
         "instrukt.yaml",
-        &format!(
-            "{}modules:\n  blueprint: true\n",
-            repo.read("instrukt.yaml")
-        ),
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
     );
-    repo.commit("switch blueprint on");
+    repo.commit("switch todos on");
     let pre_push = hook_path(&repo, "pre-push");
     write_hook(&pre_push, "#!/bin/sh\nset -eu\n", 0o755);
     env.run(repo.path(), ["hooks", "install"]).success();

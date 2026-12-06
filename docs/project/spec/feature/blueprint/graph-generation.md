@@ -22,8 +22,9 @@ A pull moving remote main also starts generation through post-merge/post-rewrite
   (`project/instrukt/spec/domain/repository`) sees a push whose
   destination is `main`, records the SHA being pushed and starts generation
   detached; it returns at once. Pushes to other branches start nothing.
-- The section is installed only while the blueprint module is on. It never
-  fails the push: a generation that cannot start or fails leaves the push
+- The section is installed only while `modules.todos` is on (which enables
+  blueprint automatically; repositories with `modules.todos: false` omit it). It
+  never fails the push: a generation that cannot start or fails leaves the push
   unaffected.
 - Local commits and checkouts that do not advance main start no generation. A pull advancing main starts detached generation through post-merge/post-rewrite.
 
@@ -58,7 +59,7 @@ A pull moving remote main also starts generation through post-merge/post-rewrite
 ### UC-BG1: A developer pushes to main without waiting and the revision gets mapped
 
 ```gherkin
-Given a project with the blueprint module on
+Given an adopted project with modules.todos enabled (so blueprint is implicitly active)
 When a developer pushes a revision to main
 Then the push completes without waiting for the map
 And once mapping finishes, agents' structural answers reflect that revision and name it

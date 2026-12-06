@@ -1,6 +1,8 @@
 //! Retains source conversations locally and answers searches with explicit source failures.
 mod _capture;
 mod _db;
+#[cfg(test)]
+pub(crate) use _db::tests::install_test_runtime;
 pub(crate) use _db::{migrate, store};
 mod _earlier;
 mod _fleet;

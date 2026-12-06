@@ -23,7 +23,7 @@ thread, where the runtime shows that input is needed.
 | A home backup fails or becomes stale | An anomaly eligible for runner notification (failure notified directly by backup run; staleness notified on runner wakes and surfaced on local inspection). |
 | A company conversation turn exhausts bounded failed-turn retries or finishes idle without an explicit reply | An anomaly eligible for runner notification (deduplicated per unresolved message and surfaced on `instrukt events status`, `project/instrukt/spec/feature/company/conversations`). |
 | An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
-| A breaking `stable` release is held when no local standing procedure will activate (`modules.events` off, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+| A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 
 Notification is for anomalies only. It does not duplicate ordinary questions
 from a waiting thread or supply a separate approval channel.
@@ -88,12 +88,12 @@ succeeds.
 
 When an automatic self-update download, verification, binary install,
 convergence, or post-install health assessment fails — or when a breaking
-`stable` release is held on a computer where no local standing procedure will
-activate (`modules.events` off, receive-only ingress, or no active published
-platform subscriber matching `instrukt.installation.release_held`) — the runner
-invokes `runner.notify` with a deduplicated non-session self-update anomaly
-reference naming the redacted failure or held tag, `instrukt status`, and the
-repair or manual upgrade door, and lists the active condition in
+`stable` release is held on a computer where no local standing procedure
+activates (`runner.runtime` unconfigured, receive-only ingress, or no active
+published platform subscriber matching `instrukt.installation.release_held`) —
+the runner invokes `runner.notify` with a deduplicated non-session self-update
+anomaly reference naming the redacted failure or held tag, `instrukt status`,
+and the repair or manual upgrade door, and lists the active condition in
 `instrukt events status` whether or not a notification command is configured
 (`project/instrukt/spec/feature/runner/self-update`,
 `sdlc/policy/security-awareness`).

@@ -81,15 +81,15 @@ fact, as `project/instrukt/spec/feature/runner/event-consumers` owns.
 A finalize-ready stamp and its local event row commit in one SQLite transaction.
 A subsequent publication is separate: the command that recorded the fact
 publishes this computer's unconfirmed facts right after its commit, while the
-admitted configuration enables events anywhere, so a fact reaches its readers
-without waiting for a wake. The existing event row retains its stable
-occurrence ID, target scope, publication state and confirmed coordinate. Each
-publication carries the occurrence ID as the message's identity, so the stream
-drops a repeat of it (Retention contracts) and names the message it already
-holds. An unconfirmed local publication remains retryable and
-visibly pending or failed; a later tick/run republishes the same occurrence the
-same way, records acceptance and does not fabricate a rollback of the source
-fact.
+admitted configuration has event transport admitted (runner configured with
+`nats` provisioned), so a fact reaches its readers without waiting for a wake.
+The existing event row retains its stable occurrence ID, target scope,
+publication state and confirmed coordinate. Each publication carries the
+occurrence ID as the message's identity, so the stream drops a repeat of it
+(Retention contracts) and names the message it already holds. An unconfirmed
+local publication remains retryable and visibly pending or failed; a later
+tick/run republishes the same occurrence the same way, records acceptance and
+does not fabricate a rollback of the source fact.
 
 `runner.worktree_submitted` is local-scoped (`runner.*`), transported over
 the local NATS JetStream endpoint (`INSTRUKT_LOCAL`) and never rerouted to the
@@ -98,12 +98,12 @@ cluster endpoint. `instrukt repo submit` records the active submission row in
 `runner.worktree_submitted` row to `events` in one SQLite transaction under
 `state/writer.lock` (`project/instrukt/design/architecture/homes`), then
 announces this computer's unconfirmed local facts immediately after commit
-outside `state/writer.lock` while admitted configuration enables events
-anywhere (UC-ET8). If the local NATS server cannot be reached, the command
-still succeeds and the unconfirmed row stays pending for the runner's next
-round under the same occurrence ID; when `modules.events` is disabled on the
-project, both rows still commit locally while consumer activation for that
-project remains inert.
+outside `state/writer.lock` while the admitted configuration has event
+transport admitted (UC-ET8). If the local NATS server cannot be reached, the
+command still succeeds and the unconfirmed row stays pending for the runner's
+next round under the same occurrence ID; on a plain non-runner CLI machine
+without `runner.runtime` configured, both rows still commit locally while
+consumer activation remains inert.
 
 The local event log also materializes received envelopes with their coordinates
 idempotently, preserving opaque data and nullable/typed origin. Locally produced
@@ -185,7 +185,7 @@ Then it uses the cluster endpoint despite resembling a local type
 ### UC-ET3: Use visible fallback only when one endpoint is unconfigured
 
 ```gherkin
-Given a developer enables events without a cluster endpoint configured
+Given a developer configures runner.runtime without a cluster endpoint configured
 When event readers start
 Then cluster events use the local server and the fallback is reported
 But a configured endpoint's outage does not move its positions to the other endpoint
@@ -229,7 +229,7 @@ And no local sequence or stream sequence from the other scope advances it
 ### UC-ET8: Announce a committed local fact at once
 
 ```gherkin
-Given events are enabled and an instrukt command records a fact
+Given a runner-enabled host has its event transport provisioned and an instrukt command records a fact
 When the command finishes
 Then the stream has accepted the fact under its occurrence ID
 But when the stream cannot be reached

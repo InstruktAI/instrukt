@@ -194,21 +194,28 @@ pub(crate) fn identity_of(value: &Value) -> Result<CompanyIdentity, IdentityFind
 }
 
 /// The project layer `value`'s findings about the company identity: in a
-/// company repository, the absence of one, against `modules.events` so it
-/// withholds the home's event responses alone; elsewhere, a `company_name`
-/// with no company repository to name.
+/// company repository, the absence of one, attached to `project` or
+/// `company_name` (`FindingKind::NoCompanyIdentity`) so it withholds the
+/// home's event responses alone; elsewhere, a `company_name` with no company
+/// repository to name.
 pub(super) fn findings(value: &Value) -> Vec<KeyFinding> {
     let company_repository = value.get("company_repository").and_then(Value::as_bool) == Some(true);
     if company_repository {
         return match identity_of(value) {
             Ok(_) => Vec::new(),
-            Err(finding) => vec![KeyFinding::new(
-                "modules.events",
-                FindingKind::NoCompanyIdentity,
-                format!(
-                    "a company repository declares its company identity, and event responses are withheld until it does: {finding}"
-                ),
-            )],
+            Err(finding) => {
+                let key = match finding {
+                    IdentityFinding::Key => "project",
+                    _ => COMPANY_NAME_KEY,
+                };
+                vec![KeyFinding::new(
+                    key,
+                    FindingKind::NoCompanyIdentity,
+                    format!(
+                        "a company repository declares its company identity, and event responses are withheld until it does: {finding}"
+                    ),
+                )]
+            }
         };
     }
     match value.get(COMPANY_NAME_KEY) {
@@ -269,13 +276,21 @@ mod tests {
     }
 
     #[test]
-    fn a_company_repository_without_identity_is_a_finding_against_events() {
+    fn a_company_repository_without_identity_is_a_finding_against_identity_keys() {
         let found = findings(&value(
-            "schema_version: 6\nproject: company-acme\ncompany_repository: true\n",
+            "schema_version: 8\nproject: company-acme\ncompany_repository: true\n",
         ));
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].key, "modules.events");
+        assert_eq!(found[0].key, "company_name");
         assert_eq!(found[0].kind, FindingKind::NoCompanyIdentity);
+
+        let bad_slug = findings(&value(
+            "schema_version: 8\nproject: acme\ncompany_repository: true\ncompany_name: Acme\n",
+        ));
+        assert_eq!(bad_slug.len(), 1);
+        assert_eq!(bad_slug[0].key, "project");
+        assert_eq!(bad_slug[0].kind, FindingKind::NoCompanyIdentity);
+
         assert!(
             findings(&value(
                 "project: company-acme\ncompany_repository: true\ncompany_name: Acme\n"
