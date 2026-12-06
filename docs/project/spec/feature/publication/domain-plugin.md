@@ -52,6 +52,14 @@ content preserving canonical company-base identities and source paths. These byt
 that renders them. Neither an ambient published home, a mutable source checkout
 nor references select another version or add a third layer.
 
+<!-- planned:company-yaml-committed-capabilities -->
+When the company repository holds a committed `company.yaml`, company skill
+assembly also projects the Company Capabilities section owned by
+`project/instrukt/spec/feature/publication/company-plugin` directly from that
+committed document without creating a third documentation layer or reading
+local machine configuration.
+<!-- /planned:company-yaml-committed-capabilities -->
+
 Company-base is included only in the CI-delivered company skill. It is not
 normally published, advertised or discovered, and neither its description nor
 its content enters global, repository or local company baselines. Local company
@@ -278,11 +286,20 @@ authored asset. Company-specific usage and description wording is supplied by
   untouched.
 - **No empty catalog created.** A repository that renders no skills creates no
   `.claude-plugin/marketplace.json`, keeping the absence of a catalog intact.
+<!-- planned-change:company-yaml-committed-capabilities -->
 - **Symlink confinement.** Nothing is read, written, or removed through a
   symbolic link: a symbolic link at, above, or inside any declared source tree,
   authored release asset, committed `instrukt.yaml`, `skills/<name>/` (including opt-out
   removal), or `.claude-plugin/marketplace.json` is a finding naming the path
   and changes no file (`project/instrukt/spec/domain/publication`).
+<!-- change:company-yaml-committed-capabilities -->
+- **Symlink confinement.** Nothing is read, written, or removed through a
+  symbolic link: a symbolic link at, above, or inside any declared source tree,
+  authored release asset, committed `instrukt.yaml`, committed `company.yaml`,
+  `skills/<name>/` (including opt-out removal), or
+  `.claude-plugin/marketplace.json` is a finding naming the path and changes
+  no file (`project/instrukt/spec/domain/publication`).
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ### Plumbing rendering command
 

@@ -102,6 +102,25 @@ metadata. Substitution and vendor-format admission belong to publication's
 adapter. The source contract above remains source-owned; final composition,
 source-qualified destinations and authored generic framing belong to the
 unified consumer.
+
+<!-- planned:company-yaml-committed-capabilities -->
+When the company repository holds a committed `company.yaml`, `SKILL.md` also
+renders the computed Company Capabilities section strictly as a projection of
+committed `company.yaml` — live agents and channels (`handle`, `kind`,
+`purpose` / role, and `admit` as `members` vs `admins_only`), connected
+services (service name and endpoint / purpose), and company people (display
+`name` and `email`) — excluding token placeholders, secret references,
+connector transport/session settings, OAuth/sign-in plumbing, companion
+skills, and ephemeral live runtime status. The rendered `SKILL.md` stays
+strictly on the published-surface side of `general/principle/agent-boundaries`
+with zero host paths, platform CLI commands, or secret references. Empty
+capability groups are omitted, and the section is omitted when `company.yaml`
+is absent or declares none of the three groups. A change to projected
+capability fields updates `SKILL.md` and increments the plugin patch version
+under The version; a change limited to excluded fields leaves `SKILL.md` and
+the version unchanged. A malformed, schema-invalid, or symlinked
+`company.yaml` is a finding leaving the existing skill and catalog untouched.
+<!-- /planned:company-yaml-committed-capabilities -->
 ### The version
 
 - The manifest's version is three numbers. In a repository whose catalog
@@ -209,6 +228,21 @@ When a document changes and the operator has the plugin checked again
 Then the check fails naming each file of the plugin that is behind the documents
 And no file is changed
 ```
+
+<!-- planned:company-yaml-committed-capabilities -->
+### UC-CP5: An operator publishes live company capabilities into the company skill within the published-surface boundary
+
+```gherkin
+Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and its people alongside secret references and transport or OAuth settings
+When the operator has the company's plugin rendered
+Then the published company skill includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
+And the published company skill contains no secret references, transport or session settings, OAuth plumbing, companion skills, live runtime status, host paths, or platform CLI commands
+When a projected capability in the committed company configuration changes and the plugin is rendered again
+Then the published company skill reflects the change and its plugin version increments by one
+But when only an excluded setting in the committed company configuration changes and the plugin is rendered again
+Then no file is changed and the plugin version stays as it was
+```
+<!-- /planned:company-yaml-committed-capabilities -->
 ## Known caveats
 
 The catalog serves the last successful CI publication until the compatible
