@@ -49,14 +49,15 @@ enum ConfigCommand {
     Patch(PatchArgs),
     /// Create the layer with the current schema version and defaults, or
     /// migrate an existing older one. With --company, also append each
-    /// ignore line the home's .gitignore lacks — /company.yaml,
-    /// /secrets.env, /projects/ and /.instrukt/ — keeping every other line,
-    /// in a new home or an existing one.
+    /// ignore line the home's .gitignore lacks — /secrets.env, /projects/
+    /// and /.instrukt/ — keeping every other line, in a new home or an
+    /// existing one.
     Init(LayerArgs),
     /// Report the layer's findings; exits non-zero when there are any. With
-    /// --company, two kinds: the configuration's, among them each
-    /// local-only path the home's repository tracks or does not ignore, and
-    /// the findings of rendering the home's AGENTS.md from its working tree.
+    /// --company, two kinds: the configuration's, among them untracked or
+    /// ignored company.yaml and each local-only path the home's repository
+    /// tracks or does not ignore, and the findings of rendering the home's
+    /// AGENTS.md from its working tree.
     Validate(LayerArgs),
 }
 
@@ -678,10 +679,19 @@ fn validate(args: &LayerArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ctx.out.line(&finding.to_string())?;
     }
     // A company home's rendering is publication's to judge; this command
-    // reports its findings beside configuration's.
+    // reports its findings beside configuration's, without repeating
+    // company.yaml findings that `config::validate` already reported.
     let mut rendering = Vec::new();
     if let Some(name) = &args.company {
-        rendering = instrukt_core::publication::company_findings(&ctx.home.company_dir(name))?;
+        rendering = instrukt_core::publication::company_findings(&ctx.home.company_dir(name))?
+            .into_iter()
+            .filter(|finding| {
+                !matches!(
+                    finding.kind,
+                    instrukt_core::publication::RenderFindingKind::CompanyDocument { .. }
+                )
+            })
+            .collect();
         for finding in &rendering {
             ctx.out.line(&finding.to_string())?;
         }
