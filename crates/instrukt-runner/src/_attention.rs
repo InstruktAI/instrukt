@@ -80,6 +80,21 @@ fn finish_approval(
     state.write(|tx|{tx.execute("UPDATE approval_attention SET state=?3,failure=?4 WHERE todo_id=?1 AND decision_sequence=?2",params![todo,seq,outcome,failure]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})
 }
 
+fn has_pending_approval_work(state: &RunnerState) -> Result<bool, StateError> {
+    Ok(state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM approval_attention WHERE state='pending') \
+                 OR EXISTS(SELECT 1 FROM runtime_inputs WHERE kind='approval' \
+                 AND (state IN ('pending','selected','accepted') OR (state='entered' AND watch_run=1)))",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or(false))
+}
+
 /// A synchronous work command attempts attention only after its work transaction closed.
 pub fn deliver_approval_attention(
     home: &instrukt_core::home::Home,
@@ -88,6 +103,10 @@ pub fn deliver_approval_attention(
     work: Option<&dyn crate::interfaces::SessionBindings>,
     now: Timestamp,
 ) -> Result<(), SessionsError> {
+    let state = RunnerState::new(home);
+    if !has_pending_approval_work(&state)? {
+        return Ok(());
+    }
     let runtime = instrukt_core::config::Configuration::load_global(home)?.runner_runtime()?;
     let Some(invocation) = RuntimeInvocation::try_acquire(home)? else {
         return Ok(());
@@ -95,7 +114,7 @@ pub fn deliver_approval_attention(
     let adapter = runtimes.adapter(runtime.name(), env)?;
     approvals(&invocation, adapter.as_ref(), now)?;
     inputs::pump_all(&invocation, adapter.as_ref(), work, None, now)?;
-    settle_approvals(&RunnerState::new(home))?;
+    settle_approvals(&state)?;
     Ok(())
 }
 
@@ -111,4 +130,64 @@ pub(crate) fn settle_approvals(state: &RunnerState) -> Result<(), StateError> {
         settle_terminal_approvals(tx)?;
         tx.execute("UPDATE approval_attention SET failure=(SELECT i.failure FROM runtime_inputs i WHERE i.input_id=approval_attention.input_id AND (i.runtime || ':' || i.session)=approval_attention.target), state=CASE WHEN EXISTS (SELECT 1 FROM runtime_inputs i WHERE i.input_id=approval_attention.input_id AND (i.runtime || ':' || i.session)=approval_attention.target AND i.state IN ('accepted','entered')) THEN 'accepted' ELSE state END WHERE state='pending'",[]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::config::Env;
+    use instrukt_core::home::Home;
+
+    #[test]
+    fn deliver_approval_attention_skips_runtime_when_only_github_mentions_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let state = RunnerState::new(&home);
+        let session = SessionRef::parse("t3:mention-only").unwrap();
+        let now: Timestamp = "2026-11-27T10:00:00Z".parse().unwrap();
+
+        state
+            .write::<_, StateError>(|tx| {
+                inputs::retain(
+                    tx,
+                    &session,
+                    &Entry {
+                        id: "github-mention:todo-1:issue-comment:1",
+                        kind: InputKind::GitHubMention,
+                        assignment: None,
+                        source_at: None,
+                        arrived_at: now,
+                        intent: Intent::Asap,
+                        content: r#"{"mention":true}"#,
+                    },
+                )
+            })
+            .unwrap();
+
+        let empty_registry = crate::runtime::RuntimeRegistry::new();
+        deliver_approval_attention(&home, &Env::default(), &empty_registry, None, now).unwrap();
+
+        // Once an active approval input exists, the pre-check lets delivery proceed
+        // into runtime lookup (which fails against the empty registry).
+        state
+            .write::<_, StateError>(|tx| {
+                inputs::retain(
+                    tx,
+                    &session,
+                    &Entry {
+                        id: "approval:todo-1:1",
+                        kind: InputKind::Approval,
+                        assignment: None,
+                        source_at: None,
+                        arrived_at: now,
+                        intent: Intent::Asap,
+                        content: r#"{"approval":true}"#,
+                    },
+                )
+            })
+            .unwrap();
+        assert!(
+            deliver_approval_attention(&home, &Env::default(), &empty_registry, None, now).is_err()
+        );
+    }
 }
