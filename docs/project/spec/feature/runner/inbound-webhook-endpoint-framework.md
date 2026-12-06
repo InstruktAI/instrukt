@@ -49,8 +49,16 @@ state in its query that the receiver never logs). An undeclared
 domain, an unregistered project or
 a company without a home has no endpoint, even with valid signing material. An
 empty map creates none.
+<!-- planned-change:retire-modules-events-toggle -->
 Effective events-off sources are a plain finding and are not served; source
 configuration never overrides module enablement.
+<!-- change:retire-modules-events-toggle -->
+Declared sources are served only on the designated ingress computer when
+`runner.runtime` is configured or the computer acts as a receive-only ingress;
+on plain non-runner CLI machines without `runner.runtime` or ingress placement,
+source declarations validate as static configuration and create no NATS or
+receiver demand.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `verify` defaults to `native`; supported values are `native`, `github` and
 `hmac-sha256`. An unknown scheme such as `stripe` is a validation finding naming

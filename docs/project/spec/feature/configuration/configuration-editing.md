@@ -128,9 +128,15 @@ verb.
 
 ### Webhook and transport edits
 
+<!-- planned-change:retire-modules-events-toggle -->
 The same revision-checked patch validates raw source references before
 interpolation and checks the full effective event switch. Invalid source shapes,
 domain keys, verification schemes, conflicting name sources, layer placement or a source with events off refuse atomically.
+<!-- change:retire-modules-events-toggle -->
+The same revision-checked patch validates raw source references before
+interpolation. Invalid source shapes,
+domain keys, verification schemes, conflicting name sources, or wrong layer placement refuse atomically.
+<!-- /planned-change:retire-modules-events-toggle -->
 Ingress requires its signing references to have nonblank values in the protected
 secrets file of the declaring home: the machine's owner-only
 `~/.instrukt/secrets.env` for a project source, the company home's own file for
@@ -163,11 +169,19 @@ positions. Failed setup reports unmet prerequisites separately from the committe
 configuration; it never quietly changes the module switch or reports installation
 success. Ordinary config reads, patch and publication install no resources.
 
+<!-- planned-change:retire-modules-events-toggle -->
 A disable patch removes any conflicting webhook declarations atomically. It stops
 new module admissions; the agent's subsequent installation convergence withdraws
 only unneeded instrukt-owned units. Other projects' dependencies, all durable
 state and foreign services remain. A13's configuration skill selects participating
 computers and local agents; these CLI commands act only on their own computer.
+<!-- change:retire-modules-events-toggle -->
+A disable patch stops
+new module admissions; the agent's subsequent installation convergence withdraws
+only unneeded instrukt-owned units. Other projects' dependencies, all durable
+state and foreign services remain. A13's configuration skill selects participating
+computers and local agents; these CLI commands act only on their own computer.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Revision
 
@@ -264,6 +278,7 @@ But when it asks for a key a company home cannot declare
 Then it is told which keys it can declare there
 ```
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-CE5: Switching on event responses asks for the event transport first
 
 ```gherkin
@@ -273,6 +288,8 @@ Then the change is refused, nothing is written, and the agent is told which sett
 But when the machine names its event transport
 Then switching on event responses is accepted
 ```
+<!-- change:retire-modules-events-toggle -->
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### UC-CE3: Know whether a module's infrastructure is ready
 

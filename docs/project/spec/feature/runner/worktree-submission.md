@@ -75,6 +75,7 @@ Lifecycle transitions:
 
 ### Event emission and neutrality
 
+<!-- planned-change:retire-modules-events-toggle -->
 An admitted invocation appends one `runner.worktree_submitted` event carrying
 the submission facts to the runner's durable event log
 (`project/instrukt/spec/feature/runner/event-envelope`,
@@ -83,6 +84,17 @@ is disabled on the project, the durable submission fact and local event log
 entry are still recorded while subscriptions for that project remain inert and
 produce no standing-agent activation while `modules.events` is off
 (`project/instrukt/spec/feature/runner/event-activation`).
+<!-- change:retire-modules-events-toggle -->
+An admitted invocation appends one `runner.worktree_submitted` event carrying
+the submission facts to the runner's durable event log
+(`project/instrukt/spec/feature/runner/event-envelope`,
+`project/instrukt/spec/feature/runner/event-transport`). On a runner-enabled
+host (`runner.runtime` configured), `runner.worktree_submitted` activates
+subscribed standing agents automatically without a separate events opt-in; on a
+plain non-runner CLI machine without `runner.runtime` configured, the durable
+submission fact and local event log entry are still recorded while subscriptions
+remain inert (`project/instrukt/spec/feature/runner/event-activation`).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `instrukt repo submit` performs no workflow policing and no merge-readiness
 gating (`general/principle/trust-and-guardrails`). It checks no review verdict,

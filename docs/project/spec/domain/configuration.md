@@ -404,6 +404,7 @@ state supply no identity.
 - **The `company_repository` declaration:** `true` makes the repository a
   company's; `false`, `null` or no key leaves it an ordinary project; any other
   value is a finding naming the key.
+<!-- planned-change:retire-modules-events-toggle -->
 - **The company identity:** a company repository's project layer declares
   which company it is. The key is its `project` without the `company-`
   prefix, the inverse of the repository name generation gives
@@ -422,6 +423,26 @@ state supply no identity.
   so a clone and a candidate read what the home reads, and it is the only
   source of the key and the name a company plugin rendering takes
   (`project/instrukt/spec/domain/publication`).
+<!-- change:retire-modules-events-toggle -->
+- **The company identity:** a company repository's project layer declares
+  which company it is. The key is its `project` without the `company-`
+  prefix, the inverse of the repository name generation gives
+  (`company-<name>`); the name people write the company by is `company_name`,
+  one line of text that is not blank. `company_name` is project-only and valid
+  only beside `company_repository: true`. A company repository whose
+  `project` does not have the form `company-<key>` with a key of a company
+  key's grammar, or whose layer holds no valid `company_name`, has no company
+  identity. That is a `NoCompanyIdentity` finding naming the missing or invalid
+  identity key (`project` or `company_name`) and its repair, an `instrukt
+  config patch` of the project layer: `instrukt config validate` reports it, a
+  patch that would leave it is refused, and a layer that arrives with it
+  withholds only that home's event responses without withholding its other
+  capabilities (`project/instrukt/spec/feature/runner/work-dispatch`, Admitted
+  configuration). The identity is read from the committed document, so a clone
+  and a candidate read what the home reads, and it is the only source of the
+  key and the name a company plugin rendering takes
+  (`project/instrukt/spec/domain/publication`).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Prepared company overview source
 

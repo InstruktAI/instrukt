@@ -176,6 +176,7 @@ History extraction remains independently keyed by source identity and keeps its
 retained archives. A company's recorded conversation bindings select its runtime
 dialogue; raw business-chat archives are not a cold text source.
 
+<!-- planned-change:retire-modules-events-toggle -->
 Local extraction, lookup and search require no NATS and never require
 `modules.events`. Each always-on runtime environment owns its own history
 store: the operator home and each hosted company's home are separate owners
@@ -183,6 +184,15 @@ and scopes. A company environment neither joins nor connects to a shared
 multi-tenant history-search transport: its history starts no responder on the
 cluster NATS endpoint, opens no connection to it and contributes no messaging
 demand (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- change:retire-modules-events-toggle -->
+Local extraction, lookup and search require no NATS and never require a
+configured `runner.runtime`. Each always-on runtime environment owns its own
+history store: the operator home and each hosted company's home are separate
+owners and scopes. A company environment neither joins nor connects to a shared
+multi-tenant history-search transport: its history starts no responder on the
+cluster NATS endpoint, opens no connection to it and contributes no messaging
+demand (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 Platform Admin searches locally hosted companies whose confined Instrukt homes
 are directly readable on the current host by opening their history stores

@@ -19,10 +19,18 @@ The global-only `ingress.computer` names the existing stable instrukt machine ID
 not a hostname inferred at runtime. Only that computer serves source endpoints
 and the MCP sign-in return.
 The receiver checks placement before serving and exits when no longer ingress.
+<!-- planned-change:retire-modules-events-toggle -->
 A valid enabled nonempty source set supplies receiver demand, and so does
 `ingress.url` set on the ingress computer while events is on there; an empty
 map or disabled events does not. Installation/withdrawal mechanisms belong to
 S7.
+<!-- change:retire-modules-events-toggle -->
+A valid nonempty `webhooks:` source set supplies receiver demand on the ingress
+computer whenever `runner.runtime` is configured or the computer acts as a
+receive-only ingress, and so does `ingress.url` set there; an empty map or a
+non-runner, non-receive-only machine does not. Installation/withdrawal
+mechanisms belong to S7.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 The standalone receiver serves HTTP on `127.0.0.1` at global-only `ingress.port`.
 A local operator-controlled edge terminates TLS, filters abuse and forwards only
@@ -88,10 +96,17 @@ activates only on that computer, whatever `ingress.reactions` names.
 
 When the ingress and the reacting computer differ, they need different things:
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Computer | Needs | Does not need |
 | --- | --- | --- |
 | Ingress | What verification reads: each declaring project adopted and registered with its checkout, each declaring company home's `company.yaml`, and the signing values in the declaring home's owner-only secrets file, with events enabled for the declaring home | A runtime (`project/instrukt/spec/feature/runtime/adapter`), or any procedure run for an external fact |
 | Reacting computer | The homes the procedures run in: the registered project checkout or company home the fact's origin names, with its published procedures, the chosen runtime and events enabled for that home | Signing values, or a receiver |
+<!-- change:retire-modules-events-toggle -->
+| Computer | Needs | Does not need |
+| --- | --- | --- |
+| Ingress | What verification reads: each declaring project adopted and registered with its checkout, each declaring company home's `company.yaml`, and the signing values in the declaring home's owner-only secrets file | A runtime (`project/instrukt/spec/feature/runtime/adapter`), or any procedure run for an external fact |
+| Reacting computer | The homes the procedures run in: the registered project checkout or company home the fact's origin names, with its published procedures and configured `runner.runtime` | Signing values, or a receiver |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 Changing `ingress.reactions` or `ingress.computer` is a change the operator
 coordinates while nothing is in flight. It is supported only when no

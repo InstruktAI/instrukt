@@ -54,6 +54,7 @@ coordination carries references and verification findings.
 
 ### Runtime-neutral configuration work
 
+<!-- planned-change:retire-modules-events-toggle -->
 The skill reads configuration before asking questions and asks the developer
 only for unresolved intent or facts instrukt cannot answer: participating
 computers, desired module enablement (blueprint, default-on todos for adopted
@@ -62,6 +63,17 @@ reacting computer choice, operator-supplied cluster endpoint and project
 placement. Existing choices are kept unless the requested outcome changes them.
 An unset runtime is the one compiled into instrukt, so the skill does not ask
 for it; the agent's host does not select one, and an unknown name is a finding.
+<!-- change:retire-modules-events-toggle -->
+The skill reads configuration before asking questions and asks the developer
+only for unresolved intent or facts instrukt cannot answer: participating
+computers, runner runtime selection (`runner.runtime`, which enables event
+transport and standing procedure activation automatically), desired module
+enablement (blueprint, default-on todos for adopted project repositories, and
+default-on history), ingress and reacting computer choice, operator-supplied
+cluster endpoint and project placement. Existing choices are kept unless the
+requested outcome changes them. The agent's host does not select a runtime, and
+an unknown name is a finding.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 The selected `runner.runtime` chooses the configured action values rendered
 by `general/procedure/ai-to-ai-operations`, retrieved on demand by the skill. Each target still retains its own runtime
@@ -77,6 +89,7 @@ and `instrukt config validate [--global]` to record and check only the intended
 differences. Missing layers use `instrukt config init [--global]`. A stale
 revision requires a fresh read and recomputed difference.
 
+<!-- planned-change:retire-modules-events-toggle -->
 Offer history and todos like the other modules, explaining both default-on
 settings: history defaults on globally (demanding the local NATS server
 independently of events, with merged search traveling over the cluster NATS
@@ -89,6 +102,22 @@ pending slugs from a legacy TeleClaude workspace (`pending-slug-unknown`),
 assess each legacy slug against its real remaining need before migrating it into
 an instrukt todo or removing stale pending doc references — never blindly carry
 dead legacy slugs.
+<!-- change:retire-modules-events-toggle -->
+Offer history and todos like the other modules, explaining both default-on
+settings: history defaults on globally (demanding the local NATS server on
+operator computers for optional merged search over the cluster NATS endpoint;
+local history search needs no NATS), and todos defaults on for adopted project
+repositories (requiring GitHub and making `main` integrator-only). Event
+transport and standing procedure activation require no separate toggle and run
+automatically whenever `runner.runtime` is configured. A plain non-runner
+core-only setup leaves `runner.runtime` unset and explicitly disables
+`modules.history` and, per project (or globally), `modules.todos: false`. When
+`modules.todos` is active on an adopted repository and `instrukt docs validate`
+flags unknown pending slugs from a legacy TeleClaude workspace
+(`pending-slug-unknown`), assess each legacy slug against its real remaining
+need before migrating it into an instrukt todo or removing stale pending doc
+references — never blindly carry dead legacy slugs.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 Only enabled modules authorize their infrastructure. After recording
 desired settings, the local agent uses `instrukt install` with the module scope supported by

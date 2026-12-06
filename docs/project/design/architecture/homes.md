@@ -19,14 +19,23 @@ changes this map in the same delivery.
 
 ### Lanes
 
+<!-- planned-change:retire-modules-events-toggle -->
 | What travels | How it travels |
 |---|---|
 | Work inside a todo, between an orchestrator and its workers | The runtime. The orchestrator starts a worker, instructs it and receives its end. The worker's stamp in the work record is the evidence of what it did. |
 | A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner. |
 | A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to when `modules.events` carries it, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention or the runner's one recovery input) without requiring `modules.events`. |
+<!-- change:retire-modules-events-toggle -->
+| What travels | How it travels |
+|---|---|
+| Work inside a todo, between an orchestrator and its workers | The runtime. The orchestrator starts a worker, instructs it and receives its end. The worker's stamp in the work record is the evidence of what it did. |
+| A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner (always active whenever `runner.runtime` is configured). |
+| A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to on a runner-enabled host, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention or the runner's one recovery input). |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Homes
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Concern | Home | Specified in |
 |---|---|---|
 | Learning a fact from an outside system | The runner's sources. State that can be asked for is read each round with conditional requests. A signed webhook arrives through the ingress receiver. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework` |
@@ -44,6 +53,25 @@ changes this map in the same delivery.
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
+<!-- change:retire-modules-events-toggle -->
+| Concern | Home | Specified in |
+|---|---|---|
+| Learning a fact from an outside system | The runner's sources. State that can be asked for is read each round with conditional requests. A signed webhook arrives through the ingress receiver. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework` |
+| Showing instrukt's own state on an outside system | The owning context's reflection, decided from its own record: it writes where the record differs from what it last wrote there, or where a source's read shows that someone else changed it. It reads back only to confirm a write it just made or to settle one whose outcome it does not know. | `project/instrukt/spec/feature/work/github-record` |
+| Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
+| Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published by the recording command at once and again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
+| Saying which procedure reacts to which event | The procedure's frontmatter. | `project/instrukt/spec/feature/runner/procedure-subscription-routing` |
+| Starting a session, and replacing one that is gone | The runner's keyed start and rollover. | `project/instrukt/spec/feature/runner/session-continuity` |
+| Handing an event to a session | The runner's input log. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+| Starting a todo's orchestrator and bringing it back | The runner's pickup, read from the work record each round; an admitted GitHub mention on an active, unheld todo waiting at a human approval gate wakes or rolls over its bound orchestrator through the same keyed pickup path and hands the mention over through the runner's input log. | `project/instrukt/spec/feature/runner/work-dispatch`, `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+| Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
+| Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
+| Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
+| Keeping durable state | Two-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions) and optional `state/history.db` for searchable history indexing; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
+| Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
+| Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### No home yet
 
@@ -59,12 +87,22 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 - One home per concern. A second table, queue, schedule or module for a
   concern in the map is a defect, also when a spec prescribes it.
+<!-- planned-change:retire-modules-events-toggle -->
 - A fact reaches a standing agent from outside its own thread as an event.
   A fact for a todo's orchestrator reaches it as an event when `modules.events`
   carries it, or through the runner's pickup and input log for `modules.todos`-local
   inputs (an admitted GitHub mention or the runner's one recovery input),
   posting GitHub replies directly through the GitHub SDK without a local
   outbox, pre-effect intent table, feature-owned queue, or retry schedule.
+<!-- change:retire-modules-events-toggle -->
+- A fact reaches a standing agent from outside its own thread as an event
+  (always active whenever `runner.runtime` is configured). A fact for a todo's
+  orchestrator reaches it as an event on a runner-enabled host, or through the
+  runner's pickup and input log for `modules.todos`-local inputs (an admitted
+  GitHub mention or the runner's one recovery input), posting GitHub replies
+  directly through the GitHub SDK without a local outbox, pre-effect intent
+  table, feature-owned queue, or retry schedule.
+<!-- /planned-change:retire-modules-events-toggle -->
 - The orchestrator and its workers use the runtime. Events do not carry what
   the runtime already carries inside a todo.
 - A home is used through its published contract. A feature does not write

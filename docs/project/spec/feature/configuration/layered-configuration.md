@@ -55,11 +55,19 @@ doors (`sdlc/principle/design-fundamentals`, Fail Fast).
   in any published project checkout. Patching an unrelated key on a layer where
   the finding already stood (or patching `llm.screening` into compliance, or
   setting `modules.todos: false`) is not blocked by the pre-existing finding.
+<!-- planned-change:retire-modules-events-toggle -->
 - Loaded runner admission withholds only `todos` admission (`AdmittedProject::todos = false`
   on affected projects, and global `todos` withholding when global
   `modules.todos: true`) while leaving unrelated modules (`events`, `history`,
   `company`, `backup`, `review`) running; `instrukt todo` commands refuse
   naming the finding and door.
+<!-- change:retire-modules-events-toggle -->
+- Loaded runner admission withholds only `todos` admission (`AdmittedProject::todos = false`
+  on affected projects, and global `todos` withholding when global
+  `modules.todos: true`) while leaving unrelated capabilities (events, `history`,
+  `company`, `backup`, `review`) running; `instrukt todo` commands refuse
+  naming the finding and door.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Destructive runtime retention
 
@@ -81,6 +89,7 @@ or behavioral-extraction completion is a retention configuration value.
 
 ### Event enablement
 
+<!-- planned-change:retire-modules-events-toggle -->
 The effective `modules.events` switch is authoritative. Subscriptions remain in
 published documentation while off and produce no activation. A nonempty valid
 `webhooks:` map in a project layer or a company home adds receiver demand only
@@ -89,6 +98,23 @@ machine's global switch for a company home); a declaration with events off
 produces a plain validation finding naming that switch. An empty map adds no receiver demand. Source declarations never silently
 enable events. Installation and withdrawal are owned by
 `project/instrukt/spec/feature/runner/module-installation`; these schema rules install nothing.
+<!-- change:retire-modules-events-toggle -->
+Event transport and standing procedure activation are always active whenever
+`runner.runtime` is configured in the global layer (and intake/publication are
+active on a dedicated receive-only ingress computer where `ingress.computer`
+names this machine and `ingress.reactions` names another). There is no
+`modules.events` configuration toggle. On plain non-runner CLI machines without
+`runner.runtime` configured (and not acting as a receive-only ingress),
+subscriptions remain in published documentation and produce no activation, and
+neither NATS nor background runner services are required. A nonempty valid
+`webhooks:` map in a project layer or a company home adds receiver demand only
+on the designated ingress computer while events are active there; an empty map
+adds no receiver demand. `webhooks:` and `events.watch:` remain strictly opt-in
+with zero overhead when absent and never silently activate a runner on a
+non-runner machine. Installation and withdrawal are owned by
+`project/instrukt/spec/feature/runner/module-installation`; these schema rules
+install nothing.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Automatic review enablement
 
@@ -103,8 +129,13 @@ finding: no machine setting opts a repository in. The setting is independent of
 Each of these is a finding at `review.automatic`, in plain words naming what is
 missing:
 
+<!-- planned-change:retire-modules-events-toggle -->
 - the project's effective `modules.events` is off, since a review request is
   an event response;
+<!-- change:retire-modules-events-toggle -->
+- `runner.runtime` is not configured in the machine's global layer, since a
+  review request is delivered as an event on a runner-enabled host;
+<!-- /planned-change:retire-modules-events-toggle -->
 - the project's code is not on GitHub
   (`project/instrukt/spec/feature/work/github-record`);
 - the active published set for the project does not route
@@ -285,6 +316,7 @@ layer or company home never decides or overrides a machine's release channel
 
 ### Layer rules
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Key | Layer | Meaning owned by |
 | --- | --- | --- |
 | `schema_version` | each document | configuration |
@@ -319,6 +351,42 @@ layer or company home never decides or overrides a machine's release channel
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+<!-- change:retire-modules-events-toggle -->
+| Key | Layer | Meaning owned by |
+| --- | --- | --- |
+| `schema_version` | each document | configuration |
+| `agents.<name>.git_author` | global only | commit composition |
+| `backup` (required `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, `age_recipient`; optional `prefix`, `keep`, `time`) | global only | runner home backup |
+| `modules: {blueprint, todos, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint defaults off; core has no switch; events are always active when `runner.runtime` is configured) | both (project overrides global; either overrides defaults) | each module |
+| `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
+| `events.watch: [{remote, ref}]` | project only | runner |
+| `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
+| `company` | company home only; equals the home folder's name | configuration |
+| `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
+| `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |
+| `connectors.<name>` (optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
+| `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
+| `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
+| `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
+| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a runner-enabled host or module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
+| `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
+| `ticks` | global only | the runner |
+| `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
+| `runner.notify` | global only | the runner |
+| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter for CLI caller lookup without enabling runner events or NATS) | global only | runtime |
+| `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
+| `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
+| `runner.autostart` (mapping `{enabled, prep: {enabled, feature, change, bug, task}, work: {enabled, feature, change, bug, task}}`, every leaf boolean, no extra keys) | both; the project overrides | runner and work build-entry gate |
+| `project` | project only | docs and publication |
+| `requires` (modules the flavor needs) | project only | publication |
+| `board` (GitHub project `<owner>/<number>`; automatically set up and repaired with views) | project only | the `todos` module |
+| `github.apps` (App/bot public identities and protected private-key references), `github.project_app` (fallback App reference) | global only | work GitHub boundary; configuration stores and validates declarations |
+| `github.approvers` (GitHub logins) | project only | work |
+| `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
+| `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
+| `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+| `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
@@ -332,6 +400,7 @@ and rendered as a company's
 `project/instrukt/spec/feature/publication/agent-entrypoints`, What makes a
 repository a company home).
 
+<!-- planned-change:retire-modules-events-toggle -->
 `company_name` (one line of text that is not blank) is project only and
 valid only beside `company_repository: true`. With a `project` of the form
 `company-<key>`, it declares the repository's company identity: the company's
@@ -345,6 +414,22 @@ withholds the home's event responses, as a module finding withholds its
 module's work (`project/instrukt/spec/feature/runner/work-dispatch`, Admitted
 configuration), since prerequisites are checked where they enter
 (`sdlc/principle/design-fundamentals`, Fail Fast).
+<!-- change:retire-modules-events-toggle -->
+`company_name` (one line of text that is not blank) is project only and
+valid only beside `company_repository: true`. With a `project` of the form
+`company-<key>`, it declares the repository's company identity: the company's
+key and the name people write the company by
+(`project/instrukt/spec/domain/configuration`, The company identity). A
+company repository without a company identity has a `NoCompanyIdentity` finding
+naming the missing or invalid identity key (`project` or `company_name`),
+repaired by an `instrukt config patch` of the project layer:
+`instrukt config validate` reports it, a patch that would leave it is refused,
+and a layer that arrives with it withholds only that home's event responses
+without withholding its other capabilities
+(`project/instrukt/spec/feature/runner/work-dispatch`, Admitted configuration),
+since prerequisites are checked where they enter
+(`sdlc/principle/design-fundamentals`, Fail Fast).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 Runtime choice is global-only: a cloned repository does not decide which runtime
 executes on the machine. Procedures run checks as the project documents them;
@@ -352,6 +437,7 @@ there is no project-layer `actions` key. CI required checks remain the merge gat
 
 ### Event configuration values and cross-computer agreement
 
+<!-- planned-change:retire-modules-events-toggle -->
 A `nats` declaration is required where event responses are on: events travel
 over the local NATS server and the cluster endpoint `nats.cluster.url` names,
 which identifies one shared server; absence of the cluster endpoint uses the
@@ -373,6 +459,29 @@ that arrives with it through a commit is not admitted for event responses on tha
 computer; its todos and history are unaffected
 (`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked
 where they enter, never discovered by the running runner).
+<!-- change:retire-modules-events-toggle -->
+A `nats` declaration is required on runner-enabled hosts (where `runner.runtime`
+is configured) and receive-only ingress hosts: events travel over the local
+NATS server and the cluster endpoint `nats.cluster.url` names, which identifies
+one shared server; absence of the cluster endpoint uses the local server
+visibly. An unavailable configured endpoint is not absence. Installation writes
+the declaration wherever a runner-enabled host or module needs messaging
+(`project/instrukt/spec/feature/runner/module-installation`, Local NATS
+server); a command that needs the endpoints before installation has written it
+names `instrukt install` as the fix. instrukt uses no Redis: a global layer
+that still declares `redis` has an unknown-key finding at `redis`. Approvers
+are not configured: a project layer that still declares `approvals` has an
+unknown-key finding at `approvals`. Credentials remain references and expanded
+values are masked in reads and findings.
+
+While `runner.runtime` is configured (or the computer is a receive-only ingress)
+and the machine layer has no `nats` declaration yet, `config validate` and
+`config patch` permit recording desired `runner.runtime` configuration before
+`instrukt install` writes `nats`; `install --check` reports the unmet local NATS
+dependency, and runner admission withholds only event transport and activation
+with an `EventsNeedTransport` finding at `nats` naming `instrukt install`,
+leaving todos, history, backup, and company connectors running unaffected.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `ingress.computer` is the existing stable instrukt machine ID. `ingress.reactions`
 names, by the same kind of ID, the one computer that activates procedures for
@@ -413,12 +522,21 @@ never taken from a body field. Sources use native `{name, payload}`, a payload
 field through `name_from`, fixed `name`, or GitHub normalization through
 `verify: github`, as defined by the inbound framework.
 
+<!-- planned-change:retire-modules-events-toggle -->
 Invalid domains, unknown verification schemes, conflicting name sources, misplaced keys, malformed references, unreadable ingress
 values and configured sources with effective events off are findings. Unknown
 keys remain findings; no direction or `sources` subkey is accepted. The typed
 configuration also generates editor schemas. Schema validation itself starts
 no receiver, NATS server or scheduler; infrastructure convergence belongs to
 `project/instrukt/spec/feature/runner/module-installation`.
+<!-- change:retire-modules-events-toggle -->
+Invalid domains, unknown verification schemes, conflicting name sources, misplaced keys, malformed references, and unreadable ingress
+values are findings. Unknown
+keys remain findings; no direction or `sources` subkey is accepted. The typed
+configuration also generates editor schemas. Schema validation itself starts
+no receiver, NATS server or scheduler; infrastructure convergence belongs to
+`project/instrukt/spec/feature/runner/module-installation`.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Enablement and installation demand
 
@@ -427,6 +545,7 @@ computer is owned by
 `project/instrukt/spec/feature/runner/module-installation`. `ticks: on` permits
 the shared minute wake-up only while that demand needs it.
 
+<!-- planned-change:retire-modules-events-toggle -->
 A revision-checked patch records desired enablement, never successful setup.
 The configuration agent follows it with `instrukt install` to converge dependencies
 and `instrukt install --check` to verify them. Disable stops workload admission;
@@ -434,6 +553,14 @@ explicit convergence removes only owned units with no remaining enabled demand,
 retaining data and foreign services. Disabling events with sources declared
 requires removing those source declarations in the same valid patch. No new
 installer toggle, shared configuration layer or runtime detection is added.
+<!-- change:retire-modules-events-toggle -->
+A revision-checked patch records desired enablement, never successful setup.
+The configuration agent follows it with `instrukt install` to converge dependencies
+and `instrukt install --check` to verify them. Disable stops workload admission;
+explicit convergence removes only owned units with no remaining enabled demand,
+retaining data and foreign services. No new
+installer toggle, shared configuration layer or runtime detection is added.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Runtime choice
 
@@ -655,6 +782,15 @@ global document directing to `instrukt install`; it changes neither per-thread
 state nor runtime content. Only the global schema advances for this setting
 change; project and company documents retain their own versions.
 
+<!-- planned:retire-modules-events-toggle -->
+The global and project schemas' forward conversion consumes and removes the
+retired `modules.events` key (whether `true` or `false`) and any `events` entry
+under `requires` without error, removing an emptied `modules` or `requires`
+mapping/list while preserving every other setting. A current-schema global or
+project document carrying `modules.events` or `requires: [events]` fails
+validation as an unknown key / unknown module.
+<!-- /planned:retire-modules-events-toggle -->
+
 ### Environment
 
 `INSTRUKT_NOW=<RFC 3339>` overrides the clock, for verification and
@@ -856,6 +992,19 @@ And admitted project and global configuration withholds todos while leaving unre
 And configuration patching refuses enabling todos without valid llm.screening or breaking llm.screening while todos are on
 But patching llm.screening into validity or disabling modules.todos is accepted
 ```
+
+<!-- planned:retire-modules-events-toggle -->
+### UC-CL16: Migrate legacy modules.events out of older global and project configuration and reject it on current schemas
+
+```gherkin
+Given an older global or project configuration declares modules.events as true or false
+When the configuration is validated, read, or upgraded through instrukt install
+Then forward migration strips modules.events cleanly while preserving every other setting and succeeds without manual edits
+But when a current-schema global or project configuration declares modules.events
+Then configuration validation reports an unknown key at modules.events and configuration writes refuse it
+```
+<!-- /planned:retire-modules-events-toggle -->
+
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a
