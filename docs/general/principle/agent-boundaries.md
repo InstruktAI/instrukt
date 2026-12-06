@@ -18,7 +18,7 @@ An agent operates within the boundaries of its role, identity, and surface, gove
 
 - **Published company surfaces** (company-facing shared instructions, published company skills, and company home knowledge under `docs/project/`) stay strictly on the company side: they carry only the company's own business, its documented systems, and its documented company-side agents — never platform internals, host paths, platform CLI tooling, shared doctrine collections, or platform-administration paths.
 - **Hosted company roles** (such as `general/procedure/company-assistance`) hold only the authorized host-side operating awareness supplied by their role procedure — such as their frontstage reply commands, connected service access, and company-knowledge reading and proposal workflow — never platform administration or cross-company awareness.
-- **Write authority across every company role** stops at the company's own repository and connected services. Neither a cloud agent, a hosted company agent, nor a company administrator modifies platform configuration, host machinery, or shared or domain doctrine; a company administrator administers only that company's workspace and knowledge, never the platform.
+- **Write authority across every company role** never crosses into platform ownership. Each company role writes only within the company-scoped surfaces its role and permissions authorize; neither a cloud agent, a hosted company agent, nor a company administrator modifies platform configuration, host machinery, or shared or domain doctrine. A company administrator administers only that company's workspace, services, and knowledge, never the platform.
 
 ## Rationale
 

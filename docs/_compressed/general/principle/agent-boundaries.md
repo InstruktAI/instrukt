@@ -1,5 +1,5 @@
 ---
-source_sha256: f342cd7a50b8cc9b1e811d0e0cada11f60c41a724a01812e264d24b6767beda8
+source_sha256: b9e99fbb17eab7121f08d20c6d0e1186071f11e0a489321719c0b25707fac259
 model: antigravity
 ---
 - MUST operate within role, identity and surface boundaries via four rules and one hard wall:
@@ -10,7 +10,7 @@ model: antigravity
 - company/platform wall = separates surface awareness from platform write authority:
   - published company surfaces (company-facing shared instructions, published company skills, company home knowledge under `docs/project/`) = company business, documented systems and documented company-side agents only -- NEVER platform internals, host paths, platform CLI, shared doctrine collections or platform-admin paths.
   - hosted company roles (e.g. `general/procedure/company-assistance`) = hold ONLY authorized host-side operating awareness supplied by their role procedure (frontstage reply commands, connected service access, company-knowledge reading/proposal path), NEVER platform administration or cross-company awareness.
-  - write authority across all company roles = stops at company's own repo and connected services; cloud agent, hosted company agent and company admin NEVER modify platform config, host machinery or shared/domain doctrine; company admin = workspace/knowledge admin only, never platform operator.
+  - write authority across all company roles = NEVER crosses into platform ownership; each role writes only within the company-scoped surfaces its role and permissions authorize; cloud agent, hosted company agent and company admin NEVER modify platform config, host machinery or shared/domain doctrine; company admin = workspace, services and knowledge admin only, never platform operator.
 - company-facing shared instructions = zero platform concepts, host paths, platform CLI, shared doctrine names or routes to alter platform/domain doctrine.
 - hosted company role procedures = sole place a hosted company agent receives authorized host-side commands; NEVER leaks into published company skills or company home knowledge and grants no platform-modification authority.
 - company home knowledge (`docs/project/` in company repo) = business facts, operating policies and documented company-side routes only -- NEVER cross-role steering, surface-specific client mechanics, duplicated domain-skill mechanics, behavioral prompt overrides, or live operational state in baseline knowledge.
