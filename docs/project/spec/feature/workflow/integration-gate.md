@@ -342,6 +342,7 @@ Then it judges whether the failure warrants a bug
 And when warranted it records the bug work once, reusing matching existing work
 ```
 
+<!-- planned-change:native-subthread-commit-review -->
 ### UC-IG7: A developer's agent decides whether its commit owes review
 
 ```gherkin
@@ -354,6 +355,20 @@ But when a commit reaches integration with neither a review nor a declared decis
 Then it is held back and the agent that authored it is asked to decide
 And no review of it starts unless that agent asks for one
 ```
+<!-- change:native-subthread-commit-review -->
+### UC-IG7: A developer's agent decides whether its commit owes review
+
+```gherkin
+Given a developer's project has opted in to automatic review
+And their agent committed a change it judged to owe no review and declared why when committing
+And every other commit integrated with it has an agent of theirs that can decide for it
+When the change reaches integration
+Then it is integrated without a review being started for it
+But when a commit reaches integration with neither a review nor a declared decision
+Then it is held back and the agent that authored it is asked to decide
+And no automatic review starts while that agent can still decide
+```
+<!-- /planned-change:native-subthread-commit-review -->
 
 ## Known caveats
 

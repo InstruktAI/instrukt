@@ -94,10 +94,17 @@ overhead.
 Every commit carries its author's review-routing choice, the either-or of
 `general/policy/commits`, which the command takes when committing.
 
+<!-- planned-change:native-subthread-commit-review -->
 | Option | The choice | What it records |
 | --- | --- | --- |
 | `--review` | The commit goes to the independent review of a head that contains it: a requested review, or a todo's build review. | Nothing. |
 | `--exempt <basis>` | The commit owes no independent review, for the stated basis. | The commit's exemption with that basis, through work's admission (`project/instrukt/spec/feature/work/github-apps`, Admission of review evidence). |
+<!-- change:native-subthread-commit-review -->
+| Option | The choice | What it records |
+| --- | --- | --- |
+| `--review` | The commit goes to the independent review of a head that contains it: a delegated commit review, or a todo's build review. | Nothing. |
+| `--exempt <basis>` | The commit owes no independent review, for the stated basis. | The commit's exemption with that basis, through work's admission (`project/instrukt/spec/feature/work/github-apps`, Admission of review evidence). |
+<!-- /planned-change:native-subthread-commit-review -->
 
 - **In an adopted project** exactly one of them is required. Without either,
   nothing is committed and the refusal names both options and
