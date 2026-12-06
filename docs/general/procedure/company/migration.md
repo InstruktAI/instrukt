@@ -12,55 +12,58 @@ visibility: public
 
 ## Goal
 
-Move one hosted company cleanly from a source host box to a destination host box (for example from an operator's trial Mac Mini to a company owner's Mac Mini or a cloud host box) with its `instrukt` state, conversations, runtime threads, and provider logins intact, and without two guests ever answering the company's channels at once.
+Move one hosted company cleanly from a source host box to a destination host box (for example from an operator's trial Mac Mini to a company owner's Mac Mini or a cloud host box) across one single quiesced cutover boundary — preserving all acknowledged `instrukt` state, conversations, runtime threads, provider logins, and git work with zero dual-active connector overlap.
 
 ## Preconditions
 
-- Source company guest is running (or its host storage is readable) and operator access is available on both the source and destination host boxes.
-- The destination host box is ready to host an isolated Linux guest under `general/procedure/company/hosting`.
-- Every secret, backup encryption key, and passkey moves only through owner-only storage or private secret entry (`general/policy/onboarding`) — never through chat or committed files.
+- Operator access is available on both the source and destination host boxes, and the source company guest is running (or its storage is readable).
+- The destination host box satisfies `general/procedure/company/hosting` (including verified filesystem and egress isolation).
+- Every secret, backup credential, and age private identity moves only through owner-only storage or private secret entry (`general/policy/onboarding`) — never through chat or committed files.
 
 ## Steps
 
-1. **Choose the transfer mode.**
-   - **Default (always safe, works across `arm64` <-> `x86_64` and across Lima/OrbStack/Incus):** Provision a fresh Linux guest on the destination host box (`general/procedure/company/hosting`, Steps 1–3 and base tool installation of Step 4) and transfer the three portable state roots below.
-   - **Same-architecture, same-backend clone (optional shortcut):** Only when both host boxes share the same CPU architecture and guest backend (such as Apple Silicon Mac Mini -> Apple Silicon Mac Mini on Lima, or Incus -> Incus on matching arch), you may export/import the guest image directly, then jump straight to Steps 5–6 to verify cutover and remote links. Always verify git cleanliness in Step 2 first.
+1. **Choose the transfer mode and prepare the destination without starting services.**
+   - **State-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus backends):** Provision a fresh Linux guest for `<key>` on the destination host box following `general/procedure/company/hosting` (Steps 1–3, including isolation proof, plus installing Docker, `instrukt`, the runtime, and agent CLIs from Step 4). Do **not** run `instrukt install` with company connectors or start the runner/runtime yet.
+   - **Same-architecture, same-backend image clone (optional shortcut):** Permitted only when both host boxes share the same CPU architecture and guest backend (such as Apple Silicon Lima -> Apple Silicon Lima, or matching-arch Incus -> Incus). Do **not** export or import the image until Step 2 quiesces and disables the source guest, and keep imported guest services stopped until Step 5 verifies the source remains durably inactive.
 
-2. **Pre-flight the source guest before stopping anything.**
-   - Inspect every git repository inside the source guest (`~/.instrukt/companies/<key>/` and every checkout under `projects/`): commit and push any wanted local work, or confirm with the owner what uncommitted state can be discarded, because state-bundle migration re-clones repositories from remotes.
-   - Record the company's repository remote URLs and any project repository remote URLs needed on the destination guest.
-   - Confirm offsite backup credentials and the age identity key are available if using `instrukt backup run` / `instrukt backup restore`.
+2. **Quiesce and disable the source guest (mandatory single cut point for both modes).**
+   - While still live, do a quick warm check that destination prerequisites and any required backup credentials / age private identity are on hand to keep downtime brief.
+   - Stop **and disable** the source guest's `instrukt` runner service (including its OS boot/wake-up service registration so reboots or ticks cannot restart it) and stop its agent runtime service cleanly. Wait for in-flight turns to drain or stop, and verify no `instrukt` runner, connector, or runtime process is running inside the source guest (`general/principle/grounding`).
+   - Do **not** delete the source guest; keep it stopped and disabled as the pre-cutover rollback point.
 
-3. **Prepare the destination guest (kept stopped from connectors).**
-   - Provision the fresh Linux guest for `<key>` on the destination host box using `general/procedure/company/hosting` (Steps 1–3 plus installing Docker, `instrukt`, the runtime, and agent CLIs — do **not** start `instrukt run` or connect messaging yet so the source and destination never run concurrently).
+3. **Finalize git work and capture the quiesced source state (from the single cut point).**
+   - **Final git check (both modes):** With the source guest stopped from making new writes, inspect `~/.instrukt/companies/<key>/` and every repository under `projects/`. Commit and push any wanted work (or confirm with the company owner what uncommitted work may be discarded), and record all repository remote URLs and HEAD commits.
+   - **Same-backend clone mode:** Export the quiesced guest image from the stopped source host box, import it onto the destination host box while keeping its runner and runtime services stopped/disabled (verify isolation rules on the destination host box per `general/procedure/company/hosting` Step 3), then proceed to Step 5.
+   - **State-bundle mode — choose the `~/.instrukt/` transfer route that matches source configuration:**
+     - *Route A (offsite encrypted backup configured):* Record the source guest's `~/.instrukt/state/machine-id`, run `instrukt backup run` against the quiesced home, and record the published validated generation key printed by the command.
+     - *Route B (no offsite backup configured):* Verify SQLite integrity (`PRAGMA integrity_check`) on every `*.db` and `*.sqlite` store under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`, and stage an encrypted direct transfer (such as `scp`/`rsync` over the private overlay network) of the irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, and company home local files `company.yaml`, `secrets.env`, `.instrukt/`), omitting regenerable caches and published docs.
+   - **State-bundle mode — capture runtime and provider logins from the same quiesced cut point:** Copy the runtime data directory (for example `~/.t3/userdata`) and provider CLI login directories (for example `~/.claude`, `~/.codex`) over an encrypted host-to-host channel preserving owner-only permissions (`0700`/`0600`).
 
-4. **Freeze the source guest and transfer the three portable state roots.**
-   - Inside the source guest, run `instrukt backup run` (or stop the runner and capture an offline consistent copy if offsite backup is not configured) so `~/.instrukt/` — `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/instrukt.db`, optional `state/history.db`, and company home local state — is snapshotted consistently.
-   - Stop the source guest's `instrukt` runner and agent runtime service cleanly so no new turns, SQLite writes, or Slack/connector replies occur during copy. Do **not** delete the source guest yet; keep it stopped as the rollback point.
-   - Transfer the three state roots to the destination guest over an encrypted channel (offsite encrypted backup for `~/.instrukt/`; encrypted transfer such as `scp`/`rsync` over Tailscale SSH for the runtime and login directories), preserving owner-only permissions (`0700`/`0600`):
-     1. **`~/.instrukt/`** — restore with `instrukt backup restore` (verified SQLite integrity on every restored database).
-     2. **Runtime data directory** (for example `~/.t3/userdata`, carrying projects, threads, and server keys).
-     3. **Provider CLI login directories** (for example `~/.claude`, `~/.codex`, carrying the company's BYOS logins).
+4. **Restore the state bundle into the destination guest (state-bundle mode only).**
+   - **`~/.instrukt/` on Route A (offsite backup):** On the destination guest (runner still stopped), read `instrukt config -h`, `instrukt secrets -h`, and `instrukt backup restore -h` (`general/policy/context-retrieval`). Configure matching offsite `backup` settings and store the bucket credentials via private secret entry, then run `instrukt backup restore` targeting the recorded source machine ID or exact generation key and supplying the age private identity via its private path/stdin interface. Confirm every restored SQLite database passed integrity verification.
+   - **`~/.instrukt/` on Route B (direct encrypted copy):** Place the copied `~/.instrukt/` state into the destination guest preserving owner-only permissions (`0700`/`0600`), and run `PRAGMA integrity_check` on every restored `*.db` and `*.sqlite` database before continuing. Do **not** invoke `instrukt backup restore` on Route B.
+   - **Runtime data and provider logins:** Place the transferred runtime data directory and provider CLI login directories into the destination guest with preserved owner-only permissions.
+   - **Reconstruct git checkouts without overwriting local files:** Clone the company repository and project repositories to their target HEADs into clean staging paths or initialize remotes cleanly so restored gitignored local files (`company.yaml`, `secrets.env`, `.instrukt/`) inside `~/.instrukt/companies/<key>/` remain intact; confirm `git status` shows clean tracked trees matching the recorded HEAD commits.
 
 5. **Converge the destination guest and cut over.**
-   - Re-clone the company repository into `~/.instrukt/companies/<key>/` (and any repositories under `projects/`), keeping gitignored local files (`company.yaml`, `secrets.env`, `.instrukt/`) intact from the restore.
-   - Adopt and sync doctrine repositories (`instrukt sync`), run `instrukt install`, and confirm `instrukt install --check` and `instrukt config validate --company <key>` report zero findings.
-   - Start the runtime and `instrukt` runner on the destination guest while the source guest remains stopped.
-   - Verify `instrukt events status` shows every company connector connected and healthy.
-   - Re-link the operator's remote runtime UI to the destination guest (and verify any technical company owner's direct link if used).
+   - Re-verify on the source host box that the source guest's runner and runtime remain stopped and disabled (zero chance of dual-active connectors).
+   - Inside the destination guest, adopt and publish doctrine repositories (`instrukt sync`), validate configuration (`instrukt config validate`), and run `instrukt install` (which converges and starts/restarts the managed runner service when connectors are declared) followed by an installation check. Confirm zero findings.
+   - Verify `instrukt events status` reports every company connector connected and healthy, and re-link the operator's remote runtime UI to the destination guest (plus any technical company owner's direct link).
 
-6. **Prove live operation, then retire the source guest.**
-   - Prove at least one live company interaction on the destination guest (connector answer + tool call under a member's own login, and one check that prior thread history is visible in the runtime UI).
-   - Confirm offsite `instrukt backup run` succeeds from the destination guest.
-   - Only after live proof succeeds, remove the stopped source guest from the old host box and prune its stale remote link (`general/policy/shared-machine-resources`).
+6. **Verify transferred state and live operation, then retire the source guest.**
+   - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.
+   - Prove at least one live company interaction on the destination guest (connector answer + tool call under a member's own login).
+   - Confirm offsite `instrukt backup run` succeeds from the destination guest (when configured).
+   - Only after verification and live proof succeed, remove the stopped source guest from the old host box and prune its stale remote link (`general/policy/shared-machine-resources`).
 
 ## Outputs
 
-- The company guest running live on the destination host box with restored `instrukt` state, runtime threads, and provider logins; zero duplicate replies during cutover; live proof confirmed; and the old source guest retired.
+- The company guest running live on the destination host box with verified single-cut-point `instrukt` state, runtime threads, provider logins, and git checkouts; zero dual-active connector overlap; live proof confirmed; and the source guest retired.
 
 ## Recovery
 
-- **Destination fails validation or connector admission before cutover:** Leave the destination stopped, fix the reported prerequisite, or start the untouched source guest again to resume service immediately with zero data loss.
+- **Destination fails restore, validation, or admission before serving live traffic:** Leave the destination stopped and disabled. Re-enable and start the untouched source guest to roll back with zero data loss, then diagnose the destination prerequisite.
+- **Issue discovered after the destination has served live traffic:** Rollback to the stopped source guest is **no longer lossless** because the source lacks turns acknowledged on the destination; repair forward on the destination guest instead of restarting the stale source.
 - **Restored provider login rejected after move:** Re-sign that provider CLI in once inside the destination guest using the company's account (`general/procedure/company/hosting`, Step 4) without touching other restored state.
-- **Cross-architecture binary or cache mismatch in copied directories:** Remove only regenerable caches/binaries and reinstall the tools for the destination architecture; never delete restored SQLite databases, `secrets.env`, or login tokens.
-- **Accidental dual-active connectors:** Stop the source guest's runner immediately, verify `instrukt events status` on the destination guest alone, and check the company channel for any duplicate message that needs clarification.
+- **Cross-architecture binary or cache mismatch in copied directories:** Remove only regenerable caches/binaries and reinstall tools for the destination architecture; never delete restored SQLite databases, `secrets.env`, or login tokens.
+- **Accidental dual-active connectors:** Stop and disable the source guest's runner immediately, verify `instrukt events status` on the destination guest alone, and clarify any duplicate message in the company channel.

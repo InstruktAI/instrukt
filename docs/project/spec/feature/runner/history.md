@@ -184,10 +184,14 @@ multi-tenant history-search transport: its history starts no responder on the
 cluster NATS endpoint, opens no connection to it and contributes no messaging
 demand (`project/instrukt/spec/feature/runner/module-installation`).
 
-Platform Admin searches hosted companies by opening their history stores
-read-only from the host and keeps company identity on each result. Host search
-never upgrades, migrates, compacts, catches up or otherwise writes a company's
-store. Unavailable or incompatible company stores are reported individually
+Platform Admin searches locally hosted companies whose confined Instrukt homes
+are directly readable on the current host by opening their history stores
+read-only from the host and keeps company identity on each result. Independently
+hosted company Linux guests (`project/instrukt/design/architecture/company-hosting`)
+keep their own `state/history.db` inside each guest and are searched locally
+inside that guest (host search does not traverse remote runtime peer links).
+Host search never upgrades, migrates, compacts, catches up or otherwise writes a
+company's store. Unavailable or incompatible company stores are reported individually
 without mixing their identity into another company's results, keeping the two
 refusal doors distinct: an existing store at an earlier schema version (or
 holding an interrupted write's rollback journal on a snapshot read) directs to

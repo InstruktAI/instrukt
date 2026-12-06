@@ -749,15 +749,19 @@ live dispatch and company input handling; no work, history or company database
 transaction crosses an external runtime operation.
 
 Each isolated company environment's persistent home contains its own history
-and maintenance stores. Company hosting supplies their confined locations
-opened read-only (`Opening::Quiet`); runner supplies read-only,
-company-attributed host search. Companies use no shared multi-tenant history
-transport. Optional operator-node merged search retains its private transport
-under `project/instrukt/spec/feature/runner/history`. Host search adds no
-central archive, source extraction or owner-side upgrade: an older company
-store is reported individually with the owner-side `instrukt install` door,
-and a current-schema store with unfinished dialogue-selection pruning or
-pending reclamation is reported with the owner-side history-maintenance door.
+and maintenance stores. For company homes whose confined folders are locally
+accessible on the current host, company's host catalog supplies their confined
+locations opened read-only (`Opening::Quiet`) and runner supplies read-only,
+company-attributed host search (`UC-HI5`). Independently hosted Linux guests
+(`project/instrukt/design/architecture/company-hosting`) hold their own
+`state/history.db` inside each guest and are searched locally inside each guest
+rather than over remote runtime peer links. Companies use no shared multi-tenant
+history transport. Optional operator-node merged search retains its private
+transport under `project/instrukt/spec/feature/runner/history`. Host search adds
+no central archive, source extraction or owner-side upgrade: an older company
+store is reported individually with the owner-side `instrukt install` door, and
+a current-schema store with unfinished dialogue-selection pruning or pending
+reclamation is reported with the owner-side history-maintenance door.
 
 The module-installation contract supplies periodic history demand; the
 retention setting itself creates no independent daemon or native scheduler.
