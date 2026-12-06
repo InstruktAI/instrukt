@@ -117,8 +117,7 @@ fn valid_tree(repo: &Repo) {
     )
     .write(
         "docs/domain/acme/index.yaml",
-        "description: The acme way of working.\nskill: false\nexpanded: [acme/policy/rules]\n\
-             listed: [acme/procedure/listen, acme/procedure/work/overview]\n",
+        "description: The acme way of working.\nskill: false\nexpanded: [acme/policy/rules]\n",
     )
     .write(
         "docs/project/spec/feature/thing.md",
@@ -141,6 +140,10 @@ fn valid_tree(repo: &Repo) {
             "\n<!-- planned:build-thing -->\nAdded.\n<!-- /planned:build-thing -->\n\n\
                  <!-- planned-change:rework-shape -->\nOld.\n<!-- change:rework-shape -->\nNew.\n\
                  <!-- /planned-change:rework-shape -->\n",
+        )
+        .replace(
+            "# Sample — Design\n",
+            "# Sample — Design\n\n## Required reads\n\n- acme/procedure/listen\n- acme/procedure/work/overview\n",
         ),
     )
     .write(
@@ -724,7 +727,7 @@ fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
     )
     .write(
         "docs/domain/acme/index.yaml",
-        "agents: {}\nexpanded: [general/policy/top]\nlisted: [acme/procedure/listen]\ncompression: [baseline]\nskill: null\n",
+        "agents: {}\nexpanded: [general/policy/top]\nlisted: [acme/procedure/listen, acme/procedure/work/overview]\ncompression: [baseline]\nskill: null\n",
     )
     .write(
         "docs/project/index.yaml",
@@ -783,7 +786,7 @@ fn a_required_read_another_required_read_already_brings_is_reported() {
     .write(
         "docs/domain/acme/index.yaml",
         "description: The acme way of working.\nexpanded: [acme/policy/rules]\n\
-         listed: [acme/procedure/listen, acme/procedure/work/overview, acme/concept/overlap]\n",
+         listed: [acme/concept/overlap]\n",
     );
     let run = validate(&env, &repo, &[]);
     assert!(!run.success, "{}", run.err);
@@ -1103,15 +1106,11 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     )
     .write(
         "docs/domain/crew/procedure/lead.md",
-        &snippet("procedure", "role: lead\nactivation_trigger: When work is led.\n", ""),
+        &snippet("procedure", "role: lead\n", ""),
     )
     .write(
         "docs/domain/crew/procedure/review.md",
-        &snippet(
-            "procedure",
-            "role: reviewer\nactivation_trigger: When work is reviewed.\n",
-            "",
-        ),
+        &snippet("procedure", "role: reviewer\n", ""),
     )
     .write(
         "docs/domain/crew/index.yaml",
@@ -1119,11 +1118,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     )
     .write(
         "docs/project/procedure/check.md",
-        &snippet(
-            "procedure",
-            "role: checker\nactivation_trigger: When checking.\n",
-            "",
-        ),
+        &snippet("procedure", "role: checker\n", ""),
     )
     .write(
         "docs/project/index.yaml",
@@ -1158,11 +1153,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
 
     repo.write(
         "docs/project/procedure/check.md",
-        &snippet(
-            "procedure",
-            "role: haunter\nactivation_trigger: When checking.\n",
-            "",
-        ),
+        &snippet("procedure", "role: haunter\n", ""),
     )
     .write(
         "docs/project/concept/bad.md",
@@ -1182,11 +1173,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     std::fs::remove_file(repo.path().join("docs/project/concept/bad.md")).unwrap();
     repo.write(
         "docs/project/procedure/check.md",
-        &snippet(
-            "procedure",
-            "role: checker\nactivation_trigger: When checking.\n",
-            "",
-        ),
+        &snippet("procedure", "role: checker\n", ""),
     );
 
     // Clause 2: default docs validate (without --no-todo-lookup) against the empty home
