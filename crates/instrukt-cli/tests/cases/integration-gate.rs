@@ -931,31 +931,31 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
         "no review of it starts while the agent has not asked for one"
     );
 
-    // Once the agent asks, the review it asked for is requested.
-    let report = project.report("parser-review.md", None);
-    let base = project.repo.git(["merge-base", &undecided, "main"]);
+    // Once the author delegates an independent commit-reviewer sub-thread, that
+    // reviewer records its approving verdict via `instrukt review record`,
+    // settling the candidate without automatic runner dispatch.
     project
-        .env
-        .instrukt(&work)
-        .env("T3CODE_THREAD_ID", "author-a")
-        .args(["review", "start", "--worktree"])
-        .arg(&work)
-        .args([
-            "--branch",
-            "author-work",
-            "--head",
-            &undecided,
-            "--base",
-            &base,
-            "--report",
-        ])
-        .arg(&report)
-        .assert()
+        .record("reviewer-child", &undecided, "approve")
         .success();
     project.tick();
+    let settled = project
+        .as_session("anyone")
+        .args(["review", "show", &undecided])
+        .assert()
+        .success();
+    let base = project.repo.git(["merge-base", &undecided, "main"]);
+    log_snapshot!(
+        "uc-ig7-delegated-verdict",
+        String::from_utf8(settled.get_output().stdout.clone())
+            .unwrap()
+            .replace(&base, "<pinned base>")
+    );
     assert_eq!(
-        project.rt.started_count(),
-        started + 1,
-        "the reviewer of the head the agent asked about is started"
+        (
+            logged(&project, "runner.review_needed", &undecided),
+            project.rt.started_count()
+        ),
+        (0, started),
+        "no automatic review starts once the delegated reviewer settles the candidate"
     );
 }
