@@ -24,6 +24,12 @@ These layers describe search responsibility independently of a runtime,
 project, storage engine or chat provider. A system's feature contracts own
 selection evidence, capture guarantees, isolation and cleanup conditions.
 
+An agent searches the active-work layer through the configured runtime
+action below, and the human–agent dialogue layer with
+`instrukt history search` where the history module is on.
+
+<!-- @config: runtime.look_around -->
+
 ## Why
 
 The layers answer different questions: what people said in the business,

@@ -1,6 +1,6 @@
 ---
-source_sha256: c77660fbc35ee55e1b752f2ef0cbd6fc89319aaba286e559a93b35ef5855a3e0
-model: gpt-6.2-sol
+source_sha256: f84feed106260b77c003de6d63d2604e9d247d6550dc2a310f0d2981233e9284
+model: claude-fable-5-2
 ---
 - consequential claim = assertion steering next action | entering durable record (artifact, commit message, todo, stamp, snippet, session directive).
 - MUST before consequential claim resolve to inspected evidence (source/command/artifact/output, specifically re-inspectable) | human intent (own words current session, otherwise steward-authored intent artifact todo `input` / approved `prd`, behavioral outcome only, factual/quantitative claims still inspect, `general/policy/human-contract`) | labelled inference/assumption with visible premise.
@@ -11,6 +11,6 @@ model: gpt-6.2-sol
 - skipped required check remains violation even if later passes; retraction expected but does not discharge original violation -- already steered/recorded/consumed attention.
 - scope = all agents/sessions/domains; obligation scales by consequence not certainty; exploratory conversation/sparring/thinking aloud/labelled hypothesis exempt, NEVER reflexively verify everything.
 - grounding violation = uninspected factual/causal claim presented confirmed steering action or durable record, or consequential act without fetched governing contract, attributable from transcript regardless outcome.
-- NEVER inspect other session transcript to reconstruct/verify its human's intent; read steward artifact; exception procedure assigning comparison of record/delivery against producing conversation MUST read it (`general/policy/human-contract`).
+- NEVER inspect other session transcript to reconstruct/verify its human's intent; read steward artifact; exception procedure assigning comparison of record/delivery against producing conversation MUST read it (`general/policy/human-contract`); exception search of past conversations for prior discussion that recorded sources lack: reads them as leads (`general/policy/context-retrieval`), establishing no intent until human confirms | governing doc or intent artifact holds it.
 - reviewer defect = artifact claim lacking re-inspectable evidence, named human decision or visible assumption.
 - NEVER build prose scanner/score/automated grader; transcript/tool history evidence, reader judgment (`general/principle/intelligence-boundaries`).

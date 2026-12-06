@@ -63,6 +63,10 @@ visibility: 'public'
   workspace (`general/procedure/living-workspace`). Use only the scope your
   assignment admits; return a refusal to the dispatcher rather than widening
   access.
+- **Search past conversations when the recorded sources miss.** When they do
+  not show what you are designing or what the human says exists, search
+  past conversations (`general/concept/conversation-search-layers`).
+  A hit is a dated lead to verify, never a decision.
 - **Reuse external source checkouts.** Before cloning an external repository,
   follow `general/procedure/git-repo-ingestion` to check its fixed local cache
   location and reuse the checkout with plain git and native search.
@@ -88,6 +92,10 @@ procedure. The rendering, not the files behind it, is what an agent reads: it
 leaves undelivered content out and resolves every reference, so the agent
 grounds in the current contract. External behavior is checked against its
 upstream authority when the task needs it.
+
+A design is spoken before it is recorded, so when the recorded sources miss,
+a conversation may be the only place it exists; being dated and unreviewed,
+what it holds is a lead and not a decision.
 
 A compressed section keeps every rule of its source with one clause of
 reason and leaves the rest of the reasoning in the source, which stays the
