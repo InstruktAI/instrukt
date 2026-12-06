@@ -8,16 +8,18 @@ description: The company bounded context — a company's people talk to its agen
 
 <!-- planned-change:route-company-inbound-via-nats -->
 The company context lets a company's people talk to the company's agent where
-they already talk and hosts each company in isolation on a host. It owns the
+they already talk. It owns the
 connectors that carry addressed messages in and explicit replies and direct
 outreach out, canonical speaker email framing in conversation envelopes,
 reachable target discovery (`instrukt company targets`), direct outreach
 (`instrukt company message`), curated working status (`instrukt company status`),
 the conversations those messages belong to (each bound to one agent session in
-the company's home), the decision of who is answered, fail-closed active-turn
+the company's home), the decision of who is answered, and fail-closed active-turn
 speaker resolution and live turn reconciliation over the runtime adapter's
-`read_state`, and the two-tier company hosting ladder (including company
-containers and their export/import). It keeps its authoritative binding,
+`read_state`. Per-company OS and filesystem isolation is provided at the host-box
+virtualization layer by running one isolated Linux guest per company
+(`project/instrukt/design/architecture/company-hosting`), each running an ordinary
+single-company `instrukt` installation. It keeps its authoritative binding,
 delivery, and post-effect posting-receipt state in the conversation tables of
 the state database and its ephemeral curated turn status under
 `state/company-turn-status/`, executing outbound replies and direct outreach
@@ -28,16 +30,18 @@ boundary (runtime), keyed start orchestration and `instrukt run` process
 hosting (runner), or the state database's file and migrations (work).
 <!-- change:route-company-inbound-via-nats -->
 The company context lets a company's people talk to the company's agent where
-they already talk and hosts each company in isolation on a host. It owns the
+they already talk. It owns the
 connectors that carry addressed messages in and explicit replies and direct
 outreach out, canonical speaker email framing in conversation envelopes,
 reachable target discovery (`instrukt company targets`), direct outreach
 (`instrukt company message`), curated working status (`instrukt company status`),
 the conversations those messages belong to (each bound to one agent session in
-the company's home), the decision of who is answered, fail-closed active-turn
+the company's home), the decision of who is answered, and fail-closed active-turn
 speaker resolution and live turn reconciliation over the runtime adapter's
-`read_state`, and the two-tier company hosting ladder (including company
-containers and their export/import). Its connectors act as thin protocol
+`read_state`. Per-company OS and filesystem isolation is provided at the host-box
+virtualization layer by running one isolated Linux guest per company
+(`project/instrukt/design/architecture/company-hosting`), each running an ordinary
+single-company `instrukt` installation. Its connectors act as thin protocol
 adapters translating addressed provider messages onto the local NATS JetStream
 conversation stream (`INSTRUKT_CONVERSATIONS`) for delivery through the
 runner's shared keyed-concurrency consumer (`company-conversations`), while
@@ -56,11 +60,13 @@ migrations (work).
 
 It also records each knowledge proposal: a commit a conversation session
 makes in its company's repository, in a turn whose speaker the connector
-recorded as an administrator of the company. From those records and the
-repository it answers whether a head is an admitted proposal, so an
-administrator's change to the company's knowledge is carried to review and
-integration with no person moving it, while every other change waits for a
-person.
+recorded as an administrator of the company. From those records, the
+repository, and the caller's declared admission source it answers whether a
+head is an admitted proposal, so both a recorded local administrator change
+and a caller-classified trusted human pull request
+(`project/instrukt/spec/feature/runner/pull-request-review`) are carried to
+integration with no person merging them, while every other change waits for
+a person.
 
 ## Canonical fields
 
@@ -75,12 +81,15 @@ unavailable evidence. A retired generation does not lose its membership merely
 because the current binding moved. The answer carries no surrounding channel
 history or authority to interpret runtime message provenance.
 
-The host catalog publishes hosted company identities and their confined
-Instrukt home locations opened read-only (`Opening::Quiet`) through the same
-composition boundary. It uses the hosting and company-home contracts, not
-filesystem searches for arbitrary database files. Each isolated environment's
-state location belongs to that company's persistent host folder and moves with
-it under `project/instrukt/spec/feature/company/company-containers`. Runner
+The host catalog publishes locally accessible hosted company identities and
+their confined Instrukt home locations on the current host, opened read-only
+(`Opening::Quiet`) through the same composition boundary. It uses the
+company-home contract, not filesystem searches for arbitrary database files.
+Independently hosted Linux guests
+(`project/instrukt/design/architecture/company-hosting`) hold their own
+`state/history.db` inside each guest and are searched locally inside that guest;
+the host catalog does not traverse remote runtime peer links to read unmounted
+guests. Runner
 owns the history files within that location and the read-only attributed host
 search under `project/instrukt/spec/feature/runner/history`; the catalog grants
 no host-side upgrade, migration or mutation, and both the membership snapshot
@@ -257,29 +266,20 @@ snapshot, rather than opening conversation tables. This boundary follows
 
 #### Company host
 
-- **Root entity:** One company's hosting model on a host under the two-tier
-  hosting ladder (`project/instrukt/spec/feature/company/company-containers`).
-- **Contains:**
-  - *Tier 1 (shared host):* a company home folder on the operator's host with
-    folder separation only under one OS user (no OS or runtime confinement
-    between companies), per-company BYOS accounts via the selected runtime's
-    optional multi-account provider isolation capability bound by `profiles`,
-    and interaction strictly through business chat connectors.
-  - *Tier 2 (isolated Linux container):* one long-running Linux container per
-    company with hard OS and filesystem confinement, per-container endpoint
-    authentication and egress isolation blocking host-bound and
-    sibling-container runtime endpoints, self-contained host-folder state with
-    consistent online export/import portability, and dual access (operator
-    visibility plus optional direct steering and mobile access for a technical
-    company owner under their own client account).
-- **Invariants:** Company hosting is owned by the company context and stays
-  independent of any specific runtime's internal storage format; Tier 2
-  preserves irreplaceable logins, conversations, and company knowledge in the
-  company's host folder across container replacement.
-- **Identifier:** Company name on the host.
-- **Lifecycle:** Starts at Tier 1 when a company home is added; advances to
-  Tier 2 isolation and portable single-company export/import under
-  `project/instrukt/spec/feature/company/company-containers`.
+- **Root entity:** One company's hosting environment under
+  `project/instrukt/design/architecture/company-hosting`: a dedicated isolated
+  Linux guest on a host box (running its own single-company `instrukt`, local
+  NATS, runtime, agent programs, and native Docker) or a single-host company
+  home on a shared machine.
+- **Invariants:** Company hosting stays independent of any specific runtime's
+  internal storage format; an isolated company guest keeps its irreplaceable
+  `~/.instrukt/`, runtime data, and provider logins self-contained inside that
+  guest so moving the company to another host box preserves them without
+  splitting shared host databases.
+- **Identifier:** Company name.
+- **Lifecycle:** Provisioned as one isolated Linux guest on a host box and
+  migrated between host boxes under
+  `project/instrukt/design/architecture/company-hosting`.
 
 #### Knowledge proposal
 
@@ -309,12 +309,21 @@ snapshot, rather than opening conversation tables. This boundary follows
     its cause to the commit's standard error and records nothing; the commit
     is unrecorded and waits for a person. A failure of this local store is a
     defect of the part, not an outage.
-  - A head is an admitted proposal only when every commit it adds to the
-    company's canonical branch is a proposal, and the paths it changes are
-    only the company's knowledge as publication classifies it (Knowledge
-    source classification, below) and the root `AGENTS.md` rendered from
-    it. One commit or one path
-    outside that leaves the whole head waiting for a person.
+  - Every admitted proposal adds at least one commit to the company's
+    remote-tracking canonical branch and changes only the company's knowledge
+    as publication classifies it (Knowledge source classification, below) and
+    the root `AGENTS.md` rendered from it. One path outside that leaves the
+    whole head waiting for a person.
+  - Admission depends on the caller's declared proposal source (selected by
+    runner under `project/instrukt/spec/feature/runner/pull-request-review`):
+    - **Recorded local proposal:** every commit the head adds to the
+      remote-tracking canonical branch must be a recorded knowledge proposal;
+      one unrecorded or unestablished commit leaves the head waiting for a
+      person, and an unreadable or unmigrated legacy proposal store fails
+      closed.
+    - **Trusted human pull request:** admitted on its non-empty diff against
+      the remote-tracking canonical branch and the strict company-knowledge
+      path guard without requiring local `post-commit` proposal records.
 - **Identifier:** Company and commit.
 - **Lifecycle:** Recorded by this context's recording operation, which the
   repository's `post-commit` hook run invokes
@@ -329,8 +338,10 @@ The proposal admission core consumes publication's ordinary company source
 classification and separately retains its explicit rendered root entrypoint
 case. The source-format input covers company-owned project taxonomy sources,
 project index and optional schema; it admits neither base release-data edits
-nor arbitrary generated/configuration/runtime paths. Existing company identity,
-recorded speaker/admin, proposal evidence and whole-head invariants apply.
+nor arbitrary generated/configuration/runtime paths. Company identity,
+source-appropriate authorship (recorded speaker/admin for local proposals or
+runner-established trusted human GitHub author for direct pull requests), and
+whole-head path invariants apply.
 
 ## Ubiquitous language
 
@@ -363,9 +374,10 @@ recorded speaker/admin, proposal evidence and whole-head invariants apply.
   the default working indicator until overwritten or the turn ends.
 
 **Company host**
-: One company's hosting model under the two-tier hosting ladder: Tier 1
-  shared-host BYOS with folder separation only, or Tier 2 isolated Linux
-  container (`project/instrukt/spec/feature/company/company-containers`).
+: One company's hosting environment — an isolated Linux guest on a host box
+  running its own single-company `instrukt` installation
+  (`project/instrukt/design/architecture/company-hosting`), or a company home on
+  a shared host.
 
 **Knowledge proposal**
 : A commit a company's conversation session made in its company's
@@ -373,11 +385,14 @@ recorded speaker/admin, proposal evidence and whole-head invariants apply.
   administrator of the company.
 
 **Admitted proposal**
-: A head every commit of which, added to the company's canonical branch, is a
-  knowledge proposal, and whose changed paths are only the company's
-  knowledge as its owners define it and the root `AGENTS.md` rendered from
-  it. Only an admitted proposal is carried to review and integration with no
-  person moving it.
+: A head that adds at least one commit to the company's remote-tracking
+  canonical branch, whose changed paths are only the company's knowledge as
+  publication classifies it and the root `AGENTS.md` rendered from it, and
+  that satisfies the caller's declared admission source — either every added
+  commit is a recorded knowledge proposal (recorded local proposal) or the
+  caller supplies trusted human pull-request provenance
+  (`project/instrukt/spec/feature/runner/pull-request-review`). Only an
+  admitted proposal enters automated proposal handoff to integration.
 
 ## Ownership boundary
 
@@ -392,8 +407,7 @@ recorded speaker/admin, proposal evidence and whole-head invariants apply.
   (`instrukt company message`), direct connector posting (including terminal
   error replies), curated working status (`instrukt company status`),
   fail-closed active-turn speaker resolution and its `SpeakerError` type,
-  two-tier company hosting and containers
-  (`project/instrukt/spec/feature/company/company-containers`), the meaning and
+  the meaning and
   writes of the conversation tables of
   `project/instrukt/spec/feature/work/state-database`, and curated turn status
   files (`state/company-turn-status/`).
@@ -520,8 +534,6 @@ recorded speaker/admin, proposal evidence and whole-head invariants apply.
     `post-commit` knowledge proposals, and `instrukt company status`, reading
     `state/instrukt.db` lock-free via WAL snapshot and correlating against
     `runtime`'s live `read_state`.
-  - Two-tier company hosting and container contracts
-    (`project/instrukt/spec/feature/company/company-containers`).
   Other contexts obtain conversation facts only through these; none reads the
   conversation tables or reply/status stores directly.
 - **Allowed dependencies:** runtime supplies the vendor-neutral
@@ -561,7 +573,9 @@ Knowledge proposals extend this boundary:
     unlinks them lock-free.
   - The proposal lookups, declared by runner, implemented by this context and
     wired by the CLI, as the conversation assignment lookup is:
-    - whether a head is an admitted proposal;
+    - whether a head is an admitted proposal for the caller's declared
+      admission source (recorded local proposal or trusted human pull
+      request);
     - the unestablished entries whose commit a remote-tracking branch holds,
       with their causes;
     - the store's condition: usable, unreadable, legacy database present
@@ -577,14 +591,14 @@ Knowledge proposals extend this boundary:
   | Store | Nature | Owner | Loss cost | Medium and write isolation | Scope, bound and retirement |
   | --- | --- | --- | --- | --- | --- |
   | `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`session`, `input_id`, `company`, `connector`, `conversation`, validated non-empty bounded single-line `text`, and `updated_at`), where `<binding-digest>` is the lowercase hexadecimal SHA-256 of `<company>\0<connector>\0<binding_conversation>`. | This context; single writer is `instrukt company status`. | Low: working indicator degrades to the default calm line. | Bounded single-record atomic JSON file written whole with owner-only permissions, symlink refusal, and zero database or writer lock. Background company relay reads lock-free without mutating or unlinking the file, ignores entries whose `(session, input_id)` do not match the active turn, and warns and falls back to the default calm line on malformed or unknown-schema JSON. | Per home (`INSTRUKT_HOME`), excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`). Bounded to at most one small file per conversation binding, overwritten in place by later status updates. |
-  | Conversation tables in `state/instrukt.db` and connector read-back store (`state/connector-read-back.sqlite`) | Authoritative conversation bindings, addressed-message speaker and live turn correlation, post-effect connector posting receipts, and read-back windows (`project/instrukt/spec/feature/work/state-database`). | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost bindings, in-flight turn tracking, and posting receipts; must be preserved. | Shared SQLite WAL state database written by the background company relay and by short post-effect settlement in `instrukt company reply` under `state/writer.lock` strictly outside external network I/O (with read-back state in its own SQLite store). Read-only and non-settling synchronous callers (`instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company status`, `instrukt company targets`, `instrukt company message`) read lock-free via WAL snapshot and never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). |
-  | `.instrukt/proposals/<commit_sha>.json` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation (and legacy upgrade migration). | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | Lock-free per-commit atomic JSON files written whole beside their previous version and renamed into place with owner-only permissions (`0600` files in `0700` directory) and symlink refusal — zero SQLite database, lock file, or schema migration. Concurrent committing sessions produce distinct commit SHAs and never contend on a shared file or lock. | The company's home, self-contained and isolated from host `state/instrukt.db` so it moves with Tier-2 containers and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired by unlinking under the Lifecycle rule above. Any legacy `.instrukt/knowledge-proposals.db` from an earlier release is migrated to flat JSON files and removed at the backup-first upgrade boundary (`instrukt install`, `project/instrukt/spec/feature/runner/module-installation`); an unreadable file or unmigrated legacy database fails closed and is left as found, since nothing rebuilds it. |
+  | Conversation tables in `state/instrukt.db` and connector read-back store (`state/connector-read-back.sqlite`) | Authoritative conversation bindings, addressed-message speaker and live turn correlation, post-effect connector posting receipts, and read-back windows (`project/instrukt/spec/feature/work/state-database`). | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost bindings, in-flight turn tracking, and posting receipts; must be preserved. | Shared SQLite WAL state database written by the background company relay and by short post-effect settlement in `instrukt company reply` under `state/writer.lock` strictly outside external network I/O (with read-back state in its own SQLite store). Read-only and non-settling synchronous callers (`instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company status`, `instrukt company targets`, `instrukt company message`) read lock-free via WAL snapshot and never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup (`project/instrukt/spec/feature/runner/home-backup`). |
+  | `.instrukt/proposals/<commit_sha>.json` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation (and legacy upgrade migration). | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | Lock-free per-commit atomic JSON files written whole beside their previous version and renamed into place with owner-only permissions (`0600` files in `0700` directory) and symlink refusal — zero SQLite database, lock file, or schema migration. Concurrent committing sessions produce distinct commit SHAs and never contend on a shared file or lock. | The company's home, self-contained and isolated from host `state/instrukt.db` so it moves cleanly with the company guest's backup (`project/instrukt/design/architecture/company-hosting`). Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired by unlinking under the Lifecycle rule above. Any legacy `.instrukt/knowledge-proposals.db` from an earlier release is migrated to flat JSON files and removed at the backup-first upgrade boundary (`instrukt install`, `project/instrukt/spec/feature/runner/module-installation`); an unreadable file or unmigrated legacy database fails closed and is left as found, since nothing rebuilds it. |
 <!-- change:route-company-inbound-via-nats -->
   | Store | Nature | Owner | Loss cost | Medium and write isolation | Scope, bound and retirement |
   | --- | --- | --- | --- | --- | --- |
   | `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`session`, `input_id`, `company`, `connector`, `conversation`, validated non-empty bounded single-line `text`, and `updated_at`), where `<binding-digest>` is the lowercase hexadecimal SHA-256 of `<company>\0<connector>\0<binding_conversation>`. | This context; single writer is `instrukt company status`. | Low: working indicator degrades to the default calm line. | Bounded single-record atomic JSON file written whole with owner-only permissions, symlink refusal, and zero database or writer lock. The connector host's status loop reads lock-free without mutating or unlinking the file, ignores entries whose `(session, input_id)` do not match the active turn, and warns and falls back to the default calm line on malformed or unknown-schema JSON. | Per home (`INSTRUKT_HOME`), excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`). Bounded to at most one small file per conversation binding, overwritten in place by later status updates. |
-  | Minimal restart-surviving conversation tables in `state/instrukt.db` (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) | Authoritative conversation-to-session bindings (`connected_conversations`, retaining the captured opening `RuntimeStart` request for idempotent keyed start replay and opening-turn `ColdMembership`), active-turn speaker correlation, retry/attempt disambiguation, and post-effect reply settlement (`conversation_turns`, carrying zero raw message body text), per-connector reconnect watermarks (`connector_watermarks`, absent/`NULL` until a brand-new connector's first scan completes), and cross-process connector connection status (`connector_states`) (`project/instrukt/spec/feature/work/state-database`). Inbound queuing, deduplication, and failed-turn retry timing live on NATS JetStream (`INSTRUKT_CONVERSATIONS`); refusal dedupe, unavailable intervals, and active unfinished status tracking live ephemerally in runner process memory. | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost conversation-to-session bindings and active-turn speaker correlation; `connector_watermarks` loss falls back to the bounded reconnect scan relying on JetStream's 7-day deduplication window; must be preserved. | Shared SQLite WAL state database written in short transactions under `state/writer.lock` strictly outside external network I/O by the connector host, the keyed conversation consumer handler, and post-effect settlement in `instrukt company reply`. No dedicated `state/connector-read-back.sqlite` database exists. Read-only and non-settling synchronous callers (`instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company status`, `instrukt company targets`, `instrukt company message`) read lock-free via WAL snapshot and never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). `connector_watermarks` and `connector_states` are strictly 1 row per declared `(company, connector)` (pruned on connector removal). `conversation_turns` separates current unsettled turns (`settled_at IS NULL`, bounded by `max_ack_pending`, never pruned by retention) from settled history (`settled_at IS NOT NULL`, bounded to 30 days after `settled_at` — exceeding the 7-day status failure window — and at most 1,000 settled rows per binding, pruned in bounded batches of up to 100 rows per periodic maintenance pass while marking `connected_conversations.turns_pruned = 1` so `ColdMembership` fails safe to `Unavailable`, and pruned on connector removal). Legacy `state/connector-read-back.sqlite` and 7 retired SQLite tables retire at schema migration 51. |
-  | `.instrukt/proposals/<commit_sha>.json` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation (and legacy upgrade migration). | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | Lock-free per-commit atomic JSON files written whole beside their previous version and renamed into place with owner-only permissions (`0600` files in `0700` directory) and symlink refusal — zero SQLite database, lock file, or schema migration. Concurrent committing sessions produce distinct commit SHAs and never contend on a shared file or lock. | The company's home, self-contained and isolated from host `state/instrukt.db` so it moves with Tier-2 containers and single-company export/import (`project/instrukt/spec/feature/company/company-containers`). Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired by unlinking under the Lifecycle rule above. Any legacy `.instrukt/knowledge-proposals.db` from an earlier release is migrated to flat JSON files and removed at the backup-first upgrade boundary (`instrukt install`, `project/instrukt/spec/feature/runner/module-installation`); an unreadable file or unmigrated legacy database fails closed and is left as found, since nothing rebuilds it. |
+  | Minimal restart-surviving conversation tables in `state/instrukt.db` (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) | Authoritative conversation-to-session bindings (`connected_conversations`, retaining the captured opening `RuntimeStart` request for idempotent keyed start replay and opening-turn `ColdMembership`), active-turn speaker correlation, retry/attempt disambiguation, and post-effect reply settlement (`conversation_turns`, carrying zero raw message body text), per-connector reconnect watermarks (`connector_watermarks`, absent/`NULL` until a brand-new connector's first scan completes), and cross-process connector connection status (`connector_states`) (`project/instrukt/spec/feature/work/state-database`). Inbound queuing, deduplication, and failed-turn retry timing live on NATS JetStream (`INSTRUKT_CONVERSATIONS`); refusal dedupe, unavailable intervals, and active unfinished status tracking live ephemerally in runner process memory. | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost conversation-to-session bindings and active-turn speaker correlation; `connector_watermarks` loss falls back to the bounded reconnect scan relying on JetStream's 7-day deduplication window; must be preserved. | Shared SQLite WAL state database written in short transactions under `state/writer.lock` strictly outside external network I/O by the connector host, the keyed conversation consumer handler, and post-effect settlement in `instrukt company reply`. No dedicated `state/connector-read-back.sqlite` database exists. Read-only and non-settling synchronous callers (`instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company status`, `instrukt company targets`, `instrukt company message`) read lock-free via WAL snapshot and never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup (`project/instrukt/spec/feature/runner/home-backup`). `connector_watermarks` and `connector_states` are strictly 1 row per declared `(company, connector)` (pruned on connector removal). `conversation_turns` separates current unsettled turns (`settled_at IS NULL`, bounded by `max_ack_pending`, never pruned by retention) from settled history (`settled_at IS NOT NULL`, bounded to 30 days after `settled_at` — exceeding the 7-day status failure window — and at most 1,000 settled rows per binding, pruned in bounded batches of up to 100 rows per periodic maintenance pass while marking `connected_conversations.turns_pruned = 1` so `ColdMembership` fails safe to `Unavailable`, and pruned on connector removal). Legacy `state/connector-read-back.sqlite` and 7 retired SQLite tables retire at schema migration 51. |
+  | `.instrukt/proposals/<commit_sha>.json` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation (and legacy upgrade migration). | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | Lock-free per-commit atomic JSON files written whole beside their previous version and renamed into place with owner-only permissions (`0600` files in `0700` directory) and symlink refusal — zero SQLite database, lock file, or schema migration. Concurrent committing sessions produce distinct commit SHAs and never contend on a shared file or lock. | The company's home, self-contained and isolated from host `state/instrukt.db` so it moves cleanly with the company guest's backup (`project/instrukt/design/architecture/company-hosting`). Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired by unlinking under the Lifecycle rule above. Any legacy `.instrukt/knowledge-proposals.db` from an earlier release is migrated to flat JSON files and removed at the backup-first upgrade boundary (`instrukt install`, `project/instrukt/spec/feature/runner/module-installation`); an unreadable file or unmigrated legacy database fails closed and is left as found, since nothing rebuilds it. |
 <!-- /planned-change:route-company-inbound-via-nats -->
 
 - **Allowed dependencies:** runtime supplies live `read_state` with structured
@@ -603,12 +617,11 @@ The company context emits no events.
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
-- **Company containers** — [project/instrukt/spec/feature/company/company-containers](../feature/company/company-containers.md)
-  — run each company apart from the others and from the host, keep its logins and conversations through a replaced container, update its tools without a new image and export and import it.
 
 ## Governing designs and decisions
 
-The company context has no governing design or decision record of its own.
+- [project/instrukt/design/architecture/company-hosting](../../design/architecture/company-hosting.md) — uniform host-box to per-company Linux guest isolation and migration topology.
+- [project/instrukt/adr/0005-per-company-linux-guest-isolation](../../adr/0005-per-company-linux-guest-isolation.md) — why each company is isolated in its own full Linux guest rather than host-orchestrated thin Docker containers.
 
 ## Context map position
 

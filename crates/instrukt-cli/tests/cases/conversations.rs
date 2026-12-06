@@ -4229,8 +4229,8 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
             head: "knowledge/holidays".into(),
             base: "main".into(),
             draft: false,
-            login: Some("steven".into()),
-            association: Some("MEMBER".into()),
+            login: Some("instruktai-author[bot]".into()),
+            association: Some("NONE".into()),
             fork: None,
         },
     );

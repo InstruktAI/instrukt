@@ -25,7 +25,9 @@ use instrukt_core::config::{CONFIG_FILE_NAME, CompanyIdentity, Configuration, En
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
-use instrukt_runner::interfaces::{CompanyError, ProposalStoreCondition, UnestablishedProposal};
+use instrukt_runner::interfaces::{
+    CompanyError, ProposalSource, ProposalStoreCondition, UnestablishedProposal,
+};
 use instrukt_runner::mcp::Speaker;
 use instrukt_runner::runtime::RuntimeRegistry;
 use jiff::Timestamp;
@@ -85,8 +87,8 @@ fn decide_speaker(
 /// Whether a head is an admitted proposal, and if not, why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Admission {
-    /// Every commit it adds is a proposal and every path it changes is
-    /// company knowledge.
+    /// The head satisfies the source's admission rules and every path it
+    /// changes is company knowledge.
     Admitted,
     /// It adds no commit to the canonical branch.
     NothingToAdmit,
@@ -97,7 +99,24 @@ enum Admission {
 }
 
 /// Decides whether a head adding `commits` to the canonical branch and
-/// changing `paths` is admitted, given what the store recorded.
+/// changing `paths` satisfies the non-empty-diff and strict company-knowledge
+/// path guard.
+fn knowledge_paths_admission(commits: &[String], paths: &[PathBuf]) -> Admission {
+    if commits.is_empty() {
+        return Admission::NothingToAdmit;
+    }
+    match paths
+        .iter()
+        .find(|path| !instrukt_core::publication::is_company_knowledge(path))
+    {
+        Some(path) => Admission::OutsideKnowledge(path.clone()),
+        None => Admission::Admitted,
+    }
+}
+
+/// Decides whether a head adding `commits` to the canonical branch and
+/// changing `paths` is admitted as a recorded local proposal, given what the
+/// store recorded.
 fn admission(
     commits: &[String],
     recorded: &BTreeMap<String, Recorded>,
@@ -112,13 +131,7 @@ fn admission(
     {
         return Admission::NotAProposal(commit.clone());
     }
-    match paths
-        .iter()
-        .find(|path| !instrukt_core::publication::is_company_knowledge(path))
-    {
-        Some(path) => Admission::OutsideKnowledge(path.clone()),
-        None => Admission::Admitted,
-    }
+    knowledge_paths_admission(commits, paths)
 }
 
 /// What the repository says of one recorded commit.
@@ -484,8 +497,13 @@ fn lookup_error(error: impl std::fmt::Display) -> CompanyError {
 }
 
 /// Whether `head` is an admitted proposal of the company repository at
-/// `root`, against its remote-tracking canonical branch.
-pub(crate) fn admitted(home: &Home, root: &Path, head: &CommitSha) -> Result<bool, CompanyError> {
+/// `root`, against its remote-tracking canonical branch, for `source`.
+pub(crate) fn admitted(
+    home: &Home,
+    root: &Path,
+    head: &CommitSha,
+    source: ProposalSource,
+) -> Result<bool, CompanyError> {
     let identity = identity(root).map_err(lookup_error)?;
     let Some(canonical) = canonical(root).map_err(lookup_error)? else {
         return Ok(false);
@@ -505,8 +523,14 @@ pub(crate) fn admitted(home: &Home, root: &Path, head: &CommitSha) -> Result<boo
     .lines()
     .map(PathBuf::from)
     .collect();
-    let recorded = _store::read(home, &identity.key).map_err(lookup_error)?;
-    Ok(admission(&commits, &recorded, &paths) == Admission::Admitted)
+    let decision = match source {
+        ProposalSource::Recorded => {
+            let recorded = _store::read(home, &identity.key).map_err(lookup_error)?;
+            admission(&commits, &recorded, &paths)
+        }
+        ProposalSource::TrustedHumanPullRequest => knowledge_paths_admission(&commits, &paths),
+    };
+    Ok(decision == Admission::Admitted)
 }
 
 /// The unestablished entries of the company repository at `root` whose

@@ -159,6 +159,10 @@ codes! {
     IndexAgentInvalid => "index-agent-invalid",
     /// A `listed` id already in the closure of `expanded`.
     IndexListedInExpanded => "index-listed-in-expanded",
+    /// A `listed` id whose target procedure declares `activation_trigger`.
+    IndexListedTriggered => "index-listed-triggered",
+    /// A `listed` id whose target procedure declares `subscriptions`.
+    IndexListedSubscribed => "index-listed-subscribed",
     /// An `index.yaml` anywhere but a position's root.
     IndexNested => "index-nested",
 

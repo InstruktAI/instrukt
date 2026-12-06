@@ -117,6 +117,12 @@ a change never leaves the baseline with a raised or added allowance.
     and runtime entrypoint budget (`instrukt docs budget`) checks with it,
     without the workspace test suite, doctests, the dependency audit,
     the pinned contracts, or the commit checks whose inputs did not change.
+    On a `pull_request` run whose head branch is a pre-fold todo work branch
+    (`<slug>/work`, where `<slug>` matches the todo-slug grammar), CI passes
+    `--target <slug>` to both `instrukt docs units` and `instrukt docs budget`
+    so pending documentation owned by that todo is evaluated as delivered;
+    `main` pushes, tagged releases, `integrate` candidates, and non-todo
+    branches always run both checks against the current contract.
     Among the commit checks, fmt, clippy and the unit tests run when a Rust
     input changes, shellcheck when a script or a hook file changes, the
     size and suppression ratchet when a Rust, Python or shell file, a hook

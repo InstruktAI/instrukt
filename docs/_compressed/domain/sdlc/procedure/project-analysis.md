@@ -1,9 +1,9 @@
 ---
-source_sha256: 9c622e06a73b969c9dc8f94edcb27d2d118f10223c726662b946b13eaa910931
-model: gpt-6.2-sol
+source_sha256: 9039f87b58f0a8a5ae51f465c1246b82a0592cc660f24698d82837a227aab779
+model: antigravity
 ---
 - goal = systematic codebase analysis -> durable repository-specific snippets legible to AI from first session; every snippet grounded in concrete findings, not templates.
-- prerequisites = nonempty source tree, adoption via `instrukt init` (`instrukt.yaml` with `project` slug, `docs/project`, hook sections), snippet-authoring and agent-artifact governance reads, project-root session with full filesystem read access.
+- prerequisites = nonempty source tree, adoption via `instrukt init` (`instrukt.yaml` with `project` slug, `docs/project`, hook sections), snippet-authoring (`general/procedure/doc-snippet-authoring` transitively bringing value contract, doc discipline, agent-facing text and referencing; read `general/spec/snippet-authoring-schema` and `general/procedure/index-curation` on demand for `index.yaml`/specialized frontmatter, `instrukt docs schema` for folder sections) and agent-artifact governance reads, project-root session with full filesystem read access.
 - MUST on rerun read existing `docs/project` and compare git history; NEVER track analysis with markers/metadata files.
 ### 1. Orientation
 - MUST inspect `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Gemfile`, `pom.xml`, `build.gradle` or equivalent for language/package manager; list root for structure; check `instrukt.yaml`, `docs/project/`, `AGENTS.md` for integration state.

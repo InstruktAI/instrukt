@@ -12,6 +12,7 @@ parameters:
 
 ## Required reads
 
+- [general/principle/agent-boundaries](../../../../../general/principle/agent-boundaries.md)
 - [general/principle/intelligence-boundaries](../../../../../general/principle/intelligence-boundaries.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)

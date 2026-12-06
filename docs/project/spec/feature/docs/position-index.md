@@ -104,6 +104,8 @@ names the `index.yaml`, the key and the offending value.
 | an index names an id of another position, `general`'s among them |
 | an `agents` key has invalid provider-name syntax; `index-agent-invalid` explains the syntax |
 | a `listed` id is already in the closure of `expanded`; the finding names the `expanded` id whose closure carries it |
+| a `listed` id names a procedure declaring `activation_trigger`; `index-listed-triggered` directs removing it from `listed` because it renders automatically under Triggered procedures |
+| a `listed` id names a procedure declaring `subscriptions`; `index-listed-subscribed` directs removing it from `listed` because subscribed procedures are runner-activated and surfaced under Configured Responsibilities |
 | an `index.yaml` sits anywhere but a position's root |
 
 ### Notices
@@ -126,6 +128,7 @@ Then every key the position does not allow, every id that names no delivered sni
 And an id of another position is reported, whichever position's index names it, `general`'s included
 And a domain's index without a description is reported
 And a listed snippet that the expanded snippets already bring in is reported, naming the expanded snippet that brings it
+And a listed procedure that activates automatically on a trigger or event is reported, naming the index and the offending procedure
 And an index outside every position root is reported with its path
 And the run reports failure while any of these remains
 ```

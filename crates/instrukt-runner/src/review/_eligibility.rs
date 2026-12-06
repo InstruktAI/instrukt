@@ -9,13 +9,23 @@ use serde_json::Value;
 
 use crate::interfaces::ReviewIdentities;
 
-/// An eligible pull request at its current head.
+/// The kind of trusted GitHub author who opened an eligible pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustedAuthor {
+    /// A GitHub `User` whose repository association is in [`TRUSTED_ASSOCIATIONS`].
+    Human,
+    /// A configured GitHub App bot identity.
+    Bot,
+}
+
+/// An eligible pull request at its current head, with its classified author kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Eligible {
     pub number: u64,
     pub head: CommitSha,
     pub head_branch: String,
     pub base_branch: String,
+    pub author: TrustedAuthor,
 }
 
 /// Why a pull request's head is not reviewed.
@@ -56,19 +66,27 @@ pub(crate) fn eligibility(
         return Err(Ineligible::Fork);
     }
     let user = &pull["user"];
-    if user["type"] == "Bot" {
-        if identities.reviewer.matches(user) {
-            return Err(Ineligible::ReviewerBot);
+    let author = match user["type"].as_str() {
+        Some("Bot") => {
+            if identities.reviewer.matches(user) {
+                return Err(Ineligible::ReviewerBot);
+            }
+            if !identities.trusted_bots.iter().any(|bot| bot.matches(user)) {
+                return Err(Ineligible::UntrustedAuthor);
+            }
+            TrustedAuthor::Bot
         }
-        if !identities.trusted_bots.iter().any(|bot| bot.matches(user)) {
-            return Err(Ineligible::UntrustedAuthor);
+        Some("User") => {
+            if !pull["author_association"]
+                .as_str()
+                .is_some_and(|association| TRUSTED_ASSOCIATIONS.contains(&association))
+            {
+                return Err(Ineligible::UntrustedAuthor);
+            }
+            TrustedAuthor::Human
         }
-    } else if !pull["author_association"]
-        .as_str()
-        .is_some_and(|association| TRUSTED_ASSOCIATIONS.contains(&association))
-    {
-        return Err(Ineligible::UntrustedAuthor);
-    }
+        _ => return Err(Ineligible::UntrustedAuthor),
+    };
     let text = |value: &Value| {
         value
             .as_str()
@@ -83,6 +101,7 @@ pub(crate) fn eligibility(
             .ok_or(Ineligible::Unreadable)?,
         head_branch: text(&pull["head"]["ref"])?,
         base_branch: text(&pull["base"]["ref"])?,
+        author,
     })
 }
 
@@ -125,7 +144,9 @@ mod tests {
 
     #[test]
     fn a_ready_pull_request_of_a_trusted_author_from_the_repository_is_reviewed() {
-        assert_eq!(judge(&pull(|_| {})).map(|e| e.number), Ok(7));
+        let eligible = judge(&pull(|_| {})).unwrap();
+        assert_eq!(eligible.number, 7);
+        assert_eq!(eligible.author, TrustedAuthor::Human);
     }
 
     #[test]
@@ -187,13 +208,29 @@ mod tests {
 
     #[test]
     fn a_configured_apps_bot_is_a_trusted_author() {
-        assert!(
+        let eligible = judge(&pull(|p| {
+            p["user"] = json!({"login": "author[bot]", "id": 2, "node_id": "BOT_2", "type": "Bot"});
+            p["author_association"] = json!("NONE");
+        }))
+        .unwrap();
+        assert_eq!(eligible.author, TrustedAuthor::Bot);
+    }
+
+    #[test]
+    fn an_actor_whose_type_is_neither_user_nor_bot_is_not_reviewed() {
+        assert_eq!(
+            judge(&pull(|p| p["user"]["type"] = json!("Organization"))),
+            Err(Ineligible::UntrustedAuthor)
+        );
+    }
+
+    #[test]
+    fn an_actor_without_a_type_is_not_reviewed() {
+        assert_eq!(
             judge(&pull(|p| {
-                p["user"] =
-                    json!({"login": "author[bot]", "id": 2, "node_id": "BOT_2", "type": "Bot"});
-                p["author_association"] = json!("NONE");
-            }))
-            .is_ok()
+                p["user"].as_object_mut().unwrap().remove("type");
+            })),
+            Err(Ineligible::UntrustedAuthor)
         );
     }
 }

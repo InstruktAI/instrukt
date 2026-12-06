@@ -34,7 +34,7 @@ restart, then check the logs` is directive. One string reaching a human and an
   defect.** If code changes and a current snippet does not, the change updates it
   or marks it pending. Pending state and its clearing on delivery are
   `general/principle/documentation-first-development`; the carriers
-  are `general/procedure/doc-snippet-authoring`.
+  are `general/procedure/pending-snippet-carriers`.
 - **A limit found is recorded with its contract.** A limit of a current contract
   that investigation or review uncovers is recorded by the session that found it,
   in the owning snippet: a spec's `Known caveats`, or a design's `Failure modes`
@@ -110,10 +110,13 @@ restart, then check the logs` is directive. One string reaching a human and an
   (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (a company repository's ordinary project snippets
   and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published
-  skills, so its content follows `general/policy/snippet-value-contract` and
-  `general/policy/agent-facing-text`, and its changes are authored in a
-  separate worktree (keeping the serving company home checkout on the reviewed
-  default branch) and put through independent review before reaching the
+  skills, so its content follows `general/policy/snippet-value-contract`,
+  `general/policy/agent-facing-text`, and `general/principle/agent-boundaries`
+  (staying within company business facts, operating policies, and documented
+  company-side routes without crossing role, surface, or company/platform
+  boundaries), and its changes are authored on a separate branch or worktree
+  (keeping the serving company home checkout on the reviewed default branch)
+  and put through independent review before reaching the
   default branch (`general/policy/commits`). Standalone descriptive prose
   outside the snippet system and company knowledge, such as a README, is not
   governed content; directive text is, wherever it lives.
@@ -164,8 +167,8 @@ no one, so its error costs less. The reviewer weighs that cost from the diff; a
 depth fixed by the class of text spends the same review on a one-line
 clarification as on a new process. Company home
 documents reach every company agent and skill session on merge, so unreviewed
-direct commits publish stale history and unverified instructions straight to
-every reader.
+direct commits publish stale history, unverified instructions, or cross-boundary
+directives straight to every reader.
 
 Moving a mechanical write to another project must not move authorship with it:
 the receiving session owns only verbatim application and its project's gates.

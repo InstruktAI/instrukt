@@ -86,9 +86,9 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     deletion under a derived command identity and reconciliation from the
     runtime's own command record, for retention under the cold-source and
     purge contract below.
-  - Multi-account provider isolation (Tier-1 shared-host BYOS isolation).
-  - Remote peer-linking (Tier-2 operator and optional technical company-owner
-    dual access).
+  - Multi-account provider isolation (shared-host BYOS isolation).
+  - Remote peer-linking (operator and optional technical company-owner dual
+    access to isolated company guests).
   - Notification (`notify`).
   - Conversation link (`link`).
   - Worktree activity observation (`worktree_activity`) — live observation of
@@ -226,8 +226,8 @@ Concrete runtime adapters live in dedicated adapter crates behind
 universal live spine (`start`/`send`/`read_state`/`caller_identity`/
 `execution_root`/`list`), live reconciliation over authenticated RPC/CLI
 surfaces with zero live internal-database reads, isolated non-live cold text
-and guarded purge capabilities, Tier-1 BYOS provider instances, and Tier-2 remote
-topology (`project/instrukt/spec/feature/runtime/t3`), verified against its
+and guarded purge capabilities, shared-host BYOS provider instances, and
+isolated company guest remote topology (`project/instrukt/spec/feature/runtime/t3`), verified against its
 pinned release by provider-free contract checks
 (`project/instrukt/spec/feature/runtime/t3-contract`).
 
@@ -340,8 +340,8 @@ This context emits no events.
   runtime-database reads, and declared optional progressive capabilities.
 - **T3 runtime adapter** — [project/instrukt/spec/feature/runtime/t3](../feature/runtime/t3.md)
   — T3 Code implementation over authenticated RPC/CLI/HTTP surfaces, isolated
-  non-live cold text and guarded purge, Tier-1 BYOS provider instances, and Tier-2
-  remote topology.
+  non-live cold text and guarded purge, shared-host BYOS provider instances, and
+  isolated company guest remote topology.
 - **T3 dependency compatibility** — [project/instrukt/spec/feature/runtime/t3-contract](../feature/runtime/t3-contract.md)
   — deterministic provider-free checks against the pinned T3 release,
   test-double agreement, and nightly drift detection.

@@ -76,10 +76,9 @@ concrete runtime adapter, `instrukt-runtime-t3` first (holding the T3 adapter,
 `instrukt-runner` (the runner context, shared by `todos`, `events` and
 `history`, owning keyed start/rollover orchestration and `SessionsError`),
 `instrukt-todos`, `instrukt-company` (the company context's conversation core,
-direct outbound replies and outreach, curated status, and connector host; the
-company bounded
-context also owns the two-tier company-hosting contract in
-`project/instrukt/spec/feature/company/company-containers`),
+direct outbound replies and outreach, curated status, and connector host;
+per-company OS isolation lives at the host-box virtualization layer under
+`project/instrukt/design/architecture/company-hosting`),
 `instrukt-screening` (the screening context), `instrukt-connector` (the
 connector interface and each kind's declaration data), one crate per connector, `instrukt-connector-slack` first, and
 `instrukt-outside`, the outside gate
@@ -176,8 +175,10 @@ unreadable-state errors so publication never reads runner's private state path;
 `instrukt-runner` implements it and `instrukt-cli` wires it, preserving one-way
 `instrukt-runner` → `instrukt-core`. Core's `state_db` infrastructure layer
 also exposes a reusable SQLite online-backup and consistency-verification
-primitive shared by runner's home backup and single-company export
-(`project/instrukt/spec/feature/company/company-containers`).
+primitive consumed by runner's home backup
+(`project/instrukt/spec/feature/runner/home-backup`), which also carries
+`~/.instrukt/` when moving a single-company guest between host boxes
+(`project/instrukt/design/architecture/company-hosting`).
 
 Core likewise declares the local-only, lock-free self-update standing query
 interface (`SelfUpdateStanding`) consumed by publication's `instrukt status`
@@ -785,15 +786,19 @@ live dispatch and company input handling; no work, history or company database
 transaction crosses an external runtime operation.
 
 Each isolated company environment's persistent home contains its own history
-and maintenance stores. Company hosting supplies their confined locations
-opened read-only (`Opening::Quiet`); runner supplies read-only,
-company-attributed host search. Companies use no shared multi-tenant history
-transport. Optional operator-node merged search retains its private transport
-under `project/instrukt/spec/feature/runner/history`. Host search adds no
-central archive, source extraction or owner-side upgrade: an older company
-store is reported individually with the owner-side `instrukt install` door,
-and a current-schema store with unfinished dialogue-selection pruning or
-pending reclamation is reported with the owner-side history-maintenance door.
+and maintenance stores. For company homes whose confined folders are locally
+accessible on the current host, company's host catalog supplies their confined
+locations opened read-only (`Opening::Quiet`) and runner supplies read-only,
+company-attributed host search (`UC-HI5`). Independently hosted Linux guests
+(`project/instrukt/design/architecture/company-hosting`) hold their own
+`state/history.db` inside each guest and are searched locally inside each guest
+rather than over remote runtime peer links. Companies use no shared multi-tenant
+history transport. Optional operator-node merged search retains its private
+transport under `project/instrukt/spec/feature/runner/history`. Host search adds
+no central archive, source extraction or owner-side upgrade: an older company
+store is reported individually with the owner-side `instrukt install` door, and
+a current-schema store with unfinished dialogue-selection pruning or pending
+reclamation is reported with the owner-side history-maintenance door.
 
 The module-installation contract supplies periodic history demand; the
 retention setting itself creates no independent daemon or native scheduler.
@@ -888,10 +893,9 @@ heartbeats (never consuming `max_deliver` via busy-key `Nak`). A failed turn
 returns `AckKind::Nak(Some(delay))` and releases its key slot so newer ready
 messages for that binding proceed ahead of the deferred retry
 (`project/instrukt/spec/feature/runner/event-consumers`,
-`project/instrukt/spec/feature/company/conversations`). In Tier-2 isolated
-company hosting (`project/instrukt/spec/feature/company/company-containers`),
-the container runs only the agent runtime while `instrukt-runner` and the local
-NATS server run on the host.
+`project/instrukt/spec/feature/company/conversations`). In per-company Linux
+guest isolation (`project/instrukt/design/architecture/company-hosting`), each
+company guest runs its own `instrukt-runner` and local NATS server.
 <!-- /planned:route-company-inbound-via-nats -->
 
 ### Review gate

@@ -380,10 +380,9 @@ The pre-deletion behavioral-extraction answer is supplied through the separate
 retention handoff below; retention owns neither its collector nor its stores.
 
 The runner also owns encrypted home backup and guarded restore for a computer's
-instrukt home (`project/instrukt/spec/feature/runner/home-backup`), distinct
-from company's single-company container export and import
-(`project/instrukt/spec/domain/company`,
-`project/instrukt/spec/feature/company/company-containers`). It does not own
+instrukt home (`project/instrukt/spec/feature/runner/home-backup`), which also
+carries `~/.instrukt/` when moving a single-company guest between host boxes
+(`project/instrukt/design/architecture/company-hosting`). It does not own
 global `backup` configuration schema or entry validation (configuration), workspace lifecycle
 or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
 `instrukt status` rendering (publication).
@@ -411,16 +410,18 @@ remote-tracking branches, never a branch that exists only on the computer,
 and asks the company context's proposal lookups
 (`project/instrukt/spec/domain/company`):
 
-- **Opens pull requests.** For each such head that is an admitted proposal,
-  is not contained in the remote-tracking canonical branch, and that no pull
-  request, open or closed, has as its head, the runner has work's GitHub
-  boundary open a pull request for its branch, as the identity the
-  `company-agent` role selects. The pull request is then reviewed as every
-  eligible pull request is.
-- **Hands off.** When an open pull request's current head is an admitted
-  proposal, holds an approving verdict that work answers is current and covers
-  the canonical branch, and is not contained in the remote-tracking canonical
-  branch, the runner emits `runner.proposal_approved`.
+- **Opens pull requests.** For each such head that company admits as a
+  recorded local proposal, is not contained in the remote-tracking canonical
+  branch, and that no pull request, open or closed, has as its head, the
+  runner has work's GitHub boundary open a pull request for its branch, as the
+  identity the `company-agent` role selects. The pull request is then reviewed
+  as every eligible pull request is.
+- **Hands off.** When an open eligible pull request's current head is admitted
+  by the company context for its author kind (recorded local proposal for a
+  configured App bot, or trusted human pull request for a trusted human
+  GitHub author), holds an approving verdict that work answers is current and
+  covers the canonical branch, and is not contained in the remote-tracking
+  canonical branch, the runner emits `runner.proposal_approved`.
 - **Reports.** `instrukt events status` lists, with their doors, the
   unestablished entries the company context names and a proposal store whose
   condition is not usable, derived through the company context's snapshot
@@ -1699,7 +1700,7 @@ commit stays in data.
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
-| `runner.proposal_approved` | In a company home admitted for automatic review, an open pull request's current head is an admitted proposal, holds an approving verdict work answers is current and covers the canonical branch, and is not contained in the remote-tracking canonical branch | Project, the pull request's number, head branch and base branch, the exact head commit and the pinned base its verdict was admitted against | Project, head commit | Workflow's subscribed integrator, which composes that exact head into a candidate; the event authorizes nothing by itself |
+| `runner.proposal_approved` | In a company home admitted for automatic review, an open eligible pull request's current head is admitted by the company context for its author kind (`project/instrukt/spec/domain/company`), holds an approving verdict work answers is current and covers the canonical branch, and is not contained in the remote-tracking canonical branch | Project, the pull request's number, head branch and base branch, the exact head commit and the pinned base its verdict was admitted against | Project, head commit | Workflow's subscribed integrator, which composes that exact head into a candidate; the event authorizes nothing by itself |
 
 `runner.worktree_submitted` is a state: a newer submission for the same branch
 takes the place of an older one that delivery has not selected for handover.

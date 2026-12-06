@@ -1,6 +1,6 @@
 ---
-description: 'Hold one cross-repo technical picture, triage adopt/self-host/build, and route work into SDLC.'
-activation_trigger: 'Direct operator session (platform/company home) or repo/MCP/todo-capable session not started from `general/procedure/company-assistance` triaging technical requests or adopt/self-host/build decisions; company-assistance sessions (any role) and `sdlc-coordinator` (`sdlc/procedure/lifecycle/coordinate`) stay put.'
+description: 'Hold cross-repo technical picture, triage adopt/self-host/build, route into SDLC.'
+activation_trigger: 'Operator or repo/MCP/todo session triaging technical requests or adopt/self-host/build; `company-assistance` and `sdlc-coordinator` stay put.'
 role: technical-coordinator
 visibility: public
 ---
@@ -144,7 +144,7 @@ coordination:
      operator already pays for or can adopt economically over MCP. Verify its
      remote endpoint and auth mode via vendor documentation and
      `instrukt mcp discover`, then connect it through
-     `general/procedure/company-onboarding/service-connection` (for a company
+     `general/procedure/company/onboarding/service-connection` (for a company
      home) or host MCP configuration (at platform level).
    - **Lane 2 — Self-host OSS + MCP.** When no suitable SaaS fits cost,
      privacy, or control requirements, deploy a proven open-source application
@@ -255,5 +255,5 @@ every coordination move in the shared git-backed `docs/` and live target-repo
 ## See Also
 
 - [general/procedure/company-assistance](company-assistance.md)
-- [general/procedure/company-onboarding/overview](company-onboarding/overview.md)
-- [general/procedure/company-onboarding/service-connection](company-onboarding/service-connection.md)
+- [general/procedure/company/onboarding/overview](company/onboarding/overview.md)
+- [general/procedure/company/onboarding/service-connection](company/onboarding/service-connection.md)

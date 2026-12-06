@@ -38,12 +38,7 @@ impl Listing {
                 self.description.trim(),
                 closure_command(&self.id)
             ),
-            _ => format!(
-                "- {}: {} — `instrukt docs get {}`",
-                self.id,
-                self.description.trim(),
-                self.id
-            ),
+            None => self.plain_line(),
         }
     }
 
@@ -58,8 +53,25 @@ impl Listing {
                 self.id,
                 self.description.trim()
             ),
-            None => format!("- {}: {}", self.id, self.description.trim()),
+            None => self.plain_headed_line(),
         }
+    }
+
+    /// The plain listing line, without trigger formatting:
+    /// `` - <id>: <description> — `instrukt docs get <id>` ``.
+    fn plain_line(&self) -> String {
+        format!(
+            "- {}: {} — `instrukt docs get {}`",
+            self.id,
+            self.description.trim(),
+            self.id
+        )
+    }
+
+    /// The plain headed listing line, without trigger formatting:
+    /// `- <id>: <description>`.
+    fn plain_headed_line(&self) -> String {
+        format!("- {}: {}", self.id, self.description.trim())
     }
 
     /// The trigger the listing carries, when it has a non-empty one.
@@ -197,19 +209,19 @@ impl Selection {
     /// traversal under the heading of its own position, a heading opening
     /// wherever the traversal moves to another position — a snippet in full
     /// with its headings demoted, a named read as its line, consecutive
-    /// lines as one list; then the named listed snippets and the listing
-    /// lines, back under the position's heading; then the triggered
-    /// procedures neither rendered in full nor listed. Each listing line
-    /// carries its command (the inline form).
+    /// lines as one list; then the named listed snippets and the plain
+    /// listing lines, back under the position's heading; then the triggered
+    /// procedures not already rendered in full. Each listing line carries its
+    /// command (the inline form).
     pub fn render(&self) -> String {
         self.render_as(ListingForm::Inline)
     }
 
     /// The rendered section of [`Selection::render`] with its listing lines
-    /// in the headed form: the listed snippets without a trigger under
-    /// one heading naming `instrukt docs get <id>`, then every triggered
-    /// procedure — one `listed` names included — under one naming
-    /// `instrukt docs get <id> --closure`, each line without its
+    /// in the headed form: `listed` entries under one heading naming
+    /// `instrukt docs get <id>` (never shuffled into Triggered procedures),
+    /// then triggered procedures not already rendered in full under one
+    /// naming `instrukt docs get <id> --closure`, each line without its
     /// command.
     pub fn render_headed(&self) -> String {
         self.render_as(ListingForm::Headed)
@@ -225,7 +237,6 @@ impl Selection {
                 Entry::InFull(snippet) => Some(&snippet.id),
                 Entry::Named(_) => None,
             })
-            .chain(self.listed.iter().map(|l| &l.id))
             .collect();
         let mut listing = false;
         for entry in &self.in_full {
@@ -251,17 +262,19 @@ impl Selection {
                 },
             }
         }
-        let listings = self
-            .listed
+        let triggered: Vec<&Listing> = self
+            .triggered
             .iter()
-            .chain(self.triggered.iter().filter(|t| !shown.contains(&t.id)));
+            .filter(|t| !shown.contains(&t.id))
+            .collect();
         let tail: Vec<String> = match form {
             ListingForm::Inline => {
                 let lines: Vec<String> = self
                     .references
                     .iter()
                     .cloned()
-                    .chain(listings.map(Listing::line))
+                    .chain(self.listed.iter().map(Listing::plain_line))
+                    .chain(triggered.iter().map(|l| l.line()))
                     .collect();
                 if lines.is_empty() {
                     Vec::new()
@@ -270,23 +283,24 @@ impl Selection {
                 }
             }
             ListingForm::Headed => {
-                let (triggered, plain): (Vec<&Listing>, Vec<&Listing>) =
-                    listings.partition(|l| l.trigger_text().is_some());
                 let mut tail = Vec::new();
                 if !self.references.is_empty() {
                     tail.push(self.references.join("\n"));
                 }
-                for (title, run) in [
-                    ("## Listed — read each with `instrukt docs get <id>`", plain),
-                    (
-                        "## Triggered procedures — read each with `instrukt docs get <id> --closure`",
-                        triggered,
-                    ),
-                ] {
-                    if !run.is_empty() {
-                        let lines: Vec<String> = run.iter().map(|l| l.headed_line()).collect();
-                        tail.push(format!("{title}\n\n{}", lines.join("\n")));
-                    }
+                if !self.listed.is_empty() {
+                    let lines: Vec<String> =
+                        self.listed.iter().map(Listing::plain_headed_line).collect();
+                    tail.push(format!(
+                        "## Listed — read each with `instrukt docs get <id>`\n\n{}",
+                        lines.join("\n")
+                    ));
+                }
+                if !triggered.is_empty() {
+                    let lines: Vec<String> = triggered.iter().map(|l| l.headed_line()).collect();
+                    tail.push(format!(
+                        "## Triggered procedures — read each with `instrukt docs get <id> --closure`\n\n{}",
+                        lines.join("\n")
+                    ));
                 }
                 tail
             }
@@ -398,15 +412,36 @@ mod tests {
     }
 
     #[test]
-    fn headed_form_heads_a_listed_triggered_procedure_with_the_closure_command() {
+    fn headed_form_keeps_listed_entries_under_listed_and_excludes_only_in_full_from_triggered() {
         let rendered = selection(
             vec![
                 listing("general/policy/plain", None),
                 listing("general/procedure/listed", Some("Use when listed.")),
             ],
-            vec![listing("general/procedure/other", Some("Use when other."))],
+            vec![
+                listing("general/procedure/held", Some("Use when holding.")),
+                listing("general/procedure/listed", Some("Use when listed.")),
+                listing("general/procedure/other", Some("Use when other.")),
+            ],
         )
         .render_headed();
+        insta::assert_snapshot!(rendered);
+    }
+
+    #[test]
+    fn inline_form_renders_listed_as_plain_and_excludes_only_in_full_from_triggered() {
+        let rendered = selection(
+            vec![
+                listing("general/policy/plain", None),
+                listing("general/procedure/listed", Some("Use when listed.")),
+            ],
+            vec![
+                listing("general/procedure/held", Some("Use when holding.")),
+                listing("general/procedure/listed", Some("Use when listed.")),
+                listing("general/procedure/other", Some("Use when other.")),
+            ],
+        )
+        .render();
         insta::assert_snapshot!(rendered);
     }
 

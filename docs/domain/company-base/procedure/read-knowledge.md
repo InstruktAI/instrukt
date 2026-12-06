@@ -1,33 +1,32 @@
 ---
-description: Ground work for the company in its own current knowledge and distinguish its reviewed serving home from an authoring checkout.
+description: Ground work for the company in its own documented knowledge and keep edits scoped to the company's repository.
 ---
 
 # Read Company Knowledge — Procedure
 
 ## Goal
 
-Use the company's documented facts when working for it or answering about it.
+Use the company's documented facts when working for it or answering about it,
+and keep any knowledge edits within the company's own repository.
 
 ## Preconditions
 
-A company knowledge body using the ordinary project source model is available
-in this output or its repository.
+The company's knowledge is available in this skill or in the company's
+repository.
 
 ## Steps
 
-1. Ground the work in the company's own documents. Its repository holds its
-   knowledge under `docs/project/`; `docs/project/index.yaml` selects the
-   company baseline and the documents available on demand. The shared
-   company-base instructions describe working with that knowledge; the
-   company's documents supply the company's facts.
-2. Find the documents relevant to the request through the company's selection
-   and their descriptions, and read the relevant company sources before
-   answering or acting. Distinguish documented facts from assumptions and
-   return a missing company fact to the person who knows it.
-3. When working from a checkout, identify whether it is the serving home or
-   an authoring checkout. The home at `~/.instrukt/companies/<slug>/`, where
-   `<slug>` is the company's key, serves its agents and stays on the
-   repository's reviewed default branch.
+1. Ground the work in the company's own documents. The company's repository
+   holds its knowledge under `docs/project/`, and `docs/project/index.yaml`
+   selects the baseline documents and the documents available on demand.
+2. Find the documents relevant to the request from their descriptions, and
+   read them before answering or acting. Distinguish documented facts from
+   assumptions, and return any missing company fact to the person who knows
+   it.
+3. Keep knowledge edits scoped to the company's own repository. Domain skills
+   (such as skills for the company's business tools or platforms) supply
+   operating knowledge to work by rather than documents to rewrite in company
+   knowledge.
 
 ## Outputs
 

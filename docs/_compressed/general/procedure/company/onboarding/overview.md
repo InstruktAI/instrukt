@@ -1,6 +1,6 @@
 ---
-source_sha256: 1b1898e9ca1b67d27807a4805baf814fae13e06f38c9f35e00a79f75943a1c85
-model: gpt-6.2-sol
+source_sha256: aa68e7775f8f5fe8bfce152a37038a3d22c3b7731b9ba13882ba9cc6dbd9e2c6
+model: gemini-4-neon
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
 - platform onboarding = `instrukt` cockpit skill, installs instrukt, adopts repositories, sets up runtime, model profiles, GitHub Apps and computer modules; MUST route host-level changes through it.
@@ -37,7 +37,7 @@ model: gpt-6.2-sol
 - MUST declare connector via `instrukt config patch --company <key> --revision <rev>` from `instrukt config get --company <key> --revision`; Slack bot scopes include `channels:read`, `groups:read`, `im:read`; adding scope to installed app -> administrator reinstalls in workspace and enters newly issued bot token.
 - MUST run `instrukt config validate --company <key>`, have named missing/blank tokens entered and stored, validate again.
 - no matching kind = company unreachable in messaging yet; report unfinished and continue services.
-6. MUST for each used service needing company setup first run its own procedure; read `general/procedure/company-onboarding/service-connection` and matching guide if any in `general/procedure/company-onboarding/services/overview`; run for every company-enabled core service (own-procedure provisioned during onboarding and external services named in intake) -> each enabled service declared in company `mcp` config and appears in `instrukt mcp list`; each person signs in per service with own account (`speaker_login: sign-in`), canonical email matching messaging workspace.
+6. MUST for each used service needing company setup first run its own procedure; read `general/procedure/company/onboarding/service-connection` and matching guide if any in `general/procedure/company/onboarding/services/overview`; run for every company-enabled core service (own-procedure provisioned during onboarding and external services named in intake) -> each enabled service declared in company `mcp` config and appears in `instrukt mcp list`; each person signs in per service with own account (`speaker_login: sign-in`), canonical email matching messaging workspace.
 7. MUST ensure computer publishes role `company-agent` procedure by reading `general/procedure/company-assistance`; if absent clone publishing docs repository, adopt with `instrukt init`, run `instrukt sync` there; then `instrukt install` -> `instrukt install --check` and `instrukt events status`; correct named unmet/unconnected items and rerun.
 8. MUST in committed docs worktree run `instrukt docs render --check`; correct and commit named stale `AGENTS.md` or refused references before proceeding; push branch/open pull request.
 - automatic review admitted for home -> head reviewed automatically, approving verdict wakes company repository integrator automatically; NEVER run `instrukt repo submit` in company home.
@@ -53,7 +53,7 @@ model: gpt-6.2-sol
 - each stored-login service: request under person's login answered.
 - person hears only own world/words: unreachable or refusing service, sign-in to complete; no instrukt commands, settings, references or diagnostics.
 - MUST correct any other outcome and repeat affected proof before company's people start (`general/policy/grounding`, confirmation only for inspected claims).
-10. MUST report to operator in their words: company home/repository and created vs existing, messaging/state, each service outcome from `general/procedure/company-onboarding/service-connection`, each step 9 outcome, every open step and what it waits on.
+10. MUST report to operator in their words: company home/repository and created vs existing, messaging/state, each service outcome from `general/procedure/company/onboarding/service-connection`, each step 9 outcome, every open step and what it waits on.
 11. MUST enable software building only when operator asks for software/apps for onboarded company; skip each part already standing, rerun changes nothing more.
 - MUST ask operator which company-owned GitHub organisation software starts in; none -> lead creation of free GitHub organisation, done when page opens. Record in company knowledge per step 3 building enabled, software repository starting organisation and people reach coding assistant via own app in messaging workspace; run step 8; skip if knowledge already says so.
 - MUST declare second connector `coder`, same kind as messaging connector, `role: technical-coordinator`, `admit: admins_only`, `session_scope: company`; prepare/install per step 5, own app in company workspace, one action at a time with workspace admin, own tokens via private secret entry under own names; skip if `instrukt config get --company <key> connectors.coder` shows declared and `instrukt config validate --company <key>` reports nothing for it.
@@ -69,6 +69,6 @@ model: gpt-6.2-sol
 
 - MUST if message unanswered correct cause named by `instrukt events status`, have person address agent again.
 - MUST if person turned away compare connector to kind setup in `instrukt config schema --company <key> connectors.<kind>`, correct differences; if matches report person to operator.
-- MUST if service request fails person hears only service unreachable/refusal or pending sign-in; run `instrukt events status`; company's own servers served outside any session only -> lead operator to run `instrukt mcp list-tools <server> --company <key>` in own terminal (one action, prepared command, done when output supplied); act on named issues using recovery in `general/procedure/company-onboarding/service-connection`, report what neither names as open; sign-in not kept -> repeat with account whose address messaging workspace shows.
+- MUST if service request fails person hears only service unreachable/refusal or pending sign-in; run `instrukt events status`; company's own servers served outside any session only -> lead operator to run `instrukt mcp list-tools <server> --company <key>` in own terminal (one action, prepared command, done when output supplied); act on named issues using recovery in `general/procedure/company/onboarding/service-connection`, report what neither names as open; sign-in not kept -> repeat with account whose address messaging workspace shows.
 - instrukt diagnostic reached person = affected proof fails; MUST report to operator with exact words person given.
 - MUST if rendering check fails correct named file/reference, commit and rerun step 8.
