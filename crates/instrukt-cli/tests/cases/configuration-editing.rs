@@ -488,7 +488,7 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
     );
     assert_eq!(
         json["required"],
-        serde_json::json!(["app_token", "bot_token"])
+        serde_json::json!(["handle", "app_token", "bot_token"])
     );
     let whole_json: serde_json::Value =
         serde_json::from_str(&stdout(&schema(&["--json"]).success())).unwrap();
@@ -536,7 +536,7 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
             .success();
     }
     company_patch(
-        "connectors: {slack: {app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}', context_messages: 10}}",
+        "connectors: {slack: {handle: '@acme', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}', context_messages: 10}}",
     )
     .success();
     let refused =

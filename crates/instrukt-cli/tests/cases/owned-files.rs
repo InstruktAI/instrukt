@@ -118,8 +118,24 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 12; `instrukt install` converts it");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
-    // The upgrade boundary converts it with every setting kept; the
-    // committed project layer stays as committed.
+    // A company home also holds an older valid committed v7 company.yaml:
+    // the upgrade boundary leaves committed repository config untouched.
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::create_dir_all(&company_dir).unwrap();
+    let company_yaml = company_dir.join("company.yaml");
+    let older_company = "schema_version: 7\ncompany: acme\n";
+    std::fs::write(&company_yaml, older_company).unwrap();
+    std::fs::write(
+        company_dir.join(".gitignore"),
+        "/secrets.env\n/projects/\n/.instrukt/\n",
+    )
+    .unwrap();
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(&company_dir, ["add", ".gitignore", "company.yaml"]);
+    env.git(&company_dir, ["commit", "--quiet", "-m", "v7 company"]);
+
+    // The upgrade boundary converts the machine layer with every setting kept;
+    // the committed project layer and company document stay as committed.
     env.upgrade().success();
     let converted: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
@@ -129,6 +145,29 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     );
     insta::assert_snapshot!(converted["ticks"].as_str().unwrap(), @"off");
     assert_eq!(repo.read("instrukt.yaml"), project);
+    assert_eq!(
+        std::fs::read_to_string(&company_yaml).unwrap(),
+        older_company
+    );
+
+    // Validating the company inspects v7 as v8 in memory without mutating disk.
+    let company_validated = env
+        .run(repo.path(), ["config", "validate", "--company", "acme"])
+        .success();
+    let company_notice = String::from_utf8_lossy(&company_validated.get_output().stderr)
+        .replace(company_yaml.to_str().unwrap(), "[COMPANY]");
+    assert!(
+        company_notice.contains("schema_version 7 inspected as 8"),
+        "expected v7->v8 inspection notice, got:\n{company_notice}"
+    );
+    assert!(
+        company_notice.contains("next writing command"),
+        "expected committed-layer conversion notice, got:\n{company_notice}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&company_yaml).unwrap(),
+        older_company
+    );
 
     // A machine layer this build cannot convert is left as found, with why.
     let unconvertible = "schema_version: 7\nticks: off\n";

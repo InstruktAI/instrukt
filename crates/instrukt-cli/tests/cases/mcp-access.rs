@@ -939,7 +939,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
     patch_company(
         &c.env,
         "beta",
-        "connectors: {slack: {app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}'}}\n",
+        "connectors: {slack: {handle: '@beta', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}'}}\n",
     );
     let beta_home = c.env.instrukt_home().join("companies").join("beta");
     let before = c.sessions();

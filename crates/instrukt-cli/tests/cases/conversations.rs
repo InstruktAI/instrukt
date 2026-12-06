@@ -3041,7 +3041,7 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
     let dormant = c.env.instrukt_home().join("companies/dormant");
     std::fs::create_dir_all(&dormant).unwrap();
     std::fs::write(dormant.join("company.yaml"), format!(
-        "schema_version: {}\ncompany: dormant\nconnectors: {{slack: {{app_token: '${{MISSING}}', bot_token: '${{MISSING}}'}}}}\n",
+        "schema_version: {}\ncompany: dormant\nconnectors: {{slack: {{handle: '@dormant', app_token: '${{MISSING}}', bot_token: '${{MISSING}}'}}}}\n",
         instrukt_core::config::COMPANY_SCHEMA_VERSION
     )).unwrap();
     let gap = |company: &str, channel: &str, through: jiff::Timestamp| {
@@ -3996,7 +3996,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
         &c.env,
         COMPANY,
         &format!(
-            "{{members: {MEMBERS}, connectors: {{slack: null, ops: {{kind: slack, role: specialist, admit: admins_only, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
+            "{{members: {MEMBERS}, connectors: {{slack: null, ops: {{kind: slack, handle: '@ops', role: specialist, admit: admins_only, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
         ),
     );
     c.slack.set_admin("USTEVEN", true);
@@ -4108,7 +4108,7 @@ fn company_scoped_connector_shares_one_standing_session_across_conversations() {
         &c.env,
         COMPANY,
         &format!(
-            "{{members: {MEMBERS}, connectors: {{slack: null, desk: {{kind: slack, session_scope: company, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
+            "{{members: {MEMBERS}, connectors: {{slack: null, desk: {{kind: slack, handle: '@desk', session_scope: company, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
         ),
     );
     c.run();
@@ -4272,7 +4272,7 @@ fn company_scoped_connector_shares_one_standing_session_across_conversations() {
         &tr.env,
         COMPANY,
         &format!(
-            "{{members: {MEMBERS}, connectors: {{slack: {{session_scope: company, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
+            "{{members: {MEMBERS}, connectors: {{slack: {{handle: '@acme', session_scope: company, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
         ),
     );
     tr.run();
@@ -4350,7 +4350,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         &c.env,
         COMPANY,
         &format!(
-            "{{members: {MEMBERS}, connectors: {{slack: null, quiet: {{kind: slack, session_scope: company, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
+            "{{members: {MEMBERS}, connectors: {{slack: null, quiet: {{kind: slack, handle: '@quiet', session_scope: company, app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}}}"
         ),
     );
     c.run();
@@ -4823,7 +4823,7 @@ fn knowledge_repository(
     git(&["init", "--quiet", "--initial-branch=main"]);
     std::fs::write(
         home.join(".gitignore"),
-        "/company.yaml\n/secrets.env\n/projects/\n/.instrukt/\n",
+        "/secrets.env\n/projects/\n/.instrukt/\n",
     )
     .unwrap();
     std::fs::write(
