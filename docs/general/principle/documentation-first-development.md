@@ -11,7 +11,7 @@ Documentation is the source of truth for what the system is AND what it is becom
 
 “First” orders the documentation before implementation; it does not put a tracked document before the design has formed. Conversation and living workspace material may shape an outcome, but they are not the contract. The document becomes that contract only after the active participants converge and the authoring context releases the agreed outcome for materialization.
 
-For this to work without becoming a fiction, pending documentation distinguishes intended behavior from the current contract and identifies the delivery that makes it current. Its representation and authoring mechanics are owned by `general/spec/snippet-authoring-schema` and `general/procedure/doc-snippet-authoring`. When the delivery lands, its pending material is folded into the current contract without erasing unrelated current or pending contracts. The reconciliation is enforced by the system, not left to memory.
+For this to work without becoming a fiction, pending documentation distinguishes intended behavior from the current contract and identifies the delivery that makes it current. Its representation and authoring mechanics are owned by `general/spec/snippet-authoring-schema` and `general/procedure/pending-snippet-carriers`. When the delivery lands, its pending material is folded into the current contract without erasing unrelated current or pending contracts. The reconciliation is enforced by the system, not left to memory.
 
 ## Rationale
 
@@ -34,8 +34,8 @@ This is the same shape as TDD, schema-first API design, and ADRs. The discipline
 The **enforceable rules** of this principle — functionality work authors its
 snippets first, every behavioral delta is reflected, a stale current snippet is
 a defect — live in `general/policy/documentation-discipline`. The **authoring mechanics** —
-planned sections, companions, frontmatter, the publication pipeline — live in
-`general/procedure/doc-snippet-authoring`, and the **field shapes** in
+planned sections and companions — live in `general/procedure/pending-snippet-carriers`
+(reached from `general/procedure/doc-snippet-authoring`), and the **field shapes** in
 `general/spec/snippet-authoring-schema`. This section states the conceptual
 consequences that shape how documentation is organized.
 
