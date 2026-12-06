@@ -2734,7 +2734,7 @@ fn cockpit_drifted_owned_views_and_options_are_repaired_and_missing_ones_recreat
         views.iter().find(|v| v["name"] == "Needs you").unwrap()["filter"],
         "needs-you:Yes"
     );
-    let mut expected = cockpit_views(&project);
+    let expected = cockpit_views(&project);
     insta::assert_json_snapshot!("cockpit-views-repaired", expected);
     let field = project
         .github
@@ -2772,12 +2772,7 @@ fn cockpit_drifted_owned_views_and_options_are_repaired_and_missing_ones_recreat
     project.github.remove_project_view("acme", 1, "Needs you");
     project.ok(["update", "repair-cockpit", "--release"]);
     project.tick();
-    // The recreated view receives the creation default, unlike the repaired one.
-    expected
-        .iter_mut()
-        .find(|view| view["name"] == "Needs you")
-        .unwrap()["sort_by"] = serde_json::json!([["Updated", "desc"]]);
-    assert_eq!(cockpit_views(&project), expected);
+    insta::assert_json_snapshot!("cockpit-views-recreated", cockpit_views(&project));
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR5
