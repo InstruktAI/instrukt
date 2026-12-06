@@ -140,9 +140,7 @@ lifecycle review):
 1. Identify the authoritative source and quote the criterion.
 2. Identify the specific reviewed change that delivers it (file, function, line range).
 3. Explain, in one sentence, how that change satisfies it.
-4. Unless the project opts out under `sdlc/policy/testing`, where the criterion concerns software
-   behavior, name the scenario-bound test and the concrete production-code
-   mutation it catches under the testing policy.
+4. Unless the project opts out under `sdlc/policy/testing`, name the binding for a criterion that delivers a scenario. For an internal criterion identify the admitted owner-level proof or why no additional test is warranted. For each credited test name the production mutation it catches.
 
 Findings:
 
@@ -163,9 +161,7 @@ Findings:
   deepening of planned code is decomposition, not volume.
 
 A reviewer cannot approve while any Scope verification entry is missing its
-reviewed change or satisfaction analysis. Unless the project opts out under
-`sdlc/policy/testing`, the entry for a criterion on software behavior also
-needs its test and killing mutation.
+reviewed change or satisfaction analysis. Apply the testing evidence required in step 4 to each criterion.
 
 #### Code quality review
 
@@ -380,7 +376,7 @@ Apply the policy, not a per-function reflex:
 - **Coverage is the scenario inventory, not "every new function."** A coverage finding requires an **unbound feature-spec scenario this change delivers** (absent one — internal machinery or contract-defining artifacts — missing tests are not a finding).
 - **Respect frozen scenarios and language unit-test boundaries (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry` `TQ-10`).** A build pass that adds or widens a scenario, or adds a prohibited unit test (including one wearing a `functional` label against non-boundary internals — verify against `sdlc/concept/functional-test-boundary`), is a finding.
 - **Spec-delivered test specs:** every assertion from the spec-delivery commit must still exist; a removed or weakened assertion is **Critical** (diff the spec-delivery commit against the final assertions).
-- **Concrete mutation check (`TQ-03`):** before crediting any test as coverage, name one plausible production-code mutation (flipped condition, dropped branch, stubbed value) that turns it red; a vacuous or unnameable answer is a weak-test finding.
+- **Apply `TQ-03` to placement as well as strength.** Identify the production mutation and the smallest real boundary that exposes it. For a proposed move or removal, verify the destination catches each distinct regression or identify the protection that makes the test redundant.
 - **Superseded owned-data shapes (`sdlc/policy/backward-compatibility-hygiene`):** reject any test that pins an old config, artifact, or persisted-aggregate schema meant to migrate forward, even when a `TQ-11` migration and golden-fixture test already exist; schema-evolution coverage belongs in the `vN → vN+1` migration test asserting the current shape.
 - **Refactor leftovers and filesystem-inventory snapshots:** reject refactor-leftover existence checks asserting a removed source path remains absent, and reject filesystem-inventory snapshots produced by walking a directory tree (assert a direct condition such as "no files written to this root" instead).
 - **String-assertion exemption list:** an untouched test file on the project's string-assertion exemption list is acceptable; if the change touches a listed file, it must migrate to snapshots and be removed from the exemption list in the same change.

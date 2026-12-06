@@ -1,6 +1,6 @@
 ---
-source_sha256: b3b91ee995e5dd3ae86d9913b99344944721a409ce0a2c3c08489d6441057d7a
-model: antigravity
+source_sha256: 930d63c0aab80131d5bcc759fdb3a2fd3a485d96695199dade6c488e7f102161
+model: gpt-6.2-astra
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
 - MUST execute applicable lanes in `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits` (resolves scope intent basis), `sdlc/procedure/lifecycle/prepare/review-prd` and `sdlc/procedure/lifecycle/prepare/review-architecture` through `sdlc/procedure/lifecycle/review`; `sdlc/procedure/lifecycle/prepare/plan-draft` and `sdlc/procedure/lifecycle/prepare/review-plan` MUST anticipate/pre-satisfy build checks.
@@ -15,7 +15,7 @@ model: antigravity
 
 ## scope
 - authority = invoking procedure's resolved intent basis; lifecycle `prd` (feature) | `input` (change/bug), `sdlc/concept/approved-intent-artifact`.
-- MUST satisfy authorized intent within named target, nothing more/less; each criterion gets `Scope verification` entry in invoking report (`review-findings.md` for lifecycle): authoritative source + quoted criterion, delivering change (file/function/line range), one sentence satisfaction analysis, for software behavior scenario-bound test + concrete killing production mutation unless project opts out under `sdlc/policy/testing`.
+- MUST satisfy authorized intent within named target, nothing more/less; each criterion gets `Scope verification` entry in invoking report (`review-findings.md` for lifecycle): authoritative source + quoted criterion, delivering change (file/function/line range), one sentence satisfaction analysis, for scenario criterion its binding, for internal criterion admitted owner proof or reason no additional test warranted, concrete killing mutation for each credited test unless project opts out under `sdlc/policy/testing`.
 - NEVER approve missing change or satisfaction analysis or required test/mutation.
 - Requirement-Violation (`sdlc/procedure/lifecycle/review`) = undelivered criterion, partial/narrowed criterion, or required named test passes broken implementation.
 - Critical = unrequested feature; policy-amplified gold-plating (supporting mechanism for global policy disproportionate state/rules/coordination to any criterion; check mechanism warranted before demanding more edge-case state/rules); change/bug behavioral delta not called for (including alongside necessary change or forced decision where established behavior/human escalation was path); directive authored where only removal/correction authorized (`general/policy/documentation-discipline` owns directive cut).
@@ -73,7 +73,7 @@ model: antigravity
 - MUST coverage finding name unbound feature-spec scenario delivered here; missing tests for internal machinery/contract-defining artifacts without scenario not finding.
 - MUST respect frozen scenarios and language unit boundaries (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry` `TQ-10`); build adding/widening scenario or prohibited unit test = finding, including `functional` label on internals (verify `sdlc/concept/functional-test-boundary`).
 - MUST diff spec-delivery commit against final assertions; every spec assertion retained; removed/weakened = Critical.
-- MUST before crediting test name plausible production mutation making it red (`TQ-03`); vacuous/unnameable = weak test.
+- MUST apply `TQ-03` to mutation and smallest real boundary exposing it; verify move/removal destination catches distinct regressions or identify existing protection making case redundant.
 - MUST reject tests pinning superseded owned config/artifact/aggregate shape even with `TQ-11` migration/golden fixture (`sdlc/policy/backward-compatibility-hygiene`); migration test asserts current shape.
 - MUST reject refactor-leftover checks asserting removed source path absent and directory-walk filesystem inventory snapshots; assert direct condition instead.
 - MUST migrate touched string-assertion-exempt test file to snapshots and remove from exemption list same change; untouched exempt file acceptable.

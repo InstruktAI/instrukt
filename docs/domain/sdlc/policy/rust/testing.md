@@ -12,17 +12,11 @@ visibility: 'public'
 
 ## Rules
 
-### Spec-binding and the unit-test exception
+### Test ownership and placement
 
-- **Rust keeps colocated unit tests** — the documented exception to the generic no-agent-unit-test
-  rule. The compiler, type system, and ownership enforce the unit-level correctness that dynamic
-  languages chase with tests, and `#[cfg(test)] mod tests` over pure functions is idiomatic and
-  cheap. These colocated units are not spec-bound.
-- **Spec-bound behavior lives in integration tests** at `crates/<crate>/tests/<slug>.rs`, mirroring
-  the feature spec `docs/project/spec/feature/<domain>/<slug>.md` (the domain resolves to a crate).
-  Each test binds its scenario with a `// spec: <spec_id> <UC-id>` comment naming the scenario it
-  realizes; Rust bindings are checked at review. Functional, smoke, and integration levels follow
-  the generic policy.
+- A Rust module owns fast tests for its value decisions and deterministic, in-memory interactions. Put them in its `#[cfg(test)] mod tests` and observe the decision or effect the production caller relies on. These internal tests carry no scenario binding.
+- A focused integration test belongs in `crates/<owner>/tests/`. Use the crate's existing public interface and the real collaborators needed for the failure. Put socket, store and subprocess interactions here so they run apart from fast module tests. Cargo's directory determines compilation and visibility. The behavior exercised determines whether the test is an internal check or acceptance evidence.
+- For acceptance, mirror the feature slug in the target owning the real caller surface, normally `crates/<owner>/tests/<slug>.rs`. Project policy locates binary tests. Attach `// spec: <spec_id> <UC-id>` only to the test that exercises the entire specified situation. Review checks that binding across targets.
 
 ### Dependency injection — the wiring model
 
@@ -154,7 +148,7 @@ visibility: 'public'
 
 ### When the product is a command-line tool
 
-14. **Run the real binary as a subprocess against temporary locations of its own.** Each test makes a temporary directory and passes it to the subprocess through the narrowest variables that name the locations the binary writes (its own home variable first, `sdlc/policy/testing` rule 17), never as `HOME`; creates the git repositories it needs with real `git`, and runs the built binary (`env!("CARGO_BIN_EXE_<name>")`). No mocks of the filesystem or git:
+14. **When the asserted outcome requires the command, run the real binary as a subprocess against temporary locations of its own.** Each test makes a temporary directory and passes it to the subprocess through the narrowest variables that name the locations the binary writes (its own home variable first, `sdlc/policy/testing` rule 17), never as `HOME`; creates the git repositories it needs with real `git`, and runs the built binary (`env!("CARGO_BIN_EXE_<name>")`). No mocks of the filesystem or git:
 
     ```rust
     // spec: <spec_id> <UC-id>
@@ -239,13 +233,9 @@ visibility: 'public'
 
 ### Behavior over implementation
 
-21. **Tests call public functions and assert on observable outputs.** Tests do not poke at internal state. Tests do not call `pub(crate)` helpers "for visibility." Tests do not assert on field values that aren't part of the contract.
+21. **Assert observable results.** A module test may enter its own existing decision or interaction even when private. Observe the result or effect relied on by its caller. Integration tests use the crate's existing public API. A helper invocation or the arrangement of internal state supplies no proof of the caller's result.
 
-22. **Don't widen visibility for testing.** If you need to test something that's private, either:
-    - Extract it to a pure function that's its own public API at module scope, OR
-    - Test it through the public API that uses it.
-
-    Making something `pub(crate) fn _internal_helper()` for tests is the failure mode that binds tests to internals.
+22. **Preserve production visibility.** Use the owning module or an existing public surface. Choose a broader existing surface when a narrow one would require exposing private helpers solely for a test.
 
 23. **Do not test native shape or wiring for coverage.** Rust struct fields,
     enum variants, builder defaults, trait-object wiring, and DI/container
