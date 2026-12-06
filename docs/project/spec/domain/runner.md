@@ -413,10 +413,10 @@ and asks the company context's proposal lookups
   as every eligible pull request is.
 - **Hands off.** When an open eligible pull request's current head is admitted
   by the company context for its author kind (recorded local proposal for a
-  configured App bot, or knowledge-only diff for a trusted human GitHub
-  author), holds an approving verdict that work answers is current and covers
-  the canonical branch, and is not contained in the remote-tracking canonical
-  branch, the runner emits `runner.proposal_approved`.
+  configured App bot, or trusted human pull request for a trusted human
+  GitHub author), holds an approving verdict that work answers is current and
+  covers the canonical branch, and is not contained in the remote-tracking
+  canonical branch, the runner emits `runner.proposal_approved`.
 <!-- /planned-change:company-trusted-pr-auto-integration -->
 - **Reports.** `instrukt events status` lists, with their doors, the
   unestablished entries the company context names and a proposal store whose

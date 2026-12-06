@@ -40,12 +40,12 @@ person.
 It also records each knowledge proposal: a commit a conversation session
 makes in its company's repository, in a turn whose speaker the connector
 recorded as an administrator of the company. From those records, the
-repository, and the caller's admission source it answers whether a head is an
-admitted proposal, so both an administrator's conversation-session change and
-a trusted human GitHub author's knowledge-only pull request
+repository, and the caller's declared admission source it answers whether a
+head is an admitted proposal, so both a recorded local administrator change
+and a caller-classified trusted human pull request
 (`project/instrukt/spec/feature/runner/pull-request-review`) are carried to
-integration with no person merging them, while every other change waits for a
-person.
+integration with no person merging them, while every other change waits for
+a person.
 <!-- /planned-change:company-trusted-pr-auto-integration -->
 
 ## Canonical fields
@@ -251,20 +251,16 @@ snapshot, rather than opening conversation tables. This boundary follows
     as publication classifies it (Knowledge source classification, below) and
     the root `AGENTS.md` rendered from it. One path outside that leaves the
     whole head waiting for a person.
-  - Admission depends on the caller's declared proposal source:
-    - **Recorded local proposal** (used for automatic pull-request opening and
-      for pull requests opened by a configured App bot): every commit the head
-      adds to the remote-tracking canonical branch must be a recorded knowledge
-      proposal; one unrecorded or unestablished commit leaves the head waiting
-      for a person, and an unreadable or unmigrated legacy proposal store fails
+  - Admission depends on the caller's declared proposal source (selected by
+    runner under `project/instrukt/spec/feature/runner/pull-request-review`):
+    - **Recorded local proposal:** every commit the head adds to the
+      remote-tracking canonical branch must be a recorded knowledge proposal;
+      one unrecorded or unestablished commit leaves the head waiting for a
+      person, and an unreadable or unmigrated legacy proposal store fails
       closed.
-    - **Trusted human pull request** (used only for open, non-draft,
-      in-repository pull requests authored by a trusted human GitHub author as
-      runner establishes under
-      `project/instrukt/spec/feature/runner/pull-request-review`): the head is
-      admitted on its non-empty diff against the remote-tracking canonical
-      branch and the strict company-knowledge path guard without requiring
-      local `post-commit` proposal records.
+    - **Trusted human pull request:** admitted on its non-empty diff against
+      the remote-tracking canonical branch and the strict company-knowledge
+      path guard without requiring local `post-commit` proposal records.
 <!-- /planned-change:company-trusted-pr-auto-integration -->
 - **Identifier:** Company and commit.
 - **Lifecycle:** Recorded by this context's recording operation, which the
@@ -346,10 +342,9 @@ whole-head path invariants apply.
 : A head that adds at least one commit to the company's remote-tracking
   canonical branch, whose changed paths are only the company's knowledge as
   publication classifies it and the root `AGENTS.md` rendered from it, and
-  that satisfies its admission source — either every added commit is a
-  recorded knowledge proposal (required for automatic pull-request opening
-  and bot-authored pull requests) or the head belongs to an open, non-draft,
-  in-repository pull request from a trusted human GitHub author
+  that satisfies the caller's declared admission source — either every added
+  commit is a recorded knowledge proposal (recorded local proposal) or the
+  caller supplies trusted human pull-request provenance
   (`project/instrukt/spec/feature/runner/pull-request-review`). Only an
   admitted proposal enters automated proposal handoff to integration.
 <!-- /planned-change:company-trusted-pr-auto-integration -->
@@ -502,8 +497,8 @@ Knowledge proposals extend this boundary:
     - whether a head is an admitted proposal;
 <!-- change:company-trusted-pr-auto-integration -->
     - whether a head is an admitted proposal for the caller's declared
-      admission source (recorded local proposal or runner-established trusted
-      human GitHub pull request);
+      admission source (recorded local proposal or trusted human pull
+      request);
 <!-- /planned-change:company-trusted-pr-auto-integration -->
     - the unestablished entries whose commit a remote-tracking branch holds,
       with their causes;
