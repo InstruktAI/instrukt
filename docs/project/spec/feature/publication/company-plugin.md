@@ -87,6 +87,33 @@ instructions belong to the separate publication consumer; they are outside
 the company-specific read-knowledge procedure. The compression contract is
 `project/instrukt/spec/feature/publication/compressed-units`.
 
+<!-- planned:company-yaml-committed-capabilities -->
+### Company Capabilities projection
+
+Both the CI-published company skill (`SKILL.md`) and a company repository's
+committed root entrypoint (`project/instrukt/spec/feature/publication/agent-entrypoints`)
+render one shared **Company Capabilities** section strictly as a deterministic
+projection of the repository's committed `company.yaml`:
+
+- **Live agents and channels** (from `connectors`): `handle`, `kind`,
+  `purpose` / role, and `admit` (`members` vs `admins_only`). Token
+  placeholders and `${VAR}` secret references, and transport/session settings
+  (`session_scope`, `context_messages`) are excluded.
+- **Connected services** (from `mcp`): service name and endpoint / purpose.
+  OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
+  and `${VAR}` secret references are excluded.
+- **Company people** (from `members`): display `name` (or member key when
+  omitted) and `email`. Per-member `credentials` `${VAR}` mappings are
+  excluded.
+
+Company webhooks, agent profiles, companion skills, and ephemeral live runtime
+status (online/offline state, OAuth token state) never appear in this section.
+Empty capability groups are omitted, and the section is omitted when committed
+`company.yaml` declares none of the three groups. A malformed, schema-invalid,
+or symlinked `company.yaml` is a rendering finding leaving existing outputs
+untouched.
+<!-- /planned:company-yaml-committed-capabilities -->
+
 ### Company output
 
 The CI company-skill operation consumes the authored company base and committed
@@ -104,22 +131,14 @@ source-qualified destinations and authored generic framing belong to the
 unified consumer.
 
 <!-- planned:company-yaml-committed-capabilities -->
-When the company repository holds a committed `company.yaml`, `SKILL.md` also
-renders the computed Company Capabilities section strictly as a projection of
-committed `company.yaml` — live agents and channels (`handle`, `kind`,
-`purpose` / role, and `admit` as `members` vs `admins_only`), connected
-services (service name and endpoint / purpose), and company people (display
-`name` and `email`) — excluding token placeholders, secret references,
-connector transport/session settings, OAuth/sign-in plumbing, companion
-skills, and ephemeral live runtime status. The rendered `SKILL.md` stays
-strictly on the published-surface side of `general/principle/agent-boundaries`
-with zero host paths, platform CLI commands, or secret references. Empty
-capability groups are omitted, and the section is omitted when `company.yaml`
-is absent or declares none of the three groups. A change to projected
-capability fields updates `SKILL.md` and increments the plugin patch version
-under The version; a change limited to excluded fields leaves `SKILL.md` and
-the version unchanged. A malformed, schema-invalid, or symlinked
-`company.yaml` is a finding leaving the existing skill and catalog untouched.
+`SKILL.md` includes the Company Capabilities projection defined under Company
+Capabilities projection above, strictly on the published-surface side of
+`general/principle/agent-boundaries` with zero host paths, platform CLI
+commands, or secret references. A change to projected capability fields in
+committed `company.yaml` updates `SKILL.md` and increments the plugin patch
+version under The version; a change limited to excluded fields leaves
+`SKILL.md` and the version unchanged. Findings on committed `company.yaml`
+leave the existing skill and catalog untouched.
 <!-- /planned:company-yaml-committed-capabilities -->
 ### The version
 

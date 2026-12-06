@@ -394,9 +394,17 @@ Then validation reports the offending field and configuration writes refuse it
 <!-- /planned:company-yaml-committed-capabilities -->
 ## Known caveats
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 - A company agent starts with the committed entrypoint and its assignment.
   Ordinary company-owned project publication and reads follow their
   publication/docs owners without company-base; settings and secrets remain local.
+<!-- change:company-yaml-committed-capabilities -->
+- A company agent starts with the committed entrypoint and its assignment.
+  Ordinary company-owned project publication and reads follow their
+  publication/docs owners without company-base; the settings document is
+  committed in the company's repository while secrets and local state remain
+  local.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 - instrukt reads a company home as it stands. A company's repository is
   created, and its home checked out, when the company is added (Generation);
   from then on the home is kept current as every adopted project's checkout
