@@ -1016,7 +1016,7 @@ mod tests {
         crate::config::_runtime::install_fixture();
         let company = current_document(
             LayerKind::Company,
-            "company: acme\nconnectors: {slack: {app_token: '${A}', bot_token: '${B}'}}",
+            "company: acme\nconnectors: {slack: {handle: '@agent', app_token: '${A}', bot_token: '${B}'}}",
         );
         let found = |global: &Value| {
             judge(&company, LayerKind::Company, Some(global), None)
@@ -1056,10 +1056,13 @@ mod tests {
             r#"company: acme
 connectors:
   slack:
+    handle: '@agent'
     app_token: '${APP_A}'
     bot_token: '${BOT_A}'
   second:
     kind: slack
+    handle: '@coder'
+    purpose: Coding assistance
     role: company-agent
     admit: admins_only
     session_scope: company
@@ -1073,6 +1076,8 @@ connectors:
         let parsed = super::super::_company::connectors(valid.get("connectors")).unwrap();
         assert_eq!(parsed.len(), 2);
         let first = parsed.iter().find(|c| c.key == "slack").unwrap();
+        assert_eq!(first.handle, "@agent");
+        assert_eq!(first.purpose, None);
         assert_eq!(first.kind, "slack");
         assert_eq!(first.role.as_str(), "company-agent");
         assert_eq!(first.admit, super::super::ConnectorAdmit::Members);
@@ -1082,6 +1087,8 @@ connectors:
         );
 
         let second = parsed.iter().find(|c| c.key == "second").unwrap();
+        assert_eq!(second.handle, "@coder");
+        assert_eq!(second.purpose.as_deref(), Some("Coding assistance"));
         assert_eq!(second.kind, "slack");
         assert_eq!(second.role.as_str(), "company-agent");
         assert_eq!(second.admit, super::super::ConnectorAdmit::AdminsOnly);
@@ -1093,9 +1100,11 @@ connectors:
             r#"company: acme
 connectors:
   unknown-one:
+    handle: '@unknown'
     app_token: '${APP}'
   bad-opts:
     kind: slack
+    handle: '@bad'
     admit: everyone
     session_scope: global
     reply_mode: explicit
@@ -1158,6 +1167,7 @@ company: acme
 connectors:
   second:
     kind: slack
+    handle: '@coder'
     role: nonexistent-role
     app_token: '${{MISSING_APP}}'
     bot_token: '${{MISSING_BOT}}'

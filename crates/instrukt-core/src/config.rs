@@ -85,15 +85,16 @@ pub use _identity::{
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
-    bring_current, converted_project_layer, document_lock_path, init, inspect_layer, migrate,
-    parse_patch, patch, review_switch, review_target, revision, unloadable_machine_layer,
+    bring_current, converted_company_document, converted_project_layer, document_lock_path, init,
+    inspect_layer, migrate, parse_patch, patch, review_switch, review_target, revision,
+    unloadable_machine_layer,
 };
 pub use _llm::{
     DEFAULT_LLM_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig,
     MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, validate_todos_screening,
     withholds_llm, withholds_todos,
 };
-pub use _machine::{MachineMigration, PendingDocument, Uninspected, machine_migration};
+pub use _machine::{MachineMigration, PendingDocument, machine_migration};
 pub use _mcp::{
     McpClient, McpServer, McpSignIn, SignInClient, SignInIdentity, SpeakerLogin,
     admitted_address as mcp_address_admitted,
