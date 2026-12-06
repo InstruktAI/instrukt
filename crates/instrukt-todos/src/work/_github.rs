@@ -902,6 +902,7 @@ pub(super) fn log(status: u16, method: &str, path: &str, started: Instant) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -1124,21 +1125,42 @@ mod tests {
         let client = instrukt_outside::http::shared_no_redirect_client().unwrap();
         let crab = octocrab_builder(&format!("http://{addr}"))
             .unwrap()
-            .build_with_reqwest(client)
+            .build_with_reqwest(client.clone())
             .unwrap();
-        let err = crab
+        let reqwest_err = crab
             ._get(format!("/repos/o/r?access_token={token}"))
             .await
             .unwrap_err();
+        let mapped_reqwest = map_octocrab_error(reqwest_err, "GET", "/repos/o/r", at(NOW), token);
+        insta::assert_snapshot!(
+            mapped_reqwest.to_string(),
+            @"GitHub is unreachable (error sending request)"
+        );
 
-        let mapped = map_octocrab_error(err, "GET", "/repos/o/r", at(NOW), token);
-        match mapped {
-            GitHubError::Unreachable(message) => {
-                assert!(!message.is_empty());
-                assert!(!message.contains(token));
-                assert!(!message.contains("access_token="));
-            }
-            other => panic!("expected Unreachable, got {other:?}"),
-        }
+        let status_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let status_addr = status_listener.local_addr().unwrap();
+        let body = format!(r#"{{"message":"rejected {token}"}}"#);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = status_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let reply = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let status_crab = octocrab_builder(&format!("http://{status_addr}"))
+            .unwrap()
+            .build_with_reqwest(client)
+            .unwrap();
+        let response = status_crab._get("/repos/o/r").await.unwrap();
+        let status_err = octocrab::map_github_error(response).await.unwrap_err();
+        server.await.unwrap();
+        let mapped_status = map_octocrab_error(status_err, "GET", "/repos/o/r", at(NOW), token);
+        insta::assert_snapshot!(
+            mapped_status.to_string(),
+            @"GitHub answered GET /repos/o/r with 500: rejected <credential>"
+        );
     }
 }
