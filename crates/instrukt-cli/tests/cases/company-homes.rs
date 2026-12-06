@@ -757,3 +757,148 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
         @"[INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)"
     );
 }
+
+// spec: project/instrukt/spec/feature/configuration/company-homes UC-CH8
+#[test]
+fn operator_lists_valid_companies_on_this_computer_without_changing_anything() {
+    let env = TestEnv::new();
+    let here = env.path("");
+    let home = env.instrukt_home().display().to_string();
+
+    // Empty computer: succeeds with empty listing and leaves home and log dirs untouched.
+    let before_empty = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let empty_text = stdout(&env.run(&here, ["company", "list"]).success());
+    let empty_json = stdout(&env.run(&here, ["company", "list", "--json"]).success());
+    assert!(
+        before_empty.changed().is_empty(),
+        "empty company list changed {:?}",
+        before_empty.changed()
+    );
+    insta::assert_snapshot!(empty_text, @"(none)");
+    insta::assert_snapshot!(empty_json, @"[]");
+
+    // Populate two valid companies plus non-company folders of each excluded kind.
+    company(&env, "sunfield", None);
+    company(&env, "acme", None);
+
+    let companies_dir = env.instrukt_home().join("companies");
+    std::fs::create_dir_all(companies_dir.join("empty")).unwrap();
+    let wrong = companies_dir.join("wrong");
+    std::fs::create_dir_all(&wrong).unwrap();
+    std::fs::write(
+        wrong.join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(companies_dir.join("Not_A_Slug")).unwrap();
+    #[cfg(unix)]
+    {
+        let linked = companies_dir.join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        let outside = env.path("outside-company.yaml");
+        std::fs::write(
+            &outside,
+            format!(
+                "schema_version: {}\ncompany: linked\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join("company.yaml")).unwrap();
+    }
+
+    let unrelated = env.git_repo("unrelated");
+
+    let before = common::Snapshot::over(
+        vec![unrelated.path().to_path_buf()],
+        vec![env.instrukt_home(), env.log_dir()],
+    );
+    let text_from_here = stdout(&env.run(&here, ["company", "list"]).success());
+    let text_from_repo = stdout(&env.run(unrelated.path(), ["company", "list"]).success());
+    let json_from_here = stdout(&env.run(&here, ["company", "list", "--json"]).success());
+    let json_from_repo = stdout(
+        &env.run(unrelated.path(), ["company", "list", "--json"])
+            .success(),
+    );
+    assert!(
+        before.changed().is_empty(),
+        "company list changed {:?}",
+        before.changed()
+    );
+    assert_eq!(text_from_here, text_from_repo);
+    assert_eq!(json_from_here, json_from_repo);
+
+    insta::assert_snapshot!(
+        "company-list-text",
+        text_from_here.replace(&home, "[INSTRUKT_HOME]")
+    );
+    insta::assert_snapshot!(
+        "company-list-json",
+        json_from_here.replace(&home, "[INSTRUKT_HOME]")
+    );
+}
+
+#[test]
+fn company_list_converts_older_committed_company_yaml_in_memory_and_refuses_newer_schema() {
+    let env = TestEnv::new();
+    let here = env.path("");
+    let home = env.instrukt_home().display().to_string();
+
+    let acme_dir = env.instrukt_home().join("companies/acme");
+    std::fs::create_dir_all(&acme_dir).unwrap();
+    let older = format!(
+        "schema_version: {}\ncompany: acme\n",
+        instrukt_core::config::LayerKind::Company.baseline_schema_version()
+    );
+    std::fs::write(acme_dir.join("company.yaml"), &older).unwrap();
+
+    let before_older = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let older_text = stdout(&env.run(&here, ["company", "list"]).success());
+    let older_json = stdout(&env.run(&here, ["company", "list", "--json"]).success());
+    assert!(
+        before_older.changed().is_empty(),
+        "company list on older committed company.yaml changed {:?}",
+        before_older.changed()
+    );
+    insta::assert_snapshot!(
+        older_text.replace(&home, "[INSTRUKT_HOME]"),
+        @"acme	[INSTRUKT_HOME]/companies/acme"
+    );
+    insta::assert_snapshot!(
+        older_json.replace(&home, "[INSTRUKT_HOME]"),
+        @r#"
+    [
+      {
+        "company": "acme",
+        "home": "[INSTRUKT_HOME]/companies/acme"
+      }
+    ]
+    "#
+    );
+
+    let future_dir = env.instrukt_home().join("companies/future");
+    std::fs::create_dir_all(&future_dir).unwrap();
+    std::fs::write(
+        future_dir.join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: future\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION + 1
+        ),
+    )
+    .unwrap();
+
+    let before_newer = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let refused = env.run(&here, ["company", "list"]).failure();
+    assert!(
+        before_newer.changed().is_empty(),
+        "company list refusal changed {:?}",
+        before_newer.changed()
+    );
+    insta::assert_snapshot!(
+        "company-list-newer-schema-refusal",
+        stderr(&refused).replace(&home, "[INSTRUKT_HOME]")
+    );
+}
