@@ -613,14 +613,19 @@ only when every condition holds:
 - the todo is currently waiting on human irreversibility sign-off; and
 - every current preparation artifact version on the todo has been reflected to
   GitHub (`remote` present), proving the owner acted on reflected preparation
-  evidence rather than unreflected local edits (avoiding clock-skew comparisons).
+  evidence rather than unreflected local edits.
 
 An admitted removal commits the `approval` stamp (`gate: irreversibility`,
 binding the current preparation digest, `Actor::GitHub { login }`, `source_action`
 retaining the issue number, GitHub action identity, label and event,
 `source_comment_key: NULL`, no words, and no `approval_attention` row) together
 with its `accepted` entry in `github_label_actions` in one transaction under
-`state/writer.lock`, and the same tick's pickup proceeds immediately. A removal
+`state/writer.lock`. When `runner.autostart.work` is disabled for the todo's
+kind and the signed-off todo is ready for build (not yet in active build or
+previously build-entry released), the same transaction places the automatic
+build-entry hold (`on-hold` + `work_gate_held`, keeping `Needs you: Yes` set
+while removing `needs-sign-off`); otherwise the same tick's pickup proceeds
+immediately. A removal
 by a non-owner collaborator, a bot, or while the todo is not waiting on
 reflected preparation records an `ignored` entry in `github_label_actions`,
 records no sign-off, and triggers immediate restoration of `needs-sign-off`

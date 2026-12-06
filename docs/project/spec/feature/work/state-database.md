@@ -322,14 +322,14 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 | Column | Meaning |
 | --- | --- |
 | `todo_id`, `sequence` | The todo and record order. |
-| `fact` | The fact kind, in snake case (`preparation_verdict`, `build_verdict`, `approval`, `intent_checked`, `irreversibility`, `kickback`, `build_started`, `build_complete`, `role_complete`, `verification_disposition`, `finalize_ready`, `task_firing_started`, `task_outcome`, …). |
+| `fact` | The fact kind, in snake case (`preparation_verdict`, `build_verdict`, `approval`, `intent_checked`, `irreversibility`, `irreversibility_wait`, `kickback`, `build_started`, `build_complete`, `role_complete`, `verification_disposition`, `finalize_ready`, `task_firing_started`, `task_outcome`, …). |
 | `at`, `actor` | Time and acting session, GitHub account or person. |
 | `source_comment_key` | Canonical GitHub decision comment identity (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`), or `NULL` for non-GitHub stamps and comment-less GitHub label-action sign-offs. Unique per todo when present (`stamps_decision_source_key`), so citing the same comment again records no second decision. Schema migration v49 converts existing non-null `source_comment` values forward into `'issue-comment:' \|\| source_comment`, drops the retired `stamps_decision_source` index and `source_comment` column, and normalizes `evidence` JSON forward (`sdlc/policy/backward-compatibility-hygiene`). |
 | `role` | The role the acting session played, or `NULL`. |
 | `model`, `model_version`, `model_provenance` | Model identity, or `NULL` with `outside_session` or `unknown`. |
 | `eval_fingerprint` | The published fingerprint copied at write time. |
 | `human_involved` | The audit-only declaration, or `NULL`. |
-| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, irreversibility boolean + reason, `gate: "irreversibility"` on irreversibility sign-off `approval` stamps, optional `source_action` `{ issue, action_id, label, event }` on comment-less GitHub label-action sign-offs, and for GitHub comment decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional fields and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward). |
+| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, irreversibility boolean + reason, `irreversibility_wait` preparation digest, `gate: "irreversibility"` on irreversibility sign-off `approval` stamps, `source_action` `{ issue, action_id, label, event }` on comment-less GitHub label-action sign-offs, and for GitHub comment decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional fields and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward and schema migration v52 normalizes pre-v52 `approval` JSON forward with `"source_action": null`). |
 <!-- /planned-change:hitl-irreversibility-gate -->
 
 
@@ -443,8 +443,7 @@ Retains todo ID, label-qualified action (`labeled`/`unlabeled` for `on-hold`,
 `needs-sign-off:labeled`/`needs-sign-off:unlabeled` for `needs-sign-off`),
 acting GitHub login, verified authorization, source time and accepted/ignored
 outcome. Its application and resulting hold audit or sign-off stamp commit
-together in one transaction under `state/writer.lock`, with zero new SQLite
-tables and zero SQLite schema migration. Reflection-originated output changes
+together in one transaction under `state/writer.lock`. Reflection-originated output changes
 are recognized separately and do not become inbound commands. A snapshot alone
 supplies no new action identity or attribution.
 <!-- /planned-change:hitl-irreversibility-gate -->

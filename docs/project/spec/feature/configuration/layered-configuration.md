@@ -303,10 +303,9 @@ When effectively `true`, active non-task todos classified as irreversible must
 receive a current human irreversibility sign-off before entering build or
 finalization (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`).
 Configuration exposes the effective boolean through
-`Configuration::workflow_irreversible_sign_off`. Adding this key advances both
-`GLOBAL_SCHEMA_VERSION` and `PROJECT_SCHEMA_VERSION` with lossless forward
-conversion (omitted documents keep the default absent value without modifying
-unrelated settings) and publishes the key in the generated editor schema.
+`Configuration::workflow_irreversible_sign_off`. Older global and project
+documents without this key convert forward losslessly without modifying
+unrelated settings, and the generated editor schema declares the key.
 <!-- /planned:hitl-irreversibility-gate -->
 
 ### Layer rules

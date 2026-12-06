@@ -110,7 +110,14 @@ failed task, unresolved diagnosis, or completed preparation with
 An automatic build-entry hold is placed only when required human preparation
 approvals (PRD approval and, when enabled and classified irreversible,
 irreversibility sign-off) are already satisfied, so a todo waiting on a human
-approval gate is not prematurely placed on `on-hold`. An automatic build-entry
+approval gate is not prematurely placed on `on-hold`. When a todo already
+ready for build (approved `implementation-plan` or current
+`irreversibility_wait`, with PRD approval satisfied and not yet in active build
+or previously build-entry released) receives its irreversibility sign-off
+through any door or clears its irreversible classification while
+`runner.autostart.work` is disabled for its kind, the same transaction places
+the automatic build-entry hold (`work_gate_held` + `on-hold`) and releases the
+execution claim. An automatic build-entry
 hold also records a build-entry hold stamp bound to the current preparation and
 releases the todo's active execution claim so work stops cleanly; releasing that
 hold (via `--release` or removing the GitHub `on-hold` label) records release
