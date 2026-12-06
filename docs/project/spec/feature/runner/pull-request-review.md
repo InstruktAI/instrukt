@@ -270,6 +270,7 @@ never a branch that exists only on the computer. Whether a head is an
 admitted proposal is the company context's answer
 (`project/instrukt/spec/domain/company`, Knowledge proposal).
 
+<!-- planned-change:company-trusted-pr-auto-integration -->
 - **Opening.** For each such head that is an admitted proposal, is not
   contained in the remote-tracking canonical branch, and that no pull
   request, open or closed, has as its head, instrukt opens a pull request for
@@ -283,6 +284,29 @@ admitted proposal is the company context's answer
   company's standing integrator to integrate that exact head. No person
   merges it: the integrator is the one writer of the company's default branch
   (`general/policy/commits`).
+<!-- change:company-trusted-pr-auto-integration -->
+- **Opening.** For each such head that company admits as a recorded local
+  proposal (`project/instrukt/spec/domain/company`), is not contained in the
+  remote-tracking canonical branch, and that no pull request, open or closed,
+  has as its head, instrukt opens a pull request for its branch as the
+  identity the `company-agent` role selects
+  (`project/instrukt/spec/feature/work/github-apps`, Company repositories).
+  The pull request is then reviewed as every eligible pull request is.
+- **Handoff.** For each open eligible pull request (non-draft, in-repository,
+  not owned by a todo), the runner classifies its author under the trusted
+  author rules above as either a configured App bot or a trusted human GitHub
+  author (repository owner, organization member, or collaborator; never a bot)
+  and asks company whether the current head is an admitted proposal for that
+  admission source (`project/instrukt/spec/domain/company`): configured App
+  bot pull requests require recorded local administrator proposals, while
+  trusted human GitHub author pull requests are admitted on their non-empty
+  canonical diff and strict company-knowledge path guard. When company admits
+  the head and work answers that it holds a current approving verdict covering
+  the canonical branch, instrukt emits `runner.proposal_approved`, waking the
+  company's standing integrator to integrate that exact head. No person merges
+  it: the integrator is the one writer of the company's default branch
+  (`general/policy/commits`).
+<!-- /planned-change:company-trusted-pr-auto-integration -->
 - **Reports.** `instrukt events status` lists, with their doors, the
   unestablished entries the company context names and a proposal store whose
   condition is not usable, derived through the company context's lookups each
@@ -371,6 +395,20 @@ Given a developer's project has opted in to pull-request review
 When a pull request arrives from a fork, from an author outside the project's trusted authors, or from a dependency-update bot
 Then no review is started for it
 ```
+
+<!-- planned:company-trusted-pr-auto-integration -->
+### UC-RV4: A trusted company author's approved knowledge pull request reaches the standing integrator
+
+```gherkin
+Given a company repository has opted in to automatic pull-request review
+When a trusted human GitHub author opens a ready pull request in the repository that changes only company knowledge and its exact head receives an approving review covering the canonical branch
+Then the company's standing integrator is woken to integrate that exact head without requiring local chat-turn proposal records
+But when a trusted human GitHub author's pull request also changes a file outside company knowledge
+Then approving its head does not wake the integrator and the pull request waits for a person
+And when a configured App bot opens a pull request whose commits are not recorded local administrator proposals
+Then approving its head does not wake the integrator and the pull request waits for a person
+```
+<!-- /planned:company-trusted-pr-auto-integration -->
 
 ## Known caveats
 
