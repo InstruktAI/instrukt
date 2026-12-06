@@ -7,6 +7,7 @@ use crate::common;
 use crate::fixtures::conversing::{COMPANY, Company, patch_company, wait, wait_for_binding};
 use crate::fixtures::documented;
 use crate::fixtures::slack::Fate;
+use common::clock::OperatorClock;
 use instrukt_company::conversations::{self, FailureStatus, STANDARD_ERROR_REPLY};
 use instrukt_connector_slack::{SLACK_MESSAGE_LIMIT, TURN_AWAY, UNAVAILABLE, WORKING};
 use instrukt_runner::transport::EventScope;
@@ -2651,41 +2652,6 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     wait("the third answer", || answers(&c) == 4);
 }
 
-/// The operator's clock of a test (`INSTRUKT_NOW=@<file>`), which the
-/// runner reads at any moment: each new time replaces the file whole.
-struct OperatorClock {
-    file: std::path::PathBuf,
-    now: jiff::Timestamp,
-}
-
-impl OperatorClock {
-    fn on(c: &mut Company, at: &str) -> Self {
-        let clock = Self {
-            file: c.env.path("clock"),
-            now: at.parse().unwrap(),
-        };
-        clock.write();
-        c.env
-            .set_env("INSTRUKT_NOW", &format!("@{}", clock.file.display()));
-        clock
-    }
-
-    fn advance(&mut self, minutes: i64) {
-        self.advance_seconds(minutes * 60);
-    }
-
-    fn advance_seconds(&mut self, seconds: i64) {
-        self.now += jiff::SignedDuration::from_secs(seconds);
-        self.write();
-    }
-
-    fn write(&self) {
-        let next = self.file.with_extension("next");
-        std::fs::write(&next, self.now.to_string()).unwrap();
-        std::fs::rename(&next, &self.file).unwrap();
-    }
-}
-
 /// The provider instance a shipped profile starts on.
 fn instance(profile: &str) -> instrukt_core::ids::ProviderInstanceId {
     let agents =
@@ -2716,7 +2682,7 @@ fn a_failing_t3_cli_does_not_refuse_a_start() {
     // start that knows a snapshot takes the second; one that knows none takes
     // the configured order's first.
     uninstalled(&c, "claude");
-    let mut clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
+    let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
     // No snapshot is known yet: the CLI exits non-zero.
     c.runtime.flag("issue-failure", true);
     c.run();
@@ -2746,7 +2712,7 @@ fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
     let mut c = Company::prepared_for_recovery(common::TestEnv::new());
     // The clock only brings the runner's wakes about: no held acquisition
     // is judged on it, and the fake says itself whether each is still open.
-    let mut clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
+    let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
     let read_flag = |name: &str| c.env.path(&format!("t3-readiness/{name}"));
     let (hold_read, release_read) = (read_flag("hold-read"), read_flag("release-read"));
     let release_issue = c.runtime.state_dir().join("release-issue");
@@ -2855,7 +2821,7 @@ fn answer_in_member_thread(c: &mut Company) -> String {
 fn a_renewed_token_keeps_the_snapshot_fresh() {
     let mut c = Company::new("");
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
-    let mut clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
+    let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
     c.run();
     let session = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     wait("the first snapshot", || {
@@ -2894,35 +2860,6 @@ fn a_renewed_token_keeps_the_snapshot_fresh() {
     assert_eq!(c.runtime.provider(&started), instance("codex"));
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
-#[test]
-fn a_stopped_runner_revokes_its_token_and_leaves_no_readiness_row() {
-    let mut c = Company::new("");
-    let mut clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
-    c.run();
-    let first = "00000000-0000-4000-8000-000000000001".to_owned();
-    wait("the first snapshot", || {
-        common::t3_readiness::reads(&c.env).last() == Some(&first)
-    });
-    // Its token cannot be renewed: the failed refresh shows while the runner
-    // runs, and the first token is still the one kept.
-    c.runtime.flag("issue-failure", true);
-    clock.advance_seconds(270);
-    wait("the failed refresh in status", || c.readiness_failing());
-    assert!(!common::t3_readiness::revoked(&c.env, &first));
-    // Hold the next renewal attempt in flight so SIGTERM aborts it
-    // concurrently with the stop hook clearing the readiness failure file.
-    c.runtime.flag("hold-issue", true);
-    clock.advance(1);
-    wait("the in-flight renewal", || c.runtime.held_issue_running(1));
-    // Stopped as a service manager stops it, the runner revokes its token
-    // before it ends, and its readiness worker is no longer shown.
-    c.stop_runner();
-    assert!(!c.runtime.held_issue_running(1));
-    assert!(common::t3_readiness::revoked(&c.env, &first));
-    assert!(!c.readiness_failing());
-}
-
 /// T3 reports `profile`'s session window full, with no reset given, in
 /// every snapshot read from now.
 fn window_full(c: &Company, profile: &str) {
@@ -2959,7 +2896,7 @@ fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
     let mut c = Company::new("");
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
     window_full(&c, "claude");
-    let mut clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
+    let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
     std::fs::write(c.env.path("t3-readiness/hold-read"), "").unwrap();
     c.run();
     wait("the held startup snapshot", || {
@@ -2987,60 +2924,6 @@ fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
     std::fs::remove_file(c.env.path("t3-readiness/malformed")).unwrap();
     let started = c.asked_and_answered("When do we ship?", "On Friday.");
     assert_eq!(c.runtime.provider(&started), instance("claude"));
-}
-
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
-#[test]
-fn a_stop_during_a_renewal_revokes_the_token_kept_then() {
-    let mut c = Company::new("");
-    let mut clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
-    c.run();
-    let first = "00000000-0000-4000-8000-000000000001";
-    let second = "00000000-0000-4000-8000-000000000002";
-    wait("the first snapshot", || {
-        common::t3_readiness::reads(&c.env)
-            .last()
-            .map(String::as_str)
-            == Some(first)
-    });
-    // The renewal keeps the second token; the first one's revocation is
-    // still running when the runner is stopped.
-    c.runtime.flag("hold-next-revoke", true);
-    clock.advance_seconds(270);
-    wait("the earlier token's revocation", || {
-        c.runtime.held_revoke_running(1)
-    });
-    assert_eq!(c.runtime.issued(), 2);
-    c.stop_runner();
-    // The stop revokes the token kept then, once, and not the earlier one
-    // again.
-    assert!(common::t3_readiness::revoked(&c.env, second));
-    assert_eq!(c.runtime.revoke_attempts(second), 1);
-    assert_eq!(c.runtime.revoke_attempts(first), 1);
-}
-
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
-#[test]
-fn a_slow_stop_revocation_is_bounded_and_leaves_no_child() {
-    let mut c = Company::new("");
-    // The operator's clock stands still: the stop's bound is real time.
-    let _clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
-    c.run();
-    let first = "00000000-0000-4000-8000-000000000001";
-    wait("the first snapshot", || {
-        !common::t3_readiness::reads(&c.env).is_empty()
-    });
-    // T3 does not answer the revocation the stop attempts.
-    c.runtime.flag("hold-revoke", true);
-    c.stop_runner();
-    assert_eq!(c.runtime.held_revokes(), 1);
-    assert!(
-        !c.runtime.held_revoke_running(1),
-        "the stop's revocation ended with the runner"
-    );
-    assert_eq!(c.runtime.revoke_attempts(first), 1);
-    assert!(!c.readiness_failing());
-    c.runtime.flag("release-revoke", true);
 }
 
 /// Whether no conversation holds an answer piece still to be recorded
