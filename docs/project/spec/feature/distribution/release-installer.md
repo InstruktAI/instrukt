@@ -71,6 +71,10 @@ all three supported targets (`aarch64-apple-darwin`,
 
 ### Platforms
 
+Linux releases statically link musl and carry no ELF interpreter or shared-library
+dependencies. The published Linux archive names retain their original GNU target
+labels so installed versions can discover and verify their updates.
+
 | `uname -s` / `uname -m` | Target |
 | --- | --- |
 | `Darwin` / `arm64` | `aarch64-apple-darwin` |
