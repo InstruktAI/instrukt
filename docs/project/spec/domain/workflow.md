@@ -10,6 +10,7 @@ Workflow separates **code-owned facts and integrity invariants** from
 **intelligence-owned activity routing** (`general/principle/intelligence-boundaries`,
 `general/principle/trust-and-guardrails`).
 
+<!-- planned-change:hitl-irreversibility-gate -->
 Code owns a facts-only ledger (`instrukt todo show <slug> [--json]` and
 `instrukt todo work <slug>`), three hard integrity invariants (no interference,
 independent exact-SHA handoff gate, human-owned approval gates), and runner
@@ -18,6 +19,16 @@ dispatch assignment. The handoff gate admits an exact candidate commit to
 current verification disposition that admits handoff, both bound to that
 commit. Intelligence owns all activity routing in clear prose
 (`sdlc/procedure/lifecycle/overview`).
+<!-- change:hitl-irreversibility-gate -->
+Code owns a facts-only ledger (`instrukt todo show <slug> [--json]` and
+`instrukt todo work <slug>`), three hard integrity invariants (no interference,
+independent exact-SHA handoff gate, human-owned approval gates including
+opt-in irreversibility sign-off), and runner dispatch assignment. The handoff
+gate admits an exact candidate commit to `integrate` only with a current
+independent build-review approval and a current verification disposition that
+admits handoff, both bound to that commit. Intelligence owns all activity
+routing in clear prose (`sdlc/procedure/lifecycle/overview`).
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 ## Canonical fields
 
@@ -30,7 +41,13 @@ commit. Intelligence owns all activity routing in clear prose
 ## Ubiquitous language
 
 - **Factual ledger:** read-only structured observation of a todo's artifacts, digests, stamps, claims, bindings, workspace/git state, open findings, verification dispositions, drift, prerequisites, and gate status.
+<!-- planned-change:hitl-irreversibility-gate -->
 - **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned PRD and task-plan approval gates).
+<!-- change:hitl-irreversibility-gate -->
+- **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned PRD, task-plan, and opt-in irreversibility sign-off approval gates).
+- **Irreversibility classification:** an agent's attributed, retained per-todo judgment that a repository todo crosses a one-way door whose harm reverting the commit cannot undo; code reads the latest recorded classification and never infers or grades it (`general/principle/intelligence-boundaries`).
+- **Irreversibility sign-off:** an opt-in human approval gate for repository todos classified irreversible while the project's effective `workflow.irreversible_sign_off` setting is on, bound to the todo's current preparation digest and never carried (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`).
+<!-- /planned-change:hitl-irreversibility-gate -->
 - **Unified orchestrator:** the single `todo-orchestrator` role routing composable primitives in prose inside one `<slug>/work` worktree (or with no worktree for tasks).
 - **Integration candidate:** an exact published commit SHA on `<slug>/work` carrying an independent reviewer's `build_review` `approve` stamp bound to that exact SHA and current `review-findings` report, and a current verification disposition for that SHA that admits handoff, handed to `integrate` via `--finalize-ready`.
 
@@ -140,7 +157,12 @@ CI-generated output authority is the separate commit-policy contract.
 - **Work → workflow (review coverage):** work supplies which review evidence is current for a commit and whether a candidate's derived approval is one GitHub does not show yet; the review status a commit carries on GitHub is no input to coverage.
 
 - **Workflow → runner (worktree standing):** workflow supplies each todo worktree's standing on the computer, and what a delivered todo still owes of its worktree and work branch; the runner reclaims by it and derives none of it.
+<!-- planned-change:hitl-irreversibility-gate -->
 - **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved scheduled task execution without a todo orchestrator, `waiting_for_human_approval`, or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
+<!-- change:hitl-irreversibility-gate -->
+- **Configuration → workflow:** configuration supplies the effective boolean `workflow.irreversible_sign_off` setting (`project/instrukt/spec/feature/configuration/layered-configuration`), which workflow consults when deriving the irreversibility sign-off gate, `waiting_for_human_approval`, `WorkflowAssignments`, and `WorkflowMentionStanding`.
+- **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved scheduled task execution without a todo orchestrator, `waiting_for_human_approval` — covering PRD approval, task-plan approval, and irreversibility sign-off waits — or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 ## Governing designs and decisions
 
@@ -158,3 +180,6 @@ Feature-level behavioral scenarios live in:
 - [project/instrukt/spec/feature/workflow/delivery-cycle](../feature/workflow/delivery-cycle.md)
 - [project/instrukt/spec/feature/workflow/integration-gate](../feature/workflow/integration-gate.md)
 - [project/instrukt/spec/feature/workflow/artifact-currency](../feature/workflow/artifact-currency.md)
+<!-- planned:hitl-irreversibility-gate -->
+- [project/instrukt/spec/feature/workflow/irreversible-work-sign-off](../feature/workflow/irreversible-work-sign-off.md)
+<!-- /planned:hitl-irreversibility-gate -->

@@ -71,12 +71,31 @@ runner owns dispatch, and the configured runtime owns conversations.
   artifacts, work branch and pull request — from the work record, which holds
   the only copy of the todo. Nothing reflected is read back as work state.
 
+<!-- planned-change:hitl-irreversibility-gate -->
 **People's control**
 : A comment addressing the todo's orchestrator on a todo's reflected issue or
   pull request (handed over once with bounded, HTML-stripped, safety-screened
   thread context, from which the orchestrator records any owner-only approval
   or change request) or an `on-hold` label action on its issue, each entering
   the record as that person's attributed change, once.
+<!-- change:hitl-irreversibility-gate -->
+**People's control**
+: A comment addressing the todo's orchestrator on a todo's reflected issue or
+  pull request (handed over once with bounded, HTML-stripped, safety-screened
+  thread context, from which the orchestrator records any owner-only approval
+  or change request), an `on-hold` label action on its issue, or a project
+  owner's removal of the `needs-sign-off` label on its issue, each entering
+  the record as that person's attributed change, once.
+
+**Irreversibility classification**
+: An attributed stamp recording whether a repository todo crosses a one-way
+  door and why (`project/instrukt/spec/feature/work/stamps`); every revision is
+  retained in the stamp ledger and workflow reads the latest entry.
+
+**Irreversibility sign-off**
+: A human approval stamp binding a classified repository todo's current
+  preparation digest, never carried (`project/instrukt/spec/feature/work/approvals`).
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 **Eval fingerprint**
 : The identity of the process-document set in force when evidence is stamped.
@@ -137,6 +156,7 @@ runner owns dispatch, and the configured runtime owns conversations.
   status and conversation storage, or documentation publication. Those
   capabilities consume or supply this context's evidence through their own
   boundaries.
+<!-- planned-change:hitl-irreversibility-gate -->
 - **Published contracts:** the `instrukt todo` record and artifact surfaces,
   `instrukt todo update <slug> --unclaim` for releasing the execution claim,
   `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo reply <slug> --comment <comment-key>`
@@ -148,6 +168,21 @@ runner owns dispatch, and the configured runtime owns conversations.
   `--github-comment <comment-key>`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
+<!-- change:hitl-irreversibility-gate -->
+- **Published contracts:** the `instrukt todo` record and artifact surfaces,
+  `instrukt todo update <slug> --unclaim` for releasing the execution claim,
+  `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo reply <slug> --comment <comment-key>`
+  for author-App orchestrator replies on GitHub, `instrukt todo stamp <slug> --build-started`,
+  `--finalize-ready`, verdict stamps, verification disposition stamps
+  (`--verification`), `--irreversible <true|false> --reason <text>`,
+  `--prd-approved` / `--task-approved` / `--irreversible-sign-off` with `--by human
+  [--session <runtime:id>]` (refused during GitHub-mention turns), and
+  `--prd-approved` / `--task-approved` / `--irreversible-sign-off` /
+  `--request-changes <prd|task|irreversibility>` with
+  `--github-comment <comment-key>`; evidence read capabilities for workflow, and
+  `instrukt eval report`. Workflow-driving subcommands belong to the workflow
+  contract even though they share the todo namespace.
+<!-- /planned-change:hitl-irreversibility-gate -->
 - **Allowed dependencies:** configuration supplies project settings; publication supplies
   published eval provenance, and the projects a home publishes with their
   checkout paths, which the evaluation report reads; workflow and runner record evidence through

@@ -91,6 +91,7 @@ rows of the state database's `stamps` table with `fact` `approval` or
 (`project/instrukt/spec/feature/work/state-database`). An approval stamp records a human's decision and retains
 the source attribution above even when an agent records the decision.
 
+<!-- planned-change:hitl-irreversibility-gate -->
 Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
 --by human [--session <runtime:id>]` and `instrukt todo stamp <slug>
 --task-approved --by human [--session <runtime:id>]`. GitHub-attributed gate
@@ -99,6 +100,25 @@ decisions are recorded by the todo's orchestrator through
 instead of by the runner's reflection pass. No command records a peer approval,
 and an approval states no reason (a GitHub approval retains the owner's
 HTML-comment-stripped comment words from GitHub, never agent-authored text).
+<!-- change:hitl-irreversibility-gate -->
+Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
+--by human [--session <runtime:id>]`, `instrukt todo stamp <slug>
+--task-approved --by human [--session <runtime:id>]`, and
+`instrukt todo stamp <slug> --irreversible-sign-off --by human [--session <runtime:id>]`.
+GitHub-attributed comment decisions are recorded by the todo's orchestrator
+through `instrukt todo stamp <slug> --prd-approved|--task-approved|--irreversible-sign-off|--request-changes <prd|task|irreversibility> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
+instead of by the runner's reflection pass. An irreversibility sign-off is
+refused on `kind: task`, refused when the todo is not currently classified as
+irreversible, and refused with `--carry-from`. A comment-less GitHub one-click
+irreversibility sign-off (project-owner removal of `needs-sign-off` under
+`project/instrukt/spec/feature/work/github-record`) is recorded directly by the
+runner's reflection pass as an `approval` stamp binding the current preparation
+digest with `Actor::GitHub { login }`, the GitHub label action identity in
+`source_action`, `source_comment_key: NULL`, no words, and no
+`approval_attention` row. No command records a peer approval, and an approval
+states no reason (a GitHub comment approval retains the owner's
+HTML-comment-stripped comment words from GitHub, never agent-authored text).
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 Code enforces two turn-origin boundaries at `instrukt todo stamp`:
 

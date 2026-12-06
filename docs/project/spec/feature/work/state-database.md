@@ -306,6 +306,7 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 `fact = 'intent_checked'`.
 
 
+<!-- planned-change:hitl-irreversibility-gate -->
 | Column | Meaning |
 | --- | --- |
 | `todo_id`, `sequence` | The todo and record order. |
@@ -317,6 +318,19 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 | `eval_fingerprint` | The published fingerprint copied at write time. |
 | `human_involved` | The audit-only declaration, or `NULL`. |
 | `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, and for GitHub decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional non-GitHub approvals and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward). |
+<!-- change:hitl-irreversibility-gate -->
+| Column | Meaning |
+| --- | --- |
+| `todo_id`, `sequence` | The todo and record order. |
+| `fact` | The fact kind, in snake case (`preparation_verdict`, `build_verdict`, `approval`, `intent_checked`, `irreversibility`, `kickback`, `build_started`, `build_complete`, `role_complete`, `verification_disposition`, `finalize_ready`, `task_firing_started`, `task_outcome`, …). |
+| `at`, `actor` | Time and acting session, GitHub account or person. |
+| `source_comment_key` | Canonical GitHub decision comment identity (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`), or `NULL` for non-GitHub stamps and comment-less GitHub label-action sign-offs. Unique per todo when present (`stamps_decision_source_key`), so citing the same comment again records no second decision. Schema migration v49 converts existing non-null `source_comment` values forward into `'issue-comment:' \|\| source_comment`, drops the retired `stamps_decision_source` index and `source_comment` column, and normalizes `evidence` JSON forward (`sdlc/policy/backward-compatibility-hygiene`). |
+| `role` | The role the acting session played, or `NULL`. |
+| `model`, `model_version`, `model_provenance` | Model identity, or `NULL` with `outside_session` or `unknown`. |
+| `eval_fingerprint` | The published fingerprint copied at write time. |
+| `human_involved` | The audit-only declaration, or `NULL`. |
+| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, irreversibility boolean + reason, `gate: "irreversibility"` on irreversibility sign-off `approval` stamps, optional `source_action` `{ issue, action_id, label, event }` on comment-less GitHub label-action sign-offs, and for GitHub comment decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional fields and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward). |
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 
 **`holds`** — the current dispatch hold and the ordered hold audit. Row order
@@ -415,12 +429,25 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   `project/instrukt/spec/feature/work/github-record` `UC-GR18`, and tolerating
   rare crash-window duplicates per `sdlc/policy/state-storage`).
 
+<!-- planned-change:hitl-irreversibility-gate -->
 **`github_label_actions`** — applied inbound hold-label actions. Key:
 `(project, issue_number, action_id)`. Retains todo ID, add/remove, acting GitHub
 login, verified write access, source time and accepted/ignored outcome. Its
 application and hold audit commit together. Reflection-originated output
 changes are recognized separately and do not become inbound commands. A
 snapshot alone supplies no new action identity or attribution.
+<!-- change:hitl-irreversibility-gate -->
+**`github_label_actions`** — applied inbound bidirectional-label actions
+(`on-hold` and `needs-sign-off`). Key: `(project, issue_number, action_id)`.
+Retains todo ID, label-qualified action (`labeled`/`unlabeled` for `on-hold`,
+`needs-sign-off:labeled`/`needs-sign-off:unlabeled` for `needs-sign-off`),
+acting GitHub login, verified authorization, source time and accepted/ignored
+outcome. Its application and resulting hold audit or sign-off stamp commit
+together in one transaction under `state/writer.lock`, with zero new SQLite
+tables and zero SQLite schema migration. Reflection-originated output changes
+are recognized separately and do not become inbound commands. A snapshot alone
+supplies no new action identity or attribution.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 **`provider_deferrals`** — per project, the time until which GitHub deferred
 requests (rate limiting). Key: `project`.

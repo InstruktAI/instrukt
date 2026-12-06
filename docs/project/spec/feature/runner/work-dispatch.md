@@ -106,6 +106,7 @@ it. The dispatcher records the handoff and retains conversations needed for
 later rounds or human questions. The runtime owns session ending and cleanup;
 which finished threads are archived, and when, is the runner's thread
 retention (`project/instrukt/spec/feature/runner/thread-retention`).
+<!-- planned-change:hitl-irreversibility-gate -->
 Every tick is the single path that talks to GitHub for work-record reflection:
 it reads inbound human controls (`on-hold` label actions and addressed GitHub
 mentions on reflected issues and pull requests, consulting local `workflow` and
@@ -121,6 +122,24 @@ wake. Ordinary `todo` commands never flush reflection and never acquire
 their own targeted GitHub calls outside both `reflection.lock` and
 `state/writer.lock`. Lock order is always reflection → writer. Local readers
 take neither lock.
+<!-- change:hitl-irreversibility-gate -->
+Every tick is the single path that talks to GitHub for work-record reflection:
+it reads inbound human controls (`on-hold` hold-label actions, owner-only
+`needs-sign-off` sign-off label removals, and addressed GitHub mentions on
+reflected issues and pull requests, consulting local `workflow` and `runner`
+standing for fixed-reply state selection and invoking
+`instrukt-screening::is_safe` outside every lock) before pickup, runs pickup,
+enqueues admitted mentions into `runtime_inputs` (waking or rolling over a
+bound orchestrator waiting at `waiting_for_human_approval` when needed) so work
+commits its surface and thread cursors once retained, flushes pending
+work-record reflection after pickup, and delivers queued inputs in the same
+wake. Ordinary `todo` commands never flush reflection and never acquire
+`reflection.lock`; only the orchestrator's explicit GitHub-mention commands
+(`instrukt todo reply` and `instrukt todo stamp --github-comment`) perform
+their own targeted GitHub calls outside both `reflection.lock` and
+`state/writer.lock`. Lock order is always reflection → writer. Local readers
+take neither lock.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 ### Enablement and infrastructure
 

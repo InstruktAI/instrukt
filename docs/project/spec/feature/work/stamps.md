@@ -74,6 +74,7 @@ holder accepts completion or replay of its own bound attempt through
 
 ### Stamp forms
 
+<!-- planned-change:hitl-irreversibility-gate -->
 | Command suffix after `instrukt todo stamp <slug>` | Bound evidence and result |
 | --- | --- |
 | `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. |
@@ -94,6 +95,45 @@ holder accepts completion or replay of its own bound attempt through
 | `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
 | `--prd-approved\|--task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest, GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
 | `--request-changes <prd\|task> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+<!-- change:hitl-irreversibility-gate -->
+| Command suffix after `instrukt todo stamp <slug>` | Bound evidence and result |
+| --- | --- |
+| `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. |
+| `--verdict approve\|changes_requested --phase build_review` | Exact commit and current `review-findings` digest. Approval requires an independent session. |
+| `--architecture-skipped <reason>` | Applicable item and recorded reason. |
+| `--diagnosis-settled` | Current diagnosis digest. |
+| `--diagnosis-unresolved --reason <text>` | Current diagnosis and the unresolved reason. Establishes the dispatch hold. |
+| `--drift-reviewed <artifact> cosmetic\|substantive <reason>` | Artifact, classification, reason, digest and current grounding. |
+| `--intent-checked [--conversation <runtime:id>]` | Current `input` digest, checking actor and supplied conversation when present. |
+| `--irreversible <true\|false> --reason <text>` | Per-todo irreversibility classification (`true` or `false`) and non-blank reason, attributed to the recording actor. Refused on `kind: task` and on blank reason. Does not release an open attempt; latest stamp determines current classification. |
+| `--irreversible-sign-off --by human [--session <runtime:id>]` | Current preparation digest, recorded as a human irreversibility sign-off from a local session (`approvals`, Command boundary). Refused on `kind: task`, when unclassified as irreversible, or on a GitHub-mention turn. Never carried (`--carry-from` refused). |
+| `--kickback --reason <text>` | Current input, invalidated plan and affected review evidence. |
+| `--build-started` | Original base commit and current plan digest. Requires human PRD approval and, when `workflow.irreversible_sign_off` is on and the todo is classified irreversible, a current human irreversibility sign-off. |
+| `--build-complete` | Current commit. A later build-completion stamp clears recorded finalize readiness. |
+| `--role-complete` | Completion, with role and attempt number when bound and Git coordinates when the bound attempt has a workspace. |
+| `--deferrals-processed` | Current deferrals digest. |
+| `--finalize-ready` | Exact integration candidate. Requires the three integrity checks (including current human irreversibility sign-off when `workflow.irreversible_sign_off` is on and the todo is classified irreversible) and appends `workflow.finalized` in the same transaction. |
+| `--verification pass\|fail\|blocked\|tier_0_skip\|hotfix_deferred [--follow-up <slug>]` | Exact commit and current `verification-findings` digest. A pass requires an independent session. |
+| `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires human task-plan approval. |
+| `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
+| `--prd-approved\|--task-approved\|--irreversible-sign-off --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (preparation digest for `--irreversible-sign-off`), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
+| `--request-changes <prd\|task\|irreversibility> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+<!-- /planned-change:hitl-irreversibility-gate -->
+
+<!-- planned:hitl-irreversibility-gate -->
+### Preparation digest
+
+An irreversibility sign-off binds the todo's current preparation digest: the
+SHA-256 content digest computed over the ordered `name=digest\n` lines of every
+present preparation artifact in the fixed canonical order `input`, `prd`,
+`diagnosis`, `architecture`, `implementation-plan`. A sign-off stamp counts as
+current only when its bound target equals the todo's current preparation digest
+and its stamp sequence is strictly greater than the highest sequence number of
+every preparation artifact version on that todo, so revising any preparation
+artifact — even reverting its text to an earlier version — leaves an earlier
+sign-off stale, while build commits and build-lane artifacts (`review-findings`,
+`verification-findings`, `deferrals`, `log`) leave the sign-off intact.
+<!-- /planned:hitl-irreversibility-gate -->
 
 Approval and intent-check attribution are specified in
 `project/instrukt/spec/feature/work/approvals`. Reflection and GitHub replay are
