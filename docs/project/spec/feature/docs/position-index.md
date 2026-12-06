@@ -144,7 +144,7 @@ Then every key the position does not allow, every id that names no delivered sni
 And an id of another position is reported, whichever position's index names it, `general`'s included
 And a domain's index without a description is reported
 And a listed snippet that the expanded snippets already bring in is reported, naming the expanded snippet that brings it
-And a listed procedure declaring `activation_trigger` or `subscriptions` is reported, naming the index, `listed`, and the offending procedure
+And a listed procedure that activates automatically on a trigger or event is reported, naming the index and the offending procedure
 And an index outside every position root is reported with its path
 And the run reports failure while any of these remains
 ```
