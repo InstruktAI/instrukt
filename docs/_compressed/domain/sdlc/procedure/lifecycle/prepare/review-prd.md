@@ -1,5 +1,5 @@
 ---
-source_sha256: fa56736e59a4e945b59cf2ee9e79a47a8a20d79d0e7c60bd95a4aed4959ae8b3
+source_sha256: 26a3828e932798b890b2fb9a33d5ae84f8b898cd43dae06748ed6da3932e7b10
 model: gemini-4-neon
 ---
 - goal = trustworthy `prd` product contract ready for human approval; judge approval carry; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
@@ -13,11 +13,11 @@ model: gemini-4-neon
 - MUST ask what outcome work authorized to change; what product outcome/constraints authority supports; against current system/credible intended state what must change for better target to survive; how world observably differs on achievement.
 ## 3. Product contract
 - MUST ensure explicit authorized horizon consistent with source intent.
-- MUST every consequential product/business detail be carried by input; if another reasonable realization meeting admissibility bar of `sdlc/policy/preparation-artifact-quality` (PRD quality) satisfies input while omitting/varying detail, unspecified -> cannot enter as decided scope; stated rationale (incl follows from outcome) never substitutes for authority; only one compliant realization under standing principles and existing standard path -> stating aligned decision with grounded basis satisfies rule.
+- MUST every consequential product/business detail be carried by input; if another admissible realization (`sdlc/policy/preparation-artifact-quality`) satisfies input while omitting/varying detail, unspecified -> cannot enter as decided scope; stated rationale (incl follows from outcome) never substitutes for authority.
 - MUST each consequential inclusion carried by input and each exclusion justify belonging here on inspectable premise/named assumption.
 - MUST present slice coherent for project scale/phase; future concern only if constrains today's choice or meaningful deferral trigger.
 - MUST observable outcomes complete, mechanism-free; human-owned judgments visible, never invented/hidden.
-- MUST every open decision satisfy `sdlc/policy/preparation-artifact-quality` (PRD quality): judge listed options under `Paradigm-fit` (items 4 and 6) and `Principle violation hunt` (`sdlc/policy/definition-of-done-lanes`) on same footing as settled scope; framing as human open decision never exempts options from standing principles or existing-path grounding; alternative relying on backward-compatibility/tolerance fallback on owned data (Critical) | unproven departure from existing standard path without proving why path fails (Important) = blocking finding, not cleanly surfaced human judgment.
+- MUST every open decision meet open-decision admissibility bar (`sdlc/policy/preparation-artifact-quality`): evaluate listed options against existing-path, forward-migration and fallback checks (`sdlc/policy/definition-of-done-lanes`) on same footing as settled scope, recording finding under applicable lane severity whenever option fails rather than treating open-decision framing as exemption.
 ## 4. Compare independent shaping with PRD
 - MUST treat plausible omission as finding only when existing authority entails it; desirable addition requiring new product/business judgment = open human decision, not missing requirement.
 - MUST adjacent context deficiency -> dependency | separately scoped proposal | human-owned boundary decision, never requirement to absorb adjacent behavior.

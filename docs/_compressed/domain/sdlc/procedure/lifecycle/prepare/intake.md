@@ -1,5 +1,5 @@
 ---
-source_sha256: 0d8791c85e08b86d71fcb7620b491a7b41378c532c3df5fc0a2610a131fec681
+source_sha256: a57fc28ce58d093ce1c6a6ec7255c7b39ed8b405f8c73f0df2821728d41b0b3d
 model: gemini-4-neon
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
@@ -53,7 +53,7 @@ model: gemini-4-neon
 - 3. Reconciliation need = what changes vs current system/credible intended state to preserve better target.
 - 4. Observable success = observable world difference at achievement.
 - MUST form target against human intent, observable reality, scale/phase, credible intended state, domain knowledge; knowledge supplies shapes not authority by commonness.
-- MUST test consequential unsupported product/business detail: reasonable realization meets admissibility bar of `sdlc/policy/preparation-artifact-quality` (PRD quality) (honors standing principles + follows existing standard path | proves concrete gap where path fails); only one compliant realization (e.g. forward-migrating owned data and failing closed, or using existing workflow without special exceptions) -> state aligned decision with grounded basis instead of open decision; >=2 compliant realizations diverging on genuinely human-owned axis -> open human-owned decision | exclude scope; technical safe/correct delivery choices belong plan/build/reviews not PRD.
+- MUST test consequential unsupported product/business detail: another admissible realization (`sdlc/policy/preparation-artifact-quality`) can omit/vary -> open human-owned decision | exclude scope, else state sole aligned realization with grounded basis; technical safe/correct delivery choices belong plan/build/reviews not PRD.
 - MUST route attention through earned focused perspectives (security/ops/usability/migration/etc), not standing panel; current session default, isolate only unanchored judgment materially changes scope; named framework only when question warrants, never default sequence.
 - MUST answer "why here?" for consequential recommendations with inspectable premise | labeled assumption only when currently uninspectable (`general/policy/grounding`, `sdlc/policy/preparation-artifact-quality`); assumption orients investigation/open decision, never supplies absent product/business intent.
 - MUST consider failure pressure (cost/unsafe at scale) and opportunity (unusually valuable/cheap); generic enterprise-grade/best practice not reason.

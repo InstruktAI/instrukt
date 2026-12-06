@@ -416,11 +416,11 @@ realization that introduces a backward-compatibility or version-tolerance
 fallback for unmigrated owned data instead of forward-migrating once
 (`sdlc/policy/backward-compatibility-hygiene`), or departs from the existing
 standard path without proving why that path cannot satisfy the outcome
-(`sdlc/policy/definition-of-done-lanes`, Paradigm-fit and Principle violation
-hunt), is not an admissible option. When standing principles and the existing
-standard path leave only one compliant realization, the PRD states that aligned
-decision as decided scope with its grounded basis rather than asking the human
-to pick between the standard path and an exception or fallback.
+(`sdlc/policy/definition-of-done-lanes`), is not an admissible option. When
+standing principles and the existing standard path leave only one compliant
+realization, the PRD states that aligned decision as decided scope with its
+grounded basis rather than asking the human to pick between the standard path
+and an exception or fallback.
 
 The PRD does not prove that a prescribed process was followed. It preserves the
 semantic outcomes of shaping so an independent reader can audit the choices and
