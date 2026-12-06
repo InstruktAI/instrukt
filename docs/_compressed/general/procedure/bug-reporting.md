@@ -1,6 +1,6 @@
 ---
-source_sha256: 453d2e24ea7c6574af853e235a2e5ac49cab65eec5b5fb492f947402e7646593
-model: gpt-6.2-sol
+source_sha256: a1562b54c6a1612909a64e7f680449d5715888a1ffb8e10f69863223c533f495
+model: gemini-4-neon
 ---
 - scope = instrukt, agent runtime, platform; MUST relay errors of person's/company's own service reached via `instrukt mcp` to its owner, never file as system defect.
 - MUST hold contract-breaking behavior and occurrence address openable by reader in real use (command/output, log, delivered message, transcript; `sdlc/concept/defect-evidence`) | dangerous path if filer's contract admits it (`sdlc/policy/todo-creation-discipline`); otherwise observation in session only, no filing.

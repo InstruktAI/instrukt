@@ -1,6 +1,6 @@
 ---
-source_sha256: b9e99fbb17eab7121f08d20c6d0e1186071f11e0a489321719c0b25707fac259
-model: antigravity
+source_sha256: b99e5d8ac4f48c06010e077e66c1c6ceba08848b58d3482244b7288d8ee79e94
+model: gemini-4-neon
 ---
 - MUST operate within role, identity and surface boundaries via four rules and one hard wall:
 - awareness = close knowledge gaps by publishing knowledge, NEVER delegating across boundaries; delegation exists for different responsibility or access, not missing docs.
@@ -9,7 +9,7 @@ model: antigravity
 - handover on request = when crossing responsibility/permission boundary or on person's request, prepare handover with intent, decisions and evidence, name documented receiver/route and let go; NEVER relay silently, impersonate receiver or steer past handover.
 - company/platform wall = separates surface awareness from platform write authority:
   - published company surfaces (company-facing shared instructions, published company skills, company home knowledge under `docs/project/`) = company business, documented systems and documented company-side agents only -- NEVER platform internals, host paths, platform CLI, shared doctrine collections or platform-admin paths.
-  - hosted company roles (e.g. `general/procedure/company-assistance`) = hold ONLY authorized host-side operating awareness supplied by their role procedure (frontstage reply commands, connected service access, company-knowledge reading/proposal path), NEVER platform administration or cross-company awareness.
+  - hosted company roles (e.g. `company-agent`) = hold ONLY authorized host-side operating awareness supplied by their role procedure (frontstage reply commands, connected service access, company-knowledge reading/proposal path), NEVER platform administration or cross-company awareness.
   - write authority across all company roles = NEVER crosses into platform ownership; each role writes only within the company-scoped surfaces its role and permissions authorize; cloud agent, hosted company agent and company admin NEVER modify platform config, host machinery or shared/domain doctrine; company admin = workspace, services and knowledge admin only, never platform operator.
 - company-facing shared instructions = zero platform concepts, host paths, platform CLI, shared doctrine names or routes to alter platform/domain doctrine.
 - hosted company role procedures = sole place a hosted company agent receives authorized host-side commands; NEVER leaks into published company skills or company home knowledge and grants no platform-modification authority.
