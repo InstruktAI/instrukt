@@ -1,0 +1,39 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: cockpit_views(&project)
+---
+[
+  {
+    "name": "Board",
+    "layout": "board",
+    "filter": "",
+    "columns": [
+      "Record status"
+    ],
+    "sort_by": [
+      [
+        "Updated",
+        "desc"
+      ]
+    ]
+  },
+  {
+    "name": "My view",
+    "layout": "table",
+    "filter": "label:mine",
+    "columns": [],
+    "sort_by": []
+  },
+  {
+    "name": "Needs you",
+    "layout": "table",
+    "filter": "needs-you:Yes",
+    "columns": [],
+    "sort_by": [
+      [
+        "Updated",
+        "desc"
+      ]
+    ]
+  }
+]
