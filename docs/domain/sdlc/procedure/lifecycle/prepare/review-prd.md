@@ -60,11 +60,14 @@ implementation mechanism, and concrete proof to downstream phases.
    - Its authorized horizon is explicit and consistent with the source intent.
    - Every consequential product or business detail stays within what the
      input carries; a detail beyond it is scope the PRD added on its own
-     authority. If another reasonable realization could satisfy the input while
-     omitting or varying that detail, it is unspecified and cannot enter the
-     PRD as decided scope. This test decides: a stated reason for a detail,
-     including that it follows from the input's outcome, never stands in for
-     the input carrying it.
+     authority. If another reasonable realization meeting the admissibility bar
+     of `sdlc/policy/preparation-artifact-quality` (PRD quality) could satisfy
+     the input while omitting or varying that detail, it is unspecified and
+     cannot enter the PRD as decided scope. This test decides: a stated reason
+     for a detail, including that it follows from the input's outcome, never
+     stands in for the input carrying it. Where standing principles and the
+     existing standard path leave only one compliant realization, stating that
+     aligned decision with its grounded basis satisfies this rule.
    - Each consequential inclusion the input carries, and each exclusion,
      explains why it belongs here, resting on an inspectable premise or a named
      assumption.
@@ -73,6 +76,16 @@ implementation mechanism, and concrete proof to downstream phases.
      deferral trigger.
    - Observable outcomes are complete and mechanism-free.
    - Human-owned judgments remain visible instead of being invented or hidden.
+   - Every open decision satisfies `sdlc/policy/preparation-artifact-quality`
+     (PRD quality): judge its listed options under `Paradigm-fit` (items 4 and
+     6) and `Principle violation hunt` (`sdlc/policy/definition-of-done-lanes`)
+     on the same footing as settled scope. Framing a choice as a human open
+     decision never exempts its options from standing principles or
+     existing-path grounding; an open decision whose alternative relies on a
+     backward-compatibility or tolerance fallback on owned data (Critical) or
+     departs from the existing standard path without proving why that path
+     fails (Important) is a blocking finding rather than a cleanly surfaced
+     human judgment.
 4. Compare the independent shaping pass with the PRD. A plausible omission is
    a finding only when existing authority makes it part of the outcome; a
    desirable addition requiring fresh product or business judgment is an open

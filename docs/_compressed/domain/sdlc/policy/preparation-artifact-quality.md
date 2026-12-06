@@ -1,6 +1,6 @@
 ---
-source_sha256: b49075f31ce572a36a22d26ad0502aff6f8decdf0dca43e3c947a97edaea2ab1
-model: gpt-6.2-astra
+source_sha256: d22b29c33f79d8ee67141d1b6201d3b597e30623f7df0b0c4258be229bcca580
+model: gemini-4-neon
 ---
 ## Referencing upstream intent
 
@@ -95,6 +95,7 @@ model: gpt-6.2-astra
 ## PRD quality
 
 - MUST PRD state what/why never how, product contract natural sections preserve authorized horizon, better target and why here, consequential inclusions/exclusions with inspectable premise | named assumption, meaningful deferrals/triggers, observable success outcomes, unresolved genuinely human decisions; semantic shaping outcomes for independent audit and rerunning questions for omissions, not process proof.
+- MUST open human decision have >=2 distinct realizations each honoring standing principles and system's existing standard path | proving concrete gap where standard path fails, diverging on genuinely human-owned axis (product/business/strategic/exposure); backward-compatibility/version-tolerance fallback for unmigrated owned data instead of forward-migrating once (`sdlc/policy/backward-compatibility-hygiene`) | unproven departure from existing standard path (`sdlc/policy/definition-of-done-lanes`, Paradigm-fit and Principle violation hunt) = inadmissible option; only one compliant realization -> state aligned decision as decided scope with grounded basis, never ask human to pick between standard path and exception/fallback.
 - implementation leakage defects = specific dirs/files/locations, config fields/YAML keys/DB columns, signatures/classes/module structure, implementation counts/minimums/thresholds not observable product constraints, internal taxonomy fields/ids when governing contract referencable.
 - discriminator = could different sound implementation meet outcome? real product constraint MAY narrow solution space; unverified mechanism NEVER.
 - MUST review decision-bearing clause (human ruling, approved intent, restated prior contract) against actual source not just internal coherence or spirit; added qualifier/condition to unconditional source = defect regardless of plausibility.

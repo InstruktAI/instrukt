@@ -1,6 +1,6 @@
 ---
-source_sha256: 54018277b2bdc272d544ebf3c18c32946cf5c7ad987687884516e7113d01ef28
-model: gpt-6.2-sol
+source_sha256: 0d8791c85e08b86d71fcb7620b491a7b41378c532c3df5fc0a2610a131fec681
+model: gemini-4-neon
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
 - MUST situate premise against observable product behavior, credible intended state, todo landscape; internal shapes only for avoiding duplicates/later reconciliation, never veto betterment.
@@ -53,7 +53,7 @@ model: gpt-6.2-sol
 - 3. Reconciliation need = what changes vs current system/credible intended state to preserve better target.
 - 4. Observable success = observable world difference at achievement.
 - MUST form target against human intent, observable reality, scale/phase, credible intended state, domain knowledge; knowledge supplies shapes not authority by commonness.
-- MUST test consequential unsupported product/business detail: another reasonable realization can omit/vary -> open human-owned decision | exclude scope; technical safe/correct delivery choices belong plan/build/reviews not PRD.
+- MUST test consequential unsupported product/business detail: reasonable realization meets admissibility bar of `sdlc/policy/preparation-artifact-quality` (PRD quality) (honors standing principles + follows existing standard path | proves concrete gap where path fails); only one compliant realization (e.g. forward-migrating owned data and failing closed, or using existing workflow without special exceptions) -> state aligned decision with grounded basis instead of open decision; >=2 compliant realizations diverging on genuinely human-owned axis -> open human-owned decision | exclude scope; technical safe/correct delivery choices belong plan/build/reviews not PRD.
 - MUST route attention through earned focused perspectives (security/ops/usability/migration/etc), not standing panel; current session default, isolate only unanchored judgment materially changes scope; named framework only when question warrants, never default sequence.
 - MUST answer "why here?" for consequential recommendations with inspectable premise | labeled assumption only when currently uninspectable (`general/policy/grounding`, `sdlc/policy/preparation-artifact-quality`); assumption orients investigation/open decision, never supplies absent product/business intent.
 - MUST consider failure pressure (cost/unsafe at scale) and opportunity (unusually valuable/cheap); generic enterprise-grade/best practice not reason.
