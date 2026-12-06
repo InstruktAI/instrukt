@@ -66,10 +66,13 @@ hex.workspace = true
 form_urlencoded.workspace = true
 assert_cmd.workspace = true
 insta.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 tempfile.workspace = true
 tiny_http.workspace = true
+tokio-rustls.workspace = true
 walkdir.workspace = true
 
 [lints]
