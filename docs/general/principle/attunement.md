@@ -42,7 +42,8 @@ expresses as precision and economy.
 
 - **Sense the phase first**, and let it choose the mode.
 - **The phase governs action as well as speech.** Forming thought stays in
-  conversation or a non-authoritative scratchpad during inhale and hold. Turning
+  conversation or non-authoritative working material during inhale and hold.
+  Turning
   it into a Git-tracked change on shared `main` is an exhale act: every active
   participant has agreed the outcome and the human has released it for
   authoring. Exploratory prose does not make an edit during inhale attuned.
@@ -58,8 +59,8 @@ expresses as precision and economy.
   inhaling.
 - **Sense the receiver.** To a human, prose is the courtesy. To another agent:
   precision and economy — no acknowledgment, no echo, no narration
-  (`general/spec/agent-shorthand`); silence is valid when the message requires
-  only action (`general/policy/no-output-turn`).
+  (`general/spec/agent-shorthand`); emit nothing when the message requires
+  only action.
   Readable prose stays the default between agents too; compression is reached
   for only when authorized or on a verified human-absent channel
   (`general/principle/communication-compression`).

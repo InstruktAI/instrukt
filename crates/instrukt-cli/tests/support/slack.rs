@@ -205,11 +205,24 @@ struct Workspace {
     /// Mapping from user id to DM channel id (e.g. USTEVEN -> D1), matching real Slack's
     /// `chat.postMessage(channel=<user_id>)` delivery into that user's DM channel.
     dm_channels: std::collections::BTreeMap<String, String>,
+    /// Named channels for `users.conversations` and `conversations.info` target tests.
+    channels: std::collections::BTreeMap<String, ChannelRecord>,
+    /// Number of calls received on `conversations.open` (must remain zero).
+    conversations_open_calls: usize,
     /// One-shot error code returned by the next `chat.postMessage` call (e.g. `ratelimited` or `user_not_found`).
     next_post_error: Option<String>,
     /// Additional Slack apps hosted on the same fake Web API endpoint, routed
     /// by their app/bot Bearer tokens.
     extra_apps: Vec<Arc<Mutex<ExtraAppState>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelRecord {
+    pub id: String,
+    pub name: String,
+    pub is_private: bool,
+    pub is_archived: bool,
+    pub is_member: bool,
 }
 
 struct ExtraAppState {
@@ -298,10 +311,32 @@ pub struct FakeSlack {
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
-fn form(body: &str) -> std::collections::BTreeMap<String, String> {
-    form_urlencoded::parse(body.as_bytes())
-        .into_owned()
-        .collect()
+fn parse_args(query: &str, body: &str) -> std::collections::BTreeMap<String, String> {
+    let mut map: std::collections::BTreeMap<String, String> =
+        form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+            for (k, v) in obj {
+                match v {
+                    Value::Null => {}
+                    Value::String(s) => {
+                        map.insert(k, s);
+                    }
+                    other => {
+                        map.insert(k, other.to_string());
+                    }
+                }
+            }
+        }
+    } else if !trimmed.is_empty() {
+        for (k, v) in form_urlencoded::parse(trimmed.as_bytes()).into_owned() {
+            map.insert(k, v);
+        }
+    }
+    map
 }
 
 fn ts(value: &Value) -> f64 {
@@ -335,7 +370,9 @@ impl FakeSlack {
                     let stop = Arc::clone(&stop);
                     let socket_url = socket_url.clone();
                     std::thread::spawn(move || {
-                        let method = request.url().trim_start_matches("/api/").to_owned();
+                        let url = request.url().to_owned();
+                        let (raw_path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+                        let method = raw_path.trim_start_matches("/api/").to_owned();
                         let token = request
                             .headers()
                             .iter()
@@ -344,6 +381,7 @@ impl FakeSlack {
                             .unwrap_or_default();
                         let mut body = String::new();
                         request.as_reader().read_to_string(&mut body).unwrap();
+                        let args = parse_args(query, &body);
                         // Held reads answer only once released.
                         let mut counted = false;
                         while method.starts_with("conversations.")
@@ -352,21 +390,24 @@ impl FakeSlack {
                                 workspace.hold_reads
                                     || (workspace.hold_later_history_pages
                                         && method == "conversations.history"
-                                        && body
-                                            .split('&')
-                                            .any(|field| field.starts_with("cursor=")))
+                                        && args.contains_key("cursor"))
                                     || (method == "conversations.history"
                                         && workspace.hold_read_back_channel.as_ref().is_some_and(
                                             |channel| {
-                                                body == format!("channel={channel}&limit=200")
+                                                args.get("channel").map(String::as_str)
+                                                    == Some(channel.as_str())
+                                                    && args.get("limit").map(String::as_str)
+                                                        == Some("200")
+                                                    && !args.contains_key("cursor")
+                                                    && !args.contains_key("oldest")
+                                                    && !args.contains_key("latest")
                                             },
                                         ))
                                     || workspace.hold_reads_from.iter().any(|oldest| {
-                                        body.split('&').any(|field| {
-                                            field.strip_prefix("oldest=") == Some(oldest)
-                                        }) && body
-                                            .split('&')
-                                            .any(|field| field == "latest=9999999999.999999")
+                                        args.get("oldest").map(String::as_str)
+                                            == Some(oldest.as_str())
+                                            && args.get("latest").map(String::as_str)
+                                                == Some("9999999999.999999")
                                     })
                             }
                             && !stop.load(Ordering::Acquire)
@@ -405,7 +446,6 @@ impl FakeSlack {
                                     w.limit_lookup.take()
                                 }
                             } else if method == "conversations.history" {
-                                let args = form(&body);
                                 let channel = args.get("channel").unwrap();
                                 let cursor = args.get("cursor").cloned();
                                 w.history_pages.push((channel.clone(), cursor.clone()));
@@ -449,13 +489,21 @@ impl FakeSlack {
                             {
                                 std::thread::sleep(Duration::from_millis(20));
                             }
-                            let _ = request.respond(tiny_http::Response::from_string(
-                                json!({"ok": false, "error": "not_in_channel"}).to_string(),
-                            ));
+                            let _ = request.respond(
+                                tiny_http::Response::from_string(
+                                    json!({"ok": false, "error": "not_in_channel"}).to_string(),
+                                )
+                                .with_header(
+                                    tiny_http::Header::from_bytes(
+                                        "Content-Type",
+                                        "application/json",
+                                    )
+                                    .unwrap(),
+                                ),
+                            );
                             return;
                         }
-                        let answer =
-                            Self::answer(&workspace, &socket_url, &method, &token, &form(&body));
+                        let answer = Self::answer(&workspace, &socket_url, &method, &token, &args);
                         // A held post is accepted, and its answer waits: the
                         // poster may be gone by the time it is sent.
                         if method == "chat.postMessage"
@@ -474,11 +522,22 @@ impl FakeSlack {
                             } else {
                                 answer
                             };
-                            let _ = request
-                                .respond(tiny_http::Response::from_string(response.to_string()));
+                            let _ = request.respond(
+                                tiny_http::Response::from_string(response.to_string()).with_header(
+                                    tiny_http::Header::from_bytes(
+                                        "Content-Type",
+                                        "application/json",
+                                    )
+                                    .unwrap(),
+                                ),
+                            );
                             return;
                         }
-                        let mut response = tiny_http::Response::from_string(answer.to_string());
+                        let mut response = tiny_http::Response::from_string(answer.to_string())
+                            .with_header(
+                                tiny_http::Header::from_bytes("Content-Type", "application/json")
+                                    .unwrap(),
+                            );
                         if method == "auth.test" {
                             let workspace = workspace.lock().unwrap();
                             let scopes = workspace.scope_header.as_deref().unwrap_or(
@@ -617,15 +676,100 @@ impl FakeSlack {
             "auth.test" => {
                 json!({"ok": true, "user_id": eff_bot_user, "bot_id": eff_bot_id, "team_id": TEAM})
             }
-            "users.conversations" => json!({
-                "ok": true,
-                "channels": w.read_back_channels.iter()
-                    .map(|id| json!({"id": id, "is_im": id.starts_with('D')}))
-                    .collect::<Vec<_>>(),
-            }),
+            "users.conversations" => {
+                if !w.channels.is_empty() {
+                    let types = arg("types").unwrap_or("public_channel");
+                    let want_public = types.split(',').any(|t| t == "public_channel");
+                    let want_private = types.split(',').any(|t| t == "private_channel");
+                    let exclude_archived = arg("exclude_archived") == Some("true");
+                    let matching: Vec<Value> = w
+                        .channels
+                        .values()
+                        .filter(|ch| ch.is_member)
+                        .filter(|ch| !exclude_archived || !ch.is_archived)
+                        .filter(|ch| {
+                            (ch.is_private && want_private) || (!ch.is_private && want_public)
+                        })
+                        .map(|ch| {
+                            json!({
+                                "id": ch.id,
+                                "name": ch.name,
+                                "is_private": ch.is_private,
+                                "is_archived": ch.is_archived,
+                                "is_member": ch.is_member,
+                                "is_im": false,
+                            })
+                        })
+                        .collect();
+                    let from: usize = arg("cursor").map_or(0, |c| c.parse().unwrap_or(0));
+                    let size = arg("limit")
+                        .map_or(PAGE, |l| l.parse::<usize>().unwrap_or(PAGE))
+                        .min(PAGE);
+                    let page: Vec<Value> = matching.iter().skip(from).take(size).cloned().collect();
+                    let next = if from + size < matching.len() {
+                        (from + size).to_string()
+                    } else {
+                        String::new()
+                    };
+                    json!({
+                        "ok": true,
+                        "channels": page,
+                        "response_metadata": {"next_cursor": next},
+                    })
+                } else {
+                    json!({
+                        "ok": true,
+                        "channels": w.read_back_channels.iter()
+                            .map(|id| json!({"id": id, "is_im": id.starts_with('D')}))
+                            .collect::<Vec<_>>(),
+                    })
+                }
+            }
+            "users.list" => {
+                let members: Vec<Value> = w.people.values().map(Person::record).collect();
+                let from: usize = arg("cursor").map_or(0, |c| c.parse().unwrap_or(0));
+                let size = arg("limit")
+                    .map_or(PAGE, |l| l.parse::<usize>().unwrap_or(PAGE))
+                    .min(PAGE);
+                let page: Vec<Value> = members.iter().skip(from).take(size).cloned().collect();
+                let next = if from + size < members.len() {
+                    (from + size).to_string()
+                } else {
+                    String::new()
+                };
+                json!({
+                    "ok": true,
+                    "members": page,
+                    "response_metadata": {"next_cursor": next},
+                })
+            }
+            "users.lookupByEmail" => {
+                let asked = arg("email").unwrap_or_default().trim().to_lowercase();
+                match w.people.values().find(|person| {
+                    person
+                        .email
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(&asked))
+                }) {
+                    Some(person) => json!({"ok": true, "user": person.record()}),
+                    None => json!({"ok": false, "error": "users_not_found"}),
+                }
+            }
             "conversations.info" => {
                 let channel = arg("channel").unwrap();
-                if channel.starts_with('D') {
+                if let Some(ch) = w.channels.get(channel) {
+                    json!({
+                        "ok": true,
+                        "channel": {
+                            "id": ch.id,
+                            "name": ch.name,
+                            "is_private": ch.is_private,
+                            "is_archived": ch.is_archived,
+                            "is_member": ch.is_member,
+                            "is_im": false,
+                        }
+                    })
+                } else if channel.starts_with('D') {
                     let users = w
                         .messages
                         .iter()
@@ -637,12 +781,20 @@ impl FakeSlack {
                         })
                         .collect::<std::collections::BTreeSet<_>>();
                     if users.len() == 1 {
-                        json!({"ok":true,"channel":{"id":channel,"is_im":true,"user":users.into_iter().next().unwrap()}})
+                        json!({"ok":true,"channel":{"id":channel,"is_im":true,"is_archived":false,"user":users.into_iter().next().unwrap()}})
+                    } else if let Some((user, _)) =
+                        w.dm_channels.iter().find(|(_, dm)| dm.as_str() == channel)
+                    {
+                        json!({"ok":true,"channel":{"id":channel,"is_im":true,"is_archived":false,"user":user}})
+                    } else if !w.channels.is_empty() && users.is_empty() {
+                        json!({"ok": false, "error": "channel_not_found"})
                     } else {
                         json!({"ok":true,"channel":{"id":channel,"is_im":false,"is_mpim":true}})
                     }
+                } else if !w.channels.is_empty() {
+                    json!({"ok": false, "error": "channel_not_found"})
                 } else {
-                    json!({"ok":true,"channel":{"id":channel,"name":channel.to_ascii_lowercase()}})
+                    json!({"ok":true,"channel":{"id":channel,"name":channel.to_ascii_lowercase(),"is_member":true,"is_archived":false}})
                 }
             }
             "users.info" if w.refuse_lookups => json!({"ok": false, "error": "ratelimited"}),
@@ -781,7 +933,10 @@ impl FakeSlack {
             }
             // `conversations.open` requires `im:write` / `channels:manage` / `groups:write` / `mpim:write`,
             // none of which the documented Slack app manifest grants. Match real Slack by refusing it.
-            "conversations.open" => json!({"ok": false, "error": "missing_scope"}),
+            "conversations.open" => {
+                w.conversations_open_calls += 1;
+                json!({"ok": false, "error": "missing_scope"})
+            }
             "chat.postMessage" => {
                 let raw_channel = arg("channel").unwrap().to_owned();
                 let resolved_channel = if w.people.contains_key(&raw_channel) {
@@ -900,6 +1055,46 @@ impl FakeSlack {
     pub fn delete_thread_on_scan(&self, channel: &str, parent: &str) {
         self.workspace.lock().unwrap().delete_thread_on_scan =
             Some((channel.to_owned(), parent.to_owned()));
+    }
+
+    pub fn add_person(&self, person: Person) {
+        self.workspace
+            .lock()
+            .unwrap()
+            .people
+            .insert(person.id.clone(), person);
+    }
+
+    pub fn add_channel(
+        &self,
+        id: &str,
+        name: &str,
+        is_private: bool,
+        is_archived: bool,
+        is_member: bool,
+    ) {
+        self.workspace.lock().unwrap().channels.insert(
+            id.to_owned(),
+            ChannelRecord {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                is_private,
+                is_archived,
+                is_member,
+            },
+        );
+    }
+
+    pub fn set_dm_channel(&self, user: &str, channel: &str) {
+        self.workspace
+            .lock()
+            .unwrap()
+            .dm_channels
+            .insert(user.to_owned(), channel.to_owned());
+    }
+
+    pub fn conversations_open_calls(&self) -> usize {
+        self.workspace.lock().unwrap().conversations_open_calls
     }
 
     pub fn deleted_thread_scan_calls(&self) -> usize {

@@ -17,11 +17,13 @@ worker sessions and recovery, and keep ownership clear until a grounded handoff.
 
 ### Dispatch Rules
 
-- **Classify the review's scope for selection, never inside the brief.** Code,
-  mixed code and docs, directive documentation and other substantive reviews
-  select for full depth; documentation that changes what a snippet establishes
-  and directs no agent differently selects for the lighter scope under
-  `general/policy/documentation-discipline`. Select through the reviewer's role
+- **Classify the change for reviewer selection, never inside the brief.** Code,
+  mixed code and docs, directive documentation and other substantive changes
+  select the stronger reviewer; documentation that changes what a snippet
+  establishes and directs no agent differently selects the lighter one
+  (`general/policy/documentation-discipline`). The classification chooses who
+  reviews; the reviewer sizes its own review from the diff
+  (`sdlc/procedure/lifecycle/review`). Select through the reviewer's role
   mapping in `~/.instrukt/agents.yaml` (with any per-task agent/tier override
   taking precedence first); shipped `strong` and `standard` choices are
   configurable heuristics, not procedure-level model or tier defaults. Pass
@@ -110,7 +112,7 @@ workflow policy; the record supplies facts rather than a stored phase machine.
   to a former claim holder), and the round is one of
   (`general/principle/session-lifecycle`):
   - A follow-up round of a producer (`intaker`, `architect`, `planner`,
-    `builder`, `fixer`, `deferrer`, `finalizer`).
+    `builder`, `deferrer`, `finalizer`).
   - A finding-closure re-check of a reviewer (`prd-reviewer`,
     `architecture-reviewer`, `plan-reviewer`, `build-reviewer`) where **all**
     target changes address only that reviewer's findings (no unrelated changes,
@@ -142,8 +144,7 @@ remains unresolved.
 
 Between rounds, retain available workers for follow-up through their recorded
 session ids. Once the outcome is recorded and no later round or human
-conversation needs the child, record the contribution and handoff. Close
-discussion through the configured runtime discussion instruction. When handing
+conversation needs the child, record the contribution and handoff. When handing
 off a finalized todo to `integrate` (`--finalize-ready` and `--unclaim`) or
 once a todo reaches a terminal state (`delivered` or `withdrawn`), finish its
 recorded orchestrator threads through the configured thread-finishing

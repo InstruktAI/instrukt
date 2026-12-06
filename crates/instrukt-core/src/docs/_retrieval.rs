@@ -12,13 +12,15 @@
 //! names a position or a snippet, it names its source: the file or folder in the
 //! checkout it was published from.
 
+mod _closure;
+
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use super::_corpus::{Corpus, Lens, Snippet, SourceFile, View};
 use super::_identity::{Scope, Taxonomy, companion_shape, published_source};
-use super::_position::{GENERAL, INDEX_FILE, Position, PositionIndex};
+use super::_position::{INDEX_FILE, Position, PositionIndex};
 use super::_refs::{RefTarget, Reference};
 use super::_render::{self, RenderContext, Values, read_confined};
 use super::_selection::{InFull, Listing, Selection};
@@ -27,7 +29,7 @@ use crate::config::Configuration;
 use crate::git;
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
-use crate::index::{DroppedEntry, GlobalIndex, IndexEntry, IndexScope, ThirdPartyEntry};
+use crate::index::{DroppedEntry, GlobalIndex, IndexEntry, IndexScope};
 use crate::publication::{PublishedRecord, position_owners};
 
 /// What `docs index` lists. Every filter only narrows; an empty list is no
@@ -41,7 +43,6 @@ pub struct IndexRequest<'a> {
     /// one fails the listing.
     pub domains: &'a [String],
     pub areas: &'a [Taxonomy],
-    pub third_party: bool,
     pub target: Option<&'a TodoSlug>,
     pub project: Option<&'a ProjectSlug>,
 }
@@ -126,11 +127,12 @@ fn target_workspace(
             reason: "target documentation needs its project".into(),
         })?;
     // A documentation read inspects the work record; it never migrates it.
-    let state =
-        StateRead::open(&home.for_inspection())?.ok_or_else(|| DocsError::ConfigUnresolved {
+    let state = StateRead::open(&home.opened(crate::home::Opening::Quiet))?.ok_or_else(|| {
+        DocsError::ConfigUnresolved {
             path: target.to_string(),
             reason: "target todo has no work record".into(),
-        })?;
+        }
+    })?;
     let recorded: bool = state
         .conn()
         .query_row(
@@ -271,7 +273,7 @@ pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
     let mut out = vec![
         "# instrukt docs index: snippet ids with their descriptions".to_owned(),
         format!(
-            "# Filter with --domain <{}> (repeatable), --areas <{AREAS}>, --third-party, \
+            "# Filter with --domain <{}> (repeatable), --areas <{AREAS}>, \
              --target <slug>, --project <slug>",
             valid
                 .iter()
@@ -352,21 +354,6 @@ pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
     }
     out.extend(entries.iter().map(|e| entry_line(e)));
 
-    let narrowed = !domains.is_empty()
-        || !req.areas.is_empty()
-        || req.target.is_some()
-        || req.project.is_some();
-    if req.third_party && !narrowed {
-        let mut third: Vec<&ThirdPartyEntry> = index.third_party.iter().collect();
-        third.sort_by(|a, b| a.id.cmp(&b.id));
-        out.push(String::new());
-        out.push("# Third-party documentation (not part of the taxonomy)".to_owned());
-        out.extend(
-            third
-                .iter()
-                .map(|e| format!("{}: {}", e.id.as_str(), e.description)),
-        );
-    }
     out.push(String::new());
     out.push("# Read the snippets you need: instrukt docs get <id> [<id>…]".to_owned());
     out.push(
@@ -502,13 +489,10 @@ pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
 
     target_index(&mut index, target.as_ref(), req.home)?;
     let mut requested: Vec<&IndexEntry> = Vec::new();
-    let mut third_party: Vec<&ThirdPartyEntry> = Vec::new();
     let mut unknown = Vec::new();
     for id in dedup(req.ids) {
         if let Some(entry) = index.snippets.iter().find(|e| e.id.as_str() == id) {
             requested.push(entry);
-        } else if let Some(entry) = index.third_party.iter().find(|e| e.id.as_str() == id) {
-            third_party.push(entry);
         } else {
             unknown.push(id.to_owned());
         }
@@ -546,9 +530,9 @@ pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
     };
     let warning = behind_warning(req.home, &caller)?;
     let mut reading = if req.closure {
-        closure(&reader, req, &requested, &third_party, warning)?
+        _closure::closure(&reader, req, &requested, warning)?
     } else {
-        plain(&reader, req, &requested, &third_party, warning)?
+        plain(&reader, req, &requested, warning)?
     };
     if !dropped.is_empty() {
         reading.text = format!("{}\n{}", entry_warnings(&dropped).join("\n"), reading.text);
@@ -575,7 +559,6 @@ fn plain<'i>(
     reader: &Reader<'i>,
     req: &GetRequest<'_>,
     requested: &[&'i IndexEntry],
-    third_party: &[&ThirdPartyEntry],
     warning: Option<String>,
 ) -> Result<Reading, DocsError> {
     let roots: Vec<Loaded<'_>> = requested
@@ -602,96 +585,6 @@ fn plain<'i>(
         out.push(block);
         unresolved |= failed;
     }
-    for entry in third_party {
-        out.push(String::new());
-        let (block, failed) = reader.render_third_party(entry)?;
-        out.push(block);
-        unresolved |= failed;
-    }
-    Ok(Reading {
-        text: finish(out),
-        unresolved,
-    })
-}
-
-fn closure<'i>(
-    reader: &Reader<'i>,
-    req: &GetRequest<'_>,
-    requested: &[&'i IndexEntry],
-    third_party: &[&ThirdPartyEntry],
-    warning: Option<String>,
-) -> Result<Reading, DocsError> {
-    let refuse = |reason: String| DocsError::ClosureRefused {
-        id: req.ids.join(" "),
-        reason,
-    };
-    if req.target.is_some() {
-        return Err(refuse(
-            "a closure reads the current contract; it takes no --target".into(),
-        ));
-    }
-    let ([entry], []) = (requested, third_party) else {
-        let reason = match (requested, third_party) {
-            ([], [doc]) => format!(
-                "a closure is read for exactly one snippet; {} is a third-party doc",
-                doc.id.as_str()
-            ),
-            _ => format!(
-                "a closure is read for exactly one snippet; {} ids were given",
-                requested.len() + third_party.len()
-            ),
-        };
-        return Err(refuse(reason));
-    };
-    let root = reader.load(entry)?;
-    if root.snippet.is_pending() {
-        return Err(refuse(format!(
-            "it is pending, delivered by: {}",
-            slugs(root.snippet.delivered_by())
-        )));
-    }
-    // A procedure an agent is started on cannot run without what it
-    // requires; any other snippet is read with what can be read.
-    let strictness = if root.snippet.taxonomy() == Taxonomy::Procedure
-        && root.snippet.current().frontmatter().entry.is_root()
-    {
-        Strictness::Refuse
-    } else {
-        Strictness::Skip
-    };
-    let graph = reader.follow(std::slice::from_ref(&root), strictness)?;
-    let included = graph.names(strictness);
-    let mut out = vec![format!(
-        "# instrukt docs get --closure: {}",
-        entry.id.as_str()
-    )];
-    if !included.is_empty() {
-        out.push(format!(
-            "# Required reads (included): {}",
-            included.join(", ")
-        ));
-    }
-    if !graph.left_out.is_empty() {
-        out.push(format!(
-            "# Required reads left out: {}",
-            graph.left_out.join(", ")
-        ));
-    }
-    out.extend(warning);
-    let mut unresolved = false;
-    // Every read in the order it is listed, then the snippet itself.
-    for item in &graph.items {
-        if let Reached::Snippet(loaded) = item {
-            out.push(String::new());
-            let (block, failed) = reader.render(loaded)?;
-            out.push(block);
-            unresolved |= failed;
-        }
-    }
-    out.push(String::new());
-    let (block, failed) = reader.render(&root)?;
-    out.push(block);
-    unresolved |= failed;
     Ok(Reading {
         text: finish(out),
         unresolved,
@@ -728,7 +621,8 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     };
     let mut out = vec![format!("# instrukt docs get --domain {domain}")];
     out.extend(entry_warnings(&dropped));
-    let Some(selection) = reader.domain_index(&domain)? else {
+    let units = crate::publication::HomeUnitResolver::new(req.home, &index);
+    let Some(selection) = units.index(&domain).map_err(unit_error)? else {
         out.push(format!(
             "# The domain `{domain}` has no {INDEX_FILE}: list its snippets with \
              `instrukt docs index --domain {domain}`."
@@ -743,11 +637,25 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     reader.expand(selection.expanded(), &mut expansion)?;
     let mut unresolved = false;
     let mut in_full = Vec::new();
+    let mut held_units = false;
+    let mut unit_findings = BTreeSet::new();
     for loaded in &expansion.order {
         let View::Visible { version, .. } = loaded.snippet.view(Lens::Current) else {
             continue;
         };
-        let rendered = version.render(Lens::Current, &reader.context(loaded))?;
+        let rendered = match units.read(&domain, &loaded.entry.id).map_err(unit_error)? {
+            crate::publication::DomainUnit::Held(body) => {
+                held_units = true;
+                super::render_unit_body(&body, &reader.context(loaded))?
+            }
+            crate::publication::DomainUnit::Prose => {
+                version.render(Lens::Current, &reader.context(loaded))?
+            }
+            crate::publication::DomainUnit::Fallback(findings) => {
+                unit_findings.extend(findings);
+                version.render(Lens::Current, &reader.context(loaded))?
+            }
+        };
         unresolved |= !rendered.config_refusals.is_empty();
         in_full.push(InFull {
             id: loaded.entry.id.clone(),
@@ -785,7 +693,19 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
         ));
     }
     out.extend(behind_warning(req.home, &caller)?);
+    out.extend(
+        unit_findings
+            .into_iter()
+            .map(|finding| format!("# WARNING: {finding}")),
+    );
     out.push(String::new());
+    if held_units {
+        out.push(
+            crate::publication::unit_legend()
+                .map_err(|error| DocsError::UnitResolution(Box::new(error)))?,
+        );
+        out.push(String::new());
+    }
     let section = Selection {
         position: domain.as_str().to_owned(),
         in_full: in_full
@@ -1027,17 +947,7 @@ impl<'i> Reader<'i> {
     /// The published index of the position `domain` addresses; `None` when
     /// it has none.
     fn domain_index(&self, domain: &DomainName) -> Result<Option<PositionIndex>, DocsError> {
-        let rel = Path::new(domain.as_str()).join(INDEX_FILE);
-        let docs = self.home.docs_dir();
-        let Some(text) = read_confined(&docs, &rel, outside_home)? else {
-            return Ok(None);
-        };
-        PositionIndex::parse(&Position::of_domain(domain), &text)
-            .map(Some)
-            .map_err(|source| DocsError::PositionIndexInvalid {
-                path: docs.join(rel),
-                source,
-            })
+        crate::publication::home_position_index(self.home, domain).map_err(unit_error)
     }
 
     /// Follows required reads from `roots`, transitively, by what each
@@ -1241,6 +1151,17 @@ impl<'i> Reader<'i> {
     /// pipeline, or the notice that replaces it; whether a configured value
     /// could not be resolved.
     fn render(&self, loaded: &Loaded<'_>) -> Result<(String, bool), DocsError> {
+        self.render_with_unit(loaded, None)
+    }
+
+    /// Renders `loaded` with its standard metadata block and pending-change
+    /// notice, substituting `unit_body` (with `@config` resolution) when given
+    /// instead of the snippet's full prose.
+    fn render_with_unit(
+        &self,
+        loaded: &Loaded<'_>,
+        unit_body: Option<&str>,
+    ) -> Result<(String, bool), DocsError> {
         let snippet = &loaded.snippet;
         let id = snippet.id().as_str();
         let mut block = vec![
@@ -1273,7 +1194,10 @@ impl<'i> Reader<'i> {
             }
             View::Retired => {}
             View::Visible { version, .. } => {
-                let rendered = version.render(self.lens, &self.context(loaded))?;
+                let rendered = match unit_body {
+                    Some(framed) => super::render_unit_body(framed, &self.context(loaded))?,
+                    None => version.render(self.lens, &self.context(loaded))?,
+                };
                 failed = !rendered.config_refusals.is_empty();
                 block.push(rendered.text.trim_matches('\n').to_owned());
                 let pending = snippet.superseded_by();
@@ -1292,56 +1216,26 @@ impl<'i> Reader<'i> {
         }
         Ok((block.join("\n"), failed))
     }
-
-    fn render_third_party(&self, entry: &ThirdPartyEntry) -> Result<(String, bool), DocsError> {
-        let docs = self.home.docs_dir();
-        let text = read_confined(&docs, &entry.path, outside_home)?.ok_or_else(|| {
-            DocsError::MissingPublishedFile {
-                project: entry.source_project.clone(),
-                path: docs.join(&entry.path),
-            }
-        })?;
-        let cx = RenderContext {
-            home: Some(self.home),
-            values: &self.values,
-            project: None,
-        };
-        let rendered = _render::render(&text, Lens::Current, &cx)?;
-        // third-party-docs spec: `global` for the docs of the project that
-        // owns `docs/general/`, `project` for any other project's. The owner
-        // is the position's claimant, whether or not it has snippets.
-        let owns_general = match DomainName::parse(GENERAL) {
-            Ok(general) => crate::publication::domain_owner(self.home, &general)?
-                .is_some_and(|owner| owner == entry.source_project),
-            Err(_) => false,
-        };
-        let source = PublishedRecord::load(self.home, &entry.source_project)?.map_or_else(
-            || NOT_RECORDED.to_owned(),
-            |record| {
-                record
-                    .checkout
-                    .join("docs")
-                    .join(&entry.path)
-                    .display()
-                    .to_string()
-            },
-        );
-        let block = [
-            "---".to_owned(),
-            format!("id: {}", entry.id.as_str()),
-            format!("scope: {}", if owns_general { "global" } else { "project" }),
-            format!("description: {}", entry.description),
-            format!("source: {source}"),
-            "---".to_owned(),
-            rendered.text.trim_matches('\n').to_owned(),
-        ];
-        Ok((block.join("\n"), !rendered.config_refusals.is_empty()))
-    }
 }
 
 /// The source a header names when publication recorded no checkout for
 /// the snippet's owner.
 const NOT_RECORDED: &str = "(not recorded)";
+
+fn unit_error(error: crate::publication::PublicationError) -> DocsError {
+    match error {
+        crate::publication::PublicationError::Io { path, source } => {
+            DocsError::Read { path, source }
+        }
+        crate::publication::PublicationError::Parse { path, source } => {
+            DocsError::PositionIndexInvalid { path, source }
+        }
+        crate::publication::PublicationError::Unconfined { path } => {
+            DocsError::OutsideHome { path }
+        }
+        other => DocsError::UnitResolution(Box::new(other)),
+    }
+}
 
 fn outside_home(path: PathBuf) -> DocsError {
     DocsError::OutsideHome { path }

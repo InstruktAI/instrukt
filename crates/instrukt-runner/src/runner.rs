@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    AdmissionError, Admitted, ConfigError, Configuration, Current, Env, Module, Offer,
+    AdmissionError, Admitted, ConfigError, Configuration, Current, Env, Offer,
 };
 use instrukt_core::fsx::FsError;
 use instrukt_core::github;
@@ -31,7 +31,7 @@ use crate::sources;
 use crate::standing;
 use crate::state::{RunnerState, StateError};
 use crate::ticks;
-use crate::transport::{EventScope, ScopedTransport, TransportError};
+use crate::transport::{EventScope, EventTransport, TransportError};
 
 /// How long `instrukt run` waits for a tick in progress to finish.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
@@ -91,10 +91,12 @@ pub const SERVICE_FLAG: &str = "--service";
 /// A runner invocation could not run.
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
-    #[error(transparent)]
-    Links(#[from] crate::links::LinkError),
+    #[error("async runtime unavailable: {0}")]
+    AsyncRuntime(std::io::Error),
     #[error(transparent)]
     History(#[from] crate::history::HistoryError),
+    #[error(transparent)]
+    Runtime(#[from] crate::runtime::RuntimeError),
     #[error("conversations: {0}")]
     Conversations(String),
     #[error(
@@ -144,6 +146,8 @@ pub struct RunnerContext<'a> {
     pub env: &'a Env,
     pub tz: &'a TimeZone,
     pub wiring: &'a RunnerWiring,
+    /// What this running process already raised of knowledge proposals.
+    pub reports: &'a crate::review::ProposalReports,
 }
 
 /// A project the runner considers, with its effective configuration.
@@ -220,10 +224,6 @@ pub fn tick(
     let Some(runner) = _holder::tick(cx.home)? else {
         return Ok(TickOutcome::Busy);
     };
-    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)? else {
-        tracing::info!(event = "tick_runner_busy");
-        return Ok(TickOutcome::Busy);
-    };
     let candidate = Admitted::load(cx.home)?;
     Admission::default().report(&candidate.findings);
     // The wake uses what it admitted: nothing in this process reads the
@@ -231,6 +231,17 @@ pub fn tick(
     let current = Current::new(candidate.generation);
     instrukt_core::config::serve(cx.home, &current);
     let admitted = current.get();
+    // The computer fleet's step runs before the dispatch gate is tried, so a
+    // tick that finds it taken still keeps its membership entry and answers
+    // waiting evaluation requests within their life.
+    crate::computer_fleet::tick_step(cx.home, admitted.global(), cx.wiring, clock());
+    // Evaluate local home backup staleness under the runner lock independently
+    // of event-platform or wake failures.
+    crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, now);
+    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)? else {
+        tracing::info!(event = "tick_runner_busy");
+        return Ok(TickOutcome::Busy);
+    };
     // Readiness is refreshed once, on entry, before any start; a failure
     // leaves the starts with the configured order. The token is revoked when
     // the tick ends.
@@ -238,7 +249,8 @@ pub fn tick(
         .global()
         .runner_runtime()
         .ok()
-        .and_then(|runtime| crate::runtime::adapter(runtime).readiness());
+        .and_then(|runtime| cx.wiring.runtimes.adapter(runtime.name(), cx.env).ok())
+        .and_then(|adapter| adapter.readiness());
     if let Some(readiness) = readiness.as_mut() {
         _readiness::refresh(cx.home, readiness.as_mut(), clock, &mut true);
     }
@@ -255,8 +267,8 @@ pub fn tick(
             &invocation,
         )
     });
-    // The tick's readiness ends with it: its token is revoked and its row,
-    // if a failed refresh left one, removed.
+    // The tick's readiness ends with it: its token is revoked and its failure
+    // file, if a failed refresh left one, removed.
     if readiness.take().is_some() {
         _readiness::ended(cx.home);
     }
@@ -264,7 +276,14 @@ pub fn tick(
     let mut staged = crate::reclamation::Reported::default();
     let standings = crate::reclamation::read_standings(&considered, cx.wiring, &mut staged);
     crate::reclamation::stage_idle(&considered, &standings, cx.wiring, &mut staged);
-    let deferred = crate::reclamation::Deferred::prepare(standings, cx.wiring);
+    let deferred = crate::reclamation::Deferred::prepare(
+        cx.home,
+        cx.env,
+        &admitted,
+        &considered,
+        standings,
+        cx.wiring,
+    );
     // Deleting staged output and releasing delivered worktrees runs once the
     // runner lock is released, so the next invocation and every command are
     // not held up by it; this tick itself returns only once it is done.
@@ -272,11 +291,9 @@ pub fn tick(
     if let Some(deferred) = deferred {
         deferred.run(&mut crate::reclamation::Reported::default());
     }
-    // Thread retention runs after the locks are released too, on the
-    // runner's clock as it reads when the pass starts.
-    if let Some(pass) = crate::thread_retention::Pass::prepare(cx.home, &admitted, cx.wiring) {
-        pass.run(clock(), &mut crate::thread_retention::Reported::default());
-    }
+    crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock());
+    // The CLI arranges finite retention work in a private process; a tick
+    // cannot leave a thread behind when its caller process exits.
     woke?;
     Ok(TickOutcome::Done)
 }
@@ -340,7 +357,13 @@ pub fn run(
     // From here on every part of this runner uses the generation in force:
     // nothing in its process reads the configuration files on its own.
     instrukt_core::config::serve(cx.home, &current);
-    crate::state::admission_outcome(cx.home, clock(), true);
+    crate::self_update::complete_pending_convergence(
+        cx.home,
+        current.get().global(),
+        cx.env,
+        clock(),
+    );
+    crate::state::admission_outcome(cx.home, clock(), crate::state::AdmissionOutcome::Replaced);
     // Readiness is kept on a thread of its own: refreshed now and on each
     // wake, never by a start.
     let readiness = match current
@@ -348,7 +371,8 @@ pub fn run(
         .global()
         .runner_runtime()
         .ok()
-        .and_then(|runtime| crate::runtime::adapter(runtime).readiness())
+        .and_then(|runtime| cx.wiring.runtimes.adapter(runtime.name(), cx.env).ok())
+        .and_then(|adapter| adapter.readiness())
     {
         Some(readiness) => {
             match _readiness::Worker::start(cx.home, readiness, Arc::clone(&clock)) {
@@ -367,21 +391,17 @@ pub fn run(
     let mut readers: Option<consumers::ConsumerWorkers> = None;
     let mut handover_pending = false;
     let mut history = crate::history::Readers::default();
-    // The relay serves links and, while a company declares a connector and
-    // conversations are on, the connector destination; the connections take
-    // the intake. Both report their unexpected end to this loop at once.
-    let (supervise, supervision) = std::sync::mpsc::sync_channel::<()>(8);
-    if let Some(company) = &cx.wiring.company
-        && let Err(error) = company.maintain_read_back(cx.home, clock())
-    {
-        tracing::warn!(event = "read_back_maintenance_failed", %error);
-    }
-    // The company is hosted when the admitted generation declares a
-    // connector: its connections start first, building each connector kind
-    // once; a setting a kind refuses stops the runner here. The relay then
-    // serves its conversations beside links.
+    let mut evaluation = crate::computer_fleet::EvaluationHost::default();
+    let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
     let company = cx.wiring.company.as_ref();
-    let (arrive, arrivals) = std::sync::mpsc::sync_channel::<()>(1);
+    let initial = current.get();
+    if let Some(company) = company
+        && let Err(error) = company.maintain_conversations(cx.home, &initial, clock())
+    {
+        tracing::warn!(event = "conversation_maintenance_failed", %error);
+    }
+    let publisher: Arc<dyn crate::interfaces::ConversationPublisher> =
+        Arc::new(consumers::LiveConversationPublisher::new(current.clone()));
     let mut connections = match company {
         Some(company) => Some(
             company
@@ -390,42 +410,18 @@ pub fn run(
                     current: &current,
                     env: cx.env,
                     clock: Arc::clone(&clock),
-                    wake: arrive,
+                    publisher,
                     supervise: supervise.clone(),
                 })
                 .map_err(|e| RunnerError::Conversations(e.0))?,
         ),
         None => None,
     };
-    let destinations = company.map(|company| crate::links::Destinations {
-        company: Arc::clone(company),
-        arrivals: Arc::new(std::sync::Mutex::new(arrivals)),
-    });
-    // The relay retries T3 inside its own thread; it is started again here
-    // only when its thread ended.
-    let supervise_relay = |relay: &mut Option<crate::links::Worker>| {
-        if let Some(current) = relay.as_mut() {
-            match current.check() {
-                Ok(()) => return,
-                Err(error) => {
-                    crate::links::record_failure(cx.home, &error);
-                    *relay = None;
-                }
-            }
-        }
-        match crate::links::Worker::start(
-            cx.home,
-            cx.env,
-            current.clone(),
-            destinations.clone(),
-            Some(supervise.clone()),
-        ) {
-            Ok(worker) => *relay = Some(worker),
-            Err(error) => crate::links::record_failure(cx.home, &error),
-        }
-    };
-    let mut relay = None;
-    supervise_relay(&mut relay);
+    let mut conv_consumer = consumers::ConversationConsumerHost::default();
+    if company.is_some() {
+        conv_consumer.reconcile(cx, &state, &current, &initial, &clock);
+    }
+    let rt = instrukt_outside::runtime::runtime().map_err(RunnerError::AsyncRuntime)?;
     // Worktree reclamation: what the wakes reported, and the thread its
     // deferred work runs on, started again for each wake once it ended.
     let mut reclaimed = crate::reclamation::Reported::default();
@@ -433,6 +429,10 @@ pub fn run(
     // Thread retention: the thread its passes run on, carrying what they
     // reported across wakes.
     let mut retention = DeferredPass::Idle(crate::thread_retention::Reported::default());
+    // Self-update: periodic GitHub Releases polling and verified binary updates.
+    let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
+    let (self_update_restart_tx, mut self_update_restart_rx) = tokio::sync::mpsc::channel::<()>(1);
+    let mut self_update = DeferredPass::Idle(false);
     tracing::info!(event = "runner_started");
     // A skipped wake stays in status until the next wake that is not skipped;
     // one left by an earlier runner is cleared by this runner's first.
@@ -441,7 +441,6 @@ pub fn run(
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
         let woke_at = clock();
-        supervise_relay(&mut relay);
         // Every wake admits the files again; an invalid change leaves the
         // current generation in force and is reported.
         match Admitted::load(cx.home) {
@@ -451,24 +450,44 @@ pub fn run(
                 if offered == Offer::Kept {
                     tracing::debug!(event = "configuration_kept");
                 }
-                crate::state::admission_outcome(cx.home, clock(), offered == Offer::Replaced);
+                let outcome = match offered {
+                    Offer::Replaced => crate::state::AdmissionOutcome::Replaced,
+                    Offer::Kept => crate::state::AdmissionOutcome::Kept,
+                };
+                crate::state::admission_outcome(cx.home, clock(), outcome);
             }
             Err(error) => {
                 admission.report(&[]);
                 tracing::warn!(event = "configuration_kept", error = %error);
-                crate::state::admission_outcome(cx.home, clock(), false);
+                crate::state::admission_outcome(
+                    cx.home,
+                    clock(),
+                    crate::state::AdmissionOutcome::Kept,
+                );
             }
         }
         if let Some(connections) = &mut connections {
             connections.check();
         }
         let admitted = current.get();
+        // Evaluate local home backup staleness under the runner lock on every
+        // wake independently of RuntimeInvocation::acquire.
+        crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, woke_at);
         if let Some(readiness) = &readiness {
             readiness.wake();
         }
         // An event platform holds the transport it was prepared on: a
         // generation admitting other transport settings prepares it again.
-        let transport_settings = admitted.global().get(Some("redis"), cx.env).ok();
+        let transport_settings = admitted
+            .global()
+            .get(Some(instrukt_core::config::NATS_KEY), cx.env)
+            .ok();
+        if let Some(company) = company {
+            if let Err(error) = company.maintain_conversations(cx.home, &admitted, woke_at) {
+                tracing::warn!(event = "conversation_maintenance_failed", %error);
+            }
+            conv_consumer.reconcile(cx, &state, &current, &admitted, &clock);
+        }
         if platform.is_some() && (handover_pending || platform_transport != transport_settings) {
             handover_pending = true;
             if readers
@@ -495,9 +514,10 @@ pub fn run(
                 );
             }
         }
-        history.refresh(cx.home, cx.env, &current);
+        history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
+        evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         let considered = considered(&admitted);
-        let events_enabled = admitted.module_anywhere(Module::Events).unwrap_or(false);
+        let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
             match event_platform(cx, &state, &admitted) {
                 Ok(Some(prepared)) => match prepared.runtime.start(Arc::clone(&clock)) {
@@ -537,8 +557,16 @@ pub fn run(
                     tracing::error!(event = "runner_wakeup_failed", error = %err);
                 }
                 drop(invocation);
-                deferred = reclaim(&considered, cx.wiring, &mut reclaimed, deferred);
-                retention = retain(cx.home, &admitted, cx.wiring, &clock, retention);
+                deferred = reclaim(
+                    cx.home,
+                    cx.env,
+                    &admitted,
+                    &considered,
+                    cx.wiring,
+                    &mut reclaimed,
+                    deferred,
+                );
+                retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
             }
             Err(error) => {
                 tracing::warn!(event = "runner_wakeup_skipped", %error);
@@ -546,39 +574,99 @@ pub fn run(
                 skipped = true;
             }
         }
-        // Wait for the interval, an activation wake-up, or a supervised
-        // worker's end, which is observed within a second.
-        // The interval passes in real time, or on the operator's clock when
-        // that has moved past it since the wake began.
-        let until = std::time::Instant::now() + interval;
+        self_update = match self_update.settled("self_update_pass_panicked") {
+            Ok(true) => return Ok(()),
+            Ok(false) => {
+                let home = cx.home.clone();
+                let config = admitted.global().clone();
+                let env = cx.env.clone();
+                let gate = Arc::clone(&self_update_gate);
+                let restart_tx = self_update_restart_tx.clone();
+                DeferredPass::start(
+                    "self-update",
+                    "self_update_pass_unstarted",
+                    false,
+                    move |restart| {
+                        if crate::self_update::execute_pass(
+                            &home,
+                            &config,
+                            &env,
+                            woke_at,
+                            Some(gate.as_ref()),
+                            service,
+                        ) {
+                            *restart = true;
+                            let _ = restart_tx.try_send(());
+                        }
+                    },
+                )
+            }
+            Err(running) => running,
+        };
+        // Wait for the interval (in real time, or on a file-overridden clock),
+        // an activation wake-up, or a supervised worker's end.
+        enum WaitEvent {
+            Wake,
+            Deliver,
+            Supervise,
+            ClockCheck,
+            SelfUpdateRestart,
+        }
+        let deadline = tokio::time::Instant::now() + interval;
         let interval_on_clock =
             jiff::SignedDuration::try_from(interval).unwrap_or(jiff::SignedDuration::MAX);
-        while std::time::Instant::now() < until
-            && clock().duration_since(woke_at) < interval_on_clock
+        let file_clock = cx
+            .env
+            .get("INSTRUKT_NOW")
+            .is_some_and(|value| value.starts_with('@'));
+        let mut wakeups_open = platform.is_some();
+        while clock().duration_since(woke_at) < interval_on_clock
+            && tokio::time::Instant::now() < deadline
         {
-            // Supervision runs each second, independently of the wake-up.
-            if supervision.try_recv().is_ok() || relay.is_none() {
-                supervise_relay(&mut relay);
-                if let Some(connections) = &mut connections {
-                    connections.check();
+            let event = rt.block_on(async {
+                tokio::select! {
+                    () = tokio::time::sleep_until(deadline) => WaitEvent::Wake,
+                    Some(()) = supervision.recv() => WaitEvent::Supervise,
+                    Some(()) = self_update_restart_rx.recv() => WaitEvent::SelfUpdateRestart,
+                    woken = async {
+                        match platform.as_mut() {
+                            Some(platform) => platform.wakeups.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    }, if wakeups_open => match woken {
+                        Some(()) => WaitEvent::Deliver,
+                        None => {
+                            wakeups_open = false;
+                            WaitEvent::ClockCheck
+                        }
+                    },
+                    () = tokio::time::sleep(Duration::from_secs(1)), if file_clock => {
+                        WaitEvent::ClockCheck
+                    }
                 }
-            }
-            let slice = (until - std::time::Instant::now()).min(Duration::from_secs(1));
-            let woken = platform.as_ref().and_then(|platform| {
-                platform
-                    .wakeups
-                    .lock()
-                    .ok()
-                    .map(|receiver| receiver.recv_timeout(slice))
             });
-            match woken {
-                Some(Ok(())) => break,
-                Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => {}
-                // No platform, or its wake-ups are gone: the interval alone
-                // wakes the loop.
-                Some(Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) | None => {
-                    std::thread::sleep(slice)
+            match event {
+                WaitEvent::Wake => break,
+                // An accepted activation is handed over at once; the round
+                // waits for its minute.
+                // A held dispatch lock leaves it to the round: the loop never
+                // waits on it here.
+                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home) {
+                    Ok(Some(invocation)) => {
+                        if let Err(error) = deliver(cx, &state, clock(), &invocation) {
+                            tracing::error!(event = "runner_delivery_failed", %error);
+                        }
+                    }
+                    Ok(None) => tracing::debug!(event = "runner_delivery_deferred"),
+                    Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
+                },
+                WaitEvent::Supervise => {
+                    if let Some(connections) = &mut connections {
+                        connections.check();
+                    }
                 }
+                WaitEvent::ClockCheck => {}
+                WaitEvent::SelfUpdateRestart => return Ok(()),
             }
         }
     }
@@ -638,6 +726,9 @@ impl<R: Default + Send + 'static> DeferredPass<R> {
 /// the other observed. A thread that ended by a panic is logged and its
 /// report is lost; the next one starts.
 fn reclaim(
+    home: &Home,
+    env: &Env,
+    admitted: &Admitted,
     considered: &[Considered],
     wiring: &RunnerWiring,
     staged: &mut crate::reclamation::Reported,
@@ -649,7 +740,9 @@ fn reclaim(
         Ok(reported) => reported,
         Err(running) => return running,
     };
-    let Some(deferred) = crate::reclamation::Deferred::prepare(standings, wiring) else {
+    let Some(deferred) =
+        crate::reclamation::Deferred::prepare(home, env, admitted, considered, standings, wiring)
+    else {
         return DeferredPass::Idle(reported);
     };
     DeferredPass::start(
@@ -666,6 +759,7 @@ fn reclaim(
 /// lost; the next one starts.
 fn retain(
     home: &Home,
+    env: &Env,
     admitted: &Admitted,
     wiring: &RunnerWiring,
     clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
@@ -675,7 +769,8 @@ fn retain(
         Ok(reported) => reported,
         Err(running) => return running,
     };
-    let Some(retention) = crate::thread_retention::Pass::prepare(home, admitted, wiring) else {
+    let Some(retention) = crate::thread_retention::Pass::prepare(home, env, admitted, wiring)
+    else {
         return DeferredPass::Idle(reported);
     };
     let clock = Arc::clone(clock);
@@ -688,35 +783,35 @@ fn retain(
 }
 
 struct EventPlatform {
-    transport: ScopedTransport,
+    transport: Arc<EventTransport>,
     runtime: ConsumerRuntime,
-    wakeups: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    wakeups: tokio::sync::mpsc::Receiver<()>,
 }
 
-/// The event platform of an admitted generation: none while no event
-/// responses are admitted on the machine or any considered project. The
-/// gate guarantees the transport is configured whenever one is.
+/// The event platform of an admitted generation: none while event responses
+/// are not admitted on this machine. The gate guarantees the transport is
+/// configured whenever they are.
 fn event_platform(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     admitted: &Admitted,
 ) -> Result<Option<EventPlatform>, RunnerError> {
-    if !admitted.module_anywhere(Module::Events)? {
+    if !admitted.events_admitted() {
         return Ok(None);
     }
-    let transport = ScopedTransport::from_config(admitted.global(), cx.env, state)?;
+    let transport = Arc::new(EventTransport::from_config(admitted.global())?);
     let computer = instrukt_core::machine::machine_id(cx.home)?;
-    let (wakeup, wakeups) = std::sync::mpsc::sync_channel(1);
+    let (wakeup, wakeups) = tokio::sync::mpsc::channel(1);
     let runtime = ConsumerRuntime::new(
         state.clone(),
-        transport.clone(),
+        Arc::clone(&transport),
         computer.as_str(),
-        vec![consumers::activation_consumer(cx.home, state, wakeup)?],
+        consumers::runner_consumers(cx.home, state, wakeup)?,
     )?;
     Ok(Some(EventPlatform {
         transport,
         runtime,
-        wakeups: std::sync::Mutex::new(wakeups),
+        wakeups,
     }))
 }
 
@@ -743,6 +838,7 @@ fn wake(
         invocation,
         home: cx.home,
         env: cx.env,
+        runtimes: &cx.wiring.runtimes,
         now,
         tz: cx.tz,
         previous_wake: previous,
@@ -789,27 +885,58 @@ fn wake(
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
-    if let Err(error) = standing::deliver_pending(invocation, now) {
+    deliver(cx, state, now, invocation)?;
+    tracing::debug!(event = "runner_wakeup_done", at = %now);
+    Ok(())
+}
+
+/// The delivery part of a wake: hands what is pending to its sessions and
+/// settles what they took. The run loop also runs it alone when an
+/// activation is accepted (`procedure-event-delivery`).
+fn deliver(
+    cx: &RunnerContext<'_>,
+    state: &RunnerState,
+    now: Timestamp,
+    invocation: &crate::keyed::RuntimeInvocation,
+) -> Result<(), RunnerError> {
+    if let Err(error) = standing::deliver_pending(invocation, cx.env, &cx.wiring.runtimes, now) {
         tracing::warn!(event="standing_delivery_failed",error=%error);
     }
-    {
-        let adapter =
-            crate::runtime::adapter(Configuration::load_global(cx.home)?.runner_runtime()?);
-        if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
-            tracing::warn!(event="approval_attention_failed",error=%error);
-        }
-        let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
-        if let Err(error) = crate::inputs::pump_all(invocation, adapter.as_ref(), work, now) {
-            tracing::warn!(event="pending_input_failed",error=%error);
-        }
-        if let Err(error) = crate::_attention::settle_approvals(state) {
-            tracing::warn!(event="approval_settlement_failed",error=%error);
-        }
-        if let Err(error) = standing::settle(state, now) {
-            tracing::warn!(event="standing_settlement_failed",error=%error);
-        }
+    let runtime = Configuration::load_global(cx.home)?.runner_runtime()?;
+    let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
+    if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
+        tracing::warn!(event="approval_attention_failed",error=%error);
     }
-    tracing::debug!(event = "runner_wakeup_done", at = %now);
+    let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
+    let mention_gate = cx
+        .wiring
+        .work
+        .as_ref()
+        .zip(cx.wiring.workflow.as_ref())
+        .map(
+            |(work_ports, workflow)| crate::_mention_dispatch::RunnerMentionGate {
+                home: cx.home,
+                work: work_ports,
+                workflow: workflow.as_ref(),
+            },
+        );
+    if let Err(error) = crate::inputs::pump_all(
+        invocation,
+        adapter.as_ref(),
+        work,
+        mention_gate
+            .as_ref()
+            .map(|gate| gate as &dyn crate::inputs::MentionDeliveryGate),
+        now,
+    ) {
+        tracing::warn!(event="pending_input_failed",error=%error);
+    }
+    if let Err(error) = crate::_attention::settle_approvals(state) {
+        tracing::warn!(event="approval_settlement_failed",error=%error);
+    }
+    if let Err(error) = standing::settle(state, now) {
+        tracing::warn!(event="standing_settlement_failed",error=%error);
+    }
     Ok(())
 }
 
@@ -993,18 +1120,20 @@ fn github_pass(
         now,
     );
     match readiness {
-        Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => review_pass(
-            cx,
-            state,
-            log,
-            considered,
-            observed.candidate.as_ref(),
-            observation.token(),
-            &api_url,
-            &repository,
-            clock,
-            now,
-        ),
+        Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
+            crate::review::pass(
+                cx,
+                state,
+                log,
+                considered,
+                observed.candidate.as_ref(),
+                observation.token(),
+                &api_url,
+                &repository,
+                clock,
+                now,
+            )
+        }
         Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {
             tracing::warn!(event = "review_readiness_unmet", project = %project.slug, finding = %finding);
         }
@@ -1177,48 +1306,6 @@ fn ci_read(
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
         }
         Err(err) => tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err),
-    }
-}
-
-/// Automatic review's part of the GitHub pass, on a project this pass
-/// admitted: its pull requests are observed with the observation
-/// credential readiness issued, and publication issues its own credential
-/// on `clock`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one pass over the project's resolved GitHub source"
-)]
-fn review_pass(
-    cx: &RunnerContext<'_>,
-    state: &RunnerState,
-    log: &DbEventLog,
-    considered: &Considered,
-    candidate: Option<&CommitSha>,
-    token: &str,
-    api_url: &str,
-    repository: &str,
-    clock: &dyn Fn() -> Timestamp,
-    now: Timestamp,
-) {
-    let project = &considered.project;
-    let Some(port) = &cx.wiring.review else {
-        return;
-    };
-    let pass = crate::review::ReviewPass {
-        home: cx.home,
-        candidate,
-        state,
-        log,
-        project,
-        api_url,
-        repository,
-        token,
-        port: port.as_ref(),
-        now,
-        clock,
-    };
-    if let Err(error) = crate::review::observe(&pass) {
-        tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
     }
 }
 

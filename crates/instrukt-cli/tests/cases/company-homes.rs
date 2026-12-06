@@ -7,7 +7,7 @@ use crate::common;
 use crate::fixtures::event_transport::Computer;
 use crate::fixtures::webhooks::{self as hooks, BODY, Receiver, SECRET, declare};
 use common::TestEnv;
-use common::redis::RedisServer;
+use common::nats::NatsServer;
 
 fn stdout(assert: &assert_cmd::assert::Assert) -> String {
     String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
@@ -58,7 +58,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{events: true}}\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -124,10 +124,10 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
 #[test]
 fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
     let computer = Computer::new();
-    let redis = RedisServer::new(&computer.env);
+    let nats = NatsServer::new();
     // The machine's file holds HOOK_KEY too; the companies reuse the name.
     declare(&computer, "{erp: {secret: '${HOOK_KEY}'}}");
-    let receiver = Receiver::start(&computer, &redis);
+    let receiver = Receiver::start(&computer, &nats);
     let env = &computer.env;
     let values = [
         ("acme", "acme-signing-value"),
@@ -170,7 +170,7 @@ fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
         assert_eq!(receiver.signed(&route("acme"), BODY, wrong, &[]).0, 401);
     }
     assert_eq!(receiver.signed(&route("bare"), BODY, SECRET, &[]).0, 500);
-    assert_eq!(hooks::events(&redis).len(), 2);
+    assert_eq!(hooks::events(&nats).len(), 2);
 
     // Reads and the finding name references and homes, never a value.
     let home = env.instrukt_home().display().to_string();
@@ -377,16 +377,6 @@ fn scrubbed(env: &TestEnv, text: &str) -> String {
         .replace(base, "[TMP]")
 }
 
-/// Every string in `value`, at any depth; other scalars are left out.
-fn values(value: &serde_yaml_ng::Value, out: &mut Vec<String>) {
-    match value {
-        serde_yaml_ng::Value::Mapping(map) => map.values().for_each(|v| values(v, out)),
-        serde_yaml_ng::Value::Sequence(items) => items.iter().for_each(|v| values(v, out)),
-        serde_yaml_ng::Value::String(text) => out.push(text.clone()),
-        _ => {}
-    }
-}
-
 // spec: project/instrukt/spec/feature/configuration/company-homes UC-CH5
 #[test]
 fn adding_a_company_generates_its_home_the_same_as_every_other() {
@@ -440,10 +430,9 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     let committed = [
         ("skeleton-layer", "instrukt.yaml"),
         ("skeleton-ignore", ".gitignore"),
-        ("skeleton-index", "docs/index.yaml"),
+        ("skeleton-index", "docs/project/index.yaml"),
+        ("skeleton-overview", "docs/project/concept/company.md"),
         ("skeleton-instructions", "AGENTS.md"),
-        ("skeleton-skill", "skills/acme/SKILL.md"),
-        ("skeleton-catalog", ".claude-plugin/marketplace.json"),
     ];
     for (snapshot, path) in committed {
         insta::assert_snapshot!(snapshot, on_main(&env, &remote, path));
@@ -478,58 +467,25 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
             .join("state/publication/company-acme.yaml")
             .is_file()
     );
-    // The company's knowledge is committed on main, a document under
-    // `docs/project/` among it: the commit carries the AGENTS.md rendered
-    // from it, and publishing the home puts none of it on the computer.
-    let about =
-        "---\ndescription: Who Acme is.\n---\n\n# About Acme\n\nAcme builds bicycles to order.\n";
-    let notes =
-        "---\ndescription: How Acme plans its week.\n---\n\n# Planning\n\nAcme plans on Mondays.\n";
-    std::fs::create_dir_all(acme_home.join("docs/project")).unwrap();
-    std::fs::write(acme_home.join("docs/about.md"), about).unwrap();
-    std::fs::write(acme_home.join("docs/project/planning.md"), notes).unwrap();
+    // The company's knowledge is committed on main as ordinary project
+    // snippets: the commit carries the AGENTS.md rendered from them, and the
+    // home publishes as every project does.
+    let planning = "---\ndescription: How Acme plans its week.\n---\n\n# Planning — Concept\n\n## What\n\nAcme plans on Mondays.\n\n## Why\n\nSo the week starts known.\n";
+    std::fs::create_dir_all(acme_home.join("docs/project/concept")).unwrap();
+    std::fs::write(acme_home.join("docs/project/concept/planning.md"), planning).unwrap();
     std::fs::write(
-        acme_home.join("docs/index.yaml"),
-        "expanded: [about.md]\nlisted: [project/planning.md]\n",
+        acme_home.join("docs/project/index.yaml"),
+        "compression: off\nexpanded:\n  - project/company-acme/concept/company\nlisted:\n  - project/company-acme/concept/planning\n",
     )
     .unwrap();
     env.git(&acme_home, ["add", "docs"]);
-    env.git(&acme_home, ["commit", "--quiet", "-m", "Who Acme is"]);
+    env.git(&acme_home, ["commit", "--quiet", "-m", "How Acme plans"]);
     env.finished_hook_run(&acme_home, instrukt_core::repository::Hook::PostCommit);
     insta::assert_snapshot!(
         "home-commit-instructions",
         env.git(&acme_home, ["show", "HEAD:AGENTS.md"])
     );
     env.run(&acme_home, ["sync"]).success();
-    let docs = env.instrukt_home().join("docs");
-    for entry in walkdir::WalkDir::new(&docs)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if entry.file_type().is_file() {
-            let bytes = std::fs::read(entry.path()).unwrap();
-            assert!(
-                bytes != about.as_bytes() && bytes != notes.as_bytes(),
-                "{} holds a company document",
-                entry.path().display()
-            );
-        }
-    }
-    assert!(!docs.join("project/company-acme").exists());
-    let index: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-        &std::fs::read_to_string(env.instrukt_home().join("state/index.yaml")).unwrap_or_default(),
-    )
-    .unwrap_or(serde_yaml_ng::Value::Null);
-    let mut named = Vec::new();
-    values(&index, &mut named);
-    let repository = instrukt_core::config::company_repository(
-        &instrukt_core::ids::ProjectSlug::parse("acme").unwrap(),
-    )
-    .unwrap();
-    assert!(
-        !named.iter().any(|value| value == repository.as_str()),
-        "{named:?}"
-    );
 
     // A second company's home holds the same skeleton, differing only where
     // its identity enters it.

@@ -5,15 +5,14 @@
 //! Every `index.yaml` below the repository's `docs/` is read as YAML and
 //! checked key by key, so one run reports every finding of every index
 //! rather than the first parse error: the keys its position allows, the
-//! shape of each value, the ids it names (delivered, of its own position
-//! unless it is `general`'s), the agent CLIs `agents` maps, and the listed
+//! shape of each value, the ids it names (delivered, of its own position,
+//! `general`'s included), the agent CLIs `agents` maps, and the listed
 //! ids the expanded ones already bring in. An `index.yaml` anywhere but a
 //! position's root is a finding, reported from its path without reading it;
-//! a domain without one is a notice. Whether an `index.yaml` is a
-//! company's index, which validation leaves alone, is publication's answer
-//! ([`crate::publication::is_company_index`]), asked before the file is read.
+//! a domain without one is a notice. A company repository's indexes follow
+//! the same rules: its own knowledge sits at the ordinary project position.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_yaml_ng::Value;
@@ -24,13 +23,14 @@ use super::_position::{AgentCli, GENERAL, INDEX_FILE, Position, PositionIndex};
 use super::DocsError;
 use crate::ids::{DomainName, SnippetId};
 use crate::index::GlobalIndex;
+use crate::publication::CompressionScope;
 
 /// What one position's `index.yaml` may hold.
 fn allowed_keys(position: &Position) -> &'static [&'static str] {
     match position {
-        Position::General => &["expanded", "listed", "agents"],
-        Position::Domain(_) => &["description", "expanded", "listed"],
-        Position::Project => &["expanded", "listed"],
+        Position::General => &["expanded", "listed", "agents", "compression"],
+        Position::Domain(_) => &["description", "expanded", "listed", "compression", "skill"],
+        Position::Project => &["expanded", "listed", "compression"],
     }
 }
 
@@ -146,6 +146,103 @@ pub(super) trait Snippets {
     /// required reads, each bare-domain read standing for that domain's
     /// `expanded` set with its closure.
     fn closure(&mut self, id: &SnippetId) -> Result<BTreeSet<SnippetId>, DocsError>;
+    /// The lens through which snippet versions are read.
+    fn lens(&self) -> super::Lens<'_> {
+        super::Lens::Current
+    }
+}
+
+/// The existing index admission rules over checkout facts already read by a
+/// caller; no home or filesystem lookup is acquired by this capability.
+pub(crate) fn position_index_findings(
+    corpus: &Corpus,
+    position: &Position,
+    text: &str,
+    indexes: &BTreeMap<DomainName, PositionIndex>,
+) -> Result<Vec<Finding>, DocsError> {
+    position_index_findings_in_lens(corpus, position, text, indexes, super::Lens::Current)
+}
+
+/// Same as [`position_index_findings`], evaluating pending and retired
+/// membership through `lens`.
+pub(crate) fn position_index_findings_in_lens(
+    corpus: &Corpus,
+    position: &Position,
+    text: &str,
+    indexes: &BTreeMap<DomainName, PositionIndex>,
+    lens: super::Lens<'_>,
+) -> Result<Vec<Finding>, DocsError> {
+    let mut snippets = CheckoutSnippets {
+        corpus,
+        indexes,
+        lens,
+    };
+    let mut out = Vec::new();
+    Index {
+        corpus,
+        position,
+        path: PathBuf::from(format!("{}/{INDEX_FILE}", position.dir())),
+        out: &mut out,
+    }
+    .check(text, &mut snippets)?;
+    Ok(out)
+}
+
+struct CheckoutSnippets<'a> {
+    corpus: &'a Corpus,
+    indexes: &'a BTreeMap<DomainName, PositionIndex>,
+    lens: super::Lens<'a>,
+}
+
+impl Snippets for CheckoutSnippets<'_> {
+    fn lens(&self) -> super::Lens<'_> {
+        self.lens
+    }
+
+    fn pending(&self, id: &SnippetId) -> Option<bool> {
+        let snippet = self.corpus.snippet(id)?;
+        match snippet.view(self.lens) {
+            super::View::Visible { .. } => Some(false),
+            super::View::Withheld { .. } => Some(true),
+            super::View::Retired => None,
+        }
+    }
+
+    fn closure(&mut self, id: &SnippetId) -> Result<BTreeSet<SnippetId>, DocsError> {
+        let mut seen = BTreeSet::new();
+        let mut domains = BTreeSet::new();
+        let reads = |id: &SnippetId| {
+            self.corpus
+                .snippet(id)
+                .and_then(|snippet| match snippet.view(self.lens) {
+                    super::View::Visible { version, .. } => Some(super::lens_required_reads(
+                        version.body(),
+                        self.lens,
+                        self.corpus.project(),
+                    )),
+                    super::View::Withheld { .. } | super::View::Retired => None,
+                })
+                .unwrap_or_default()
+        };
+        let mut pending = reads(id);
+        while let Some(read) = pending.pop() {
+            match read.target {
+                Some(super::RefTarget::Snippet(id)) if seen.insert(id.clone()) => {
+                    pending.extend(reads(&id))
+                }
+                Some(super::RefTarget::Domain(domain)) if domains.insert(domain.clone()) => {
+                    if let Some(index) = self.indexes.get(&domain) {
+                        pending.extend(index.expanded().iter().map(|id| super::Reference {
+                            raw: id.as_str().to_owned(),
+                            target: Some(super::RefTarget::Snippet(id.clone())),
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(seen)
+    }
 }
 
 /// The findings of every `index.yaml` in the repository at `repo_root`,
@@ -159,10 +256,6 @@ pub(super) fn check(
 ) -> Result<(), DocsError> {
     let mut indexed = BTreeSet::new();
     for (rel, path) in index_files(repo_root)? {
-        // A company's index is publication's to read and judge.
-        if crate::publication::is_company_index(repo_root, &rel)? {
-            continue;
-        }
         let Some(position) = position_of(&rel) else {
             out.push(Finding::new(&rel, FindingCode::IndexNested, None));
             continue;
@@ -267,6 +360,17 @@ impl Index<'_, '_> {
                 continue;
             };
             match name {
+                "compression" => {
+                    if value.as_str().and_then(CompressionScope::parse).is_none() {
+                        self.finding(
+                            FindingCode::IndexShapeInvalid,
+                            format!(
+                                "compression: {} is not a compression scope",
+                                shown_value(value)
+                            ),
+                        );
+                    }
+                }
                 "description" => {
                     described = true;
                     let line = value.as_str().map(str::trim).unwrap_or_default();
@@ -279,6 +383,14 @@ impl Index<'_, '_> {
                 }
                 "expanded" => expanded = self.ids("expanded", value, snippets),
                 "listed" => listed = self.ids("listed", value, snippets),
+                "skill" => {
+                    if !value.is_bool() {
+                        self.finding(
+                            FindingCode::IndexShapeInvalid,
+                            "skill: not a boolean".to_owned(),
+                        );
+                    }
+                }
                 _ => self.agents(value, snippets),
             }
         }
@@ -289,6 +401,29 @@ impl Index<'_, '_> {
             );
         }
         for id in &listed {
+            if let Some(super::View::Visible { version, .. }) = self
+                .corpus
+                .snippet(id)
+                .map(|snippet| snippet.view(snippets.lens()))
+            {
+                let entry = &version.frontmatter().entry;
+                if entry.activation_trigger.is_some() {
+                    self.finding(
+                        FindingCode::IndexListedTriggered,
+                        format!(
+                            "listed: {id} declares activation_trigger and renders automatically under Triggered procedures; remove it from listed"
+                        ),
+                    );
+                }
+                if !entry.subscriptions.is_empty() {
+                    self.finding(
+                        FindingCode::IndexListedSubscribed,
+                        format!(
+                            "listed: {id} declares subscriptions and is runner-activated via Configured Responsibilities; remove it from listed"
+                        ),
+                    );
+                }
+            }
             for root in &expanded {
                 if root == id || snippets.closure(root)?.contains(id) {
                     self.finding(
@@ -339,11 +474,11 @@ impl Index<'_, '_> {
         ids
     }
 
-    /// Whether this position's index may name `id`: `general`'s any
-    /// domain's, every other one only its own position's.
+    /// Whether this position's index may name `id`: every index, `general`'s
+    /// included, names only its own position's snippets.
     fn own(&self, id: &SnippetId) -> bool {
         match self.position {
-            Position::General => !id.is_project(),
+            Position::General => id.domain().is_some_and(|d| d.as_str() == GENERAL),
             Position::Domain(domain) => id.domain().as_ref() == Some(domain),
             Position::Project => {
                 let prefix = self.corpus.project().map(|slug| format!("project/{slug}/"));
@@ -406,6 +541,32 @@ pub(super) fn shown_value(value: &serde_yaml_ng::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docs::{Lens, SourceFile};
+    use crate::ids::TodoSlug;
+
+    fn procedure_source(path: &str, frontmatter: &str) -> SourceFile {
+        SourceFile {
+            path: path.to_owned(),
+            text: format!(
+                "---\ndescription: A procedure.\n{frontmatter}---\n\n# Sample — Procedure\n\n## Goal\n\nDo work.\n"
+            ),
+        }
+    }
+
+    fn domain_findings(
+        sources: Vec<SourceFile>,
+        index_yaml: &str,
+        lens: Lens<'_>,
+    ) -> Vec<FindingCode> {
+        let corpus = Corpus::from_sources(None, None, sources);
+        let position = Position::Domain(DomainName::parse("acme").unwrap());
+        let indexes = BTreeMap::new();
+        position_index_findings_in_lens(&corpus, &position, index_yaml, &indexes, lens)
+            .unwrap()
+            .into_iter()
+            .map(|finding| finding.code)
+            .collect()
+    }
 
     #[test]
     fn an_index_belongs_to_the_position_at_whose_root_it_sits() {
@@ -425,7 +586,6 @@ mod tests {
             "docs/index.yaml",
             "docs/general/policy/index.yaml",
             "docs/domain/sdlc/spec/index.yaml",
-            "docs/domain/third-party/index.yaml",
             "docs/third-party/index.yaml",
         ] {
             assert_eq!(position_of(rel), None, "{rel}");
@@ -441,5 +601,95 @@ mod tests {
                 .contains(&"description")
         );
         assert!(!allowed_keys(&Position::General).contains(&"description"));
+    }
+
+    #[test]
+    fn listed_rejects_a_procedure_declaring_activation_trigger() {
+        let findings = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "activation_trigger: When work starts.\n",
+            )],
+            "description: Acme.\nlisted: [acme/procedure/run]\n",
+            Lens::Current,
+        );
+        assert_eq!(findings, [FindingCode::IndexListedTriggered]);
+    }
+
+    #[test]
+    fn listed_rejects_a_procedure_declaring_subscriptions() {
+        let findings = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "role: runner\nsubscription_home: project\nsubscriptions: ['acme.events.*']\n",
+            )],
+            "description: Acme.\nlisted: [acme/procedure/run]\n",
+            Lens::Current,
+        );
+        assert_eq!(findings, [FindingCode::IndexListedSubscribed]);
+    }
+
+    #[test]
+    fn listed_reports_both_findings_when_a_procedure_declares_trigger_and_subscriptions() {
+        let findings = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "role: runner\nactivation_trigger: When work starts.\nsubscriptions: ['acme.events.*']\n",
+            )],
+            "description: Acme.\nlisted: [acme/procedure/run]\n",
+            Lens::Current,
+        );
+        assert_eq!(
+            findings,
+            [
+                FindingCode::IndexListedTriggered,
+                FindingCode::IndexListedSubscribed,
+            ]
+        );
+    }
+
+    #[test]
+    fn listed_allows_a_role_only_procedure() {
+        let findings = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/worker.md",
+                "role: worker\n",
+            )],
+            "description: Acme.\nlisted: [acme/procedure/worker]\n",
+            Lens::Current,
+        );
+        assert_eq!(findings, []);
+    }
+
+    #[test]
+    fn expanded_allows_a_triggered_procedure() {
+        let findings = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "activation_trigger: When work starts.\n",
+            )],
+            "description: Acme.\nexpanded: [acme/procedure/run]\n",
+            Lens::Current,
+        );
+        assert_eq!(findings, []);
+    }
+
+    #[test]
+    fn target_lens_companion_adding_activation_trigger_is_rejected_in_listed() {
+        let slug = TodoSlug::parse("add-trigger").unwrap();
+        let sources = vec![
+            procedure_source("docs/domain/acme/procedure/run.md", "role: worker\n"),
+            procedure_source(
+                "docs/domain/acme/procedure/run.add-trigger.md",
+                "role: worker\nactivation_trigger: When work starts.\n",
+            ),
+        ];
+        let index = "description: Acme.\nlisted: [acme/procedure/run]\n";
+
+        assert_eq!(domain_findings(sources.clone(), index, Lens::Current), []);
+        assert_eq!(
+            domain_findings(sources, index, Lens::Target(&slug)),
+            [FindingCode::IndexListedTriggered]
+        );
     }
 }

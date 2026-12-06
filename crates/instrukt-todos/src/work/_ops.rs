@@ -1,35 +1,38 @@
 //! The `instrukt todo` record operations (`todos`, `dependencies-and-holds`,
 //! `stamps`, `approvals`, `github-record` "Artifacts and stamps"). Each
-//! opens a session, validates the whole resulting record before it
-//! commits, and flushes pending reflection.
+//! opens a local session, validates the whole resulting record before it
+//! commits, and leaves reflection pending for the runner.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use instrukt_core::config::Configuration;
-use instrukt_core::ids::{CommitSha, SessionRef, TodoSlug};
+use instrukt_core::config::{AutostartConfig, AutostartPhase, Configuration};
+use instrukt_core::ids::{CommitSha, RoleName, TodoSlug};
 use instrukt_core::machine;
 use instrukt_core::publication::EvalFingerprint;
 use instrukt_core::{git, github};
 use instrukt_runner::events::{Event, EventLog};
-use instrukt_runner::interfaces::{AgentPreference, CatchUp, ProjectRef, TaskSchedule, TodoKind};
+use instrukt_runner::interfaces::{
+    AgentPreference, AssignmentKind, CatchUp, ProjectRef, TaskSchedule, TodoKind,
+};
 
+use super::_attempts;
 use super::_diff::{DiffLine, diff_lines};
 use super::_error::WorkError;
 use super::_model::{
     Artifact, Delivery, ReleasedHold, SCHEMA, TodoAddress, TodoId, TodoRecord, TodoRef, Version,
     digest_of, valid_artifact_name,
 };
-use super::_session::{
-    GitHubRead, LockWait, ReflectionStatus, Session, exact_local, find_in, past_recovery, status_of,
-};
+use super::_session::{ReflectionStatus, Session, exact_local, find_in, past_recovery, status_of};
 use super::_stamps::{self, StampInputs, StampRequest};
 use super::_store::{BranchRelease, Completed, LocalItem, Store, WithdrawalIntent};
 use super::_withdrawal::{WithdrawalLock, plan_release, release};
 use super::Work;
 use crate::evidence::{
-    Actor, ArtifactName, DependencyDigest, HoldRecord, HoldSource, StampFact, StampRecord,
-    TodoStatus, Upstream, VerificationDisposition, artifact_names, upstream_of,
+    Actor, ArtifactHistory, ArtifactName, ArtifactVersion, ContentDigest, DependencyDigest,
+    HoldRecord, HoldSource, ModelIdentity, ModelProvenance, PreparationReview, ReviewVerdict,
+    StampFact, StampRecord, TodoStatus, Upstream, VerificationDisposition, artifact_names,
+    upstream_of,
 };
 
 /// `instrukt todo create`.
@@ -105,9 +108,6 @@ pub struct TodoView {
     pub record_status: &'static str,
     /// Where the todo's reflection stands.
     pub reflection: ReflectionStatus,
-    /// Whether GitHub was read for this view: when not, what people did on
-    /// the issue since its last read is not applied yet, and why.
-    pub github: GitHubRead,
     pub issue: Option<u64>,
     pub pull: Option<u64>,
     pub prerequisites: Vec<PrerequisiteView>,
@@ -169,7 +169,7 @@ impl Work {
         }
         if request.icebox && request.hold.is_some() {
             return Err(WorkError::refused(
-                "a held todo is converged work waiting in the lifecycle, and the icebox parks work that has not converged; file it with one of them",
+                "a todo cannot be created with both an icebox status and a dispatch hold",
             ));
         }
         ensure_slug_free(&mut s, &request.slug, None)?;
@@ -261,7 +261,6 @@ impl Work {
             check_prerequisites(s, index)?;
             Ok(index)
         })?;
-        s.flush(LockWait::No)?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -271,11 +270,11 @@ impl Work {
 
     /// The todo `address` names: a plain slug is the live item;
     /// `<slug>@<identity-prefix>` an exact entry, retained ones included.
-    /// What people did on its issue is applied first.
+    /// Reads only this computer's local record without contacting GitHub
+    /// or acquiring locks on a current-schema database.
     pub fn show(&self, project: &ProjectRef, address: &TodoAddress) -> Result<TodoView, WorkError> {
-        let mut s = Session::open(self, project)?;
+        let s = Session::open_read(self, project)?;
         let index = s.locate(address)?;
-        s.pull_through(index)?;
         Ok(view(&s, index))
     }
 
@@ -310,13 +309,12 @@ impl Work {
         // writer lock (`state-database`, "Writing"). Withdrawn work past its
         // recovery window is left out; a writing command purges it.
         let store = self.local_store_checked(project)?;
-        let (items, provider) = store.existence()?;
+        let items = store.items()?;
         let now = self.now();
         let items: Vec<LocalItem> = items
             .into_iter()
             .filter(|it| !past_recovery(&it.record, now))
             .collect();
-        let unread = super::_session::unavailable(self, &provider, now);
         let machine = machine::machine_id(&self.home)?;
         let wanted = match selection {
             Selection::Active => vec![TodoStatus::Active, TodoStatus::StructuralHolder],
@@ -329,7 +327,7 @@ impl Work {
             .filter(|it| wanted.contains(&it.record.status))
             .map(|it| ListEntry {
                 record: it.record.clone(),
-                reflection: status_of(it, unread.clone()),
+                reflection: status_of(it),
                 ready: false,
                 claimed_on: it
                     .record
@@ -367,7 +365,6 @@ impl Work {
             s.commit_with_events("updated", events.map(|log| (log, [].as_slice())), |s| {
                 apply_update(s, index, &request, &actor)
             })?;
-        s.flush(LockWait::No)?;
         Ok(Outcome {
             value: UpdateReport {
                 record: s.items[index].record.clone(),
@@ -416,9 +413,7 @@ impl Work {
     /// `instrukt todo remove`: withdraws the live todo `slug` and releases
     /// its working resources (`todos`, "Parking, withdrawal and delivery").
     ///
-    /// 1. The entry reads GitHub, with no lock beyond what a point refresh
-    ///    takes; a conflict or a head this computer could not judge refuses
-    ///    with nothing done. No GitHub request follows until the flush.
+    /// 1. The entry reads only the local record without contacting GitHub.
     /// 2. Under the withdrawal lock, the todo's worktrees, workspace and
     ///    work branch are checked; work that would be lost refuses with
     ///    nothing done. Then one writer transaction records the intent
@@ -427,7 +422,7 @@ impl Work {
     ///    stays live with its claim as it was, or unclaimed when it had
     ///    none, and nothing withdrawn reaches GitHub before its resources
     ///    are released. While the intent is open no other command changes
-    ///    the record and nothing read from GitHub replaces it.
+    ///    the record and no runner reflection read replaces it.
     /// 3. The resources are released outside the writer lock, the intent
     ///    recording each outcome that must be recognized afterwards
     ///    ([`release`]). A refusal git or the filesystem positively shows —
@@ -443,14 +438,12 @@ impl Work {
     ///    under way, for the withdrawal run again to complete.
     /// 4. One writer transaction commits the withdrawn record, with
     ///    `removal` naming exactly what was released, and closes the intent.
-    /// 5. The withdrawal lock is released and the change flushed under the
-    ///    reflection lock.
+    /// 5. The withdrawal lock is released; the runner's next reflection pass
+    ///    reflects the withdrawal to GitHub.
     ///
     /// A withdrawal interrupted with its intent recorded is completed by
-    /// running it again, which continues from the intent without reading
-    /// GitHub first, after recognizing what the interrupted run did: an
-    /// action that arrived there meanwhile stays outstanding until the
-    /// first pull after the withdrawal commits.
+    /// running it again, which continues from the intent after recognizing
+    /// what the interrupted run did.
     pub fn remove(
         &self,
         project: &ProjectRef,
@@ -459,10 +452,7 @@ impl Work {
         let mut s = Session::open(self, project)?;
         let store = Store::new(&self.home, &project.slug);
         // A withdrawal already admitted resumes on the record it was
-        // admitted on, before anything is read from GitHub: what arrived
-        // there since — a hold label, a command, a newer head — cannot
-        // commit while the intent is open, and waits for the first pull
-        // after the withdrawal commits.
+        // admitted on.
         let resuming = match s.find(slug, false) {
             Some(index)
                 if store
@@ -541,7 +531,6 @@ impl Work {
             }
         }
         drop(withdrawing);
-        s.flush(LockWait::No)?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -588,22 +577,21 @@ impl Work {
                 "a live todo is named `{slug}`; restoring would make the name ambiguous — rename one first"
             )));
         }
-        s.pull_through(index)?;
-        if s.items[index].record.status != TodoStatus::Removed {
-            return Err(WorkError::refused(format!(
-                "`{slug}` is no longer withdrawn: it changed while this command ran; nothing was restored"
-            )));
-        }
-        s.commit("reactivated", |s| {
-            let record = &mut s.items[index].record;
-            let from = record
-                .removal
-                .take()
-                .map_or(TodoStatus::Active, |removal| removal.from);
-            record.status = from;
-            Ok(())
-        })?;
-        s.flush(LockWait::No)?;
+        let id = s.items[index].record.id.clone();
+        s.commit_with(
+            "reactivated",
+            |s| {
+                let record = &mut s.items[index].record;
+                let from = record
+                    .removal
+                    .take()
+                    .map_or(TodoStatus::Active, |removal| removal.from);
+                record.status = from;
+                s.items[index].reflection.etag = None;
+                Ok(())
+            },
+            |tx| super::_mentions_db::clear_surface_etags_in_tx(tx, &project.slug, id.as_str()),
+        )?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -637,17 +625,29 @@ impl Work {
         }
         let actor = s.actor()?;
         let now = s.now;
-        s.commit("delivered", |s| {
-            let record = &mut s.items[index].record;
-            record.delivery = Some(Delivery {
-                commit: commit.clone(),
-                at: now,
-                by: actor,
-            });
-            record.status = TodoStatus::Delivered;
-            Ok(())
-        })?;
-        s.flush(LockWait::No)?;
+        let id = s.items[index].record.id.clone();
+        let db_path = self.home.state_db_file();
+        s.commit_with(
+            "delivered",
+            |s| {
+                let record = &mut s.items[index].record;
+                record.delivery = Some(Delivery {
+                    commit: commit.clone(),
+                    at: now,
+                    by: actor,
+                });
+                record.status = TodoStatus::Delivered;
+                Ok(())
+            },
+            |tx| {
+                super::_mentions_db::prune_todo_mentions_in_tx(
+                    tx,
+                    &db_path,
+                    &project.slug,
+                    id.as_str(),
+                )
+            },
+        )?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -664,73 +664,77 @@ impl Work {
         cwd: &Path,
         events: Option<&dyn EventLog>,
     ) -> Result<Outcome<StampRecord>, WorkError> {
+        // Check active-turn provenance outside `writer.lock` before admitting
+        // local human approvals (`--by human`) or `--carry-from` (`approvals`).
+        if matches!(
+            request,
+            StampRequest::Approval { .. } | StampRequest::CarriedApproval { .. }
+        ) {
+            self.check_local_approval_turn_guard(project, slug)?;
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(slug)?;
         let record = s.items[index].record.clone();
-        if record.status != TodoStatus::Active {
+        let session = s.caller_session()?;
+        let completion = _attempts::completion_binding(&record, session.as_ref(), request);
+        let closing_holder = record.status == TodoStatus::StructuralHolder
+            && matches!(request, StampRequest::RoleComplete);
+        if record.status != TodoStatus::Active && !closing_holder {
             return Err(WorkError::refused(format!(
                 "stamps record facts of active work; `{slug}` is {}",
                 status_word(record.status)
             )));
         }
-        let session = s.caller_session()?;
-        let completion =
-            super::_attempts::completion_binding(&record, session.as_ref(), cwd, request)?;
-        if let Some(binding) = completion
-            && super::_attempts::completion(request)
-                .is_some_and(|c| c.repeat == super::_attempts::Repeat::Retained)
-            && record.bindings[binding].attempt.released_at.is_some()
-            && let Some(sequence) = record.bindings[binding].attempt.completion_sequence
-            && let Some(stamp) = record
-                .stamps
-                .iter()
-                .find(|stamp| stamp.sequence == sequence)
-        {
-            return Ok(Outcome {
-                value: stamp.clone(),
-                reflection: s.status(index),
-                docs_changed: Vec::new(),
-            });
-        }
-        // A verification disposition: workflow admits the caller under the
-        // binding it acts as; a released verifier attempt replays exactly;
-        // the orchestrator's record-only write needs a free, clean workspace.
-        let mut disposition_role = None;
-        if let StampRequest::VerificationDisposition {
-            disposition,
-            follow_up,
-        } = request
-        {
-            let (role, released) =
-                admit_disposition(&record, session.as_ref(), cwd, completion, *disposition)?;
-            if let Some(binding) = released {
-                let value =
-                    released_disposition(&record, binding, *disposition, follow_up.as_ref())?;
-                return Ok(Outcome {
-                    value,
-                    reflection: s.status(index),
-                    docs_changed: Vec::new(),
-                });
+        let completed_head = completion
+            .map(|index| _attempts::completion_head(&record.bindings[index], cwd))
+            .transpose()?
+            .flatten();
+        let mut workspace_head = completed_head.as_ref();
+        let ready_head;
+        if matches!(
+            request,
+            StampRequest::BuildStarted | StampRequest::FinalizeReady
+        ) {
+            if matches!(request, StampRequest::FinalizeReady) {
+                ready_head = _attempts::readiness(&record, cwd, &project.root)?;
+                workspace_head = Some(&ready_head);
+            } else {
+                _attempts::require_prd_approval(&record)?;
+                if record.hold.is_some() {
+                    return Err(WorkError::refused(format!(
+                        "`{slug}` is on hold; release the hold before starting build"
+                    )));
+                }
+                let autostart = s.config.runner_autostart()?;
+                let histories = artifact_histories(&record);
+                if !crate::evidence::in_active_build(&record.stamps, &histories)
+                    && !crate::evidence::work_gate_released(&record.stamps, &histories)
+                    && should_gate_build_entry(&autostart, &record)
+                {
+                    let actor = s.actor()?;
+                    let (model, model_provenance) = s.model_of(&actor);
+                    let meta = WorkGateMeta {
+                        role: role_of(&record, &actor),
+                        actor,
+                        now: s.now,
+                        eval_fingerprint: EvalFingerprint::current(self.home())?
+                            .map(|f| f.fingerprint),
+                        model,
+                        model_provenance,
+                    };
+                    let plan = record
+                        .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+                        .cloned();
+                    s.commit("work gate held", |s| {
+                        place_work_gate_hold(&mut s.items[index].record, plan, &meta);
+                        Ok(())
+                    })?;
+                    return Err(work_gate_refusal(&s.items[index].record));
+                }
             }
-            disposition_role = Some(role);
-        }
-        if matches!(request, StampRequest::FinalizeReady) {
-            let prd_approver = s
-                .config
-                .approver(instrukt_core::config::ApprovalGate::Prd)?;
-            super::_attempts::readiness(
-                &record,
-                session.as_ref(),
-                cwd,
-                &project.root,
-                prd_approver,
-            )?;
         }
         if matches!(request, StampRequest::TaskFiringStarted { .. }) {
-            let task_approver = s
-                .config
-                .approver(instrukt_core::config::ApprovalGate::Task)?;
-            super::_attempts::require_task_approval(&record, task_approver)?;
+            super::_attempts::require_task_approval(&record)?;
         }
         let base = s.base.clone();
         // A hotfix deferral's follow-up resolves among the project's open
@@ -751,12 +755,34 @@ impl Work {
                 session: session.as_ref(),
                 now: s.now,
                 follow_up: follow_up.as_ref(),
+                completion: completion.map(|index| &record.bindings[index]),
+                workspace_head,
             },
         )?;
         let actor = match resolved.actor {
             Some(actor) => actor,
             None => s.actor()?,
         };
+        if let StampFact::BuildVerdict {
+            verdict: crate::evidence::BuildVerdict::Approve,
+            target: commit,
+            ..
+        }
+        | StampFact::VerificationDisposition {
+            disposition: VerificationDisposition::Pass,
+            commit,
+            ..
+        } = &resolved.fact
+        {
+            if let (Some(index), Some(head)) = (completion, completed_head.as_ref())
+                && record.bindings[index].attempt.base_head.as_ref() != Some(head)
+            {
+                return Err(WorkError::refused(
+                    "approval and verification pass require a session that did not change the workspace head",
+                ));
+            }
+            crate::workflow::require_independent(&record, &project.root, commit, &actor)?;
+        }
         let (model, model_provenance) = s.model_of(&actor);
         let mut fact = resolved.fact;
         if let StampFact::DriftReviewed {
@@ -777,12 +803,12 @@ impl Work {
             *grounding = grounding_now(&mut s, index, artifact.as_str(), &content, &prior_owned)?;
         }
         let stamp = StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: s.now,
-            // A disposition carries the role of the binding admission
-            // matched, which stickiness reads (`delivery-cycle`).
-            role: disposition_role.or_else(|| role_of(&record, &actor)),
+            role: completion
+                .map(|index| record.bindings[index].role.clone())
+                .or_else(|| role_of(&record, &actor)),
             actor: actor.clone(),
             model,
             eval_fingerprint: EvalFingerprint::current(self.home())?.map(|f| f.fingerprint),
@@ -824,7 +850,6 @@ impl Work {
                     s.log_event(*log, event)?;
                 }
             }
-            s.flush(LockWait::No)?;
             let retained = record
                 .stamps
                 .iter()
@@ -838,61 +863,54 @@ impl Work {
                 docs_changed: std::mem::take(&mut s.docs_changed),
             });
         }
-        let replay_prior = if matches!(stamp.fact, StampFact::DiagnosisSettled { .. }) {
-            record
-                .stamps
-                .iter()
-                .rev()
-                .find(|prior| prior.fact == stamp.fact)
-                .cloned()
-        } else if matches!(stamp.fact, StampFact::VerificationDisposition { .. }) {
-            // Only the orchestrator's record-only write replays here; a
-            // verifier's released attempt replayed above.
-            completion
-                .is_none()
-                .then(|| record_only_replay(&record, &stamp.fact, &stamp.actor))
-                .flatten()
-                .cloned()
-        } else {
-            current_drift_replay(&record, &stamp.fact, &stamp.actor).cloned()
-        };
-        if let Some(prior) = replay_prior {
-            if let Some(binding) = completion
-                && record.bindings[binding].attempt.released_at.is_none()
-            {
-                let now = s.now;
-                let completed_head = super::_stamps::head(cwd)?;
-                let sequence = prior.sequence;
-                s.commit("reconcile completed read-only attempt", |s| {
-                    let b = &mut s.items[index].record.bindings[binding];
-                    b.attempt.completion_sequence = Some(sequence);
-                    b.attempt.completed_head = Some(completed_head.clone());
-                    b.attempt.released_at = Some(now);
-                    Ok(())
-                })?;
-                s.flush(LockWait::No)?;
+        if completion.is_none() {
+            let replay = if _attempts::completes_attempt(request) {
+                completion_replay(&record, cwd, &stamp)?
+            } else {
+                None
+            };
+            let replay = replay
+                .or_else(|| record_only_replay(&record, &stamp.fact, &stamp.actor))
+                .or_else(|| current_drift_replay(&record, &stamp.fact, &stamp.actor))
+                .or_else(|| {
+                    matches!(stamp.fact, StampFact::DiagnosisSettled { .. })
+                        .then(|| record.stamps.last())
+                        .flatten()
+                        .filter(|prior| prior.fact == stamp.fact && prior.actor == stamp.actor)
+                });
+            if let Some(prior) = replay {
+                return Ok(Outcome {
+                    value: prior.clone(),
+                    reflection: s.status(index),
+                    docs_changed: std::mem::take(&mut s.docs_changed),
+                });
             }
-            return Ok(Outcome {
-                value: prior,
-                reflection: s.status(index),
-                docs_changed: std::mem::take(&mut s.docs_changed),
-            });
+        }
+        if closing_holder && completion.is_none() {
+            return Err(WorkError::refused(
+                "completion on a structural holder requires a bound attempt or its matching replay",
+            ));
         }
         let now = s.now;
+        let autostart = s.config.runner_autostart()?;
         let events = handoff
             .as_ref()
             .map(|(log, events)| (*log, events.as_slice()));
-        let decision = matches!(
+        let decision = (matches!(
             stamp.fact,
             StampFact::Approval { .. } | StampFact::ChangesRequested { .. }
-        )
+        ) && stamp.source_comment_key.is_none()
+            && !matches!(stamp.actor, Actor::GitHub { .. }))
         .then(|| serde_json::to_string(&stamp))
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?;
         let todo_id = record.id.to_string();
         let decision_sequence = record.sequence + 1;
+        let mut recorded_stamp = None;
         s.commit_with("stamped", |s| {
             let record = &mut s.items[index].record;
+            let was_in_active_build =
+                crate::evidence::in_active_build(&record.stamps, &artifact_histories(record));
             if let StampFact::DiagnosisUnresolved { reason, .. } = &stamp.fact {
                 if let Some(previous) = record.hold.take() {
                     record.hold_history.push(ReleasedHold {
@@ -920,18 +938,44 @@ impl Work {
             let mut stamp = stamp;
             stamp.sequence = record.next_sequence();
             if let Some(binding) = completion {
-                let b = &mut record.bindings[binding];
-                if b.attempt.released_at.is_none() {
-                    b.attempt.completion_sequence = Some(stamp.sequence);
-                    b.attempt.completed_head = if b.worktree.is_some() {
-                        Some(super::_stamps::head(cwd)?)
-                    } else {
-                        None
-                    };
-                    b.attempt.released_at = Some(now);
+                let attempt = &mut record.bindings[binding].attempt;
+                attempt.completion_sequence = Some(stamp.sequence);
+                attempt.completed_head = completed_head;
+                attempt.released_at = Some(now);
+            }
+            let plan_approved = match &stamp.fact {
+                StampFact::PreparationVerdict {
+                    phase: PreparationReview::PlanReview,
+                    verdict: ReviewVerdict::Approve,
+                    target,
+                    ..
+                } => Some(target.clone()),
+                _ => None,
+            };
+            let gate_meta = WorkGateMeta {
+                actor: actor.clone(),
+                now,
+                role: stamp.role.clone(),
+                eval_fingerprint: stamp.eval_fingerprint.clone(),
+                model: stamp.model.clone(),
+                model_provenance: stamp.model_provenance,
+            };
+            recorded_stamp = Some(stamp.clone());
+            record.stamps.push(stamp);
+            if let Some(plan_target) = plan_approved {
+                let histories = artifact_histories(record);
+                let prd_ok = crate::workflow::prd_approval_satisfied(
+                    &super::_ports::to_evidence(record.clone(), Vec::new()),
+                );
+                if record.hold.is_none()
+                    && prd_ok
+                    && !was_in_active_build
+                    && !crate::evidence::work_gate_released(&record.stamps, &histories)
+                    && should_gate_build_entry(&autostart, record)
+                {
+                    place_work_gate_hold(record, Some(plan_target), &gate_meta);
                 }
             }
-            record.stamps.push(stamp);
             Ok(())
         },|tx|{
             if let Some((log,events))=events {for event in events {log.append(tx,event)?;}}
@@ -940,20 +984,16 @@ impl Work {
             }
             Ok(())
         })?;
-        s.flush(LockWait::No)?;
         Ok(Outcome {
-            value: s.items[index]
-                .record
-                .stamps
-                .last()
-                .cloned()
+            value: recorded_stamp
                 .ok_or_else(|| WorkError::refused("the stamp was not recorded"))?,
             reflection: s.status(index),
             docs_changed: std::mem::take(&mut s.docs_changed),
         })
     }
 
-    /// `instrukt todo artifacts write`: appends a version.
+    /// `instrukt todo artifacts write`: appends a version, unless the write
+    /// changes nothing about the current one.
     pub fn write_artifact(
         &self,
         project: &ProjectRef,
@@ -997,6 +1037,19 @@ impl Work {
             remote: None,
             content: Some(content.to_owned()),
         };
+        // A write matching the current version's content, provenance and writer records nothing.
+        if let Some(current) = s.items[index].record.current_version(name)
+            && current.repeats(&version)
+        {
+            let value = current.clone();
+            let docs_changed = std::mem::take(&mut s.docs_changed);
+            let reflection = s.status(index);
+            return Ok(Outcome {
+                value,
+                reflection,
+                docs_changed,
+            });
+        }
         s.commit("artifact written", |s| {
             let record = &mut s.items[index].record;
             let mut version = version;
@@ -1015,7 +1068,6 @@ impl Work {
             }
             Ok(())
         })?;
-        s.flush(LockWait::No)?;
         let written = s.items[index]
             .record
             .artifact(name)
@@ -1141,7 +1193,6 @@ impl Work {
         let index = s.enter(slug)?;
         let now = s.now;
         s.commit(what, |s| change(&mut s.items[index].record, now))?;
-        s.flush(LockWait::No)?;
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -1239,6 +1290,12 @@ fn apply_update(
     if request.after.is_some() || request.group.is_some() {
         warnings.extend(check_prerequisites(s, index)?);
     }
+    let (release_model, release_provenance) = s.model_of(actor);
+    let release_fingerprint = if request.release {
+        EvalFingerprint::current(s.home())?.map(|f| f.fingerprint)
+    } else {
+        None
+    };
     let record = &mut s.items[index].record;
     if request.release {
         let hold = record
@@ -1250,6 +1307,15 @@ fn apply_update(
             released: now,
             by: actor.clone(),
         });
+        let meta = WorkGateMeta {
+            actor: actor.clone(),
+            now,
+            role: role_of(record, actor),
+            eval_fingerprint: release_fingerprint,
+            model: release_model,
+            model_provenance: release_provenance,
+        };
+        record_work_gate_release_if_held(record, &meta);
     }
     if let Some(reason) = &request.hold {
         let hold = manual_hold(reason, actor, now)?;
@@ -1261,8 +1327,8 @@ fn apply_update(
         }
         if record.hold.is_some() {
             return Err(WorkError::refused(format!(
-                "`{}` is already on hold; release it with `instrukt todo update {} --release` first",
-                record.slug, record.slug
+                "`{}` is already on hold; a hold's reason is a record and is never restated — release it only when its condition is met or the work is meant to move",
+                record.slug
             )));
         }
         record.hold = Some(hold);
@@ -1274,21 +1340,22 @@ fn apply_update(
         let claim = record.claim.as_ref().ok_or_else(|| {
             WorkError::refused(format!("`{}` holds no execution claim", record.slug))
         })?;
-        // A task's claim covers one run: only that run's session releases
-        // it — the claiming session, or the one bound as its task runner.
-        let is_task = record.kind == TodoKind::Task;
         let holder = claim.machine == machine
-            && caller.as_ref().is_some_and(|caller| {
-                claim.session.as_ref() == Some(caller)
-                    || record.bindings.iter().any(|b| {
-                        b.session.as_ref() == Some(caller)
-                            && (!is_task
-                                || b.role.as_str() == instrukt_runner::dispatch::TASK_RUNNER_ROLE)
+            && caller.as_ref().is_some_and(|caller| match &claim.session {
+                Some(holder) => holder == caller,
+                None => record
+                    .bindings
+                    .iter()
+                    .rev()
+                    .find(|binding| {
+                        binding.attempt.assignment == AssignmentKind::Task
+                            && binding.attempt.released_at.is_none()
                     })
+                    .is_some_and(|binding| binding.session.as_ref() == Some(caller)),
             });
         if !holder {
             return Err(WorkError::refused(format!(
-                "`{}` is claimed elsewhere; only the session holding the claim, or one bound to the todo on the claiming computer, releases it",
+                "`{}` is claimed elsewhere; only the claim holder or the bound execution of an unassigned task claim releases it",
                 record.slug
             )));
         }
@@ -1702,88 +1769,47 @@ fn writable(record: &TodoRecord) -> Result<(), WorkError> {
     }
 }
 
-/// The binding a verification disposition is recorded under, admitted by
-/// workflow's rule: the caller's bound verifier attempt (`completion`), or
-/// on the record-only path its live driver binding, over a free and clean
-/// shared workspace. Returns that binding's role and, for a verifier
-/// attempt already released, its index for exact replay.
-fn admit_disposition(
-    record: &TodoRecord,
-    caller: Option<&SessionRef>,
+/// An unchanged completion can replay the retained stamp of the caller's attempt.
+fn completion_replay<'r>(
+    record: &'r TodoRecord,
     cwd: &Path,
-    completion: Option<usize>,
-    disposition: VerificationDisposition,
-) -> Result<(instrukt_core::ids::RoleName, Option<usize>), WorkError> {
-    const NEITHER: &str = "a verification disposition is recorded by an independent bound verifier or the claim-holding orchestrator";
-    const DOORS: &str = "a pass, fail or blocked comes from a new independent `verifier` attempt, and a Tier 0 skip or hotfix deferral from the claim-holding orchestrator";
-    let caller = caller.ok_or_else(|| {
-        WorkError::refused(format!("{NEITHER}; no agent session is active: {DOORS}"))
-    })?;
-    let (binding, driver) = match completion {
-        Some(binding) => (binding, None),
-        None => {
-            let driver = super::_attempts::live_driver(record, caller).ok_or_else(|| {
-                WorkError::refused(format!(
-                    "{NEITHER}, and this session holds neither a verifier attempt nor the todo's live driver binding: {DOORS}"
-                ))
-            })?;
-            (driver, Some(driver))
+    proposed: &StampRecord,
+) -> Result<Option<&'r StampRecord>, WorkError> {
+    let Actor::Session(session) = &proposed.actor else {
+        return Ok(None);
+    };
+    let Some(binding) = record.bindings.iter().rev().find(|binding| {
+        binding.session.as_ref() == Some(session)
+            && matches!(
+                binding.attempt.assignment,
+                AssignmentKind::Child | AssignmentKind::Workspace
+            )
+    }) else {
+        return Ok(None);
+    };
+    let Some(prior) = binding.attempt.completion_sequence.and_then(|sequence| {
+        record
+            .stamps
+            .iter()
+            .find(|stamp| stamp.sequence == sequence)
+    }) else {
+        return Ok(None);
+    };
+    let same_fact = match &proposed.fact {
+        StampFact::RoleComplete { .. } => matches!(prior.fact, StampFact::RoleComplete { .. }),
+        StampFact::DriftReviewed { .. } => {
+            current_drift_replay(record, &proposed.fact, &proposed.actor) == Some(prior)
         }
+        _ => prior.fact == proposed.fact,
     };
-    let role = record.bindings[binding].role.clone();
-    let commit = _stamps::head(cwd)?;
-    crate::workflow::verification_admission(record, caller, &role, disposition, &commit)
-        .map_err(WorkError::refused)?;
-    if let Some(driver) = driver {
-        super::_attempts::record_only_workspace(record, driver, cwd)?;
-        return Ok((role, None));
+    if same_fact && prior.actor == proposed.actor && _attempts::matches_completion(binding, cwd)? {
+        Ok(Some(prior))
+    } else {
+        Ok(None)
     }
-    let released = record.bindings[binding].attempt.released_at.is_some();
-    Ok((role, released.then_some(binding)))
 }
 
-/// A released verifier attempt's exact replay: its retained disposition,
-/// when the request names the same disposition and no follow-up and the
-/// `verification-findings` report is unchanged; otherwise refused, since
-/// a verifier attempt records one disposition (`stamps`, "Verification
-/// dispositions").
-fn released_disposition(
-    record: &TodoRecord,
-    binding: usize,
-    disposition: VerificationDisposition,
-    follow_up: Option<&TodoSlug>,
-) -> Result<StampRecord, WorkError> {
-    let retained = record.bindings[binding]
-        .attempt
-        .completion_sequence
-        .and_then(|sequence| record.stamps.iter().find(|s| s.sequence == sequence));
-    let Some(stamp) = retained else {
-        return Err(WorkError::refused(
-            "this released verifier attempt recorded no disposition; a new verifier attempt records one",
-        ));
-    };
-    let StampFact::VerificationDisposition {
-        disposition: recorded,
-        report,
-        ..
-    } = &stamp.fact
-    else {
-        return Err(WorkError::refused(
-            "this released verifier attempt recorded no disposition; a new verifier attempt records one",
-        ));
-    };
-    let current = record.current_digest(artifact_names::VERIFICATION_FINDINGS);
-    if *recorded == disposition && follow_up.is_none() && current == Some(report) {
-        return Ok(stamp.clone());
-    }
-    Err(WorkError::refused(format!(
-        "this verifier attempt recorded `{recorded}` for findings `{report}`; a different disposition or a rewritten report needs a new verifier attempt"
-    )))
-}
-
-/// The orchestrator's earlier record-only disposition this one replays:
-/// the latest disposition recorded, when the same actor recorded the same
-/// disposition for the same commit, report and follow-up identity.
+/// An identical verification disposition from the same actor replays the latest one.
 fn record_only_replay<'r>(
     record: &'r TodoRecord,
     fact: &StampFact,
@@ -1870,7 +1896,6 @@ fn view(s: &Session<'_>, index: usize) -> TodoView {
     TodoView {
         record_status: super::_envelope::record_status(&record).as_str(),
         reflection: s.status(index),
-        github: s.github_read(),
         issue: item.reflection.issue.map(|i| i.number),
         pull: item.reflection.pull,
         record,
@@ -1913,6 +1938,151 @@ fn order(entries: Vec<ListEntry>) -> Vec<ListEntry> {
         .into_iter()
         .filter_map(|i| slots.get_mut(i).and_then(Option::take))
         .collect()
+}
+
+/// Stamp attribution metadata carried into automatic build-entry hold and
+/// release helpers so callers share one transaction boundary.
+pub(super) struct WorkGateMeta {
+    pub(super) actor: Actor,
+    pub(super) now: jiff::Timestamp,
+    pub(super) role: Option<RoleName>,
+    pub(super) eval_fingerprint: Option<String>,
+    pub(super) model: Option<ModelIdentity>,
+    pub(super) model_provenance: ModelProvenance,
+}
+
+/// Lightweight projection of a record's artifacts for shared `evidence` helpers.
+pub(super) fn artifact_histories(record: &TodoRecord) -> Vec<ArtifactHistory> {
+    record
+        .artifacts
+        .iter()
+        .map(|artifact| ArtifactHistory {
+            name: artifact.name.clone(),
+            versions: artifact
+                .versions
+                .iter()
+                .map(|v| ArtifactVersion {
+                    digest: v.digest.clone(),
+                    writer: v.writer.clone(),
+                    created: v.created,
+                    derived_from: v.derived_from.clone(),
+                    sequence: v.sequence,
+                    grounding: v.grounding.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Whether build entry must pause on an automatic build-entry hold under
+/// `autostart`.
+///
+/// Tasks are never build-entry gated. When `autostart.allows(Work, kind)` is
+/// true, build entry proceeds freely. Otherwise explicit `!autostart.work.allows(kind)`
+/// gates every origin (runner, deliberate, direct CLI), while default manual mode
+/// (`enabled: false`, `work.*: true`) gates only a runner-dispatched driver
+/// (`native_placement.is_none()`).
+pub(super) fn should_gate_build_entry(autostart: &AutostartConfig, record: &TodoRecord) -> bool {
+    if record.kind == TodoKind::Task {
+        return false;
+    }
+    let kind = record.kind.as_str();
+    if autostart.allows(AutostartPhase::Work, kind) {
+        return false;
+    }
+    if !autostart.work.allows(kind) {
+        return true;
+    }
+    let active_driver = record.bindings.iter().rev().find(|b| {
+        b.attempt.assignment == AssignmentKind::Driver && b.attempt.released_at.is_none()
+    });
+    active_driver.is_some_and(|b| b.attempt.native_placement.is_none())
+}
+
+/// Places an automatic build-entry hold on `record`, records `WorkGateHeld`,
+/// releases any open driver binding or role attempt, and clears the execution
+/// claim.
+pub(super) fn place_work_gate_hold(
+    record: &mut TodoRecord,
+    plan: Option<ContentDigest>,
+    meta: &WorkGateMeta,
+) {
+    record.hold = Some(HoldRecord {
+        source: HoldSource::Automatic,
+        reason: format!(
+            "prepared; work autostart disabled for {} — release hold to start build",
+            record.kind
+        ),
+        by: meta.actor.clone(),
+        at: meta.now,
+    });
+    let sequence = record.next_sequence();
+    record.stamps.push(StampRecord {
+        source_comment_key: None,
+        fact: StampFact::WorkGateHeld { plan },
+        at: meta.now,
+        actor: meta.actor.clone(),
+        model: meta.model.clone(),
+        eval_fingerprint: meta.eval_fingerprint.clone(),
+        role: meta.role.clone(),
+        human_involved: None,
+        sequence,
+        model_provenance: meta.model_provenance,
+    });
+    for binding in &mut record.bindings {
+        if binding.attempt.released_at.is_none()
+            && (binding.attempt.assignment == AssignmentKind::Driver
+                || binding.is_open_role_attempt())
+        {
+            binding.attempt.released_at = Some(meta.now);
+        }
+    }
+    record.claim = None;
+}
+
+/// When an unmatched `WorkGateHeld` stands (strictly newer than any
+/// `WorkGateReleased` and strictly newer than `latest_plan_invalidation_seq`),
+/// appends a matching `WorkGateReleased` stamp in the same transaction.
+pub(super) fn record_work_gate_release_if_held(record: &mut TodoRecord, meta: &WorkGateMeta) {
+    let latest_gate = record.stamps.iter().rev().find(|stamp| {
+        matches!(
+            stamp.fact,
+            StampFact::WorkGateHeld { .. } | StampFact::WorkGateReleased { .. }
+        )
+    });
+    let Some(held_stamp) = latest_gate else {
+        return;
+    };
+    let StampFact::WorkGateHeld { plan } = &held_stamp.fact else {
+        return;
+    };
+    if crate::evidence::latest_plan_invalidation_seq(&record.stamps)
+        .is_some_and(|inv| held_stamp.sequence <= inv)
+    {
+        return;
+    }
+    let plan = plan.clone();
+    let sequence = record.next_sequence();
+    record.stamps.push(StampRecord {
+        source_comment_key: None,
+        fact: StampFact::WorkGateReleased { plan },
+        at: meta.now,
+        actor: meta.actor.clone(),
+        model: meta.model.clone(),
+        eval_fingerprint: meta.eval_fingerprint.clone(),
+        role: meta.role.clone().or_else(|| role_of(record, &meta.actor)),
+        human_involved: None,
+        sequence,
+        model_provenance: meta.model_provenance,
+    });
+}
+
+/// Refusal error naming the automatic build-entry hold and its release doors.
+pub(super) fn work_gate_refusal(record: &TodoRecord) -> WorkError {
+    WorkError::refused(format!(
+        "`{}` is on automatic build-entry hold because `runner.autostart.work` is disabled for `{}`; release the hold with `instrukt todo update {} --release` or by removing the GitHub `on-hold` label to start build",
+        record.slug, record.kind, record.slug
+    ))
 }
 
 #[cfg(test)]
@@ -2038,7 +2208,7 @@ mod tests {
     fn a_started_implementation_keeps_its_kind() {
         let mut started = record("started", 1, &[]);
         started.stamps.push(StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildStarted {
                 base: CommitSha::parse(&"a".repeat(40)).unwrap(),
                 plan: ContentDigest::new("sha256:x"),
@@ -2065,7 +2235,7 @@ mod tests {
         actor: &Actor,
     ) -> StampRecord {
         StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::DriftReviewed {
                 artifact: ArtifactName::new(artifact),
                 class,
@@ -2184,7 +2354,7 @@ mod tests {
         let old_owned = instrukt_core::ids::SnippetId::parse("project/demo/policy/old").unwrap();
         let cur_owned = instrukt_core::ids::SnippetId::parse("project/demo/policy/cur").unwrap();
         rec.stamps.push(StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::DriftReviewed {
                 artifact: ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
                 class: crate::evidence::DriftClass::Cosmetic,
@@ -2234,5 +2404,641 @@ mod tests {
             ),
             vec![cur_owned]
         );
+    }
+
+    fn driver_binding(deliberate: bool) -> super::super::Binding {
+        let session = instrukt_core::ids::SessionRef::parse("t3:orch-1").unwrap();
+        let placement = deliberate.then(|| super::_attempts::DriverPlacement {
+            title: "todo-orchestrator · demo".into(),
+            session: session.clone(),
+            key: "instrukt:todo:demo/id:todo-orchestrator:1".into(),
+            worktree: std::path::PathBuf::from("/tmp/wt"),
+            branch: "demo/work".into(),
+            head: CommitSha::parse(&"a".repeat(40)).unwrap(),
+            source: "native".into(),
+        });
+        super::super::Binding {
+            role: RoleName::parse("todo-orchestrator").unwrap(),
+            session: Some(session),
+            worktree: Some(std::path::PathBuf::from("/tmp/wt")),
+            attempt: super::super::Attempt {
+                assignment: AssignmentKind::Driver,
+                native_placement: placement,
+                number: 1,
+                semantic_key: "instrukt:todo:demo/id:todo-orchestrator:1".into(),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn gate_meta() -> WorkGateMeta {
+        WorkGateMeta {
+            actor: Actor::Person { name: "dev".into() },
+            now: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+            role: None,
+            eval_fingerprint: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+        }
+    }
+
+    #[test]
+    fn should_gate_build_entry_allows_direct_cli_under_default_manual_mode() {
+        let manual = AutostartConfig::default();
+        let direct = record("demo", 1, &[]);
+        assert!(!should_gate_build_entry(&manual, &direct));
+    }
+
+    #[test]
+    fn should_gate_build_entry_allows_deliberate_orchestrator_under_default_manual_mode() {
+        let manual = AutostartConfig::default();
+        let mut deliberate = record("demo", 2, &[]);
+        deliberate.bindings.push(driver_binding(true));
+        assert!(!should_gate_build_entry(&manual, &deliberate));
+    }
+
+    #[test]
+    fn should_gate_build_entry_gates_deliberate_orchestrator_when_work_enabled_is_false() {
+        let cfg = AutostartConfig {
+            enabled: false,
+            work: instrukt_core::config::AutostartPhaseConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut deliberate = record("demo", 1, &[]);
+        deliberate.bindings.push(driver_binding(true));
+        assert!(should_gate_build_entry(&cfg, &deliberate));
+    }
+
+    #[test]
+    fn should_gate_build_entry_gates_explicit_work_kind_false() {
+        let cfg = AutostartConfig {
+            enabled: true,
+            work: instrukt_core::config::AutostartPhaseConfig {
+                change: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rec = record("demo", 1, &[]);
+        assert!(should_gate_build_entry(&cfg, &rec));
+    }
+
+    #[test]
+    fn should_gate_build_entry_gates_runner_driver_when_master_disabled_mid_flight() {
+        let cfg = AutostartConfig::default();
+        let mut rec = record("demo", 1, &[]);
+        rec.bindings.push(driver_binding(false));
+        assert!(should_gate_build_entry(&cfg, &rec));
+    }
+
+    #[test]
+    fn should_gate_build_entry_never_gates_tasks() {
+        let cfg = AutostartConfig {
+            enabled: true,
+            work: instrukt_core::config::AutostartPhaseConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut rec = record("nightly", 1, &[]);
+        rec.kind = TodoKind::Task;
+        assert!(!should_gate_build_entry(&cfg, &rec));
+    }
+
+    #[test]
+    fn record_work_gate_release_appends_for_unmatched_valid_work_gate_held() {
+        let meta = gate_meta();
+        let plan = ContentDigest::of("plan-v1");
+        let mut rec = record("demo", 1, &[]);
+        rec.sequence = 5;
+        place_work_gate_hold(&mut rec, Some(plan.clone()), &meta);
+        record_work_gate_release_if_held(&mut rec, &meta);
+        assert!(matches!(
+            rec.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateReleased { plan: Some(p) }) if p == &plan
+        ));
+    }
+
+    #[test]
+    fn place_work_gate_hold_releases_open_role_attempt_alongside_driver_and_claim() {
+        let meta = gate_meta();
+        let plan = ContentDigest::of("plan-v1");
+        let mut rec = record("demo", 1, &[]);
+        rec.sequence = 5;
+        rec.bindings.push(driver_binding(false));
+        rec.bindings.push(super::super::Binding {
+            role: RoleName::parse("builder").unwrap(),
+            session: None,
+            worktree: Some(std::path::PathBuf::from("/tmp/wt")),
+            attempt: super::super::Attempt {
+                assignment: AssignmentKind::Workspace,
+                semantic_key: "instrukt:todo:demo/1:builder:1".into(),
+                number: 1,
+                ..Default::default()
+            },
+        });
+        rec.claim = Some(super::super::Claim {
+            machine: instrukt_core::machine::MachineId::parse("0123456789abcdef").unwrap(),
+            session: Some(instrukt_core::ids::SessionRef::parse("t3:orch-1").unwrap()),
+            at: jiff::Timestamp::UNIX_EPOCH,
+        });
+
+        place_work_gate_hold(&mut rec, Some(plan.clone()), &meta);
+
+        assert_eq!(
+            rec.hold.as_ref().map(|h| &h.source),
+            Some(&HoldSource::Automatic)
+        );
+        assert!(rec.claim.is_none());
+        assert!(
+            !rec.bindings
+                .iter()
+                .any(super::super::Binding::is_open_role_attempt),
+            "automatic build-entry hold must leave no dangling open role attempt"
+        );
+        assert!(
+            rec.bindings
+                .iter()
+                .all(|b| b.attempt.released_at == Some(meta.now))
+        );
+        assert!(matches!(
+            rec.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateHeld { plan: Some(p) }) if p == &plan
+        ));
+    }
+
+    #[test]
+    fn record_work_gate_release_is_noop_without_work_gate_held() {
+        let meta = gate_meta();
+        let mut manual = record("manual", 2, &[]);
+        record_work_gate_release_if_held(&mut manual, &meta);
+        assert!(manual.stamps.is_empty());
+    }
+
+    #[test]
+    fn record_work_gate_release_is_noop_when_kickback_invalidated_work_gate_held() {
+        let meta = gate_meta();
+        let plan = ContentDigest::of("plan-v1");
+        let mut kicked = record("kicked", 3, &[]);
+        kicked.sequence = 5;
+        place_work_gate_hold(&mut kicked, Some(plan.clone()), &meta);
+        let seq = kicked.next_sequence();
+        kicked.stamps.push(StampRecord {
+            source_comment_key: None,
+            fact: StampFact::Kickback {
+                reason: "replan".into(),
+                input: ContentDigest::of("input"),
+                invalidated_plan: Some(plan),
+                invalidated_reviews: crate::evidence::plan_review_only(),
+            },
+            at: meta.now,
+            actor: meta.actor.clone(),
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence: seq,
+            model_provenance: ModelProvenance::OutsideSession,
+        });
+        let before = kicked.stamps.len();
+        record_work_gate_release_if_held(&mut kicked, &meta);
+        assert_eq!(kicked.stamps.len(), before);
+    }
+
+    fn work_fixture(
+        autostart_yaml: &str,
+    ) -> (tempfile::TempDir, Work, ProjectRef, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let home_dir = dir.path().join("home");
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir_all(home_dir.join(".instrukt")).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        static T3_DECL: instrukt_core::config::RuntimeDeclaration =
+            instrukt_core::config::RuntimeDeclaration {
+                name: "t3",
+                purges_threads: false,
+                worktree_create: true,
+                worktree_attach: true,
+                cold_text_source: true,
+                link: false,
+                notify: false,
+                unattended_agent_selection: false,
+                native_capabilities: instrukt_core::config::NativeCapabilities {
+                    shared_delegation: true,
+                    worktree_attach: true,
+                    agent_selection: true,
+                },
+                shipped_yaml: "",
+                legacy_history_normalizer: None,
+            };
+        static DECLS: [&instrukt_core::config::RuntimeDeclaration; 1] = [&T3_DECL];
+        instrukt_core::config::install_runtime_declarations(&DECLS);
+
+        struct TestCaller;
+        impl instrukt_core::interfaces::CallerIdentityLookup for TestCaller {
+            fn lookup_caller(
+                &self,
+                _env: &instrukt_core::config::Env,
+            ) -> Option<instrukt_core::interfaces::CallerIdentity> {
+                Some(instrukt_core::interfaces::CallerIdentity {
+                    session: instrukt_core::ids::SessionRef::parse("t3:orch-1").unwrap(),
+                    agent: None,
+                })
+            }
+            fn caller_variables(&self) -> &'static [&'static str] {
+                &["T3CODE_THREAD_ID"]
+            }
+        }
+
+        std::fs::write(
+            home_dir.join(".instrukt/instrukt.yaml"),
+            format!(
+                "schema_version: {}\nmodules:\n  todos: true\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nrunner:\n  runtime: t3\n  autostart:\n{autostart_yaml}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            repo_dir.join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nproject: demo\ngithub:\n  repository: acme/demo\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        git::run(&repo_dir, ["init", "-q", "-b", "main"]).unwrap();
+        git::run(&repo_dir, ["config", "user.email", "dev@example.test"]).unwrap();
+        git::run(&repo_dir, ["config", "user.name", "Dev"]).unwrap();
+        std::fs::write(repo_dir.join("README.md"), "hi\n").unwrap();
+        git::run(&repo_dir, ["add", "README.md"]).unwrap();
+        git::run(&repo_dir, ["commit", "-q", "-m", "init"]).unwrap();
+        let home = instrukt_core::home::Home::at_user_home(home_dir);
+        let env = instrukt_core::config::Env::from_pairs([
+            ("T3CODE_THREAD_ID", "orch-1"),
+            ("GIT_AUTHOR_NAME", "Dev"),
+        ])
+        .with_caller(&TestCaller);
+        let work = Work::new(
+            home,
+            env,
+            std::sync::Arc::new(|| jiff::Timestamp::from_second(1_800_000_000).unwrap()),
+            instrukt_runtime::RuntimeRegistry::default(),
+        );
+        let project = ProjectRef {
+            slug: ProjectSlug::parse("demo").unwrap(),
+            root: repo_dir.clone(),
+        };
+        (dir, work, project, repo_dir)
+    }
+
+    #[test]
+    fn plan_review_approve_retriggers_automatic_hold_after_kickback_and_returns_verdict() {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
+        );
+        let slug = TodoSlug::parse("replan-item").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Initial intent.".into(),
+                kind: TodoKind::Change,
+                icebox: false,
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: None,
+                agent: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        // v1 plan -> plan_review approve -> automatic build-entry hold.
+        work.write_artifact(
+            &project,
+            &slug,
+            artifact_names::IMPLEMENTATION_PLAN,
+            "Plan v1",
+        )
+        .unwrap();
+        work.write_artifact(
+            &project,
+            &slug,
+            artifact_names::PLAN_REVIEW_FINDINGS,
+            "LGTM v1",
+        )
+        .unwrap();
+        let first = work
+            .stamp(
+                &project,
+                &slug,
+                &StampRequest::PreparationVerdict {
+                    phase: PreparationReview::PlanReview,
+                    verdict: ReviewVerdict::Approve,
+                },
+                &repo_dir,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(
+            first.value.fact,
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                ..
+            }
+        ));
+        let view = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: slug.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap();
+        assert!(view.record.hold.is_some());
+        assert!(view.record.claim.is_none());
+
+        // Release hold -> BuildStarted -> Kickback -> Plan v2 -> plan_review approve re-triggers hold.
+        work.update(
+            &project,
+            &slug,
+            UpdateRequest {
+                release: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::BuildStarted,
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Kickback {
+                reason: "scope shifted".into(),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        work.write_artifact(
+            &project,
+            &slug,
+            artifact_names::IMPLEMENTATION_PLAN,
+            "Plan v2",
+        )
+        .unwrap();
+        work.write_artifact(
+            &project,
+            &slug,
+            artifact_names::PLAN_REVIEW_FINDINGS,
+            "LGTM v2",
+        )
+        .unwrap();
+        let second = work
+            .stamp(
+                &project,
+                &slug,
+                &StampRequest::PreparationVerdict {
+                    phase: PreparationReview::PlanReview,
+                    verdict: ReviewVerdict::Approve,
+                },
+                &repo_dir,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(
+            second.value.fact,
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                ..
+            }
+        ));
+        let view = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug,
+                    identity: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            view.record.hold.as_ref().map(|h| &h.source),
+            Some(&HoldSource::Automatic)
+        );
+        assert!(matches!(
+            view.record.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateHeld { plan: Some(_) })
+        ));
+    }
+
+    #[test]
+    fn build_started_refuses_without_overwriting_existing_manual_hold() {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
+        );
+        let slug = TodoSlug::parse("held-item").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Wait for vendor.".into(),
+                kind: TodoKind::Change,
+                icebox: false,
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: None,
+                agent: None,
+                human_involved: None,
+                hold: Some("waiting on vendor reply".into()),
+            },
+        )
+        .unwrap();
+        work.write_artifact(
+            &project,
+            &slug,
+            artifact_names::IMPLEMENTATION_PLAN,
+            "Plan v1",
+        )
+        .unwrap();
+        let original_hold = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: slug.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record
+            .hold;
+        let err = work
+            .stamp(
+                &project,
+                &slug,
+                &StampRequest::BuildStarted,
+                &repo_dir,
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(err, WorkError::Refused(_)));
+        let view = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug,
+                    identity: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(view.record.hold, original_hold);
+        assert!(
+            !view
+                .record
+                .stamps
+                .iter()
+                .any(|s| matches!(s.fact, StampFact::WorkGateHeld { .. }))
+        );
+    }
+
+    #[test]
+    fn build_started_requires_prd_approval_before_automatic_hold() {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
+        );
+        let slug = TodoSlug::parse("feat-item").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "New feature.".into(),
+                kind: TodoKind::Feature,
+                icebox: false,
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: None,
+                agent: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        work.write_artifact(&project, &slug, artifact_names::PRD, "PRD v1")
+            .unwrap();
+        work.write_artifact(
+            &project,
+            &slug,
+            artifact_names::IMPLEMENTATION_PLAN,
+            "Plan v1",
+        )
+        .unwrap();
+
+        let err_stamp = work
+            .stamp(
+                &project,
+                &slug,
+                &StampRequest::BuildStarted,
+                &repo_dir,
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(err_stamp, WorkError::Refused(_)));
+        // Refusal must not place an automatic build-entry hold before PRD approval.
+        let view = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug,
+                    identity: None,
+                },
+            )
+            .unwrap();
+        assert!(view.record.hold.is_none());
+        assert!(
+            !view
+                .record
+                .stamps
+                .iter()
+                .any(|s| matches!(s.fact, StampFact::WorkGateHeld { .. }))
+        );
+    }
+
+    #[test]
+    fn build_started_places_automatic_hold_and_releases_claim_for_fast_track_bug_when_work_disabled()
+     {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
+        );
+        let slug = TodoSlug::parse("fast-bug").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Small bug.".into(),
+                kind: TodoKind::Bug,
+                icebox: false,
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: None,
+                agent: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        let caller = instrukt_core::ids::SessionRef::parse("t3:orch-1").unwrap();
+        instrukt_runner::interfaces::Claims::record_claim(
+            &work,
+            &project,
+            &slug,
+            &instrukt_runner::interfaces::Claimant::Session(caller),
+        )
+        .unwrap();
+        let err = work
+            .stamp(
+                &project,
+                &slug,
+                &StampRequest::BuildStarted,
+                &repo_dir,
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(err, WorkError::Refused(_)));
+        let view = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug,
+                    identity: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            view.record.hold.as_ref().map(|h| &h.source),
+            Some(&HoldSource::Automatic)
+        );
+        assert!(view.record.claim.is_none());
+        assert!(matches!(
+            view.record.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateHeld { plan: None })
+        ));
     }
 }

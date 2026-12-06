@@ -1,0 +1,21 @@
+---
+source_sha256: b532c0044136f84c3e80abaa398acaf220301c8a129f83ba793e030dbd042e4e
+model: gpt-6.2-sol
+---
+- session = ephemeral expression for outcome; work record/artifacts = continuity beyond conversation.
+- MUST dispatcher record outcome and handoff, retain context needed for later review rounds or pending human conversation.
+- assignment completion vs claim release vs execution end vs session loss = separate facts; step done only on required artifact and stamp in record, never reply or execution success.
+- MUST assess remaining obligations incl. unfinished human conversation before departure; obligation keeps session, never claim.
+- MUST write standalone outcomes; read conversation evidence via native instructions in `general/procedure/ai-to-ai-operations`; only artifacts and stamps reflected in work store.
+- MUST preserve session per todo and role, observe and continue via configured runtime instructions; new worker uses native delegation and recorded role-attempt binding -- similar briefs establish no identity; ended turn may leave reusable conversation.
+- runtime observations = `running`, `needs-input`, `ended ok`, `ended failed`, `gone`; failed observation establishes none.
+- MUST parent on child end read closing account and current record before recovery under owning procedure; runner-owned execution without parent retains session-continuity recovery; silence alone establishes neither missing work nor failed session.
+- MUST workers record contribution; dispatcher account for later rounds and pending human conversation before recording handoff; starting peer confers no authority over its other obligations.
+- MUST lane release claim before handoff: confirm `claim.held` false after `instrukt todo update <slug> --unclaim`, then record outcome and next owner -- retained claim stalls successor.
+- MUST leave lifecycle, ending, cleanup to runtime except configured thread finishing below; keep recorded assignments and runtime observations distinct; neither worker nor governing role supplies unsupported adapter capabilities.
+- MUST standing roles persist under mandate; standing integrator parks when current work settles, wakes on subscribed events; recurrence owned by task record and runner, never improvised timer.
+- MUST active, held, between-phase and terminal (`delivered` | `withdrawn`) todo orchestrator threads use single configured `runtime.finish_thread` action when resting | after all terminal record writes and handoffs confirmed; archiving outside workflow procedures.
+- MUST standing procedure self-finish when parked dormant with no pending work or human obligation (`general/procedure/event-handling/overview`), wake in place on next subscribed event; finished threads quiet, readable, wakeable; NEVER runner automation or other agents finish or archive standing agent.
+- MUST return human-owned decisions discovered executing another conversation's work to agent holding that conversation (`general/principle/origin-routing`).
+- MUST ask approval or missing intent in human's originating thread and leave `needs-input`; resolve technical work with owner, disagreement alone never transfers to human.
+- MAY runner notify unattended failure by reference to session | work-record hold when no session could start; content remains at source, never broadcast.

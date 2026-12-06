@@ -1,5 +1,5 @@
 ---
-description: 'Where snippets live and how they are named: the three positions, ids, domains, index.yaml and schema.yaml, frontmatter including event subscription home, identity and attendance, and the reference forms. Section shape comes from instrukt docs schema.'
+description: 'Snippet positions, ids, domains, `index.yaml`/`schema.yaml`, frontmatter (events, identity, attendance), refs, `_compressed/`; shapes via `instrukt docs schema`.'
 visibility: 'public'
 ---
 
@@ -66,11 +66,11 @@ tags; an agent finds a domain through its `index.yaml` `description`.
 Each position carries at most one `index.yaml`, at its root. It selects what
 the position's rendering carries; depth below that comes from required reads.
 
-| Position                     | Allowed keys                        |
-| ---------------------------- | ----------------------------------- |
-| `docs/general/index.yaml`    | `expanded`, `listed`, `agents`      |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed` |
-| `docs/project/index.yaml`    | `expanded`, `listed`                |
+| Position | Allowed keys |
+| --- | --- |
+| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
+| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 
 - `expanded` — snippet ids rendered in full, each with its closure: its
   transitive required reads, each once.
@@ -82,22 +82,33 @@ the position's rendering carries; depth below that comes from required reads.
 - `agents` — a map from the name of an agent runtime instrukt deploys to, to
   snippet ids. Those snippets are ordinary `policy` snippets, appended to that
   one runtime's global file only.
-- `general`'s `expanded` and `listed` may name ids from any domain, which is
-  how always-on content from several domains is chosen in one place. A
-  domain's index and the project's index name only snippets of their own
-  position.
+- Every position's index, `general`'s included, names only snippets of its
+  own position: always-on content is `general`'s own, and a domain is reached
+  through its `description` line (`general/policy/referencing-doc-snippets`).
+
+`compression` is the position's optional ordered compression scope, defined
+under Allowed values below. It selects only sources belonging to this
+position, independently of workspace configuration.
 
 `instrukt docs validate`, and the sync that publishes the position, report as
 findings a key the position does not allow (`agents` outside
-`docs/general/index.yaml` among them), an id that names no delivered snippet,
+`docs/general/index.yaml` among them), an id that names no delivered snippet
+or a snippet of another position,
 an `agents` key that names no agent runtime instrukt deploys to, a `listed` id already in the
-closure of `expanded`, and an `index.yaml` anywhere but a position's root; sync
-refuses on them. A domain without `index.yaml` is a notice: it is
-absent from the global file and found only through `instrukt docs index`.
+closure of `expanded`, a `listed` id whose target procedure declares
+`activation_trigger` or `subscriptions`, and an `index.yaml` anywhere but a
+position's root; sync refuses on them. A domain without `index.yaml` is a
+notice: it is absent from the global file and found only through `instrukt docs
+index`.
 
 What each rendering carries — the global agent files, `instrukt docs get
 --domain <x>`, the project's root `AGENTS.md` — is owned by
 `general/policy/agent-artifact-governance`.
+### Company source position
+
+Company-owned knowledge follows the ordinary project position above: taxonomy,
+path-derived identities, its index and optional schema. There is no separate
+company snippet or index grammar.
 
 ### `schema.yaml` and section shape
 
@@ -134,22 +145,21 @@ Frontmatter (optional, authored):
   committed (raw) content, together with the always-on doctrine of the global
   agent files and the compressed units that stand for it.
 
-- `activation_trigger` — procedures only. A non-empty string describing when to activate the procedure. The procedure is listed with its id, description and trigger, leading to the command `instrukt docs get <id> --closure` — on its line, or once in the heading over the triggered lines of a global agent file: a `general` procedure in `general`'s section of every global agent file, a domain's procedure in `instrukt docs get --domain <x>`, and a project's procedure in the project's root `AGENTS.md`. When a procedure earns a trigger is decided by `general/procedure/doc-snippet-authoring`. Validation rejects this field on non-procedure snippet types.
+- `activation_trigger` — procedures only. A non-empty string describing when to activate the procedure. The procedure is listed with its id, description and trigger, leading to the command `instrukt docs get <id> --closure` — on its line, or once in the heading over the triggered lines of a global agent file: a `general` procedure in `general`'s section of every global agent file, a domain's procedure in `instrukt docs get --domain <x>`, and a project's procedure in the project's root `AGENTS.md`. When a procedure earns a trigger is decided by `general/procedure/index-curation`. Validation rejects this field on non-procedure snippet types.
 
 - `subscriptions` — procedures only. A non-empty list of event type patterns whose arrival activates the procedure through the runner, which resolves subscribed procedures from frontmatter. A pattern is an exact event type name, a prefix of whole name segments followed by `.*` (`a.b.*` selects every event under `a.b`), or `*`; any other form is rejected. A procedure declares `subscriptions` or `activation_trigger`, never both, because each names who is responsible for starting the work; a procedure used only as supporting knowledge declares neither. A procedure declaring `subscriptions` is never listed among triggered procedures. Validation rejects this field on non-procedure snippet types and on a procedure declaring both activation fields.
 
 - `role` — procedures only. The session role an agent carries when this procedure is its launch root: the procedure a dispatcher or a subscription names. Required on every procedure a workflow dispatcher names. A subscribed procedure may omit it and receives the effective role `event-handler`. An unknown configured mapping uses `default` without losing the explicit role name. A procedure may be both a launch root and a dependency or hat another session reads: the entry declarations are interpreted only when the procedure is the launch root, and reading a procedure inside a session interprets none of them and changes nothing about that session. Role supplies the single key for class, scoped capability bundles, model selection and optional GitHub App identity in `~/.instrukt/agents.yaml`. A reading of supporting knowledge changes none of these assignment facts. Workflow role-list membership is checked only for procedures that workflow dispatches; subscribed procedures keep their declared role independently of todos. Validation rejects the field on any non-procedure snippet.
 
-- **Root frontmatter.** `role`, `subscriptions` and `activation_trigger` are a procedure's root frontmatter: they mark a procedure a session is started into. A procedure carrying none of them is supporting knowledge, or, inside the group folder an entry procedure heads, that entry procedure's sub-procedure. An entry procedure heads the group folder whose `overview` it is; a variant that requires the shared `overview` of its group heads nothing. Validation reads the frontmatter of every procedure in the validated project and in the published documentation, pending procedures included, and rejects a `role` value two procedures declare, and an entry procedure whose Required reads name a procedure of the group folder it heads that carries no root frontmatter. Each finding names the procedures involved. The checks hold the procedure composition of `general/procedure/doc-snippet-authoring` across deliveries, which no single delivery's review sees (`general/principle/priming`).
+- **Root frontmatter.** `role` and `subscriptions` are launch-root frontmatter: they mark a procedure a session is dispatched, connected, or subscribed into, and `role` must be unique across the corpus. `activation_trigger` is an on-demand awareness cue pulled into an existing session; an activatable procedure declares no `role` unless it is also dispatched or connected as a launch root. Any of the three marks an entry procedure; a procedure carrying none of them is supporting knowledge, or, inside the group folder an entry procedure heads, that entry procedure's sub-procedure. An entry procedure heads the group folder whose `overview` it is; a variant that requires the shared `overview` of its group heads nothing. Validation reads the frontmatter of every procedure in the validated project and in the published documentation, pending procedures included, and rejects a `role` value two procedures declare, and an entry procedure whose Required reads name a procedure of the group folder it heads that carries no root frontmatter. Each finding names the procedures involved. The checks hold the procedure composition of `general/procedure/procedure-composition` across deliveries, which no single delivery's review sees (`general/principle/priming`).
 
 - `parameters` — procedures only, beside `role`. An ordered list of the arguments the procedure takes at its launch: each entry has `name`, optional `required` (bool, `false` when omitted: an entry is optional unless it says otherwise), and at most one final entry may carry `rest: true`, taking the whole remaining argument text verbatim. Position is implicit from list order. The launch tokenizes the raw argument text on whitespace, binding one token per positional entry in order and the untokenized remainder to the `rest` entry; a required entry with no token refuses the launch before a session exists; an omitted optional entry is absent; surplus tokens with no `rest` entry refuse the launch. A declaration supplies no value for an argument, so the bound arguments are exactly what the caller supplied and a missing input is never covered by an invented one (`sdlc/principle/design-fundamentals`, Fail Fast). A procedure declaring no `parameters` takes no arguments and refuses any. The loader that starts the session carries a preamble mapping each bound name to its value, and `$ARGUMENTS` names the raw argument text wherever a body refers to it. The entry context an entry type supplies is never a parameter. Validation rejects a duplicate name, a `rest` entry that is not last, an entry key other than `name`, `required` and `rest`, and the field on a snippet with neither an explicit `role` nor subscriptions supplying the effective `event-handler` role.
 
-- `delivered_by` — list of todo slugs that materialize a **brand-new** snippet's intended state. Optional and non-empty when present; absence means the snippet describes the current platform contract. A snippet carrying `delivered_by` is **pending** and `instrukt docs index` flags it inline with a `(delivered by: <slugs>)` suffix (never hidden; the slug name is coordination metadata, not content). `instrukt docs index --target <slug>` narrows the listing to the snippets that todo delivers or carries pending changes for. The pending **body** stays invisible until active, except in the `instrukt docs get <id> --target <slug>` view of a slug that delivers the snippet or carries its own companion or planned material for it. Lifecycle code owns roadmap relationship checks; the integrator clears `delivered_by` when folding pending docs at delivery (see `sdlc/principle/documentation-first-development`); source validation checks frontmatter shape and a todo slug's form (its existence only when the `todos` module is on), and publication records the source state it receives. `delivered_by` is the **only** pending-state frontmatter field. A change to an already-live snippet is **never** marked in frontmatter: its pending material lives in a companion filename (`<stem>.<slug>.md`), an in-body `&lt;!-- planned:slug --&gt;` block, or an in-body `&lt;!-- planned-change:slug --&gt;` block. The index derives the parallel `(superseded by: <slugs>)` suffix on the parent's line from companions, planned blocks, and planned-change blocks, not from any field.
+- `delivered_by` — list of todo slugs that materialize a **brand-new** snippet's intended state. Optional and non-empty when present; absence means the snippet describes the current platform contract. A snippet carrying `delivered_by` is **pending** and `instrukt docs index` flags it inline with a `(delivered by: <slugs>)` suffix (never hidden; the slug name is coordination metadata, not content). `instrukt docs index --target <slug>` narrows the listing to the snippets that todo delivers or carries pending changes for. The pending **body** stays invisible until active, except in the `instrukt docs get <id> --target <slug>` view of a slug that delivers the snippet or carries its own companion or planned material for it. Lifecycle code owns roadmap relationship checks; the integrator clears `delivered_by` when folding pending docs at delivery (`general/policy/commits`); source validation checks frontmatter shape and a todo slug's form (its existence only when the `todos` module is on), and publication records the source state it receives. `delivered_by` is the **only** pending-state frontmatter field. A change to an already-live snippet is **never** marked in frontmatter: its pending material lives in a companion filename (`<stem>.<slug>.md`), an in-body `&lt;!-- planned:slug --&gt;` block, or an in-body `&lt;!-- planned-change:slug --&gt;` block. The index derives the parallel `(superseded by: <slugs>)` suffix on the parent's line from companions, planned blocks, and planned-change blocks, not from any field.
 
 - `date` — `adr` snippets ONLY (required). ISO-8601 date the decision was recorded.
 - `number` — `adr` snippets ONLY (required). Integer matching the filename prefix (e.g., `0007` for `0007-provenance-via-mirror-id.md`).
 
-Third-party docs under `docs/third-party/` or `~/.instrukt/docs/third-party/` are indexed separately from taxonomy snippets. They author only `description`; their `id` and `scope` are derived from their path below the third-party root, and they no longer carry `type`.
 
 ### Event subscription declarations
 
@@ -216,10 +226,13 @@ this spec does not restate them. Across every type:
   `instrukt docs get <id>` names a snippet's required reads, and `--closure`
   renders them with it.
 - Additional structure inside valid sections is allowed. Use subordinate headings such as `###` when they improve clarity; validation constrains the H2 section names, not the internal organization within them.
-- `## Sources` — third-party docs may include web links or a documentation index service's snippet IDs when authoritative references are available.
 - `## See Also` — optional soft references by id, using the same link form for
   same-repository snippets, never rendered into a closure. A code reference stays a repository-relative path.
 - `<!-- @config: <path> -->` — replaced by the configured value at `<path>` when the snippet is read, resolved in-process through configuration. In the global agent files it is resolved at publication against the publishing project's effective configuration, where a `runtime.*` path is a finding. A committed `AGENTS.md` admits none: a `@config` in anything such a file renders in full is a finding, and a snippet carrying one is listed instead. The format has no directive that runs a command or includes another file: `@exec` and `@include` are validation findings, never run or expanded. Text several snippets need is a snippet of its own, named as a required read.
+- **Commands in code containers.** Every CLI command written in a snippet sits
+  inside an inline code span (backticks) or a fenced code block; what command
+  content shared doctrine permits is governed by
+  `general/policy/snippet-value-contract`.
 
 A procedure's optional `Discipline` section is required once an agent command
 explicitly delegates to that procedure's discipline. The section is the procedure's
@@ -266,19 +279,21 @@ It never decides who may read a snippet (`general/policy/artifact-scope`).
 
 - **In-body marker grammar.** The `planned`, `planned-change`, and `change` markers are **whole-line**: each occupies its own line, with only whitespace before its opening `<!--` and after its closing `-->`. Markers **never nest** — an in-body block holds only plain content between its own markers, never another `planned`/`planned-change` block, and two carriers never overlap. Marker validation rejects inline (mid-prose) and nested markers as malformed, so every accepted marker is one the delivery fold can resolve.
 
-`docs/_compressed/` is no position. It holds the repository's compressed
-units: one for each source an entrypoint rendering holds in full, at the
-source's path relative to `docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
-`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`, and a company
-document's own path below it). A unit's frontmatter carries exactly two
-keys: `source_sha256`, the digest `instrukt docs units` names for its source,
-and `model`, the model that wrote it. Its body is written in the
-compressed-unit notation (`general/spec/agent-shorthand`). Validation skips
-the folder, as it skips every folder whose name begins with an underscore,
-and no index names a unit; a folder named `_compressed` inside a position is
-refused at sync. Units are written and renewed under
-`general/procedure/compressed-unit-authoring`; publication decides their
-currency and checks their structure.
+`docs/_compressed/` is no position. It holds one compressed unit per source
+selected by the source's own position scope, at the source's path relative to
+`docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
+`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`).
+Company-owned sources follow the ordinary project position and unit paths.
+There is no separate company unit-path family.
+A unit's frontmatter carries exactly `source_sha256`, the digest
+`instrukt docs units` names for its source, and `model`, its authoring model.
+Its body follows `general/spec/agent-shorthand`. No index names a unit;
+snippet validation skips this folder, and sync refuses a reserved `_compressed`
+folder inside a position. A domain without `index.yaml` selects no sources for
+compression. A unit whose source no longer exists or is outside its owning
+position's scope is orphaned and never substituted. Unit authoring and review
+follow `general/procedure/compressed-unit-authoring`; publication decides
+currency, findings and per-source fallback.
 
 The default index view lists the published snippets and the project snippets of the project the caller stands in; a reader reaches another project's by naming that project or a snippet's `project/<slug>/` identity.
 
@@ -306,12 +321,16 @@ do not accumulate by default.
 
 - `type`: principle, concept, policy, procedure, design, spec, adr.
 - `scope`: global, project.
-- Domain names: any name except `general` and `project`, which are reserved,
-  and `third-party`, which keeps its existing special case; a domain claiming
-  one is refused, naming the rule.
+- Domain names: any name except `general` and `project`, which are reserved;
+  a domain claiming one is refused, naming the rule.
 - `agents` keys in `docs/general/index.yaml`: open provider names, in the
   syntax validation enforces, independent of configured providers or
   established native loaders.
+- `compression`: `off` < `baseline` < `listed` < `everything`, default
+  `baseline`. `off` selects none; `baseline` selects `expanded` (and `agents`
+  for `general`) with transitive required reads within that position;
+  `listed` adds its delivered `listed` snippets; `everything` selects all
+  delivered snippets of that position.
 - `visibility`: public, internal. Default: `internal`.
 
 ## Known caveats

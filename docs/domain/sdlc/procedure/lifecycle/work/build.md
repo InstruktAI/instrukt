@@ -21,13 +21,13 @@ parameters:
 ## Goal
 
 Deliver the approved intent for a todo (executing `implementation-plan` tasks when
-planning was run, or implementing directly from checked `input` and `diagnosis` on
+planning was run, or implementing directly from `input` and `diagnosis` on
 the fast track) and produce review-ready changes. Candidate verification belongs
 to the integration gate.
 
 ## Preconditions
 
-- The checked `input` artifact is readable for every kind. For feature work,
+- The `input` artifact is readable for every kind. For feature work,
   the approved `prd` derives its requirements; for bug work, `diagnosis`
   (when settled) sharpens the reported symptom without replacing `input` as intent.
 - When the orchestrator dispatched planning, `instrukt todo artifacts read {slug} implementation-plan`
@@ -42,7 +42,7 @@ to the integration gate.
 
 ## Steps
 
-First read the sdlc principles that apply to this work, as `instrukt docs get --domain sdlc` lists them, with `instrukt docs get`.
+First read the sdlc principles that apply to this work, as listed in the `sdlc` domain rendering.
 
 Apply the artifact-discovery rule from `sdlc/policy/preparation-artifact-quality`
 (`instrukt todo artifacts list {slug}`) before assuming only the numbered
@@ -54,7 +54,14 @@ ruling to every testing instruction below. Author or change tests only where per
 the integration gate; project-owned hooks and CI retain their own checks. When no tests apply, report `N/A`
 with the governing contract.
 
-1. Read `input` to confirm the checked intent and scope constraints. For a
+**Remediation round.** When your brief names a findings artifact
+(`review-findings`, `verification-findings`, or the failure an integrate
+kickback returned), this round adjudicates and remediates those findings under
+`sdlc/procedure/lifecycle/fix-review-findings` in place of the task steps below,
+and releases with `instrukt todo stamp {slug} --build-complete`, an
+evidence-only rejection pass included.
+
+1. Read `input` to confirm the recorded intent and scope constraints. For a
    feature, also read `prd`; for a bug, read `diagnosis` when present. Derived artifacts
    carry no authority to widen the recorded intent.
 2. Read `architecture` when present and not skipped — it carries delivery
@@ -85,7 +92,7 @@ with the governing contract.
      not writable from a work-phase session.
    - Keep the flow commit-based inside the current worktree.
    - When a test or check disagrees with the current code, do the intent-resolution work before fixing either side. Ascertain what is leading for the active objective, then fix the stale side of the mismatch.
-   - When adding or updating tests, assert behavioral contracts at public boundaries. Do not satisfy a task with logger assertions, log-level checks, config/model shape checks, private-helper tests, constructor/DI wiring captures, or mock-call echoes. If the plan asks for those, reinterpret it to the nearest behavior; if no behavior exists yet, surface the plan defect instead of inventing fake coverage.
+   - When adding or updating tests, choose the owner and observable test boundary under `sdlc/policy/testing` and the language and project policies. Do not satisfy a task with logger assertions, log-level checks, config/model shape checks, assertions about calls to private helpers, constructor/DI wiring captures, or mock-call echoes. If the plan asks for those, reinterpret it to the nearest behavior; if no behavior exists yet, surface the plan defect instead of inventing fake coverage.
 
    ### Snapshot acceptance
 
@@ -163,7 +170,7 @@ execution evidence, not this self-review.
 
 ### Pre-completion checklist
 
-1. When `implementation-plan` is present, every planned task is delivered by a commit or explicitly recorded in `deferrals`; otherwise, the checked `input` intent is completely delivered.
+1. When `implementation-plan` is present, every planned task is delivered by a commit or explicitly recorded in `deferrals`; otherwise, the recorded `input` intent is completely delivered.
 2. Confirm each added or changed bound test failed before implementation and
    passes afterward under the project's testing contract (`sdlc/policy/testing`).
    Record that evidence for integration; do not add a full-suite gate here.

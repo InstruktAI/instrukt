@@ -61,7 +61,7 @@ Gates (all required):
 
 3. **Delivery quality**
 
-- The project's testing contract applies where it has opted into tests.
+- The testing contract applies by default unless the project explicitly opts out (`sdlc/policy/testing`).
 - Edge cases and error paths are addressed or explicitly deferred with a
   meaningful trigger.
 - Definition of Done applies and is not contradicted by the task.
@@ -86,7 +86,6 @@ Gates (all required):
 
 5. **Research complete (when applicable)**
    - Third-party tools, libraries, or integrations have been researched.
-   - Research findings are indexed as third-party docs (global or project).
    - Sources are authoritative and documented in the findings.
    - If no third-party dependencies exist, this gate is automatically satisfied.
    - Triggered when the change introduces or modifies third-party tooling/integrations.

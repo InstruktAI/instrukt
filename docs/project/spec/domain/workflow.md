@@ -30,11 +30,12 @@ commit. Intelligence owns all activity routing in clear prose
 ## Ubiquitous language
 
 - **Factual ledger:** read-only structured observation of a todo's artifacts, digests, stamps, claims, bindings, workspace/git state, open findings, verification dispositions, drift, prerequisites, and gate status.
-- **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned `approvals.prd`/`approvals.task` gates).
+- **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned PRD and task-plan approval gates).
 - **Unified orchestrator:** the single `todo-orchestrator` role routing composable primitives in prose inside one `<slug>/work` worktree (or with no worktree for tasks).
 - **Integration candidate:** an exact published commit SHA on `<slug>/work` carrying an independent reviewer's `build_review` `approve` stamp bound to that exact SHA and current `review-findings` report, and a current verification disposition for that SHA that admits handoff, handed to `integrate` via `--finalize-ready`.
 
-- **Review coverage:** whether every commit the active candidate adds to the canonical branch is an independently approved head, reproduced mechanically from approved or canonical content, a reproduced revert of a failing delivery, or exempted by its author. The active candidate is the integration branch's head while the canonical branch does not contain it (`project/instrukt/spec/feature/workflow/integration-gate`).
+- **Review coverage:** whether every commit the active candidate adds to the canonical branch, whichever parent brought it in, is part of an independently approved head, a merge or documentation fold reproduced mechanically, a reproduced revert of a failing delivery, a reproduced rendering of the repository's agent material, or exempted by its author. The active candidate is the integration branch's head while the canonical branch does not contain it (`project/instrukt/spec/feature/workflow/integration-gate`).
+- **Held candidate:** an active candidate with a commit that is not covered; what follows for it is `project/instrukt/spec/feature/workflow/integration-gate`'s (Review coverage of a candidate).
 
 - **Worktree standing:** whether a todo's worktree on a computer is delivered, idle or under way, derived from the todo's record and the repository.
 
@@ -45,20 +46,38 @@ commit. Intelligence owns all activity routing in clear prose
 
 Workflow also derives the active candidate's review coverage on request, from
 the repository, the independent approvals todo records bind to exact commits,
-work's answer on each other commit's current review evidence and the runner's
-red observation of the canonical head. It is a derived fact and
-workflow stores it nowhere. Its rule belongs to
+work's answer on each other commit's current review evidence, the runner's
+red observation of the canonical head and, for each uncovered commit's named
+authoring session, the runner's answer whether the selected runtime holds it.
+It is a derived fact and workflow stores it nowhere. Its rule, and what
+follows an uncovered commit, belong to
 `project/instrukt/spec/feature/workflow/integration-gate`; the approval it
-earns is work's record and the review it otherwise owes is the runner's
-request.
+earns is work's record, and the author asks, the integrator's notice and the
+candidate review it otherwise calls for are the runner's to carry out
+(`project/instrukt/spec/feature/runner/pull-request-review`).
+
+A rendering of the repository's agent material is reproduced by asking
+publication's one rendering operation to render the parent commit's tree and
+comparing the result with the commit's tree. What that material holds, and
+how it is rendered, are publication's
+(`project/instrukt/spec/domain/publication`); workflow compares trees and
+judges no content. Which repositories' rendering commits coverage recognises
+is stated by the integration gate's rule
+(`project/instrukt/spec/feature/workflow/integration-gate`, Review coverage of
+a candidate).
 
 The current assignment workflow derives for a todo also names the session holding
-its execution claim and states whether the todo waits on a person. Work decides
+its execution claim, states whether the todo waits on a person, and reports the
+todo's current autostart phase (`prep` or `work`) and whether an automatic
+build-entry hold has been released for the current preparation. Work decides
 that wait, by the rule it owns for its `Needs you` marker
 (`project/instrukt/spec/feature/work/github-record`); workflow answers only
 whether an approval gate currently waits for a human, as it does for that
 marker, and relays work's decision and the claim's session from the evidence of
-the same derivation. The runner consumes both for execution observation
+the same derivation. From that evidence it also states whether a role attempt
+of the todo is live: a workspace or child attempt neither released nor
+declared not started. The runner consumes these for phase-gated pickup
+(`project/instrukt/spec/feature/runner/work-dispatch`) and execution observation
 (`project/instrukt/spec/feature/runner/session-continuity`).
 
 Workflow also derives the standing of each todo worktree git lists for a
@@ -91,6 +110,16 @@ its local work branch and its work branch on origin, each for as long as git
 lists it for the project on that computer. It finds them from what git lists
 there, never by reading through delivered work.
 
+### Company entrypoint reproduction
+
+Company rendering coverage invokes publication's entrypoint-only operation on
+the parent tree with the same rendering release and compares the complete
+resulting tree with the proposed rendering commit. Skill/catalog changes are
+outside that operation; equality supplies no coverage for an extra changed path.
+Company proposal admission remains the company owner's answer and exact-head
+candidate rules remain
+`project/instrukt/spec/feature/workflow/integration-gate`.
+CI-generated output authority is the separate commit-policy contract.
 ## Event subjects and origins
 
 - **Name:** `workflow.finalized` (occurrence).
@@ -101,18 +130,24 @@ there, never by reading through delivered work.
 - **Work → workflow:** work supplies `WorkEvidence` and invokes workflow's gate checks on attempt reservation, completion stamps, and `--finalize-ready`.
 - **Runner → workflow:** runner calls `WorkflowAssignments::assignment` on each tick, tracks progress via the factual progress fingerprint, and routes `workflow.finalized` and `runner.ci_completed` to the standing `integrator`.
 - **Docs → workflow:** docs validation checks authored `workflow/workflow.yaml` and procedure role declarations through `FlavorSchema` and `FlavorRoles`.
+- **Runner → workflow (knowledge proposals):** runner routes `runner.proposal_approved` to a company home's standing `integrator`, naming the exact approved head to compose.
 
-- **Workflow → runner (review coverage):** workflow supplies the active candidate's review coverage; the runner supplies the canonical head's CI result as it observed it.
+- **Runner → workflow (ad-hoc worktree submission):** runner routes `runner.worktree_submitted` to an ordinary project's standing `integrator` (never a company home's, which uses `runner.proposal_approved` under `project/instrukt/spec/domain/company`), naming the project, branch, exact submitted head, worktree path, optional submitting session, and submission identity so the integrator can assess and compose the head under `project/instrukt/spec/feature/workflow/integration-gate`.
+- **Publication → workflow (review coverage):** publication supplies its one operation rendering a tree's agent material, from which coverage reproduces a rendering commit.
+
+- **Runtime → workflow:** runtime defines the capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`).
+- **Workflow → runner (review coverage):** workflow supplies the active candidate's review coverage and, for a held candidate, which uncovered commits wait on which session's decision; the runner supplies the canonical head's CI result as it observed it and whether the selected runtime holds a named session.
 - **Work → workflow (review coverage):** work supplies which review evidence is current for a commit and whether a candidate's derived approval is one GitHub does not show yet; the review status a commit carries on GitHub is no input to coverage.
 
 - **Workflow → runner (worktree standing):** workflow supplies each todo worktree's standing on the computer, and what a delivered todo still owes of its worktree and work branch; the runner reclaims by it and derives none of it.
+- **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved scheduled task execution without a todo orchestrator, `waiting_for_human_approval`, or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
 
 ## Governing designs and decisions
 
 - `general/principle/intelligence-boundaries` — code owns facts and integrity invariants; prose owns judgment and routing.
-- `general/principle/trust-and-guardrails` — guardrails exist only where state restoration cannot repair harm (interference, contract violation, human-owned gates).
-- `general/principle/verification-independence` — a pass, fail or blocked disposition, like a build-review approval, comes only from a session that did not produce the change.
-- `general/policy/human-contract` — human-owned approvals (`approvals.prd`, `approvals.task`) remain enforced where configured.
+- `general/principle/trust-and-guardrails` — guardrails exist only where state restoration cannot repair harm (interference, contract violation).
+- `general/principle/verification-independence` — a change is verified only against a standard that originated outside the session that produced it.
+- `general/policy/human-contract` — human-owned approvals of the PRD and the task plan are always enforced.
 
 ## Use cases
 

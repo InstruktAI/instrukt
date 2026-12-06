@@ -1,0 +1,10 @@
+---
+source: crates/instrukt-cli/tests/cases/thread-retention.rs
+expression: pass2
+---
+level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: ExtractionUnavailable }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<plain>\") })"
+level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: Pinned }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<pinned>\") })"
+level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: Protected }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<creator>\") })"
+level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: Protected }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<open>\") })"
+level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: Protected }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<standing>\") })"
+level=INFO logger=instrukt_runner::thread_retention msg="" counts="Some((0, true, 0, 0))" event=thread_retention_cleanup

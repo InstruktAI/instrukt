@@ -11,6 +11,7 @@ use crate::fixtures::documented;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use documented::{project, snippet, sync};
+use sha2::{Digest, Sha256};
 
 /// Command output with the test's temporary directory shown as `[TMP]`.
 fn text(env: &TestEnv, bytes: &[u8]) -> String {
@@ -29,10 +30,44 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
 const CARE: &str = "- acme/principle/care";
 const RULES: &str = "- acme/policy/rules";
 const TERMS: &str = "- acme/concept/terms";
-const BETA: &str = "- beta";
+const GENERAL: &str = "- general";
+
+/// Project `platform`, committed and published: it owns `general`, whose
+/// index expands one spec that `acme`'s procedures read by domain name.
+fn publish_general(env: &TestEnv) {
+    let platform = project(
+        env,
+        "platform",
+        &[
+            (
+                "docs/general/spec/ground.md",
+                snippet(
+                    "spec",
+                    "Ground",
+                    "What every domain stands on.",
+                    "",
+                    &[],
+                    "### Detail\n\nThe ground.\n",
+                ),
+            ),
+            (
+                "docs/general/index.yaml",
+                "compression: off\nexpanded: [general/spec/ground]\n".to_owned(),
+            ),
+        ],
+    );
+    sync(env, &platform);
+}
+
+/// Project `demo` with `files` committed, on a computer where `general` is
+/// published.
+fn demo_project(env: &TestEnv, files: &[(&str, String)]) -> Repo {
+    publish_general(env);
+    project(env, "demo", files)
+}
 
 /// What project `demo` documents: three domains (`acme` and `beta` with an
-/// index, `gamma` without), a third-party doc and two local snippets.
+/// index, `gamma` without) and two local snippets.
 fn demo_files() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -70,7 +105,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Work",
                 "How the work is done.",
                 "activation_trigger: When work arrives.\n",
-                &[RULES, BETA],
+                &[RULES, GENERAL],
                 "Work.\n",
             ),
         ),
@@ -81,7 +116,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Start",
                 "Starts a session.",
                 "role: starter\n",
-                &[RULES, TERMS, BETA],
+                &[RULES, TERMS, GENERAL],
                 "Start.\n",
             ),
         ),
@@ -98,7 +133,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
         ),
         (
             "docs/domain/acme/index.yaml",
-            "description: How acme works.\nexpanded: [acme/procedure/work]\n\
+            "description: How acme works.\ncompression: off\nexpanded: [acme/procedure/work]\n\
              listed: [acme/concept/terms]\n"
                 .to_owned(),
         ),
@@ -115,15 +150,12 @@ fn demo_files() -> Vec<(&'static str, String)> {
         ),
         (
             "docs/domain/beta/index.yaml",
-            "description: What beta holds.\nexpanded: [beta/spec/thing]\n".to_owned(),
+            "description: What beta holds.\ncompression: off\nexpanded: [beta/spec/thing]\n"
+                .to_owned(),
         ),
         (
             "docs/domain/gamma/concept/loose.md",
             snippet("concept", "Loose", "Not on any map.", "", &[], "Loose.\n"),
-        ),
-        (
-            "docs/third-party/tool/guide.md",
-            "---\ndescription: How the tool works.\n---\n\n# Tool guide\n\nUse it.\n".to_owned(),
         ),
         (
             "docs/project/spec/feature/x.md",
@@ -145,7 +177,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
 
 /// Project `demo`, committed and published.
 fn published_demo(env: &TestEnv) -> Repo {
-    let demo = project(env, "demo", &demo_files());
+    let demo = demo_project(env, &demo_files());
     sync(env, &demo);
     demo
 }
@@ -231,79 +263,6 @@ fn an_agent_sees_its_own_project_and_reads_another_projects_local_documentation(
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
-fn an_agent_adds_third_party_documentation() {
-    let env = TestEnv::new();
-    let demo = published_demo(&env);
-
-    let with_third_party = env
-        .run(demo.path(), ["docs", "index", "--third-party"])
-        .success();
-    insta::assert_snapshot!("third-party-index", stdout(&env, &with_third_party));
-
-    let guide = env
-        .run(demo.path(), ["docs", "get", "third-party/tool/guide"])
-        .success();
-    insta::assert_snapshot!("third-party-read", stdout(&env, &guide));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-#[test]
-fn an_agent_reads_the_general_owners_third_party_documentation_as_global() {
-    let env = TestEnv::new();
-    let platform = project(
-        &env,
-        "platform",
-        &[
-            (
-                "docs/general/principle/care.md",
-                snippet("principle", "Care", "Why care matters.", "", &[], "Care.\n"),
-            ),
-            (
-                "docs/third-party/tool/guide.md",
-                "---\ndescription: How the tool works.\n---\n\n# Tool guide\n\nUse it.\n"
-                    .to_owned(),
-            ),
-        ],
-    );
-    sync(&env, &platform);
-
-    let guide = env
-        .run(platform.path(), ["docs", "get", "third-party/tool/guide"])
-        .success();
-    insta::assert_snapshot!("general-owner-third-party-read", stdout(&env, &guide));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-#[test]
-fn the_general_owner_is_known_by_its_claim_even_without_snippets() {
-    let env = TestEnv::new();
-    // `general` is published with an empty index and no snippet: no
-    // index entry names its owner.
-    let platform = project(
-        &env,
-        "platform",
-        &[
-            ("docs/general/index.yaml", String::new()),
-            (
-                "docs/third-party/tool/guide.md",
-                "---\ndescription: How the tool works.\n---\n\n# Tool guide\n\nUse it.\n"
-                    .to_owned(),
-            ),
-        ],
-    );
-    sync(&env, &platform);
-
-    let guide = env
-        .run(platform.path(), ["docs", "get", "third-party/tool/guide"])
-        .success();
-    insta::assert_snapshot!(
-        "general-owner-without-snippets-third-party-read",
-        stdout(&env, &guide)
-    );
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-#[test]
 fn an_agent_is_warned_when_main_is_ahead_of_what_was_published() {
     let env = TestEnv::new();
     let demo = published_demo(&env);
@@ -375,9 +334,9 @@ fn an_agent_asking_for_what_is_not_there_is_told_so() {
 }
 
 /// Procedures with root frontmatter whose closures must refuse: one
-/// requires a pending snippet, one requires what another project stops
-/// publishing ([`ABSENT`]); and an overview requiring a pending snippet,
-/// whose closure leaves it out.
+/// requires a pending snippet, one of the project requires what another
+/// project stops publishing ([`ABSENT`]); and an overview requiring a
+/// pending snippet, whose closure leaves it out.
 fn refused_files() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -392,7 +351,7 @@ fn refused_files() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            "docs/domain/acme/procedure/broken.md",
+            "docs/project/procedure/broken.md",
             snippet(
                 "procedure",
                 "Broken",
@@ -435,10 +394,17 @@ const ABSENT: &str = "docs/elsewhere/spec/absent.md";
 fn published_closures(env: &TestEnv) -> Repo {
     let mut files = demo_files();
     files.extend(refused_files());
+    files.push((
+        "instrukt.yaml",
+        format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    ));
     let absent = env.instrukt_home().join(ABSENT);
     std::fs::create_dir_all(absent.parent().unwrap()).unwrap();
     std::fs::write(&absent, "published elsewhere\n").unwrap();
-    let demo = project(env, "demo", &files);
+    let demo = demo_project(env, &files);
     sync(env, &demo);
     std::fs::remove_file(&absent).unwrap();
     demo
@@ -460,9 +426,9 @@ fn an_agent_starts_a_procedure_with_everything_it_requires_in_one_read() {
     let env = TestEnv::new();
     let demo = published_closures(&env);
 
-    // `start` requires `rules`, `terms` and domain `beta`; both snippets
-    // require `care`, which the closure holds once, and `beta` brings its
-    // expanded `thing`.
+    // `start` requires `rules`, `terms` and domain `general`; both snippets
+    // require `care`, which the closure holds once, and `general` brings
+    // its expanded `ground`.
     let closure = env
         .run(
             demo.path(),
@@ -490,7 +456,7 @@ fn a_closure_whose_required_read_cannot_be_read_is_refused_naming_it() {
     let demo = published_closures(&env);
     insta::assert_snapshot!(
         "closure-refused-unreadable",
-        refused_closure(&env, &demo, "acme/procedure/broken")
+        refused_closure(&env, &demo, "project/demo/procedure/broken")
     );
 }
 
@@ -517,17 +483,6 @@ fn a_closure_is_read_for_exactly_one_snippet() {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
 #[test]
-fn a_closure_of_a_third_party_doc_is_refused() {
-    let env = TestEnv::new();
-    let demo = published_closures(&env);
-    insta::assert_snapshot!(
-        "closure-of-a-third-party-doc",
-        refused_closure(&env, &demo, "third-party/tool/guide")
-    );
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
-#[test]
 fn a_closure_of_any_snippet_leaves_out_and_names_what_cannot_be_read() {
     let env = TestEnv::new();
     let demo = published_closures(&env);
@@ -548,7 +503,7 @@ fn an_agent_reads_a_domain_with_what_it_shows_in_full_and_what_it_lists() {
     let demo = published_demo(&env);
 
     // `acme` expands `work`, which requires `rules` (requiring `care`) and
-    // domain `beta`; it lists `terms` and has the triggered `greet`.
+    // domain `general`; it lists `terms` and has the triggered `greet`.
     let read = env
         .run(demo.path(), ["docs", "get", "--domain", "acme"])
         .success();
@@ -583,7 +538,7 @@ fn an_agent_reading_a_reserved_name_as_a_domain_is_told_the_valid_ones() {
 #[test]
 fn an_agent_finds_where_a_domain_is_authored() {
     let env = TestEnv::new();
-    let demo = project(&env, "demo", &demo_files());
+    let demo = demo_project(&env, &demo_files());
     demo.git([
         "remote",
         "add",
@@ -615,7 +570,7 @@ fn an_agent_finds_the_file_behind_a_snippet_it_read() {
     insta::assert_snapshot!("snippet-source", stdout(&env, &read));
 }
 
-const RUNTIMES: &str = "schema_version: 1\nrunner: {runtime: t3}\n";
+const RUNTIMES: &str = "schema_version: 13\nrunner: {runtime: t3}\n";
 
 /// A machine whose runtime mapping knows one agent CLI.
 fn machine(env: &TestEnv) {
@@ -661,6 +616,69 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
     assert_eq!(
         published, procedure,
         "the published procedure keeps the request"
+    );
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR10
+#[test]
+fn agents_read_compressed_domain_values_in_their_own_sessions() {
+    let mut env = TestEnv::new();
+    machine(&env);
+    let source = snippet(
+        "procedure",
+        "Report",
+        "Reports into the session.",
+        "",
+        &[],
+        "Your session:\n\n<!-- @config: runtime.session_id -->\n\nThen report.\n",
+    );
+    let digest = hex::encode(Sha256::digest(
+        source
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---\n")
+            .unwrap()
+            .1
+            .as_bytes(),
+    ));
+    let compressed = format!(
+        "---\nsource_sha256: {digest}\nmodel: test-model\n---\n- MUST report in this session:\n\n<!-- @config: runtime.session_id -->\n"
+    );
+    let repo = project(
+        &env,
+        "demo",
+        &[
+            ("docs/domain/acme/procedure/report.md", source),
+            (
+                "docs/domain/acme/index.yaml",
+                "description: Acme.\nexpanded: [acme/procedure/report]\n".to_owned(),
+            ),
+            (
+                "docs/_compressed/domain/acme/procedure/report.md",
+                compressed,
+            ),
+        ],
+    );
+    sync(&env, &repo);
+    env.set_env("T3CODE_THREAD_ID", "session-one");
+    let first = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    env.set_env("T3CODE_THREAD_ID", "session-two");
+    let second = env
+        .run(repo.path(), ["docs", "get", "--domain", "acme"])
+        .success();
+    let direct = env
+        .run(repo.path(), ["docs", "get", "acme/procedure/report"])
+        .success();
+    insta::assert_snapshot!(
+        "compressed_domain_values",
+        format!(
+            "FIRST\n{}\nSECOND\n{}\nDIRECT\n{}",
+            stdout(&env, &first),
+            stdout(&env, &second),
+            stdout(&env, &direct)
+        )
     );
 }
 
@@ -837,9 +855,9 @@ fn published_linked_demo(env: &TestEnv) -> Repo {
     }
     files.push((
         "docs/project/index.yaml",
-        "expanded: [project/demo/spec/feature/x]\n".to_owned(),
+        "compression: off\nexpanded: [project/demo/spec/feature/x]\n".to_owned(),
     ));
-    let demo = project(env, "demo", &files);
+    let demo = demo_project(env, &files);
     sync(env, &demo);
     demo
 }
@@ -918,4 +936,217 @@ fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_ed
     let removed = env.run(env.home(), args).success();
     assert_eq!(removed.get_output().stdout, expected);
     insta::assert_snapshot!("project-store-with-source", stdout(&env, &removed));
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR13
+#[test]
+fn an_agent_reads_supported_snippets_after_the_curated_collection_is_retired() {
+    let env = TestEnv::new();
+    let demo = published_demo(&env);
+    let index_path = env.instrukt_home().join("state/index.yaml");
+    let mut legacy: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&index_path).unwrap()).unwrap();
+    legacy["schema_version"] = 3.into();
+    legacy["third_party"] = serde_yaml_ng::from_str(
+        "- id: third-party/tool/guide\n  description: Tool.\n  path: third-party/tool/guide.md\n  source_project: demo\n",
+    ).unwrap();
+    std::fs::write(&index_path, serde_yaml_ng::to_string(&legacy).unwrap()).unwrap();
+    let generated = env.instrukt_home().join("docs/third-party/tool");
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(generated.join("guide.md"), "# Tool\n").unwrap();
+    sync(&env, &demo);
+
+    let listing = env.run(demo.path(), ["docs", "index"]).success();
+    let reading = env
+        .run(demo.path(), ["docs", "get", "acme/policy/rules"])
+        .success();
+    let former = env
+        .run(demo.path(), ["docs", "get", "third-party/tool/guide"])
+        .failure();
+    let selector = env
+        .run(demo.path(), ["docs", "index", "--third-party"])
+        .failure();
+    insta::assert_snapshot!(
+        "retired-collection",
+        format!(
+            "{}\n{}\n{}\n{}",
+            stdout(&env, &listing),
+            stdout(&env, &reading),
+            stderr(&env, &former),
+            stderr(&env, &selector)
+        )
+    );
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14
+#[test]
+fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads_stay_prose() {
+    let mut env = TestEnv::new();
+    machine(&env);
+
+    let unit_for = |doc: &str, body: &str| {
+        let prose = doc.split_once("\n---\n").unwrap().1;
+        let digest = hex::encode(Sha256::digest(prose.as_bytes()));
+        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n{body}")
+    };
+
+    let ground = snippet(
+        "principle",
+        "Ground",
+        "Transitive ambient ground.",
+        "",
+        &[],
+        "Stand on ground.\n",
+    );
+    let core = snippet(
+        "policy",
+        "Core",
+        "Ambient baseline policy.",
+        "",
+        &["- general/principle/ground"],
+        "Follow core.\n",
+    );
+    let extra = snippet(
+        "policy",
+        "Extra",
+        "Non-ambient listed general policy.",
+        "",
+        &[],
+        "Apply extra when needed.\n",
+    );
+    let audit = snippet(
+        "procedure",
+        "Audit",
+        "Audit general doctrine.",
+        "",
+        &["- general/policy/core"],
+        "Run the audit.\n",
+    );
+    let platform = project(
+        &env,
+        "platform",
+        &[
+            (
+                "docs/general/index.yaml",
+                "compression: baseline\nexpanded:\n  - general/policy/core\nlisted:\n  - general/policy/extra\n".to_owned(),
+            ),
+            ("docs/general/principle/ground.md", ground.clone()),
+            ("docs/general/policy/core.md", core.clone()),
+            ("docs/general/policy/extra.md", extra),
+            ("docs/general/procedure/audit.md", audit),
+            (
+                "docs/_compressed/general/principle/ground.md",
+                unit_for(&ground, "- MUST stand on ground\n"),
+            ),
+            (
+                "docs/_compressed/general/policy/core.md",
+                unit_for(&core, "- MUST follow core\n"),
+            ),
+        ],
+    );
+    sync(&env, &platform);
+
+    let rules = snippet(
+        "policy",
+        "Rules",
+        "Domain rules with session config.",
+        "",
+        &[],
+        "Report in session:\n\n<!-- @config: runtime.session_id -->\n",
+    );
+    let local = snippet(
+        "policy",
+        "Local",
+        "Project local policy.",
+        "",
+        &[],
+        "Follow local rules.\n",
+    );
+    let run = snippet(
+        "procedure",
+        "Run",
+        "Run domain work.",
+        "",
+        &[
+            "- general",
+            "- general/policy/extra",
+            "- acme/policy/rules",
+            "- project/demo/policy/local",
+        ],
+        "Execute the run.\n",
+    );
+    let demo = project(
+        &env,
+        "demo",
+        &[
+            (
+                "docs/domain/acme/index.yaml",
+                "description: Acme.\ncompression: baseline\nexpanded:\n  - acme/policy/rules\n"
+                    .to_owned(),
+            ),
+            ("docs/domain/acme/policy/rules.md", rules.clone()),
+            (
+                "docs/_compressed/domain/acme/policy/rules.md",
+                unit_for(
+                    &rules,
+                    "- MUST report in:\n\n<!-- @config: runtime.session_id -->\n",
+                ),
+            ),
+            (
+                "docs/project/index.yaml",
+                "compression: baseline\nexpanded:\n  - project/demo/policy/local\n".to_owned(),
+            ),
+            ("docs/project/policy/local.md", local.clone()),
+            ("docs/project/procedure/run.md", run),
+            (
+                "docs/_compressed/project/policy/local.md",
+                unit_for(&local, "- MUST follow local rules\n"),
+            ),
+        ],
+    );
+    sync(&env, &demo);
+
+    env.set_env("T3CODE_THREAD_ID", "closure-session");
+    let project_closure = env
+        .run(
+            demo.path(),
+            ["docs", "get", "--closure", "project/demo/procedure/run"],
+        )
+        .success();
+    let general_closure = env
+        .run(
+            demo.path(),
+            ["docs", "get", "--closure", "general/procedure/audit"],
+        )
+        .success();
+    let direct_read = env
+        .run(demo.path(), ["docs", "get", "acme/policy/rules"])
+        .success();
+
+    // Damage the published domain unit behind a symlink: closure emits a header
+    // warning and degrades that snippet to prose while local stays compressed.
+    let home_unit = env
+        .instrukt_home()
+        .join("docs/acme/_compressed/policy/rules.md");
+    let outside = env.path("outside-unit.md");
+    std::fs::write(&outside, "- escaped\n").unwrap();
+    std::fs::remove_file(&home_unit).unwrap();
+    std::os::unix::fs::symlink(&outside, &home_unit).unwrap();
+    let degraded_closure = env
+        .run(
+            demo.path(),
+            ["docs", "get", "--closure", "project/demo/procedure/run"],
+        )
+        .success();
+
+    insta::assert_snapshot!(
+        "compressed-closure-and-ambient-omission",
+        format!(
+            "PROJECT_CLOSURE\n{}\nGENERAL_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
+            stdout(&env, &project_closure),
+            stdout(&env, &general_closure),
+            stdout(&env, &direct_read),
+            stdout(&env, &degraded_closure),
+        )
+    );
 }

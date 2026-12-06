@@ -86,6 +86,14 @@ struct ReportArgs {
 pub const QUESTIONS: &str = "\
 Nothing was filed. Face each question before filing this defect:
 
+- Fix in context or file: is the repair documentation-only, or a bounded
+  code change of about five minutes: the approach known, the edit bounded,
+  needing neither a plan, a builder nor a handoff
+  (sdlc/policy/todo-creation-discipline, Fix bounded findings in context)?
+  Then make it yourself now in a short-lived one-off worktree and file
+  nothing; finding it supplies the authority. A change whose correctness is
+  contested belongs in the lifecycle. A company's agent never holds repair
+  authority: for it the answer is always to report.
 - Bug or change: which current contract does the behaviour break? A failure
   shows that something happened, not that it is wrong. Where no current
   contract states otherwise it is not a bug: file a change with
@@ -93,21 +101,10 @@ Nothing was filed. Face each question before filing this defect:
   the behaviour is wanted, and otherwise file nothing. A report whose premise
   is that nothing followed up first establishes whether the sanctioned
   recovery was attempted.
-- Validity: have the intended outcome and every contract it rests on
-  converged, with no pending authoring, review or commit still expected to
-  change them? A todo enters the lifecycle valid
-  (sdlc/policy/todo-creation-discipline); work that has not converged is not
-  filed through this door yet.
-- Fix in context or file: is the repair settled work you already hold
-  authority for: the approach known, the edit bounded, needing neither a
-  plan, a builder nor a handoff, with authority from an explicit execution
-  request, a bounded brief, or a completed human conversation in which every
-  active participant agreed the outcome and the human released the edit
-  (sdlc/policy/todo-creation-discipline, Execute settled code work in
-  context)? Then make it in context and file nothing. Human presence alone
-  supplies no authority, and a change whose correctness is contested belongs
-  in the lifecycle. A company's agent never holds repair authority: for it
-  the answer is always to report.
+- Validity: has the intended outcome converged? A todo enters the lifecycle
+  once its outcome has converged (sdlc/policy/todo-creation-discipline);
+  contracts still to be written or reviewed are preparation work and never
+  delay filing. An outcome still forming is not filed through this door yet.
 - Evidence: an occurrence or a dangerous path in hand
   (sdlc/concept/defect-evidence). Put the observations and their addresses
   first, and keep any causal account apart from them: each transition with
@@ -182,6 +179,7 @@ fn work_at(ctx: &Ctx, root: &std::path::Path) -> anyhow::Result<(Work, ProjectRe
         ctx.home.clone(),
         crate::wiring::environment(ctx)?,
         ctx.clock.shared(),
+        crate::runtimes::registry(),
     );
     let project = work.project_at(root)?;
     Ok((work, project))

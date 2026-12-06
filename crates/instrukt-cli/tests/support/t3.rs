@@ -69,7 +69,8 @@ if args[:3]==['auth','session','issue']:
     expires=(clock_now()+datetime.timedelta(seconds=seconds)).strftime('%Y-%m-%dT%H:%M:%SZ')
     (readiness/'tokens').mkdir(parents=True,exist_ok=True)
     (readiness/'tokens'/(sid+'.json')).write_text(json.dumps({'digest':hashlib.sha256(token.encode()).hexdigest(),'expires':expires,'revoked':False,'scope':scope,'owner':os.getppid(),'label':args[args.index('--label')+1] if '--label' in args else ''}))
-    (readiness/'clock-source').write_text(os.environ.get('INSTRUKT_NOW',''))
+    clock_tmp=readiness/('clock-source.'+str(os.getpid())+'.'+sid+'.tmp')
+    clock_tmp.write_text(os.environ.get('INSTRUKT_NOW','')); clock_tmp.replace(readiness/'clock-source')
     print(token); sys.exit(0)
 if args[:3]==['auth','session','revoke']:
     import time
@@ -182,6 +183,7 @@ def sync_inputs(updated: Thread | None = None) -> None:
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_command_receipts (command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, command_type TEXT, status TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id))')
+        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT)')
         def upsert(table, values):
             columns=[row[1] for row in connection.execute('PRAGMA table_info('+table+')') if row[1] in values]
             updates=','.join(column+'=excluded.'+column for column in columns)
@@ -195,16 +197,22 @@ def sync_inputs(updated: Thread | None = None) -> None:
         threads=[t for t in all_threads() if not updated or t['threadId']!=updated['threadId']]
         if updated: threads.append(updated)
         for thread in threads:
+            at=thread.get('updatedAt') or '2026-11-06T10:00:00Z'
+            native=dict(thread,id=thread['threadId'],createdAt=thread.get('createdAt',at),updatedAt=at,deletedAt=None)
+            native.pop('messages',None);native.pop('checkout',None);native.pop('threadId',None)
+            native.setdefault('lineage',{'parentThreadId':None,'relationshipToParent':None})
+            connection.execute('INSERT OR IGNORE INTO orchestration_v2_projection_threads VALUES(?,?,?,?,?,NULL,NULL,?)',(thread['threadId'],thread['projectId'],thread['title'],native['createdAt'],at,json.dumps(native)))
             if thread.get('commandId'):
                 connection.execute("INSERT OR IGNORE INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,status) VALUES (?,'thread',?,'thread.create','accepted')",(thread['commandId'],thread['threadId']))
             runs=set()
             for index,message in enumerate(thread['messages']):
-                if message['role']!='user': continue
-                identity='fake:'+thread['threadId']+':input:'+str(index)
+                if message['role'] not in ['user','assistant']: continue
+                identity=message.get('id') or ('fake:'+thread['threadId']+(':'+'input' if message['role']=='user' else ':assistant')+':'+str(index))
                 run=message.get('runId')
-                at='2026-11-06T10:00:00Z'
+                at=message.get('updatedAt') or message.get('createdAt') or '2026-11-06T10:00:00Z'
                 payload=dict(message,id=identity,threadId=thread['threadId'],streaming=False,createdAt=at,updatedAt=at)
-                upsert('orchestration_v2_projection_messages',dict(message_id=identity,thread_id=thread['threadId'],role='user',run_id=run,node_id=None,streaming=0,created_at=at,updated_at=at,payload_json=json.dumps(payload)))
+                upsert('orchestration_v2_projection_messages',dict(message_id=identity,thread_id=thread['threadId'],role=message['role'],run_id=run,node_id=None,streaming=0,created_at=at,updated_at=at,payload_json=json.dumps(payload)))
+                if message['role']!='user': continue
                 if run and run not in runs:
                     runs.add(run)
                     if separate_completion and (run!=thread.get('activeRunId') or thread['status']=='idle'):
@@ -226,7 +234,7 @@ def sync_inputs(updated: Thread | None = None) -> None:
         hidden=root/'hide-inputs'
         if hidden.exists():
             for thread in hidden.read_text().split():
-                connection.execute("DELETE FROM orchestration_v2_projection_messages WHERE message_id LIKE ?",('fake:'+thread+':input:%',))
+                connection.execute("DELETE FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user'",(thread,))
 def save(t):
     temporary=root/(t['threadId']+'.'+str(os.getpid())+'.tmp')
     temporary.write_text(json.dumps(t))
@@ -244,8 +252,8 @@ def create_worktree(t,folder,base,branch):
     subprocess.run(['git','-C',t['checkout'],'worktree','add','--quiet']+(['-b',branch] if branch is not None else [])+[str(folder),base],check=True)
     t['worktreePath']=str(folder); t['branch']=base if branch is None else branch; t['base']=base
 if command=='list':
-    # As T3 lists a project's threads: archived ones are left out.
-    threads=[t for t in all_threads() if not t.get('archived')]
+    # As T3 lists a project's threads: archived ones and delegated subagents are left out.
+    threads=[t for t in all_threads() if not t.get('archived') and (t.get('lineage') or {}).get('relationshipToParent')!='subagent']
     if '--project' in flags:
         project=project_for(flags['--project'])
         threads=[t for t in threads if project is not None and (t.get('projectId') or project_for(t['checkout']))==project]
@@ -287,10 +295,12 @@ elif command=='start':
     message=sys.stdin.read() if operands[-1]=='-' else operands[-1]
     project=project_for(checkout)
     if project is None: print('No project contains '+checkout+'.',file=sys.stderr); sys.exit(1)
-    t={'runtimeMode':'full-access','interactionMode':'default','threadId':id,'projectId':project,'title':flags.get('--title','Developer thread'),'status':'running','latestRunId':'run:'+id+':1','activeRunId':'run:'+id+':1','updatedAt':'2026-11-06T10:00:00Z','link':'https://example.test/threads/'+id,'providerInstanceId':flags.get('--provider','codex'),'model':flags.get('--model','gpt-test'),'settled':False,'snoozed':False,'pendingRequestCount':0,'archived':False,'worktreePath':None,'branch':None,'checkout':checkout,'messages':[{'role':'user','text':message,'runId':'run:'+id+':1'}]}
+    initial_msg_id=(launch.get('initialMessage',{}).get('messageId') or launch['commandId']) if launch else ('fake:'+id+':input:0')
+    t={'runtimeMode':'full-access','interactionMode':'default','threadId':id,'projectId':project,'title':flags.get('--title','Developer thread'),'status':'running','latestRunId':'run:'+id+':1','activeRunId':'run:'+id+':1','updatedAt':'2026-11-06T10:00:00Z','link':'https://example.test/threads/'+id,'providerInstanceId':flags.get('--provider','codex'),'model':flags.get('--model','gpt-test'),'settled':False,'snoozed':False,'pendingRequestCount':0,'archived':False,'worktreePath':None,'branch':None,'checkout':checkout,'messages':[{'id':initial_msg_id,'role':'user','text':message,'runId':'run:'+id+':1','requestedAt':'2026-11-06T10:00:00Z','startedAt':'2026-11-06T10:00:00Z','completedAt':None}]}
     # With `queued-start`, the runtime accepts the thread's opening input
     # and keeps it queued: neither entered nor completed.
-    if (root/'queued-start').exists(): t['status']='queued'
+    if (root/'queued-start').exists():
+        t['status']='queued'; t['messages'][0]['startedAt']=None
     # With `prepare-worktree`, a native launch into a new worktree answers
     # while T3 still prepares it: the thread is `preparing` on the requested
     # branch with no worktree path. T3 prepares on its own schedule, not the
@@ -298,7 +308,7 @@ elif command=='start':
     # and recorded only when T3 finishes (`fixture-finish-preparation`).
     preparing=root/'prepare-worktree'
     if '--worktree' in flags and launch and launch['workspaceStrategy']['type']=='worktree' and preparing.exists():
-        t['status']='preparing'; t['branch']=flags.get('--branch',flags['--worktree'])
+        t['status']='preparing'; t['messages'][0]['startedAt']=None; t['branch']=flags.get('--branch',flags['--worktree'])
         pending={'folder':str(root/'worktrees'/id),'base':flags['--worktree'],'branch':flags.get('--branch')}
         (root/(launch['threadId']+'.preparing')).write_text(json.dumps(pending)); preparing.unlink()
     elif '--worktree' in flags:
@@ -343,11 +353,15 @@ elif command=='send':
     if (root/'send-unreachable').exists():
         print('Could not reach the T3 Code server at http://127.0.0.1:3773. connect ECONNREFUSED 127.0.0.1:3773\nAuthorization: Bearer diagnostic-test-secret\n'+text,file=sys.stderr); sys.exit(1)
     command_id=os.environ.get('T3_TEST_COMMAND_ID')
+    rejected_file=root/'rejected-commands'
+    if command_id and rejected_file.exists() and command_id in rejected_file.read_text().splitlines():
+        print('PREVIOUSLY_REJECTED:'+command_id,file=sys.stderr); sys.exit(3)
     reject=root/(operands[0]+'.reject-next-command')
     if command_id and reject.exists():
         reject.unlink()
         with sqlite3.connect(pathlib.Path(os.environ['T3CODE_HOME'])/'userdata/statev2.sqlite') as db:
             db.execute("INSERT INTO orchestration_command_receipts VALUES (?,'thread',?,'message.dispatch','rejected')", (command_id, operands[0]))
+        with rejected_file.open('a') as rf: rf.write(command_id+'\n')
         print('send acknowledgment lost',file=sys.stderr); sys.exit(1)
     hold_submit=root/(operands[0]+'.hold-next-submit')
     held_submit=command_id and hold_submit.exists()
@@ -370,7 +384,8 @@ elif command=='send':
     run='run:'+t['threadId']+':'+str(len(t['messages'])+2)
     if t['status'] in ['idle','completed','stopped','failed','interrupted','cancelled','rolled_back']:
         queued=False; t['latestRunId']=run; t['activeRunId']=run; t['status']='running'
-    t['messages'].append({'role':'user','text':text,'runId':run,'queued':queued,'busy':queued})
+    msg_id=command_id if command_id else ('fake:'+t['threadId']+':input:'+str(len(t['messages'])))
+    t['messages'].append({'id':msg_id,'role':'user','text':text,'runId':run,'queued':queued,'busy':queued,'requestedAt':'2026-11-06T10:00:00Z','startedAt':None if queued else '2026-11-06T10:00:00Z','completedAt':None})
     save(t)
     if command_id:
         receipts.execute('INSERT INTO command_receipts VALUES (?)',(command_id,))
@@ -424,6 +439,9 @@ elif command=='fixture-finish-preparation':
     pending=json.loads(pending_file.read_text())
     t=find(operands[0])
     create_worktree(t,pathlib.Path(pending['folder']),pending['base'],pending['branch'])
+    for m in t.get('messages',[]):
+        if m.get('role')=='user' and not m.get('queued',False):
+            m['startedAt']='2026-11-06T10:00:00Z'
     t['status']='running'; save(t); pending_file.unlink()
 else: sys.exit(2)
 "###;
@@ -754,10 +772,85 @@ impl FakeT3 {
     pub fn set_status(&self, id: &str, value: &str) {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
-        if matches!(value, "idle" | "completed" | "stopped" | "failed") {
+        let terminal = matches!(
+            value,
+            "idle"
+                | "completed"
+                | "stopped"
+                | "failed"
+                | "interrupted"
+                | "cancelled"
+                | "rolled_back"
+        );
+        if terminal {
             self.consume(id);
         }
-        self.change(id, "status", value.into());
+        let mut t = self.read(id);
+        t["status"] = value.into();
+        let latest = t["latestRunId"].as_str().map(str::to_owned);
+        if terminal {
+            t["activeRunId"] = serde_json::Value::Null;
+            if let Some(messages) = t["messages"].as_array_mut() {
+                for message in messages {
+                    if message["role"] == "user" && message["queued"] != true {
+                        let already_terminal = matches!(
+                            message.get("runStatus").and_then(serde_json::Value::as_str),
+                            Some(
+                                "completed"
+                                    | "failed"
+                                    | "interrupted"
+                                    | "cancelled"
+                                    | "rolled_back"
+                            )
+                        );
+                        if !already_terminal {
+                            let run_status = if matches!(
+                                value,
+                                "failed" | "interrupted" | "cancelled" | "rolled_back"
+                            ) && message["runId"].as_str() == latest.as_deref()
+                            {
+                                value
+                            } else {
+                                "completed"
+                            };
+                            message["runStatus"] = run_status.into();
+                            if message
+                                .get("startedAt")
+                                .is_none_or(serde_json::Value::is_null)
+                            {
+                                message["startedAt"] = "2026-11-06T10:00:00Z".into();
+                            }
+                            message["completedAt"] = "2026-11-06T10:00:01Z".into();
+                        }
+                    }
+                }
+            }
+        } else if value == "running"
+            && let Some(ref latest_id) = latest
+        {
+            t["activeRunId"] = latest_id.clone().into();
+            if let Some(messages) = t["messages"].as_array_mut() {
+                for message in messages {
+                    if message["role"] == "user"
+                        && message["runId"].as_str() == Some(latest_id.as_str())
+                    {
+                        message["runStatus"] = "running".into();
+                        message["startedAt"] = "2026-11-06T10:00:00Z".into();
+                        message["completedAt"] = serde_json::Value::Null;
+                    }
+                }
+            }
+        }
+        std::fs::write(
+            self.state.join(format!("{id}.fixture")),
+            serde_json::to_vec(&t).unwrap(),
+        )
+        .unwrap();
+        std::fs::rename(
+            self.state.join(format!("{id}.fixture")),
+            self.state.join(format!("{id}.json")),
+        )
+        .unwrap();
     }
     pub fn consume(&self, id: &str) {
         let resolved = self.native_id(id);
@@ -773,6 +866,9 @@ impl FakeT3 {
             for message in t["messages"].as_array_mut().unwrap() {
                 if message["role"] == "user" && message["queued"] == true {
                     message["queued"] = false.into();
+                    message["runStatus"] = "running".into();
+                    message["startedAt"] = "2026-11-06T10:00:00Z".into();
+                    message["completedAt"] = serde_json::Value::Null;
                     entered = Some(message["runId"].clone());
                 }
             }
@@ -854,11 +950,60 @@ impl FakeT3 {
         let db = self.store();
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests(runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);",
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_transfers(context_transfer_id TEXT PRIMARY KEY,source_thread_id TEXT,target_thread_id TEXT,type TEXT,status TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_events(sequence INTEGER PRIMARY KEY,application_event_version INTEGER,aggregate_kind TEXT,stream_id TEXT,event_type TEXT,payload_json TEXT,command_id TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox(effect_id TEXT PRIMARY KEY,thread_id TEXT,effect_type TEXT,status TEXT,payload_json TEXT);",
         )
         .unwrap();
+        for table in [
+            "orchestration_v2_turn_item_positions",
+            "orchestration_v2_projection_turn_items",
+            "orchestration_v2_projection_nodes",
+            "orchestration_v2_projection_context_handoffs",
+            "orchestration_v2_projection_plans",
+            "mcp_app_model_context",
+            "projection_thread_messages",
+        ] {
+            db.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {table}(thread_id TEXT,payload_json TEXT)"
+            ))
+            .unwrap();
+        }
+        for column in ["origin", "completion_delivery_state"] {
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orchestration_v2_projection_subagents') WHERE name=?1)",
+                [column], |row| row.get(0),
+            ).unwrap();
+            if !exists {
+                db.execute_batch(&format!(
+                    "ALTER TABLE orchestration_v2_projection_subagents ADD COLUMN {column} TEXT"
+                ))
+                .unwrap();
+            }
+        }
+        let messages = db
+            .prepare("SELECT name FROM pragma_table_info('orchestration_v2_projection_messages')")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for (column, kind) in [
+            ("streaming", "INTEGER"),
+            ("created_at", "TEXT"),
+            ("updated_at", "TEXT"),
+        ] {
+            if !messages.iter().any(|found| found == column) {
+                db.execute_batch(&format!(
+                    "ALTER TABLE orchestration_v2_projection_messages ADD COLUMN {column} {kind}"
+                ))
+                .unwrap();
+            }
+        }
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('orchestration_v2_projection_runs')")
             .unwrap()
@@ -876,6 +1021,42 @@ impl FakeT3 {
         }
     }
     /// T3's store, as the fake's server writes it.
+    /// Native tombstones, receipts and outbox work at the runtime boundary.
+    pub fn retention_cleanup(&self, count: usize, cleanup: instrukt_runtime::purge::Cleanup) {
+        use instrukt_runtime::purge::{Cleanup, PurgeCommandId};
+        let db = self.store();
+        let offset = match cleanup {
+            Cleanup::InProgress => 0,
+            Cleanup::Held => 1000,
+            Cleanup::Failed => 2000,
+            Cleanup::Completed => 3000,
+        };
+        for index in 0..count {
+            let id = format!("fixture-cleanup-{}", offset + index);
+            let command = format!(
+                "{}{:064x}",
+                PurgeCommandId::RETENTION_PREFIX,
+                offset + index
+            );
+            let payload = serde_json::json!({"id":id,"title":"retained content","deletedAt":"2026-01-01T00:00:00Z"}).to_string();
+            db.execute("INSERT INTO orchestration_v2_projection_threads(thread_id,title,updated_at,deleted_at,payload_json) VALUES(?1,'retained content','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',?2)", [&id,&payload]).unwrap();
+            db.execute("INSERT INTO orchestration_command_receipts VALUES(?1,'thread',?2,'thread.delete','accepted')", [&command,&id]).unwrap();
+            db.execute("INSERT INTO orchestration_events(application_event_version,aggregate_kind,stream_id,event_type,payload_json,command_id) VALUES(2,'thread',?1,'thread.deleted',?2,?3)", [&id,&payload,&command]).unwrap();
+            let effect = match cleanup {
+                Cleanup::InProgress => Some("running"),
+                Cleanup::Failed => Some("failed"),
+                _ => None,
+            };
+            if let Some(status) = effect {
+                db.execute("INSERT INTO orchestration_v2_effect_outbox(effect_id,thread_id,effect_type,status,payload_json) VALUES(?1,?1,'thread-content.purge',?2,'{}')", [&id,status]).unwrap();
+            }
+        }
+    }
+    pub fn clear_retention_cleanup(&self) {
+        let db = self.store();
+        db.execute_batch("DELETE FROM orchestration_events WHERE stream_id LIKE 'fixture-cleanup-%'; DELETE FROM orchestration_v2_effect_outbox WHERE thread_id LIKE 'fixture-cleanup-%'; DELETE FROM orchestration_command_receipts WHERE aggregate_id LIKE 'fixture-cleanup-%'; DELETE FROM orchestration_v2_projection_threads WHERE thread_id LIKE 'fixture-cleanup-%';").unwrap();
+    }
+
     fn store(&self) -> instrukt_core::state_db::rusqlite::Connection {
         instrukt_core::state_db::rusqlite::Connection::open(
             Path::new(&self.environment["T3CODE_HOME"]).join("userdata/statev2.sqlite"),
@@ -930,6 +1111,29 @@ impl FakeT3 {
             &at,
         );
     }
+    /// Structured human provenance and a correlated finished reply, projected
+    /// by the same fake producer as native sends and thread reads.
+    pub fn human_dialogue_at(&self, id: &str, question: &str, answer: &str, at: &str) {
+        let id = self.native_id(id);
+        let thread = self.read(&id);
+        let input = thread["messages"]
+            .as_array()
+            .and_then(|messages| messages.first())
+            .and_then(|message| message["id"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("fake:{id}:input:0"));
+        let run = thread["latestRunId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("human-run:{id}"));
+        self.change(&id,"messages",serde_json::json!([
+            {"id":input,"role":"user","text":question,"runId":run,"createdBy":"user","creationSource":"web","createdAt":at,"updatedAt":at},
+            {"id":format!("human-reply:{id}"),"role":"assistant","text":answer,"runId":run,"createdBy":"agent","creationSource":"provider","createdAt":at,"updatedAt":at}
+        ]));
+        self.change(&id, "createdAt", at.into());
+        self.settle_at(&id, at);
+        self.store().execute("UPDATE orchestration_v2_projection_threads SET created_at=?2,payload_json=json_set(payload_json,'$.createdAt',?2) WHERE thread_id=?1",[id.as_str(),at]).unwrap();
+    }
     /// A person pins thread `id` at `at`.
     pub fn pin_at(&self, id: &str, at: &str) {
         let resolved = self.native_id(id);
@@ -946,6 +1150,18 @@ impl FakeT3 {
             "'$.opens',json_object('openedAt',?2,'score',1,'picks',json_array())",
             &millis,
         );
+    }
+    /// The persisted dependency shape exercised by the real provider-free
+    /// fork contract; this control performs no provider work.
+    pub fn fork_from(&self, id: &str, source: &str, side_chat: bool) {
+        let lineage = serde_json::json!({"parentThreadId":source,"rootThreadId":source,"relationshipToParent":"fork","sideChat":side_chat});
+        let fork = serde_json::json!({"type":"run","threadId":source,"runId":self.read(source)["latestRunId"]});
+        self.change(id, "lineage", lineage.clone());
+        self.change(id, "forkedFrom", fork.clone());
+        self.project_payload(id, "'$.lineage',json(?2)", &lineage.to_string());
+        self.project_payload(id, "'$.forkedFrom',json(?2)", &fork.to_string());
+        self.store().execute("INSERT INTO orchestration_v2_projection_context_transfers VALUES (?1,?2,?3,'fork','pending','{}')",
+            [format!("fork:{id}"),source.to_owned(),id.to_owned()]).unwrap();
     }
     /// The native ids `t3 thread list --project <checkout> --json` lists.
     pub fn listed(&self, checkout: &std::path::Path) -> Vec<String> {
@@ -971,6 +1187,35 @@ impl FakeT3 {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
         self.change(id, "archived", true.into());
+        self.change(id, "archivedAt", "2026-11-06T10:05:00Z".into());
+    }
+    /// Seeds a delegated subagent child thread in `parent`'s thread family attached
+    /// to `worktree` (omitted from `t3 thread list`, returned by `getThreadFamily`).
+    pub fn spawn_subagent(
+        &self,
+        parent: &str,
+        child: &str,
+        checkout: &Path,
+        worktree: &Path,
+        status: &str,
+    ) {
+        let parent_id = self.native_id(parent);
+        self.seed(child, checkout, "delegated subagent", "subagent task");
+        self.set_status(child, status);
+        self.change(
+            child,
+            "worktreePath",
+            worktree.to_string_lossy().into_owned().into(),
+        );
+        self.change(
+            child,
+            "lineage",
+            serde_json::json!({
+                "parentThreadId": parent_id,
+                "rootThreadId": parent_id,
+                "relationshipToParent": "subagent"
+            }),
+        );
     }
     /// The sessions issued so far, in order: read under the lock the fake's
     /// issue takes to reserve each number, so the count never goes back.
@@ -1056,6 +1301,16 @@ impl FakeT3 {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
         self.read(id)["worktreePath"].as_str().unwrap().into()
+    }
+    pub fn worktree_if_present(&self, id: &str) -> Option<PathBuf> {
+        let resolved = self.native_id(id);
+        let id = resolved.as_str();
+        self.read(id)["worktreePath"].as_str().map(Into::into)
+    }
+    pub fn branch(&self, id: &str) -> Option<String> {
+        let resolved = self.native_id(id);
+        let id = resolved.as_str();
+        self.read(id)["branch"].as_str().map(ToOwned::to_owned)
     }
     pub fn worktree_base(&self, id: &str) -> String {
         let resolved = self.native_id(id);

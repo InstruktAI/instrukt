@@ -14,51 +14,30 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - MUST compose from it at a released version and route improvements and divergences through it -- it is the project's own code, not a stranger's.
 - MUST apply that policy's enforcement in review with `InstruktAI/workflows` as the existing path for generic pipeline logic -- reviewers judge by it.
 
-# General
+## project/instrukt/policy/deployment-authority
 
-## general/principle/trust-and-guardrails
+- release binaries = exclusively CI release automation, compiles with `INSTRUKT_RELEASE_BUILD=1` on release profile; every other build incl. local `cargo build --release` = development.
+- MUST use development builds for local runs/verification through `scripts/dev-instrukt` | isolated `INSTRUKT_HOME`; keep off live home/installed binary (`project/instrukt/spec/feature/configuration/owned-files`).
+- MUST change installed binary via installer then `instrukt install`, boundary backing up home, migrating and restarting runner service onto it (`project/instrukt/spec/feature/runner/module-installation`); repo work leaves installed binary, live home and host services to that path; report broken host to human operator whose incident direction is recovery -- protects reviewed CI release and pre-migration backup, prevents unreleased schema of `~/.instrukt/state/instrukt.db` or owned config disabling installed binary/services.
+- scope = every agent session, developer workflow and script in this repo or on machine running `instrukt`.
+- enforcement = dev binary refuses live home and cannot write live home or installed binary; build script fails release identity on non-release profile; review holds agent instructions, procedures and tooling to rules.
+- exception = recovery human operator directs on broken host, for that incident.
 
-- MUST trust agents; gate only harm restoring state cannot repair: interference (two agents, one object) | contract changed under executor -- rest is brief's direction.
-- NEVER meet irreversible mutation with permission rule; repair state layer (versioning, soft removal) -- gate makes it permanent.
-- MUST read object (holder, phase), NEVER caller rank -- rank drifts.
-- MUST name refusal's door (sanctioned path keeping invariant); on refusal stop, tell someone -- door is path, not decision.
-- focus = brief's operation set, cheap; integrity = interference/contract, on object, no human bypass; involvement record = audit only.
-- NEVER block live human direction via eligible authoring session with agent conflict rules -- process authority governs.
-- MUST widen object model when invariant inexpressible, NEVER add call site -- missing dimension.
+## project/instrukt/principle/one-home-per-concern
 
-# Sdlc
-
-## sdlc/policy/state-storage
-
-- MUST state, before durable state gets a home, its nature (authoritative | derived from a named source | external bookkeeping: fingerprints, cursors, delivery marks | transient), its one writing owner and its loss cost (nothing | recomputation | network transfer | repeated external effect | lost intent) -- the home follows from them.
-- MUST have the owner persist state whose loss forces more than cheap local recomputation when learned, surviving restarts, installs and crashes; process memory holds only what start rebuilds without network or repeated effects, never the only copy -- restarts otherwise cost traffic and duplicated actions.
-- MUST record the intent of an external effect durably before it when its outcome must be recognised -- recovery then completes or recognises it instead of repeating.
-- MUST state how a derived store is rebuilt and the cost, network included; NEVER keep state of another nature inside it -- rebuilding destroys it.
-- state file = small, bounded, one writer, read whole or by key, never queried across; one document per owner and scope, written whole and atomically (beside the previous, renamed over).
-- database = grows without fixed bound, frequent partial updates, several writing processes, queries/indexes, or several records changed in one transaction.
-- write-isolation unit = scope in which writers wait on each other (SQLite: one database file).
-- MUST share a write-isolation unit only within one owning domain with a compatible write pattern; NEVER let background writers (pollers, outboxes, delivery queues, maintenance) share one with a path a person or agent waits on; a domain whose write pattern or lifecycle differs gets its own -- fewer files is no reason; shared waits add latency.
-- MUST name each state's scope (machine | project | home | cluster); state of a responsibility moving between computers moves with it by a defined transfer -- else the new owner rebuilds it.
-- MUST give a growing store its bound and retirement, keeping current state apart from history, logs and outboxes -- retention prunes history, never current state.
-- scope = durable state a delivery introduces, relocates or changes; an existing store is brought in line when the change path touches it or by work for that purpose.
-- enforcement = architecture records each piece of durable state and its review verifies it; work without reviewed architecture records it in the plan; build and commit review reject undeclared state or storage breaking these rules.
-- MAY share one database across its domains, for a tool with no background process whose every write runs in a bounded invocation (a command, or a scheduled run that exits) under one per-computer writer lock; the architecture names the lock as the unit and the invocations that hold it -- the lock already serializes all writers.
-
-# Project
-
-## project/instrukt/policy/checks-and-guards
-
-- MUST check a prerequisite (configuration, credential, published procedure, installed service) where it enters: when written, at install, when the runner starts or takes a change; NEVER handle a missing one while running -- what runs uses only what entry admitted.
-- gate = such an entry check refusing with its door; proof of ownership, a version gate on rebuildable state, or refusing instrukt's own files is no gate.
-- instrukt's own places = the files, service units, crontab line, private Redis config and marked hook sections it generates, each named with its home when that is not `~/.instrukt`.
-- MUST write own places whole on converge, consulting no record of earlier writes; NEVER remove anything because it is remembered as written -- a check on a place only instrukt writes protects nothing.
-- MUST make a part depending on an outside service (runtime, Slack, Redis, network, model provider) retry until it returns and report its state to the operator, except best-effort unavailable notices (`project/instrukt/spec/feature/company/conversations`) and dead-letter announcements (`project/instrukt/spec/feature/runner/event-consumers`); any other failure of a part is a code defect -- outages pass, defects do not.
-- MAY tell a person writing to a company's agent about their request and their own world (their service unreachable, the assistant unavailable a while); NEVER about instrukt internals; what instrukt cannot resolve goes to the operator -- a person acts only on their own world.
-- MUST give each object generation a fixed native start key and thread ID that retries replay -- retries stay one generation.
-- MUST start a new generation automatically for outstanding work after confirmed native archive or deletion, or after an idle thread is confirmed in a runtime project other than its checkout's own; NEVER touch a misplaced thread while it is busy -- wait until idle.
-- native lifecycle = owner of provider detachment; neither a create receipt nor a misplacement rollover guarantees a physical-process exit.
-- NEVER discard a record of older or unknown shape unless its spec names the source that rebuilds it; MUST migrate, never discard or expire, a person's stated choices and restrictions and records of external effects -- discarding is safe only when the rebuild source survives.
-- scope = instrukt's product behaviour (runner, installation, hooks, company messaging, command preconditions), not the todo workflow's own rules; spec and code review enforce it on mechanisms a change adds or touches.
+- home = the one place in instrukt that owns a concern; where something is delivered, retried, queued, scheduled or stored is decided once, in the architecture, and a feature inherits the answer.
+- MUST use the concern's home in every feature -- a table or schedule of one feature's own serves that feature only: the next feature cannot reuse it and the next reader has to learn it.
+- MUST let a fact reach an orchestrator or a standing agent as an event, through the runner; inside a todo, orchestrator and workers work through the runtime.
+- shared homes keep parts decoupled: one replaced, or an outside system connected, without touching the others; measure = connecting a new outside system costs a source declaration and a procedure.
+- MUST read `project/instrukt/design/architecture/homes` and use the home it names before deciding how a fact reaches a session, how a failure is retried, where something waits, when something runs, or where state is kept.
+- MUST return a concern that `project/instrukt/design/architecture/homes` marks as having no home to the dispatcher as an architecture gap, with what the change needs -- the home is designed there, once.
+- NEVER bring a table, queue, schedule or module of the feature's own for a concern that has a home -- a second mechanism is the coupling this principle removes.
+- MUST return a spec that prescribes such a mechanism: it is the defect.
+- MUST keep a change inside a known divergence the map lists in its current shape, adding no state to it; MUST report an unlisted divergence to the dispatcher.
+- local authoritative operational state lives in `state/instrukt.db` (+ optional `state/history.db` for searchable history indexing); NEVER introduce a new per-feature/per-concern SQLite database or build a local pre-effect outbox for third-party SDK/CLI/broker writes (`sdlc/policy/state-storage`).
+- NATS JetStream = single messaging spine for reactive runner features; external connectors = thin protocol adapters translating external traffic to/from internal NATS events, NEVER feature-local queues or retry loops.
+- fast vs shared: a feature's own mechanism builds quicker than extending a home; the cost arrives with the next feature.
+- uniform vs native: inside a todo the runtime already carries the work between an orchestrator and its workers; events do not replace it.
 
 - project/instrukt/spec/verification-substrate: Live verification substrate for instrukt — archetype classification (Rust CLI/daemon/orchestrator), real surfaces, Docker-free isolated-root primitive, concurrency cap, and declared blind spots. — `instrukt docs get project/instrukt/spec/verification-substrate`
 - project/instrukt/policy/reliability-checklist: Diff-triggered live verification checks for instrukt born solely from confirmed real occurrences with auditable evidence, governed by sdlc/policy/live-verification. — `instrukt docs get project/instrukt/policy/reliability-checklist`

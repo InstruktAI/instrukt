@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+expression: "partial[\"failures\"]"
+---
+[
+  {
+    "computer": "aaaaaaaaaaaaaaaa",
+    "operation": "local_search",
+    "detail": "history storage was left behind by an earlier instrukt; run `instrukt install` to back it up and migrate it"
+  }
+]

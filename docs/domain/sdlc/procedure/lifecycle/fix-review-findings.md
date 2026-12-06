@@ -32,7 +32,7 @@ The unified `todo-orchestrator` routes remediation to the owning role. During
 a code build-review loop the target is `review-findings` → code in `<slug>/work`;
 a finding that invalidates an upstream artifact (`prd`, `architecture`,
 `implementation-plan`) is surfaced back to `todo-orchestrator` so it can route
-the owning preparation role rather than having a code fixer silently alter
+the owning preparation role rather than having the builder silently alter
 approved scope.
 
 A finding against a prepare artifact's own narrative does not automatically
@@ -108,7 +108,11 @@ procedure is ever dispatched.
    you fix:
    - Understand the issue and its referenced location.
    - Apply the minimal fix that satisfies the independently validated invariant.
-     The reviewer's closure wording is neither design nor authority for a
+     A fix that removes or narrows code comes before one that adds it; when the
+     finding is against a mechanism no criterion needs, remove the mechanism
+     instead of hardening it. Before committing, compare the fix's added volume
+     with the finding: growth beyond what closing it requires is scope
+     expansion. The reviewer's closure wording is neither design nor authority for a
      mechanism. You may not fold reviewer conjecture, or your own, into the artifact:
      every mechanism you add is defensible from authorized intent or from a
      principle applied to verified substrate, or it is invention.
@@ -128,7 +132,7 @@ procedure is ever dispatched.
 4. **Leave the verdict to the reviewer.** Do not change the verdict in the
    findings artifact. Your "Dispositions" section is remediation evidence; the
    continuing reviewer re-evaluates the target against it, updates the report,
-   and stamps the arithmetic verdict. A fixer-written `APPROVE` bypasses
+   and stamps the arithmetic verdict. A producer-written `APPROVE` bypasses
    reviewer authority and the bounded convergence contract.
 
 5. **Commit worktree state when target files changed.** Everything edited in

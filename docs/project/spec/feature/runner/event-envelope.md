@@ -15,7 +15,7 @@ the runner owns envelope shape and the generated catalog. Consumers own reaction
 
 | Attribute | Contract |
 | --- | --- |
-| `id` | Nonempty occurrence identity; a retryable occurrence keeps its ID and distinct occurrences have distinct IDs. Neither SQLite seq nor Redis entry ID is this identity. |
+| `id` | Nonempty occurrence identity; a retryable occurrence keeps its ID and distinct occurrences have distinct IDs. Neither SQLite seq nor a stream sequence is this identity; publication carries it as the message identity, so a retry is dropped as a repeat. |
 | `type` | Dotted owner-qualified name. New platform types use `instrukt`; producing domains own their vocabulary. Existing `runner.*` and `workflow.*` remain declared vocabulary. External types use the producer's domain and name. |
 | `source` | Stable emitting computer identity. Ingress is the source of relayed requests. |
 | `subject` | One nonempty typed reference naming the thing concerned; every current producer states it. |
@@ -122,6 +122,32 @@ The `runner.attention.*` types of
 `project/instrukt/spec/feature/runner/fleet-attention` are occurrence. Each
 names the todo it concerns as subject; a condition between todos names the
 others as related references.
+
+`runner.candidate_held` is occurrence. Its subject names the integration
+branch, and the candidate commit stays in data.
+
+`instrukt.installation.release_held` is state (`delivery_kind: state`, version
+`1`, `origin: none` matching platform-home subscriptions on the emitting
+computer via local transport). Its subject is `install:<computer>/instrukt`
+(`ReferenceKind::Install`), its related references carry
+`release:InstruktAI/instrukt/<held_tag>` (`ReferenceKind::Release`), and its
+data holds `channel`, `active_release`, `held_release`, `held_tag`,
+`repository`, and optional `release_url`
+(`project/instrukt/spec/feature/runner/self-update`).
+
+`runner.worktree_submitted` is state (`delivery_kind: state`, version `1`,
+project origin `project:<slug>`, `home_owner: unresolved`). Its subject is
+`repository_ref:<project>/refs/heads/<branch>`, so distinct branches carry
+independent subjects while rapid re-submissions of the same branch coalesce
+before handover. Its data declares `project` (string), `branch` (string),
+`head` (string), `worktree` (string), `session` (nullable string), and
+`submission_id` (string), and its related reference kind is `session`
+(populated from the actual caller session when present). Its occurrence
+identity derives deterministically from `("runner.worktree_submitted",
+project, submission_id)` so a deliberate re-submission of the same `head`
+after review approval produces a fresh occurrence while transport retries of
+one submission retain the same ID
+(`project/instrukt/spec/feature/runner/worktree-submission`).
 
 ### Platform lifecycle states
 
@@ -270,7 +296,7 @@ And a declaration without a recognized classification is invalid
 
 - A person home is vocabulary only; its resolution fails visibly. A company origin names the company home of that name. Project-owner metadata stays unresolved and supplies no owner registry.
 - Reference vocabulary does not install the subsystems it names. Signal emitters and correlation are outside this port.
-- Cross-version compatibility is between compatible instrukt codecs; no fleet negotiation or pre-release legacy-wire compatibility is claimed.
+- Cross-version compatibility is between compatible instrukt codecs; fleet capability advertisement, capability-gated retirement, and breaking-protocol boundaries belong to `project/instrukt/spec/feature/runner/computer-fleet-compatibility`. No pre-release legacy-wire compatibility is claimed.
 
 ## See Also
 

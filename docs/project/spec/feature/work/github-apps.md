@@ -30,7 +30,7 @@ the GitHub boundary verifies the configured actor against GitHub.
 The actual recorded session role selects `roles.<role>.github_app` in
 `~/.instrukt/agents.yaml`. Work recorded under a retired split orchestrator role
 (`prepare-orchestrator`, `work-orchestrator`) selects the current mapping of
-`todo-orchestrator`, the role agents migration replaces the split entries with.
+`todo-orchestrator`, which stands for both split roles.
 An omitted mapping uses `github.project_app`, including an unknown role resolved
 through `default`. No per-task model override,
 command argument or profile order selects the GitHub actor. Background issue,
@@ -43,8 +43,8 @@ login/account association or runtime permission mode.
 
 | Profile reference | Shipped identity | Responsibility |
 | --- | --- | --- |
-| `project` | `instruktai[bot]` | Issues, their artifacts, bugs and the board; roles without a specific mapping. |
-| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests and bot-authored commits. |
+| `project` | `instruktai[bot]` | Issues, their artifacts, bugs, the board, code's fixed mention replies and safety-screening escalation notices; roles without a specific mapping. |
+| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests, bot-authored commits, and `todo-orchestrator` replies to admitted GitHub mentions on issues, pull-request conversations and pull-request review threads (`issues: write`, `contents: write`, `pull_requests: write`). |
 | `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles and their native GitHub reviews. |
 
 The shipped role compositions live in the shipped `agents.yaml` defaults under
@@ -67,10 +67,13 @@ carried in a configuration report, repo file or assignment brief.
 
 Setup verifies the App installation reaches the project's repository and has
 the permissions required by the operation: issues/artifacts and board
-maintenance, code/pull-request authoring, or reviews/check observation as
-applicable. Missing installation, permissions or an API capability remains an
-explicit incomplete setup with its repair door. No personal token or `gh`
-login is silently substituted for the selected App.
+maintenance (`Operation::Record`: `issues: write`, `contents: read`,
+`pull_requests: read`), code/pull-request authoring and orchestrator mention
+replies (`Operation::Author`: `contents: write`, `pull_requests: write`,
+`issues: write`), or reviews/check observation as applicable. Missing
+installation, permissions (including missing `issues: write` on the author App)
+or an API capability remains an explicit incomplete setup with its repair door.
+No personal token or `gh` login is silently substituted for the selected App.
 
 ### Installation credentials
 
@@ -108,8 +111,10 @@ command-wide. What a failure stops depends on the operation it interrupts:
   stops the command's remaining GitHub requests; a local failure keeps the
   todo's remaining reflection in that pass pending with the cause, and the pass
   continues with the next todo.
-- Board setup at the start of reflection: when it cannot obtain the board
-  account's credential or the board, board updates stay pending with the cause;
+- Board setup at the start of a reflection pass that touches the board
+  (`project/instrukt/spec/feature/work/github-record`): when it cannot obtain
+  the board account's credential or the board, board updates stay pending with
+  the cause;
   a rate limit stops the command's remaining GitHub requests, and any other
   cause leaves the rest of reflection running.
 - A todo's board update: its failure is kept for that update's own retry; a
@@ -185,13 +190,12 @@ an exemption is not.
 | Evidence | Records | Recorded by |
 | --- | --- | --- |
 | Head verdict | An independent review's outcome for one commit: the commit, the pinned base the review started from and whether that base lies on the canonical branch, the verdict, the complete report, the reviewing session, the review request it answers when it answers one, and which of the reviewed commits name no authoring session. | The reviewing session, with `instrukt review record`. |
-| Exemption | The decision that a commit owes no independent review under `general/policy/commits`, with its stated basis, the session that declared it when one resolves, and whether the commit names an authoring session. | The commit's author, with `instrukt review exempt`. |
+| Exemption | The decision that a commit owes no independent review under `general/policy/commits`, with its stated basis, the session that declared it when one resolves, and whether the commit names an authoring session. | The commit's author: when committing, with `instrukt repo commit --exempt` (`project/instrukt/spec/feature/repository/attributed-commit`, Review routing), or afterwards with `instrukt review exempt`. |
 | Derived approval | Workflow's finding that an integration candidate's content is covered (`project/instrukt/spec/feature/workflow/integration-gate`), with the canonical head it was derived against and every covering item. | The runner's tick, through work's command contract. No agent command records one. |
 
 | Command | Contract |
 | --- | --- |
-| `instrukt review record --head <sha> --base <sha> --verdict approve\|needs_work --report <file\|->` | Records the calling session's head verdict of the commits after the base up to the head. |
-| `instrukt review record --head <sha> --base <sha> --verdict approve --report <file\|-> --reviewer <session>` | Records the approving head verdict that the named session reached, entered by the calling session as that session's standing result (A handed-over approval). |
+| `instrukt review record --head <sha> --base <sha> --verdict approve\|needs_work --report <file\|->` | Records the calling reviewing session's head verdict of the commits after the base up to the head. |
 | `instrukt review exempt --commit <sha> --basis <text>` | Records an exemption for a commit the canonical branch does not contain yet. |
 | `instrukt review show <sha>` | What this computer holds for the commit: its head verdict with its versions and with whether it stands here, was handed off by an export or was set aside by an import; its exemption and its derived approval, or a derived approval the tick withdrew with the commit found uncovered; each of these with its pinned base and where it was recorded; every publication with its state and the cause of an outstanding or refused one; and a verdict recognised as already published where this computer holds none. |
 | `instrukt review export --to <file>` | Hands the project's review evidence that stands on this computer off into one file (Evidence when the serving computer changes). |
@@ -203,6 +207,23 @@ judges its own findings again, as when the author disputes them with evidence
 and no new commit. The latest version is current and earlier ones are kept as
 history.
 
+A head verdict's versions are numbered from one in the order they are
+recorded, and `instrukt review show` names each by its number.
+
+The session that recorded the current version of a commit's verdict that
+stands here is that commit's reviewer of record. Work answers it with the
+commit's verdict, and `instrukt review show` names it. A verdict this computer
+handed off or set aside has no reviewer of record here. Inside the same
+`state/instrukt.db` transaction that records a verdict version,
+`instrukt review record` appends `runner.review_recorded` to `events` and
+announces it to local NATS after commit so the runner's NATS event spine
+delivers it to asking sessions and subscribed procedures without a separate
+verdict-notice writer (`project/instrukt/spec/feature/runner/requested-review`). A
+revision whose verdict equals the current one is admitted on the same terms as
+one that changes it (Admission of review evidence, Settlement). A reviewer
+records each dispute it judges as a revision
+(`sdlc/procedure/lifecycle/work/review-commits`).
+
 A verdict and an exemption are separate facts of a commit. Recording, importing
 or publishing one never replaces, hides or retires the other, and work's answer
 on a commit reports both.
@@ -213,47 +234,19 @@ admission. Recording needs no opt-in; publication does (Verdict publication).
 
 ### Admission of review evidence
 
-`instrukt review record` admits a verdict only when all of these hold. They are
-facts of the reviewed commit and of the reviewing session's recorded relation
-to it, and they bind every caller, a session without a role included
-(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
-
-| Invariant | Rule | The refusal names |
-| --- | --- | --- |
-| Repository | `--head` is the full id of a commit present in the repository of the project the caller stands in. | The commit and the project. |
-| Reviewer | The reviewing session is the caller, a session the selected runtime adapter recognises, resolved as for an attributed commit (`project/instrukt/spec/feature/repository/attributed-commit`). With `--reviewer` it is the named session (A handed-over approval). | That no session resolves. |
-| Request | Read from the runner (`project/instrukt/spec/feature/runner/pull-request-review`). While a request for exactly this project and commit is queued, selected or handed over, the review is that request's: only the session it was handed over to records it, and every other caller is refused, also while no session holds it yet. A commit with no such request is unrequested, and its verdict is a one-off review's whoever reviewed, a session whose request has ended included. | The request with its standing, and the session that holds it once it was handed over. |
-| Range | The pinned base is fixed by instrukt and the caller cannot narrow it. A request of the commit, live or ended, carries the pinned base the runner selected for it (`project/instrukt/spec/feature/runner/pull-request-review`). For a commit that has had no request, work pins the head's merge base with the canonical branch, as `sdlc/procedure/lifecycle/work/review-commits` pins its candidate, and refuses a head that has none. A verdict whose pinned base does not lie on the canonical branch is recorded as not covering that branch. A later version of a settled commit keeps the pinned base of the version it replaces. `--base` states where the review started and is admitted when it is the pinned base or one of that base's ancestors. | The pinned base. |
-| Independence | No commit after the pinned base up to the head names the reviewing session in its `Session:` trailer. | The commits that name the reviewing session. The door is a review by a session none of them names. |
-| Settlement | This computer holds no verdict of the commit, or the verdict is a revision: the commit's verdict stands here, the caller is the session that recorded the current version, and, where a review request for this commit reached that session, the turn the session has in progress when it offers the verdict was not opened by such a request. | The settled verdict and `instrukt review show`; for the session that recorded it, which of the answers below applied; for a verdict this computer handed off, the export and its door (Evidence when the serving computer changes). |
-| Report | A non-empty report is supplied. It is stored whole with the version. | The missing report. |
-
-A review request is answered in the turn it opened. A verdict the settling
-session offers in such a turn, for a commit that is already settled, answers
-that request a second time. Only a session that a request of the commit
-reached can be in such a turn, so work reads the commit's requests first
-(`project/instrukt/spec/feature/runner/pull-request-review`).
-
-| The commit's requests | The settling session's offer |
+| Fact | Rule |
 | --- | --- |
-| None was handed over to that session, and none that delivery selected is still to be handed over | Is admitted as a revision from the stores alone. The reviewer of a commit that never had a request is always in this row. |
-| One was handed over to that session, or one that delivery selected is still to be handed over | Is decided by which input opened the turn the session has in progress when it offers the verdict. |
+| Repository | `--head` names the full SHA of a commit held by the project repository. |
+| Reviewer | The calling session resolves to a native session and records its own verdict directly. |
+| Range | The first verdict pins the request's recorded base, or the head's merge base with the canonical branch. Revisions keep that pinned base. `--base` accepts the pinned base or an ancestor. A pinned base outside the canonical branch is recorded as non-covering. |
+| Independence | The reviewing session must differ from every authoring session named by a `Session:` trailer in the pinned range. The refusal lists matching commits. |
+| Settlement | The first verdict establishes the settlement. The same reviewing session may revise a verdict that stands locally. A different reviewer or a locally handed-off settlement is refused. |
+| Report | A non-empty report is retained whole with its digest. |
 
-Which input opened that turn is the runner's answer. Every other verdict is
-admitted or refused from the stores alone.
-
-| The runner answers | The offered verdict |
-| --- | --- |
-| Something other than a review request for this commit opened that turn | Is admitted as a revision. |
-| A review request for this commit opened that turn | Is refused; no version is recorded. |
-| The session has no turn in progress | Is refused; a revision is recorded within a turn of its session. |
-| The runtime cannot say | Is asked for again until the command's own wait has passed, and is then refused. No version is recorded, and the refusal names the runtime that could not answer and its door: the same command with the same report, once the runtime answers. |
-
-Every offered verdict is thus recorded or refused within the command's wait,
-and a commit either has a current verdict or has none. A revision is the
-commit's current version from the write that records it, and work answers the
-commit by it before anything of it is published. Until then the earlier
-version is current and stays published.
+A first verdict can record the number of the request already associated with
+the reviewing session. Request standing and live runtime activity do not
+control recording. A revision becomes current when the write commits.
+Earlier versions remain readable.
 
 A commit without a `Session:` trailer names no session, and that is its true
 state (`general/concept/lineage-vs-authorship`). Work refuses nothing on that
@@ -275,7 +268,11 @@ names that session. When the commit names none, the exemption is admitted as
 the caller's declaration and recorded with the declaring session, when one
 resolves, and with the fact that the commit names no session; work neither
 refuses it for that nor supplies an author. An exemption counts in candidate
-coverage alone and never gives a commit a review status.
+coverage alone and never gives a commit a review status. The commit command
+hands an author's no-review choice to this same admission once the commit
+exists, as that caller's exemption; it is admitted, refused and recorded
+exactly as `instrukt review exempt` would be, in the same store under the same
+lock.
 
 A derived approval is admitted only for the fetched integration head while the
 canonical branch does not contain it, and only with the coverage finding it
@@ -292,47 +289,6 @@ each tick before anything of the approval is written
 
 A derived approval that GitHub shows as the commit's status is withdrawn by
 nothing.
-
-### A handed-over approval
-
-An approval its reviewing session returned through native messaging and did
-not record is entered by another session.
-`instrukt review record --reviewer <session>` names the reviewing session; the
-entering session supplies the head, the base and the report, and adds no
-judgment of the reviewed change.
-
-The command is the entering session's statement that the report is the named
-session's result for the head as it stands: it read that session's
-conversation from the return of the report to its end and found no later
-result for the head and no withdrawal. Whether a later message replaces,
-withdraws or only mentions an approval is read by that session and is not
-computed (`general/principle/intelligence-boundaries`). Work records the
-statement with the entering session and establishes these facts beside it.
-
-| Established by work | Rule |
-| --- | --- |
-| The return | The named session's conversation is read through the runner (`project/instrukt/spec/feature/runner/history`). A message that session itself authored names the full head commit together with the SHA-256 digest of the supplied report. Other digests in that message, and what other messages name, decide nothing. |
-| The base | The base the entering session supplies is named, as a full commit, in such a message or in the supplied report. |
-| The verdict | The supplied report ends in the approving verdict line, in the form `sdlc/procedure/lifecycle/review` fixes for a report. A needs-work result is not admitted this way. |
-| The entering session | It resolves as the Reviewer row resolves a caller, is not the named session, and no commit after the pinned base up to the head names it in its `Session:` trailer. |
-| The commit | Repository, Request, Range, Independence and Report hold as above with the named session as the reviewing session, and the commit has no verdict. |
-
-A reviewing session returns the reviewed head with its report's digest and
-keeps the base with the report
-(`sdlc/procedure/lifecycle/work/review-commits`). What work establishes is
-that this report is the named session's own, for this head and this range.
-That it still stands is established by the statement and by nothing else: the
-identifiers of a conversation admit no approval on their own, and no command
-enters one without a session that states it.
-
-The verdict is recorded as the named session's, with the entering session and
-its statement, and counts like any other head verdict. A conversation that
-cannot be read, no authored message that names the head together with this
-report's digest, a base named in neither place, a report without that verdict
-line, and an entering session that is the named session or that a reviewed
-commit names each leave the approval unrecorded, and the refusal names which.
-The named session records its own result without `--reviewer`. A head whose
-approval is not entered owes its review like any other.
 
 ### Verdict publication
 
@@ -425,7 +381,7 @@ workflow's finding names it.
 | A finalized commit approved in its todo's record | The todo, the build-review approval bound to that exact commit and its report's digest, and the todo's pull request when that approval was reflected there as a review (`project/instrukt/spec/feature/work/github-record`). |
 | A reviewed preparation head approved in its todo's record | The todo, that approval bound to the exact commit and its report's digest (`project/instrukt/spec/feature/work/stamps`). No pull-request review exists for it and none is cited. |
 | An exempted commit | The commit, the exemption's basis and who declared it. |
-| A reproduced merge, documentation fold or revert | The commits it was reproduced from, named as reproduced. |
+| A reproduced merge, documentation fold, revert or rendering of the repository's agent material | The commits it was reproduced from, named as reproduced. |
 
 Every eligible pull request at a commit thus receives its own native review
 from the commit's one verdict: the pull request a request was addressed to and
@@ -433,15 +389,21 @@ every other alike. One that becomes eligible at that head later is owed it
 then, and so is one that was closed or made a draft before its review was
 written and is eligible at the same head again.
 
-An unavailable GitHub leaves a publication outstanding with its cause, and the
-next tick retries it. A destination GitHub refuses, such as a pull request
-closed before its review was written, is recorded as refused with its cause and
-is not retried while what was observed of it holds; the refusal ends when the
-destination is owed again.
+Publication and recognition operate directly through `octocrab` using
+conditional HTTP requests (`If-None-Match`) backed by `state/instrukt.db`'s
+`request_validators` table (so unchanged commits and pull requests return `304
+Not Modified` at zero rate quota), writing missing pull-request reviews and
+commit statuses directly without a local pre-effect publication mirror
+(`sdlc/policy/state-storage`). Transient GitHub errors log a warning and retry
+on the next tick; permanent 4xx refusals on one destination log a warning and
+proceed to other destinations. Rare crash-window duplicates between GitHub
+accepting a write and the process crashing are tolerated.
 
 A computer that holds no evidence for an eligible head recognises the verdict
-the reviewer bot published last for that commit. It reads the reviewer bot's
-own publications for exactly that commit, each verified by the bot's identity.
+the reviewer bot published last for that commit via those same conditional
+`octocrab` reads, returning recognised commits in memory for that pass so
+observation asks no review for them without persisting a separate local
+recognition mirror.
 
 | Read | Counts when |
 | --- | --- |
@@ -496,72 +458,41 @@ and a head with none that counts is owed its review.
 
 ### Review evidence storage
 
-| Store | Holds | Written by | Write-isolation unit |
-| --- | --- | --- | --- |
-| `state/review.db` | The head verdicts recorded on or imported to this computer, each with its versions, their reports and their moments, and with whether it stands here, was handed off by an export or was set aside by an import; exemptions; and imported derived approvals. | `instrukt review record`, `exempt`, `export` and `import` only: commands their caller waits on. | `state/review.lock` |
-| `state/review-publication.db` | The derived approvals the tick recorded, with their coverage; each withdrawal of a derived approval, of one an import brought as well, with the commit found uncovered and when it was withdrawn; per current verdict and destination what GitHub shows of it, with the cause of an outstanding or refused one; and the verdicts recognised as already published, each with its state, name, moment and review body. | The tick only. | `state/review-publication.lock` |
+All authoritative local review evidence lives in `state/instrukt.db` under
+`state/writer.lock` using short WAL transactions (never held across Git, GitHub
+or runtime I/O), and readers take no lock
+(`project/instrukt/spec/feature/work/state-database`,
+`sdlc/policy/state-storage`):
 
-No background work writes the evidence store and no command a caller waits on
-writes the publication store, so no command waits behind a tick
-(`sdlc/policy/state-storage`). Neither store takes the state database's writer
-lock, and readers take no lock. The publication store refers to evidence by
-commit and version and shares no transaction with the evidence store. What it
-holds of GitHub is held with the name and the moment GitHub shows, so a
-verdict whose moment an import moved is owed again at each destination. It is
-read again when it is missing, and whether the integration
-head is covered now is derived again. Two things in it are obtained from
-nowhere else and are kept there until they are retired: the derived approval
-of a candidate the canonical branch has since taken, and each withdrawal with
-the commit found uncovered. Whether a derived approval was withdrawn is read
-from there by every reader of a commit's current verdict. Which head verdict
-of a commit is current is read from the evidence store alone.
+| Tables in `state/instrukt.db` | Holds |
+| --- | --- |
+| `review_settlements`, `review_versions` | Head verdicts recorded on or imported to this computer, each with its versions, reports, moments, and standing (`stands`, `handed_off`, or `set_aside`). |
+| `review_exemptions` | Per-commit exemptions recorded by `instrukt review exempt` or `instrukt repo commit`. |
+| `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
 
-A withdrawal is the record of what one tick did and why, and that tick's write
-is its only copy. A later derivation answers another question: whether the
-integration head of its own tick is covered by the evidence of its own tick.
-That is another candidate once the integration branch has moved and other
-evidence once a head was revised. No derivation returns that an approval was
-withdrawn, when, or for which commit. The tick writes the withdrawal as the
-act itself: the approval is withdrawn from that write on. It is history from
-then and is retired like other history, and it stays on the computer whose
-tick recorded it: an export carries no withdrawn approval and no withdrawal.
-Losing a withdrawal loses that account and causes no publication: an approval
-that reads as not withdrawn again and that GitHub does not show is derived
-again before anything of it is written.
+No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
+exist. Conditional ETag validators for GitHub publication and recognition reads
+live in `state/instrukt.db`'s `request_validators` table and are pruned alongside
+retired evidence history.
 
-Evidence is current for as long as it can still admit something. The head
-verdict that stands here is current, in its current version, while the
-canonical branch does not contain the commit, whether or not a branch still
-reaches it: the status GitHub keeps for the commit admits it wherever it is
-proposed again. An exemption is current while the canonical branch does not
-contain the commit and a branch of the project still does; an outstanding
-publication until it is published or refused; a derived approval while its
-candidate is the integration head and it was not withdrawn. Everything else
-is history: replaced versions, withdrawn derived approvals, a verdict an
-export handed off or an import set aside, evidence of a commit the canonical
-branch contains, an exemption of a commit no branch reaches any more, and
-completed publications. History is retired after a retention period. Current
-evidence and outstanding publications are never retired by age, so the
-evidence store keeps one current verdict for every reviewed commit that has
-not reached the canonical branch. A current head verdict rests on no history:
-its current version carries its own verdict, report, reviewing session,
-pinned base and moment from the write that recorded or imported it, so
-retiring the version it replaced, or a verdict it was chosen over, changes
-nothing of it. The evidence store retires its history inside a recording
-command and reads nothing of the publication store for it; the publication
-store retires its history inside a tick.
+Evidence is current for as long as it can still admit something: a standing
+head verdict while the canonical branch does not contain the commit; an
+exemption while the canonical branch does not contain the commit and a branch
+still reaches it; a derived approval while its candidate is the integration
+head and it was not withdrawn. Everything else is history (replaced versions,
+withdrawn derived approvals, handed-off or set-aside verdicts, merged-commit
+evidence, unreachable exemptions) and is retired after the retention period.
 
 ### Evidence when the serving computer changes
 
-Both stores belong to one computer. GitHub carries the two publications and no
-evidence, so review evidence reaches another computer through an export and an
-import of the evidence store and through nothing else. A transfer runs one
-way: from the computer that writes the file to the one that imports it.
+Review evidence belongs to one computer's `state/instrukt.db`. GitHub carries
+the two publications and no evidence, so review evidence reaches another
+computer through `instrukt review export` and `instrukt review import` alone.
 
 | Command | Contract |
 | --- | --- |
-| `instrukt review export --to <file>` | Writes one snapshot of the project's review evidence that stands on this computer: the current version of every head verdict that stands here, as it was recorded and with its moment; every current exemption; and every derived approval it keeps that was not withdrawn; with what is not yet published and what concerns commits GitHub does not have. It holds `state/review.lock`, so a recording command falls wholly before the snapshot or wholly after it. The file declares the digest of its content. It is complete on disk before the hand-off is committed, and with that commit the exported verdicts are handed off. |
-| `instrukt review import <file>` | Takes in an export, holding `state/review.lock`, commit by commit. A file whose content does not match the digest it declares is refused whole. It removes nothing the importing computer holds. |
+| `instrukt review export --to <file>` | Writes one snapshot of the project's review evidence that stands on this computer: the current version of every head verdict that stands here, as it was recorded and with its moment; every current exemption; and every derived approval in `review_derived_approvals` that was not withdrawn; with what is not yet published and what concerns commits GitHub does not have. It reads and commits the hand-off in `state/instrukt.db` under `state/writer.lock`, so a recording command falls wholly before the snapshot or wholly after it. The file declares the digest of its content. It is complete on disk before the hand-off is committed, and with that commit the exported verdicts are handed off. |
+| `instrukt review import <file>` | Takes in an export into `state/instrukt.db` under `state/writer.lock`, commit by commit. A file whose content does not match the digest it declares is refused whole. It removes nothing the importing computer holds. |
 | `instrukt review import <file> --standing imported\|held` | The same, and states which verdict stands for every commit of which the file and this computer hold two different ones. |
 
 A handed-off verdict is history on the exporting computer. That computer
@@ -619,12 +550,10 @@ until GitHub is found to show them or they are written. Evidence of a commit
 the importing repository does not hold is kept and is published once GitHub
 has the commit.
 
-Neither command needs the project to be opted in, waits for GitHub or takes
-the publication lock. An export reads the derived approvals the tick recorded,
-and which of them were withdrawn, from the publication store as every reader
-of it does, without a lock. An import reads the file and the evidence store
-alone. Both write the evidence store alone, under `state/review.lock`: an
-import keeps there the derived approvals a file carried.
+Neither command needs the project to be opted in or waits for GitHub. Both
+read and write Work's review tables (`review_settlements`, `review_versions`,
+`review_exemptions`, and `review_derived_approvals`) in `state/instrukt.db`
+under `state/writer.lock` in short WAL transactions.
 
 A computer that starts serving a project without an import holds no evidence.
 It recognises what the reviewer bot already published on eligible heads
@@ -674,6 +603,22 @@ Making the company's GitHub administrator an administrator of the repository
 adds them with administrator permission. GitHub adds a member of the owning
 organisation at once; anyone else receives an invitation from GitHub, and
 holds administrator access once they accept it.
+
+A company repository admitted for automatic review needs one more
+credential for its knowledge proposals:
+
+| Credential | Identity | Permissions | Used for |
+| --- | --- | --- | --- |
+| Proposal pull requests | The identity the `company-agent` role selects | Write access to pull requests, read access to contents | Opening a knowledge proposal's pull request. |
+
+Work answers its readiness as it answers automatic review's, by requesting
+the credential with exactly those permissions: met; unmet, a finding naming
+the App, the repository, the missing permission and the configuration repair
+door; or GitHub cannot be asked. It is a readiness of its own, apart from
+automatic review's, and it is never the reviewer identity. Verification
+writes no state. What an unmet or unaskable answer withholds is the runner's
+(`project/instrukt/spec/feature/runner/pull-request-review`, Knowledge
+proposals in a company home).
 
 ## Use cases
 
@@ -766,22 +711,6 @@ But a later head of that pull request carries no status from that verdict
   for the retention period. No later derivation gives it again, and it is in
   no export: a computer that serves next derives the candidate's coverage for
   itself and holds no account of an earlier withdrawal.
-- A handed-over approval is admitted only from a conversation instrukt can
-  still read and with a report that ends in the fixed verdict line. Work
-  establishes that the named session returned that report for that head. That
-  the result still stands is the entering session's statement after reading
-  that conversation; work records it and verifies nothing of it.
-- A revision offered in a turn that a review request for the same commit
-  opened is refused; the reviewing session records it in another turn. The
-  answer rests on the input that opened the turn, so a request that a runtime
-  steers into a running turn is not seen by it
-  (`project/instrukt/spec/feature/runner/pull-request-review`).
-- While the runtime cannot say which input opened the turn a revision is
-  offered in, the revision is refused and the earlier version stays current.
-  GitHub keeps showing that version and enforces by it: where it approved, a
-  required review check on the commit stays met until the reviewing session
-  records the revision once the runtime answers. Only a session that a review
-  request of the commit reached is asked that question.
 - While a candidate's needs-work verdict is admitted and its failure status
   not yet published, GitHub still shows the earlier approving status and would
   accept the push; the candidate's failed result is what holds it back

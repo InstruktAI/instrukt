@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::common::github::{FakeGitHub, PullSeed};
 use crate::common::{Repo, TestEnv};
 use crate::fixtures::documented::{snippet, sync};
-use crate::fixtures::runtime::{FakeRuntime, global_layer};
+use crate::fixtures::runtime::{FakeRuntime, global_layer_with};
 
 /// The GitHub repository of the project.
 pub const REPOSITORY: &str = "acme/demo";
@@ -44,14 +44,14 @@ impl Reviewed {
         let github = FakeGitHub::start();
         github.add_repo(REPOSITORY);
         let rt = FakeRuntime::new(&env, "rt", false);
-        global_layer(&env, "events: true", &[&rt]);
+        global_layer_with(&env, "", &[&rt], "ticks: off\n");
         github.configure(&env);
         env.set_env("GITHUB_TOKEN", "test-token");
         let repo = env.git_repo("demo");
         repo.write(
             "instrukt.yaml",
             &format!(
-                "schema_version: {}\nproject: demo\nmodules: {{events: true}}\ngithub: {{repository: {REPOSITORY}}}\n",
+                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\ngithub: {{repository: {REPOSITORY}}}\n",
                 instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         );
@@ -61,7 +61,7 @@ impl Reviewed {
                 "procedure",
                 "Review Commits",
                 "Review a committed head independently and record the verdict.",
-                "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\nparameters:\n  - name: slug\n    required: false\n",
+                "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\n  - runner.review_requested\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\nparameters:\n  - name: slug\n    required: false\n",
                 &[],
                 "Review the head.\n",
             ),

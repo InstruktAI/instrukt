@@ -3,14 +3,16 @@
 //! context's library API; behavior lives in the libraries.
 
 pub mod agents;
+pub mod backup;
 pub mod blueprint;
 pub mod company;
 pub mod config;
-pub mod discuss;
 pub mod docs;
 pub mod eval;
 pub mod events;
+pub mod fleet;
 pub mod history;
+pub mod is_safe;
 pub mod mcp;
 pub mod repository;
 pub mod review;
@@ -20,7 +22,9 @@ pub mod specs_trace;
 pub mod sync;
 pub mod todo;
 pub mod todo_flow;
+pub mod todo_reply;
 pub mod webhooks;
+pub mod workspace;
 
 use std::process::ExitCode;
 

@@ -13,6 +13,7 @@ use std::path::Path;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use instrukt_core::repository::{Hook, SyncOutcome};
+use sha2::{Digest, Sha256};
 
 /// A computer whose `PATH` holds the built `instrukt`, as an installed one
 /// would: an adopted repository's hook sections and docs filter call it by
@@ -73,7 +74,7 @@ fn docs_repository(env: &TestEnv, name: &str, domains: &[&str], rule: &str) -> s
             )
             .write(
                 &format!("{}/index.yaml", common::position_dir(domain)),
-                &format!("{description}expanded:\n  - {domain}/policy/rules\n"),
+                &format!("{description}compression: off\nexpanded:\n  - {domain}/policy/rules\n"),
             );
     }
     author.commit("doctrine");
@@ -98,7 +99,7 @@ fn consumer(env: &TestEnv) -> Repo {
     app.write("instrukt.yaml", &layer("app", ""))
         .write(
             "docs/project/index.yaml",
-            "expanded:\n  - project/app/concept/way\n",
+            "compression: off\nexpanded:\n  - project/app/concept/way\n",
         )
         .write(
             "docs/project/concept/way.md",
@@ -160,13 +161,90 @@ fn a_developer_gives_their_computer_its_doctrine() {
         home.join(".gemini/antigravity-cli/settings.json"),
     )
     .unwrap();
-    let remote = docs_repository(&env, "doctrine", &["general", "sdlc"], "Test first.");
+    let remote = docs_repository(
+        &env,
+        "doctrine",
+        &["general", "sdlc", "company-base", "company-base-extra"],
+        "Test first.",
+    );
+    let author = env.clone_repo(&remote, "release-author");
+    let company_policy = author.read("docs/domain/company-base/policy/rules.md");
+    let digest = hex::encode(Sha256::digest(
+        company_policy.split_once("\n---\n").unwrap().1.as_bytes(),
+    ));
+    let company_index = "# yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json\n\
+        description: Company-only release knowledge.\nskill: false\n\
+        expanded: [company-base/policy/rules]\n";
+    let metadata = "plugin_description: Company knowledge.\nskill_description: Company work.\n";
+    let company_unit =
+        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n- MUST test first\n");
+    author
+        .write("docs/domain/company-base/index.yaml", company_index)
+        .write(
+            "docs/domain/company-base/_publication/company.yaml",
+            metadata,
+        )
+        .write(
+            "docs/_compressed/domain/company-base/policy/rules.md",
+            &company_unit,
+        )
+        .write(
+            "docs/domain/company-base-extra/index.yaml",
+            "description: The company-base-extra doctrine\ncompression: off\nskill: false\n\
+             expanded: [company-base-extra/policy/rules]\n",
+        );
+    author.commit("keep release knowledge separate from ordinary doctrine");
+    author.git(["push", "--quiet", "origin", "main"]);
     let app = consumer(&env);
 
     // When the developer clones and adopts the docs repository, the sync
     // succeeds.
     let (doctrine, synced) = adopt(&env, &remote, "doctrine");
     let synced = synced.success();
+
+    let published = env.instrukt_home().join("docs");
+    assert!(!published.join("company-base").exists());
+    assert!(
+        published
+            .join("company-base-extra/policy/rules.md")
+            .is_file()
+    );
+    assert!(
+        !env.instrukt_home()
+            .join("state/publication/claims/company-base.yaml")
+            .exists()
+    );
+    assert_eq!(
+        std::fs::read(doctrine.path().join("docs/domain/company-base/index.yaml")).unwrap(),
+        company_index.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(
+            doctrine
+                .path()
+                .join("docs/domain/company-base/policy/rules.md")
+        )
+        .unwrap(),
+        company_policy.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(
+            doctrine
+                .path()
+                .join("docs/domain/company-base/_publication/company.yaml")
+        )
+        .unwrap(),
+        metadata.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(
+            doctrine
+                .path()
+                .join("docs/_compressed/domain/company-base/policy/rules.md")
+        )
+        .unwrap(),
+        company_unit.as_bytes()
+    );
 
     // Its doctrine is published.
     let domains = env.run(app.path(), ["docs", "index"]).success();
@@ -288,34 +366,24 @@ fn workflow_consumer(env: &TestEnv) -> Repo {
 
 // spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
 #[test]
-fn validating_a_project_whose_workflow_domain_is_unpublished_names_it() {
+fn validating_or_publishing_a_project_whose_workflow_domain_is_unpublished_names_it() {
     let env = machine();
     let app = workflow_consumer(&env);
 
     let refused = env.run(app.path(), ["docs", "validate"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
-}
-
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
-#[test]
-fn publishing_a_project_whose_workflow_domain_is_unpublished_names_it() {
-    let env = machine();
-    let app = workflow_consumer(&env);
-
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
-}
 
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
-#[test]
-fn publishing_reads_the_todos_switch_from_committed_main_not_the_working_tree() {
-    let env = machine();
-    let app = workflow_consumer(&env);
+    // Publishing reads the todos switch from committed main, not the
+    // working tree.
     app.write(
         "instrukt.yaml",
-        &layer("app", "workflow: {domain: flows}\n"),
+        &layer(
+            "app",
+            "modules: {todos: false}\nworkflow: {domain: flows}\n",
+        ),
     );
-
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
 }
@@ -341,20 +409,12 @@ fn dependent_consumer(env: &TestEnv) -> Repo {
 
 // spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
 #[test]
-fn validating_a_snippet_that_requires_an_unpublished_domain_names_it() {
+fn validating_or_publishing_a_snippet_that_requires_an_unpublished_domain_names_it() {
     let env = machine();
     let app = dependent_consumer(&env);
 
     let refused = env.run(app.path(), ["docs", "validate"]).failure();
     insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
-}
-
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
-#[test]
-fn publishing_a_snippet_that_requires_an_unpublished_domain_names_it() {
-    let env = machine();
-    let app = dependent_consumer(&env);
-
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }

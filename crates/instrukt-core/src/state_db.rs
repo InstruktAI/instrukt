@@ -1,40 +1,44 @@
 //! The state database `~/.instrukt/state/instrukt.db`
 //! (`project/instrukt/spec/feature/work/state-database`): one SQLite file in
 //! WAL journal mode holding the local work record and the runner's state.
-//! Retained history is not here: it lives in the runner's history store, and
-//! moving it out of an earlier database is the only history use of this one.
+//! Retained history is not here: it lives in the runner's history store.
 //!
 //! instrukt is its only writer. Every write runs while the process holds
 //! the per-computer writer lock `~/.instrukt/state/writer.lock`; SQLite's
 //! own locking is not the serialization contract. Opening for writing
-//! applies the pending migrations, each in its own transaction that also
-//! sets `PRAGMA user_version`; a reader of older state first takes that same
-//! migration path. A database
-//! newer than this build knows is refused.
+//! creates an absent database and brings it to the current version in one
+//! transaction. A database older than this build is refused for reading and
+//! writing with the `instrukt install` door; only the upgrade boundary
+//! applies its pending migrations, each in its own transaction that also
+//! sets `PRAGMA user_version`. Caller resolution alone reads older state as
+//! found. A database below the baseline, or newer than this build knows, is
+//! refused.
 //!
 //! The work context owns the file, its migrations and the work tables; the
 //! runner context owns the runner tables. Both reach the file through this
 //! module, which sits in core because both depend on core.
 //!
-//! The machinery is described by [`Store`] — file, lock, migrations and the
+//! The machinery is described by [`Store`] — file, lock, schema and the
 //! name its errors use — so another context's store reuses the same opening,
 //! protection, WAL, migration, refusal and snapshot reading; [`StateDb`] and
 //! [`StateRead`] are the state database's users of it.
 
+mod _backup;
 mod _schema;
 mod _snapshot;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use _schema::Migration;
+pub use _backup::{integrity_check, online_backup, quick_check};
+pub use _schema::{Migration, Schema};
 pub use rusqlite;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::fsx::{FsError, LockGuard};
-use crate::home::Home;
+use crate::home::{Home, StoreAccess};
 
 /// How long a writer waits for another instrukt process holding the
 /// writer lock.
@@ -47,10 +51,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 /// The name the state database's errors use.
 const STATE_DATABASE: &str = "the state database";
 
-/// The schema version this build writes: the number of migrations it
-/// ships.
+/// The schema version this build writes.
 pub fn schema_version() -> u32 {
-    _schema::MIGRATIONS.len() as u32
+    _schema::SCHEMA.version()
 }
 
 /// The state database could not be opened, migrated, read or written.
@@ -66,6 +69,24 @@ pub enum StateDbError {
         path.display(), crate::INSTALLER_COMMAND
     )]
     Newer {
+        path: PathBuf,
+        found: u32,
+        known: u32,
+    },
+    #[error(
+        "the state database at {} is at schema version {found}, older than the {baseline} this instrukt can bring forward",
+        path.display()
+    )]
+    Older {
+        path: PathBuf,
+        found: u32,
+        baseline: u32,
+    },
+    #[error(
+        "the state database at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
+        path.display()
+    )]
+    Behind {
         path: PathBuf,
         found: u32,
         known: u32,
@@ -120,6 +141,26 @@ pub enum StoreError {
         found: u32,
         known: u32,
     },
+    #[error(
+        "{store} at {} is at schema version {found}, older than the {baseline} this instrukt can bring forward",
+        path.display()
+    )]
+    Older {
+        store: &'static str,
+        path: PathBuf,
+        found: u32,
+        baseline: u32,
+    },
+    #[error(
+        "{store} at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
+        path.display()
+    )]
+    Behind {
+        store: &'static str,
+        path: PathBuf,
+        found: u32,
+        known: u32,
+    },
     #[error("{} is a symbolic link; link the instrukt home or state/ directory instead", path.display())]
     Symlink { path: PathBuf },
     #[error(transparent)]
@@ -130,6 +171,15 @@ pub enum StoreError {
         path: PathBuf,
         message: String,
     },
+    /// A rollback journal an interrupted write left, which only opening
+    /// the store through SQLite recovers: a writer, a live read and the
+    /// upgrade boundary recover it, and a reader that reads the files itself
+    /// refuses it with this door.
+    #[error(
+        "{store} at {} holds the rollback journal of an interrupted write; run `instrukt install` to recover it",
+        path.display()
+    )]
+    RollbackPending { store: &'static str, path: PathBuf },
 }
 
 impl StoreError {
@@ -157,9 +207,23 @@ impl From<StoreError> for StateDbError {
             StoreError::Newer {
                 path, found, known, ..
             } => Self::Newer { path, found, known },
+            StoreError::Older {
+                path,
+                found,
+                baseline,
+                ..
+            } => Self::Older {
+                path,
+                found,
+                baseline,
+            },
+            StoreError::Behind {
+                path, found, known, ..
+            } => Self::Behind { path, found, known },
             StoreError::Symlink { path } => Self::Symlink { path },
             StoreError::Lock(error) => Self::Lock(error),
-            ref invalid @ StoreError::Invalid { ref path, .. } => Self::Invalid {
+            ref invalid @ (StoreError::Invalid { ref path, .. }
+            | StoreError::RollbackPending { ref path, .. }) => Self::Invalid {
                 message: invalid.to_string(),
                 path: path.clone(),
             },
@@ -167,15 +231,31 @@ impl From<StoreError> for StateDbError {
     }
 }
 
+/// Callback computing compact `packet_ref` from `(content, boundary)` during
+/// schema v51 backfill without inverting crate dependencies.
+pub type PacketRefFn<'a> = dyn Fn(&str, &str) -> Option<String> + Sync + 'a;
+
+/// Context supplied at the upgrade boundary to schema migrations that reconcile
+/// pre-read state or call bounded-context helpers without inverting crate
+/// dependencies.
+#[derive(Default)]
+pub struct StateMigrationContext<'a> {
+    /// Pre-read `MAX(retained_until)` per `(company, connector)` from legacy
+    /// `state/connector-read-back.sqlite` before migration v51 runs.
+    pub legacy_read_back_watermarks: BTreeMap<(String, String), i64>,
+    /// Optional function computing compact `packet_ref` from `(content, boundary)`
+    /// when backfilling pre-v51 `conversation_messages` into `conversation_turns`.
+    pub packet_ref: Option<&'a PacketRefFn<'a>>,
+}
+
 /// One SQLite store reached through this module: its file, how its writers
-/// take turns, the migrations it ships (its schema version is their count)
-/// and the name its errors use.
+/// take turns, the schema it ships and the name its errors use.
 #[derive(Clone)]
 pub struct Store {
     pub name: &'static str,
     pub file: PathBuf,
     pub lock: StoreLock,
-    pub migrations: &'static [Migration],
+    pub schema: Schema,
 }
 
 /// How a store's writers take turns.
@@ -191,101 +271,207 @@ pub enum StoreLock {
     Exclusive(PathBuf, Duration),
 }
 
-/// Which copy of a store a migration brings forward.
-#[derive(Debug, Clone, Copy)]
-enum Image {
-    /// The store's file itself: the new version is durable.
-    File,
-    /// An in-memory image, such as an inspection read's copy of the file;
-    /// the file keeps its version.
-    Memory,
-}
-
-/// What reading a store found when it holds a schema.
-pub enum Read {
-    /// A connection at the store's current schema version.
-    Current(Connection),
-    /// The store is at an older schema version; it is brought forward
-    /// through [`StoreDb::open`] before it is read.
-    Behind,
+/// What an open or read does with a store at or above its baseline and
+/// older than this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    /// Refuse it, directing to `instrukt install`: every ordinary read and
+    /// write.
+    Refuse,
+    /// Take it as found: caller resolution reads it, the upgrade boundary
+    /// migrates it.
+    Admit,
 }
 
 impl Store {
-    fn state(home: &Home) -> Self {
+    /// The state database (`state/instrukt.db` under `state/writer.lock`).
+    pub fn state(home: &Home) -> Self {
         Self {
             name: STATE_DATABASE,
             file: home.state_db_file(),
             lock: StoreLock::Reentrant(home.writer_lock_file()),
-            migrations: _schema::MIGRATIONS,
+            schema: _schema::SCHEMA,
         }
     }
 
     /// The schema version this build writes for the store.
     pub fn version(&self) -> u32 {
-        self.migrations.len() as u32
+        self.schema.version()
     }
 
-    /// Opens the store for reading without its lock; `None` when no file
-    /// (or no schema) exists yet, which is empty state. With `snapshot`, an
-    /// existing file is read without opening it on disk or creating
-    /// sidecars, and older state is brought forward in memory only — unless
-    /// this process has opened the file through SQLite, which then reads it
-    /// live and permits queries only. A live read finds older state
-    /// [`Read::Behind`]. A newer store is refused.
-    pub fn read(&self, snapshot: bool) -> Result<Option<Read>, StoreError> {
+    /// Refuses a stored schema version `found` of the file at `path` that
+    /// is newer than this build knows or below its baseline, and one older
+    /// than this build unless `behind` admits it; `0` is a store not created
+    /// yet. The one owner of the version rule for every read, open and
+    /// inspection.
+    fn admit(&self, path: &Path, found: u32, behind: Behind) -> Result<(), StoreError> {
+        let known = self.version();
+        if found > known {
+            return Err(StoreError::Newer {
+                store: self.name,
+                path: path.to_path_buf(),
+                found,
+                known,
+            });
+        }
+        if found != 0 && found < self.schema.baseline.get() {
+            return Err(StoreError::Older {
+                store: self.name,
+                path: path.to_path_buf(),
+                found,
+                baseline: self.schema.baseline.get(),
+            });
+        }
+        if found != 0 && found < known && behind == Behind::Refuse {
+            return Err(StoreError::Behind {
+                store: self.name,
+                path: path.to_path_buf(),
+                found,
+                known,
+            });
+        }
+        Ok(())
+    }
+
+    /// The migration an existing store owes before this build can use it:
+    /// `Some((found, known))` for one at or above its baseline and older than
+    /// this build, `None` when it is absent, not created yet or current. A
+    /// newer store, or one below its baseline, is refused.
+    pub fn pending(&self) -> Result<Option<(u32, u32)>, StoreError> {
+        let Some(found) = self.stored_schema()? else {
+            return Ok(None);
+        };
+        self.admit(&self.file, found, Behind::Admit)?;
+        let known = self.version();
+        Ok((found != 0 && found < known).then_some((found, known)))
+    }
+
+    /// The schema version the store's file holds, read without migrating it,
+    /// taking its lock or copying it; `None` when no file exists yet. A
+    /// process that has not opened the file through SQLite reads the version
+    /// from the file's header and its write-ahead log, within the subset of
+    /// SQLite's file format `project/instrukt/spec/feature/work/state-database`
+    /// declares, creating no side file; one that has reads it from a live
+    /// connection that permits queries only.
+    pub fn stored_schema(&self) -> Result<Option<u32>, StoreError> {
         let path = &self.file;
         refuse_database_links(self.name, path)?;
         if !path.exists() {
             return Ok(None);
         }
-        let copied = if snapshot {
-            _snapshot::read(self.name, path)?
-        } else {
-            None
+        if let Some(found) = _snapshot::user_version(self.name, path)? {
+            return Ok(Some(found));
+        }
+        let conn = open_live(self.name, path)?;
+        conn.pragma_update(None, "query_only", true)
+            .map_err(StoreError::sqlite(self.name, path))?;
+        stored_version(&conn, self.name, path).map(Some)
+    }
+
+    /// Whether a writer could open and write the store, asked of the file
+    /// system with access(2) alone: no descriptor is opened and nothing is
+    /// written. An existing store needs its file writable and its folder
+    /// writable and searchable, since SQLite keeps its log and shared memory
+    /// beside it; a store not created yet needs the nearest existing folder
+    /// its first writer creates into.
+    pub fn writable(&self) -> bool {
+        use rustix::fs::{Access, access};
+        let folder = Access::WRITE_OK | Access::EXEC_OK;
+        if self.file.exists() {
+            let parent = self.file.parent().unwrap_or(Path::new("."));
+            return access(&self.file, Access::WRITE_OK).is_ok() && access(parent, folder).is_ok();
+        }
+        self.file.parent().is_some_and(crate::fsx::dir_writable)
+    }
+
+    /// Opens the store for reading without its lock; `None` when no file
+    /// (or no schema) exists yet, which is empty state. The connection
+    /// permits queries only and nothing is migrated, on disk or in memory: a
+    /// store older than this build is refused with the `instrukt install`
+    /// door, as are a newer one and one below its baseline. A
+    /// [`StoreAccess::Snapshot`] read takes an in-memory image without
+    /// opening the file on disk or creating side files, unless this process
+    /// has opened it through SQLite, which then reads it live; a
+    /// [`StoreAccess::Live`] read opens it through SQLite. Either refuses a
+    /// store before SQLite opens it, when this process has not opened it,
+    /// except that a Live read of a store holding an interrupted write's
+    /// rollback journal opens it through SQLite first, which rolls the
+    /// journal back, and refuses it after that; a Snapshot read refuses such
+    /// a store with [`StoreError::RollbackPending`].
+    pub fn read(&self, access: StoreAccess) -> Result<Option<Connection>, StoreError> {
+        self.read_with(access, Behind::Refuse)
+    }
+
+    /// Opens the store for reading as found: as [`Store::read`], except that
+    /// a store older than this build, at or above its baseline, is read as
+    /// it stands. Caller resolution reads this way, and only what every
+    /// version from the baseline on holds unchanged.
+    pub fn read_as_found(&self, access: StoreAccess) -> Result<Option<Connection>, StoreError> {
+        self.read_with(access, Behind::Admit)
+    }
+
+    fn read_with(
+        &self,
+        access: StoreAccess,
+        behind: Behind,
+    ) -> Result<Option<Connection>, StoreError> {
+        let path = &self.file;
+        refuse_database_links(self.name, path)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        let copied = match access {
+            StoreAccess::Snapshot => _snapshot::read(self.name, path)?,
+            StoreAccess::Live => match _snapshot::user_version(self.name, path) {
+                Ok(Some(0)) => return Ok(None),
+                Ok(Some(found)) => {
+                    self.admit(path, found, behind)?;
+                    None
+                }
+                // SQLite's own open below rolls an interrupted write's
+                // journal back; its version is admitted after that.
+                Ok(None) | Err(StoreError::RollbackPending { .. }) => None,
+                Err(error) => return Err(error),
+            },
         };
-        let image = copied.is_some();
-        let mut conn = match copied {
+        let conn = match copied {
             Some(conn) => {
                 configure(&conn, self.name, path)?;
                 conn
             }
             None => open_live(self.name, path)?,
         };
+        conn.pragma_update(None, "query_only", true)
+            .map_err(StoreError::sqlite(self.name, path))?;
         let found = stored_version(&conn, self.name, path)?;
-        let known = self.version();
         if found == 0 {
             return Ok(None);
         }
-        if found > known {
-            return Err(StoreError::Newer {
-                store: self.name,
-                path: path.clone(),
-                found,
-                known,
-            });
-        }
-        if image {
-            migrate_store(&mut conn, self, Image::Memory)?;
-        } else if found < known {
-            return Ok(Some(Read::Behind));
-        }
-        if snapshot {
-            conn.pragma_update(None, "query_only", true)
-                .map_err(StoreError::sqlite(self.name, path))?;
-        }
-        Ok(Some(Read::Current(conn)))
+        self.admit(path, found, behind)?;
+        Ok(Some(conn))
     }
 }
 
 /// A live connection to the store at `path`, without its lock. It is
 /// opened for writing, as every holder of the file opens it, so that the
-/// open never reads the file outside SQLite to admit it at the fence.
+/// open never reads the file outside SQLite to admit it at the fence. Every
+/// caller permits queries only, and leaves the store's files as it found
+/// them: a write-ahead log it found is left for a writer to checkpoint, and
+/// one SQLite creates for it is removed again when it closes.
 fn open_live(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
+    let found_log = _snapshot::sidecar(path, "-wal").exists();
     let conn = crate::fsx::open_database(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(StoreError::sqlite(store, path))?;
+    if found_log {
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .map_err(StoreError::sqlite(store, path))?;
+    }
     configure(&conn, store, path)?;
     Ok(conn)
 }
@@ -343,9 +529,49 @@ pub struct StoreDb {
 }
 
 impl StoreDb {
-    /// Takes the store's lock and opens its file, creating it and applying
-    /// every pending migration.
+    /// Takes the store's lock and opens its file, creating an absent store at
+    /// its current version; an existing store older than this build is
+    /// refused with the `instrukt install` door, before its lock is waited
+    /// for. A store holding an interrupted write's rollback journal is
+    /// opened under its lock instead, which rolls the journal back, and is
+    /// refused there.
     pub fn open(store: &Store) -> Result<Self, StoreError> {
+        Self::open_with(store, Behind::Refuse, &StateMigrationContext::default())
+    }
+
+    /// Takes the store's lock, opens its file and applies every pending
+    /// migration: the upgrade boundary's open.
+    pub fn open_migrating(store: &Store) -> Result<Self, StoreError> {
+        Self::open_migrating_with(store, &StateMigrationContext::default())
+    }
+
+    /// Takes the store's lock, opens its file and applies every pending
+    /// migration with caller-supplied upgrade context.
+    pub fn open_migrating_with(
+        store: &Store,
+        ctx: &StateMigrationContext<'_>,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(store, Behind::Admit, ctx)
+    }
+
+    fn open_with(
+        store: &Store,
+        behind: Behind,
+        ctx: &StateMigrationContext<'_>,
+    ) -> Result<Self, StoreError> {
+        // A store this build refuses is refused before its lock is waited
+        // for, which an earlier release's running process may hold, also
+        // when this process has already opened it, as caller resolution
+        // does; the check under the lock below stays the authority.
+        // An interrupted write's journal is rolled back by the open below,
+        // which then admits the version under the lock.
+        if behind == Behind::Refuse {
+            match store.stored_schema() {
+                Ok(Some(found)) => store.admit(&store.file, found, behind)?,
+                Ok(None) | Err(StoreError::RollbackPending { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
         let lock = match &store.lock {
             StoreLock::Reentrant(file) => {
                 Held::Reentrant(WriterLock::acquire_file(store.name, file)?)
@@ -366,15 +592,7 @@ impl StoreDb {
         let mut conn = crate::fsx::open_database(&path, OpenFlags::default())
             .map_err(StoreError::sqlite(store.name, &path))?;
         let found = stored_version(&conn, store.name, &path)?;
-        let known = store.version();
-        if found > known {
-            return Err(StoreError::Newer {
-                store: store.name,
-                path,
-                found,
-                known,
-            });
-        }
+        store.admit(&path, found, behind)?;
         // SQLite gives the files it keeps beside the database the database's
         // own permissions; protecting the database first protects them too.
         protect(&path)?;
@@ -382,7 +600,7 @@ impl StoreDb {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
-        migrate_store(&mut conn, store, Image::File)?;
+        migrate_store(&mut conn, store, ctx)?;
         Ok(Self {
             conn,
             path,
@@ -450,8 +668,9 @@ pub struct StateDb {
 }
 
 impl StateDb {
-    /// Takes the writer lock and opens `home`'s database, creating it and
-    /// applying every pending migration.
+    /// Takes the writer lock and opens `home`'s database, creating it at
+    /// the current version when absent; an older one is refused with the
+    /// `instrukt install` door before the lock is waited for.
     pub fn open(home: &Home) -> Result<Self, StateDbError> {
         Ok(Self {
             db: StoreDb::open(&Store::state(home))?,
@@ -484,26 +703,11 @@ impl StateDb {
         tx.commit().map_err(StateDbError::sqlite(&path))?;
         Ok(value)
     }
-
-    /// Drops, in one transaction, whichever history tables an earlier
-    /// version left here (version 32); the history store calls it once it
-    /// holds their rows.
-    pub fn remove_history(&mut self) -> Result<(), StateDbError> {
-        let path = self.path().to_path_buf();
-        self.write(|tx| {
-            tx.execute_batch(_schema::DROP_HISTORY)
-                .map_err(StateDbError::sqlite(&path))
-        })
-    }
-
-    /// Reclaims the database's free pages under the writer lock this handle
-    /// holds, as [`StoreDb::reclaim`] does for any store.
-    pub fn reclaim(&mut self) -> Result<(), StateDbError> {
-        Ok(self.db.reclaim()?)
-    }
 }
 
-/// A current-schema reader; older owned state migrates under its writer lock.
+/// A reader of the state database without the writer lock. It never
+/// migrates: older state is refused, except for caller resolution, which
+/// reads it as found.
 #[derive(Debug)]
 pub struct StateRead {
     conn: Connection,
@@ -511,21 +715,27 @@ pub struct StateRead {
 }
 
 impl StateRead {
-    /// Opens `home`'s database for reading; `None` when no database (or no
-    /// schema) exists yet, which is empty state.
+    /// Opens `home`'s database for reading with the store access of `home`'s
+    /// opening; `None` when no database (or no schema) exists yet, which is
+    /// empty state.
     pub fn open(home: &Home) -> Result<Option<Self>, StateDbError> {
         let store = Store::state(home);
-        match store.read(home.is_state_read_only())? {
-            None => Ok(None),
-            Some(Read::Current(conn)) => Ok(Some(Self {
+        Ok(store.read(home.opening().store_access())?.map(|conn| Self {
+            conn,
+            path: store.file,
+        }))
+    }
+
+    /// Opens `home`'s database as found, for caller resolution
+    /// ([`Store::read_as_found`]).
+    pub fn open_as_found(home: &Home) -> Result<Option<Self>, StateDbError> {
+        let store = Store::state(home);
+        Ok(store
+            .read_as_found(home.opening().store_access())?
+            .map(|conn| Self {
                 conn,
                 path: store.file,
-            })),
-            Some(Read::Behind) => {
-                drop(StateDb::open(home)?);
-                Self::open(home)
-            }
-        }
+            }))
     }
 
     pub fn path(&self) -> &Path {
@@ -572,44 +782,63 @@ fn stored_version(conn: &Connection, store: &'static str, path: &Path) -> Result
         .map_err(StoreError::sqlite(store, path))
 }
 
-/// Applies each of `store`'s migrations past the stored version, each in
-/// its own transaction that sets `user_version` too. Only a migration of
-/// the store's file is reported as the store moving to a new version.
-fn migrate_store(conn: &mut Connection, store: &Store, image: Image) -> Result<(), StoreError> {
+/// Creates a store not created yet at its baseline and brings it to the
+/// current version in one transaction, so a reader finds it either empty or
+/// current; or applies each of `store`'s migrations past the stored version,
+/// each in its own transaction that sets `user_version` too. Each change is
+/// recorded.
+fn migrate_store(
+    conn: &mut Connection,
+    store: &Store,
+    ctx: &StateMigrationContext<'_>,
+) -> Result<(), StoreError> {
     let path = &store.file;
     let sql = StoreError::sqlite(store.name, path);
     let found = stored_version(conn, store.name, path)?;
-    let known = store.version();
-    if found > known {
-        return Err(StoreError::Newer {
-            store: store.name,
-            path: path.clone(),
-            found,
-            known,
-        });
-    }
-    for (index, migration) in store.migrations.iter().enumerate().skip(found as usize) {
-        let version = index as u32 + 1;
+    store.admit(path, found, Behind::Admit)?;
+    let baseline = store.schema.baseline.get();
+    let create = (found == 0).then_some((baseline, Migration::Sql(store.schema.create)));
+    let later: Vec<(u32, &Migration)> = store
+        .schema
+        .migrations
+        .iter()
+        .enumerate()
+        .skip(found.saturating_sub(baseline) as usize)
+        .map(|(index, migration)| (baseline + index as u32 + 1, migration))
+        .collect();
+    let steps: Vec<(u32, &Migration)> = create
+        .iter()
+        .map(|(version, migration)| (*version, migration))
+        .chain(later)
+        .collect();
+    let batches: Vec<&[(u32, &Migration)]> = if found == 0 {
+        vec![steps.as_slice()]
+    } else {
+        steps.chunks(1).collect()
+    };
+    for batch in batches.into_iter().filter(|batch| !batch.is_empty()) {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(&sql)?;
-        match migration {
-            Migration::Sql(script) => tx.execute_batch(script),
-            Migration::Step(step) => step(&tx),
+        for (_, migration) in batch {
+            match migration {
+                Migration::Sql(script) => tx.execute_batch(script),
+                Migration::Step(step) => step(&tx),
+                Migration::StepWithContext(step) => step(&tx, ctx),
+            }
+            .map_err(&sql)?;
         }
-        .map_err(&sql)?;
+        let version = batch[batch.len() - 1].0;
         tx.pragma_update(None, "user_version", version)
             .map_err(&sql)?;
         tx.commit().map_err(&sql)?;
-        if let Image::File = image {
-            tracing::info!(
-                event = "state_db_migrated",
-                store = store.name,
-                path = %path.display(),
-                version,
-                "a store moved to a new schema version"
-            );
-        }
+        tracing::info!(
+            event = "state_db_migrated",
+            store = store.name,
+            path = %path.display(),
+            version,
+            "a store moved to a new schema version"
+        );
     }
     Ok(())
 }
@@ -623,11 +852,20 @@ fn user_version(conn: &Connection, path: &Path) -> Result<u32, StateDbError> {
 /// Applies the state database's pending migrations, for its migration tests.
 #[cfg(test)]
 fn migrate(conn: &mut Connection, path: &Path) -> Result<(), StateDbError> {
+    migrate_with(conn, path, &StateMigrationContext::default())
+}
+
+#[cfg(test)]
+fn migrate_with(
+    conn: &mut Connection,
+    path: &Path,
+    ctx: &StateMigrationContext<'_>,
+) -> Result<(), StateDbError> {
     let store = Store {
         file: path.to_path_buf(),
         ..Store::state(&Home::at_user_home(PathBuf::from("/")))
     };
-    Ok(migrate_store(conn, &store, Image::Memory)?)
+    Ok(migrate_store(conn, &store, ctx)?)
 }
 
 /// Inspect an existing SQLite store; the connection permits queries only.
@@ -670,11 +908,9 @@ pub fn refuse_link(store: &'static str, path: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentSelection, Effort, HarnessKind};
-    use crate::ids::{ProfileName, ProviderInstanceId};
 
     #[test]
-    fn every_migration_applies_in_order_to_an_empty_database() {
+    fn the_baseline_creates_an_empty_database_at_the_current_version() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         migrate(&mut conn, Path::new(":memory:")).unwrap();
@@ -685,903 +921,794 @@ mod tests {
     }
 
     #[test]
-    fn every_earlier_schema_upgrades_to_the_current_schema_without_losing_work() {
-        for earlier in 1..schema_version() {
-            let mut conn = Connection::open_in_memory().unwrap();
-            conn.pragma_update(None, "foreign_keys", true).unwrap();
-            for migration in _schema::MIGRATIONS.iter().take(earlier as usize) {
-                let tx = conn.transaction().unwrap();
-                match migration {
-                    _schema::Migration::Sql(script) => tx.execute_batch(script),
-                    _schema::Migration::Step(step) => step(&tx),
-                }
-                .unwrap();
-                tx.commit().unwrap();
-            }
-            conn.pragma_update(None, "user_version", earlier).unwrap();
-            conn.execute("INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,sequence) VALUES('retained','project','retained','bug','active','2026-11-03T10:00:00Z','{}',1,'once',1)", []).unwrap();
-            migrate(&mut conn, Path::new(":memory:")).unwrap();
-            assert_eq!(
-                user_version(&conn, Path::new(":memory:")).unwrap(),
-                schema_version()
-            );
-            let revision: i64 = conn
-                .query_row(
-                    "SELECT revision FROM todos WHERE id='retained'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(revision, 1);
-            let rows: i64 = conn
-                .query_row("SELECT count(cause) FROM poll_deferrals", [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(rows, 0);
-        }
+    fn a_database_below_the_baseline_is_refused() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", _schema::SCHEMA.baseline.get() - 1)
+            .unwrap();
+        let refused = migrate(&mut conn, Path::new(":memory:"));
+        assert!(matches!(refused, Err(StateDbError::Older { .. })));
+    }
+
+    /// A database at version 46, with `rows` written into it.
+    fn at_version_46(rows: &str) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        conn.execute_batch("DROP TABLE company_issuers;").unwrap();
+        conn.execute_batch(rows).unwrap();
+        conn.pragma_update(None, "user_version", 46).unwrap();
+        conn
     }
 
     #[test]
-    fn an_earlier_schema_with_a_retained_announcement_index_can_upgrade_again() {
-        let path = Path::new(":memory:");
-        for version in [9, 11, 12] {
-            let mut conn = Connection::open_in_memory().unwrap();
-            conn.pragma_update(None, "foreign_keys", true).unwrap();
-            // The last schema retaining announcement intents and their index.
-            for migration in _schema::MIGRATIONS.iter().take(29) {
-                let tx = conn.transaction().unwrap();
-                match migration {
-                    _schema::Migration::Sql(script) => tx.execute_batch(script),
-                    _schema::Migration::Step(step) => step(&tx),
-                }
-                .unwrap();
-                tx.commit().unwrap();
-            }
+    fn version_47_refuses_while_event_retries_are_in_progress() {
+        let mut conn = at_version_46(
+            "INSERT INTO event_attempts VALUES ('procedure-activation', 's', 'instrukt:events', '1-0', 2, 'a', 'b', 'failed');",
+        );
+        let refused = migrate(&mut conn, Path::new(":memory:")).unwrap_err();
+        insta::assert_snapshot!(refused, @"the state database at :memory: failed: 1 event retries and 0 parkings are still in progress; let the earlier build drain them before this one");
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 46);
+    }
 
-            // The historical reservation fixture restores the pre-link schema.
-            // All three fixture versions restore poll deferrals without a cause.
-            if version == 9 {
-                conn.execute_batch(
-                    "DROP TABLE conversation_relay_positions; DROP TABLE conversation_links;",
-                )
-                .unwrap();
-            }
-            conn.execute_batch("ALTER TABLE poll_deferrals DROP COLUMN cause;")
-                .unwrap();
-            conn.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
-            conn.pragma_update(None, "user_version", version).unwrap();
-            conn.execute(
-                "INSERT INTO consumer_sources VALUES ('consumer', 'former', 'abandoned', 1)",
+    #[test]
+    fn version_47_refuses_while_parkings_are_in_progress() {
+        let mut conn = at_version_46(
+            "INSERT INTO event_parking VALUES ('procedure-activation', 's', 'instrukt:events', '1-0', NULL, '{}');",
+        );
+        let refused = migrate(&mut conn, Path::new(":memory:")).unwrap_err();
+        insta::assert_snapshot!(refused, @"the state database at :memory: failed: 0 event retries and 1 parkings are still in progress; let the earlier build drain them before this one");
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 46);
+    }
+
+    #[test]
+    fn version_47_drops_the_delivery_bookkeeping() {
+        let mut conn = at_version_46("");
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        let left: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('event_attempts','event_parking','handled_events','consumer_cursors','consumer_outcomes','consumer_sources')",
                 [],
+                |row| row.get(0),
             )
             .unwrap();
-
-            let parked = serde_json::json!({"parked": {
-                "destination": "instrukt:events:dlq", "entry_id": "1-0", "announced": false,
-                "announcement_source": "former", "announcement_receipt": "old-receipt",
-                "announcement_payload": "{}", "announcement_abandoned": true
-            }});
-            conn.execute("INSERT INTO consumer_outcomes VALUES('consumer','former','instrukt:events','1-0',?1,'2026-11-05T00:00:00Z')", [parked.to_string()]).unwrap();
-            migrate(&mut conn, path).unwrap_or_else(|error| panic!("schema {version}: {error}"));
-            assert_eq!(user_version(&conn, path).unwrap(), schema_version());
-            let retained: bool = conn.query_row(
-                "SELECT prepared FROM consumer_sources WHERE consumer = 'consumer' AND source = 'former' AND state = 'abandoned'",
-                [],
-                |row| row.get(0),
-            ).unwrap();
-            assert!(retained);
-            let indexes: u32 = conn.query_row(
-                "SELECT count(*) FROM pragma_index_list('consumer_outcomes') WHERE name = 'consumer_open_announcements' AND partial = 1",
-                [],
-                |row| row.get(0),
-            ).unwrap();
-            assert_eq!(indexes, 0);
-            let outcome: String = conn
-                .query_row(
-                    "SELECT outcome FROM consumer_outcomes WHERE consumer='consumer'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&outcome).unwrap(),
-                serde_json::json!({"parked": {
-                    "destination": "instrukt:events:dlq", "entry_id": "1-0", "announced": false
-                }})
-            );
-        }
+        assert_eq!(left, 0);
     }
 
     #[test]
-    fn version_22_admits_an_abandoned_source_and_keeps_every_stored_source() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(21) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", 21).unwrap();
-        // The shape before version 22 refuses the new state.
-        assert!(conn.execute("INSERT INTO consumer_sources(consumer,source,state,prepared) VALUES('c','gone','abandoned',1)", []).is_err());
-        conn.execute_batch("INSERT INTO consumer_sources(consumer,source,state,prepared) VALUES('procedure-activation','cluster','retiring',1);INSERT INTO consumer_sources(consumer,source,state,prepared) VALUES('procedure-activation','local','active',0);INSERT INTO consumer_sources(consumer,source,state,prepared) VALUES('procedure-activation','old','retired',1);").unwrap();
-        migrate(&mut conn, Path::new(":memory:")).unwrap();
-        conn.execute(
-            "UPDATE consumer_sources SET state='abandoned' WHERE source='cluster'",
-            [],
+    fn version_49_migrates_stamps_drops_inbound_commands_and_adds_dispatch_command_id() {
+        let mut conn = at_version_46("");
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('t1', 'demo', 'item', 'feature', 'active', '2026-11-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 3);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment)
+             VALUES
+               ('t1', 1, 'approval', '2026-11-01T00:01:00Z', '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null}', 4242),
+               ('t1', 2, 'changes_requested', '2026-11-01T00:02:00Z', '{\"github\":\"alice\"}', 'outside_session',
+                '{\"gate\":\"prd\",\"target\":\"sha256:aaa\",\"reason\":\"Clarify scope\"}', 4243),
+               ('t1', 3, 'approval', '2026-11-01T00:03:00Z', '{\"session\":\"t3:s1\"}', 'outside_session',
+                '{\"gate\":\"task\",\"by\":\"human\",\"target\":\"sha256:bbb\",\"carried_from\":null}', NULL);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed, comments_since)
+             VALUES ('t1', 7, 700, 0, 0, '2026-11-01T00:02:00Z');
+             INSERT INTO inbound_commands (todo_id, comment_id, reply, reply_pending, commanded_at)
+             VALUES ('t1', 4242, 'Recorded', 0, '2026-11-01T00:01:00Z');
+             PRAGMA user_version = 48;",
         )
         .unwrap();
-        let kept: Vec<(String, String, bool)> = conn
-            .prepare("SELECT source,state,prepared FROM consumer_sources ORDER BY source")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        insta::assert_debug_snapshot!(kept, @r#"
-        [
-            (
-                "cluster",
-                "abandoned",
-                true,
-            ),
-            (
-                "local",
-                "active",
-                false,
-            ),
-            (
-                "old",
-                "retired",
-                true,
-            ),
-        ]
-        "#);
-        assert!(
-            conn.execute(
-                "UPDATE consumer_sources SET state='unknown' WHERE source='local'",
-                []
-            )
-            .is_err()
-        );
-    }
 
-    #[test]
-    fn version_32_keeps_every_history_table_while_one_holds_a_row_and_drops_them_when_all_are_empty()
-     {
-        let path = Path::new(":memory:");
-        let at_31 = || {
-            let mut conn = Connection::open_in_memory().unwrap();
-            for migration in _schema::MIGRATIONS.iter().take(31) {
-                let tx = conn.transaction().unwrap();
-                match migration {
-                    _schema::Migration::Sql(script) => tx.execute_batch(script),
-                    _schema::Migration::Step(step) => step(&tx),
-                }
-                .unwrap();
-                tx.commit().unwrap();
-            }
-            conn.pragma_update(None, "user_version", 31).unwrap();
-            conn
-        };
-        let history = |conn: &Connection| -> [bool; 5] {
-            [
-                "history_conversations",
-                "history_fts",
-                "history_projection_records",
-                "history_source_positions",
-                "history_sources",
-            ]
-            .map(|table| {
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-                    [table],
-                    |row| row.get(0),
-                )
-                .unwrap()
-            })
-        };
-        // One retained row keeps every history table, the row included.
-        let mut retained = at_31();
-        retained
-            .execute(
-                "INSERT INTO history_sources(source,position,imported) VALUES('archive:kept',1,1)",
-                [],
-            )
-            .unwrap();
-        migrate(&mut retained, path).unwrap();
-        assert_eq!(history(&retained), [true; 5]);
-        let kept: (i64, bool) = retained
-            .query_row(
-                "SELECT position,imported FROM history_sources WHERE source='archive:kept'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(kept, (1, true));
-        // Tables that hold nothing are removed, the full-text index included.
-        let mut empty = at_31();
-        migrate(&mut empty, path).unwrap();
-        assert_eq!(history(&empty), [false; 5]);
-    }
-
-    #[test]
-    fn version_36_carries_a_stored_antigravity_effort_as_thought_level_and_keeps_other_reservations()
-     {
-        let path = Path::new(":memory:");
-        let mut conn = Connection::open_in_memory().unwrap();
-        let at_35 = Store {
-            file: path.to_path_buf(),
-            migrations: &_schema::MIGRATIONS[..35],
-            ..Store::state(&Home::at_user_home(PathBuf::from("/")))
-        };
-        migrate_store(&mut conn, &at_35, Image::Memory).unwrap();
-        assert_eq!(user_version(&conn, path).unwrap(), 35);
-        let request = |key: &str, selection: serde_json::Value| {
-            serde_json::json!({
-                "preferences": [{"agent": "antigravity", "tier": "strong"}],
-                "selection": selection,
-                "title": format!("standing · {key}"),
-                "reservation": format!("token-{key}"),
-                "key": key,
-                "brief": "retained-input",
-                "checkout": "/checkout",
-                "start_allowed": true,
-            })
-        };
-        let stored = [
-            request(
-                "antigravity-effort",
-                serde_json::json!({"profile": "antigravity", "kind": "antigravity", "instance": "antigravity", "model": "gemini-pro-agent", "effort": "high", "options": {"thinking_level": "high"}}),
-            ),
-            request(
-                "codex-effort",
-                serde_json::json!({"profile": "codex", "kind": "codex", "instance": "codex", "model": "gpt-6-astra", "effort": "high", "options": {"reasoningEffort": "high", "serviceTier": "flex"}}),
-            ),
-            request(
-                "antigravity-plain",
-                serde_json::json!({"profile": "antigravity", "kind": "antigravity", "instance": "antigravity", "model": "gemini-pro-agent", "effort": null, "options": {}}),
-            ),
-            // An ACP agent may carry its own scalar `thinking_level`; only Antigravity's is renamed.
-            request(
-                "acp-thinking-level",
-                serde_json::json!({"profile": "acp", "kind": "acpRegistry", "instance": "acp", "model": "acp-model", "effort": null, "options": {"thinking_level": "high"}}),
-            ),
-        ];
-        for row in &stored {
-            conn.execute(
-                "INSERT INTO manual_standing_reservations(responsibility,token,caller,home,declaration,request) VALUES (?1,?2,'caller','/home','{}',?3)",
-                rusqlite::params![row["key"].as_str().unwrap(), row["reservation"].as_str().unwrap(), row.to_string()],
-            )
-            .unwrap();
-        }
-        migrate(&mut conn, path).unwrap();
-        assert_eq!(user_version(&conn, path).unwrap(), schema_version());
-        let loaded = |key: &str| -> serde_json::Value {
-            let text: String = conn
-                .query_row(
-                    "SELECT request FROM manual_standing_reservations WHERE responsibility=?1",
-                    [key],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            serde_json::from_str(&text).unwrap()
-        };
-        let selection = |value: &serde_json::Value| -> AgentSelection {
-            serde_json::from_value(value["selection"].clone()).unwrap()
-        };
-        let without_selection = |value: &serde_json::Value| {
-            let mut rest = value.clone();
-            rest.as_object_mut().unwrap().remove("selection");
-            rest
-        };
-        let converted = loaded("antigravity-effort");
-        assert_eq!(
-            selection(&converted),
-            AgentSelection {
-                profile: ProfileName::parse("antigravity").unwrap(),
-                kind: HarnessKind::Antigravity,
-                instance: ProviderInstanceId::parse("antigravity").unwrap(),
-                model: "gemini-pro-agent".into(),
-                effort: Some(Effort::High),
-                options: [("thought_level".to_string(), serde_json::json!("high"))].into(),
-            }
-        );
-        assert_eq!(without_selection(&converted), without_selection(&stored[0]));
-        for (key, original) in [
-            ("codex-effort", &stored[1]),
-            ("antigravity-plain", &stored[2]),
-            ("acp-thinking-level", &stored[3]),
-        ] {
-            let kept = loaded(key);
-            assert_eq!(selection(&kept), selection(original));
-            assert_eq!(without_selection(&kept), without_selection(original));
-        }
-    }
-
-    #[test]
-    fn version_20_records_when_an_answer_piece_was_posted_and_keeps_stored_pieces() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(19) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", 19).unwrap();
-        conn.execute_batch("INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,posted_at) VALUES('acme','slack','C1/1','turn-1',0,'On Friday.','2026-11-18T10:00:00Z');INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text) VALUES('acme','slack','C1/2','turn-2',0,'Ada reviews it.');").unwrap();
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        // Stored pieces keep their state and record no attempt.
-        let kept: Vec<(String, Option<String>, Option<String>)> = conn
-            .prepare("SELECT conversation,posted_at,attempted_at FROM conversation_answers ORDER BY conversation")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // `source_comment_key` backfilled for GitHub rows and NULL for local rows.
+        let keys: Vec<(u64, Option<String>, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT sequence, source_comment_key, evidence FROM stamps WHERE todo_id = 't1' ORDER BY sequence")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(keys[0].1.as_deref(), Some("issue-comment:4242"));
+        assert_eq!(keys[1].1.as_deref(), Some("issue-comment:4243"));
+        assert_eq!(keys[2].1, None);
+        for (_, _, evidence) in &keys {
+            let obj: serde_json::Value = serde_json::from_str(evidence).unwrap();
+            assert!(
+                obj.get("decision_words")
+                    .is_some_and(serde_json::Value::is_null)
+            );
+            assert!(
+                obj.get("source_comment_url")
+                    .is_some_and(serde_json::Value::is_null)
+            );
+            assert!(obj.get("writers").is_some_and(serde_json::Value::is_null));
+        }
+        let cr: serde_json::Value = serde_json::from_str(&keys[1].2).unwrap();
+        assert_eq!(cr["reason"], "Clarify scope");
+
+        // `inbound_commands` table, `stamps.source_comment`, and `reflections.comments_since` are gone.
+        let inbound_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'inbound_commands'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(inbound_exists, 0);
+        let has_col = |table: &str, col: &str| -> bool {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let names: Vec<String> = stmt
+                .query_map([], |r| r.get(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            names.iter().any(|n| n == col)
+        };
+        assert!(!has_col("stamps", "source_comment"));
+        assert!(has_col("stamps", "source_comment_key"));
+        assert!(!has_col("reflections", "comments_since"));
+        assert!(has_col("runtime_inputs", "dispatch_command_id"));
+        let idx_exists: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN (
+                    'stamps_decision_source_key',
+                    'runtime_inputs_dispatch_command',
+                    'runtime_inputs_github_mention_id'
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_exists, 3);
+
+        // Exactly one compact `work`-owned cursor table exists with ON DELETE CASCADE,
+        // and the three rejected tables do not exist.
+        let cursor_table: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = 'github_mention_cursors'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cursor_table, 1);
+        let rejected_tables: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+                    'github_mention_surfaces',
+                    'github_mentions_seen',
+                    'github_mention_dedupe'
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rejected_tables, 0);
+        assert!(has_col("github_mention_cursors", "todo_id"));
+        assert!(has_col("github_mention_cursors", "scope_key"));
+        assert!(has_col("github_mention_cursors", "target_number"));
+        assert!(has_col("github_mention_cursors", "last_comment_key"));
+        assert!(has_col("github_mention_cursors", "last_comment_at"));
+        assert!(!has_col("github_mention_cursors", "updated_at"));
+
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "INSERT INTO github_mention_cursors (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
+             VALUES
+               ('t1', 'surface:issue_comments', 7, 'issue-comment:1', '2026-11-01T00:01:00Z'),
+               ('t1', 'thread:issue:7', 7, 'issue-comment:1', '2026-11-01T00:01:00Z');",
+        )
+        .unwrap();
+        conn.execute("DELETE FROM todos WHERE id = 't1'", [])
+            .unwrap();
+        let remaining: u64 = conn
+            .query_row("SELECT count(*) FROM github_mention_cursors", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(
-            kept,
-            [
-                (
-                    "C1/1".to_owned(),
-                    Some("2026-11-18T10:00:00Z".to_owned()),
-                    None
-                ),
-                ("C1/2".to_owned(), None, None),
-            ]
+            remaining, 0,
+            "deleting todos row must ON DELETE CASCADE github_mention_cursors"
         );
-        conn.execute("UPDATE conversation_answers SET attempted_at='2026-11-18T10:01:00Z' WHERE conversation='C1/2'", []).unwrap();
     }
 
     #[test]
-    fn delivery_receipts_upgrade_the_previous_schema_and_can_be_reapplied() {
-        let path = Path::new(":memory:");
-        let mut conn = Connection::open_in_memory().unwrap();
-        // Use main's real version 24, even if later migrations are added.
-        let before = 24;
-        for migration in _schema::MIGRATIONS
-            .iter()
-            .take(usize::try_from(before).unwrap())
+    fn version_50_consolidates_review_tables_and_drops_retired_inputs() {
+        let mut conn = at_version_46("");
+        // Bring through v47 and v48 explicitly, then seed retired rows and a
+        // v49 github_mention row before migrating forward to v50.
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             CREATE INDEX worktree_submissions_project ON worktree_submissions (project);
+             INSERT INTO review_asks VALUES ('demo', 'aaaa', 't3:s1', 'bbbb', 1, 'in-1', 'queued', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at)
+             VALUES ('t3', 's1', 'in-ask', 'asap', 'ask', 'pending', 'review_ask', '2026-01-01T00:00:00Z'),
+                    ('t3', 's1', 'in-verdict', 'asap', 'verdict', 'pending', 'verdict', '2026-01-01T00:00:00Z'),
+                    ('t3', 's1', 'in-event', 'asap', 'event', 'pending', 'event', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+
+        // Advance to v49 and seed a github_mention row with dispatch_command_id,
+        // then run v50 migration to verify v49 rows survive untouched.
         {
             let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
+            match _schema::SCHEMA.migrations[3] {
+                Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                Migration::Step(step) => step(&tx).unwrap(),
+                Migration::StepWithContext(step) => {
+                    step(&tx, &StateMigrationContext::default()).unwrap()
+                }
             }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", before).unwrap();
-        conn.execute_batch(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,written_us,written_at,arrived_at,state,text)
-             VALUES ('acme','slack','C1/1','1.000001',1,'2026-11-18T10:00:00Z','2026-11-18T10:00:00Z','sent','Delivered'),
-                    ('acme','slack','C1/1','1.000002',2,'2026-11-18T10:00:01Z','2026-11-18T10:00:01Z','pending','Waiting');",
-        ).unwrap();
-        migrate(&mut conn, path).unwrap();
-        conn.execute(
-            r#"UPDATE conversation_messages SET context_delivery_ids='["1.000000"]', send_unknown_at='2026-11-18T10:05:00Z', dispatch_command_id='retained-command', dispatch_write_at='2026-11-18T10:00:00Z' WHERE message='1.000001'"#,
-            [],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO conversation_context_receipts(company,connector,conversation,message,delivery,retired_at)
-             VALUES ('acme','slack','C1/1','1.000000','1.000001','2026-11-18T10:00:00Z')",
-            [],
-        ).unwrap();
-        conn.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
-        conn.pragma_update(None, "user_version", before).unwrap();
-        migrate(&mut conn, path).unwrap();
-
-        assert_eq!(user_version(&conn, path).unwrap(), schema_version());
-        let receipts: Vec<(String, Option<String>)> = conn
-            .prepare(
-                "SELECT message,retired_at FROM conversation_context_receipts
-             WHERE company='acme' AND connector='slack' AND conversation='C1/1' ORDER BY message",
-            )
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            receipts,
-            [
-                (
-                    "1.000000".to_owned(),
-                    Some("2026-11-18T10:00:00Z".to_owned())
-                ),
-                ("1.000001".to_owned(), None),
-            ]
-        );
-        let delivery: (String, String, String, String) = conn
-            .query_row(
-                "SELECT context_delivery_ids,send_unknown_at,dispatch_command_id,dispatch_write_at FROM conversation_messages WHERE message='1.000001'",
+            tx.pragma_update(None, "user_version", 49).unwrap();
+            tx.execute(
+                "INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at, dispatch_command_id)
+                 VALUES ('t3', 's1', 'in-mention', 'asap', 'mention body', 'pending', 'github_mention', '2026-01-01T00:00:05Z', 'cmd-77')",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .unwrap();
-        assert_eq!(
-            delivery,
-            (
-                r#"["1.000000"]"#.to_owned(),
-                "2026-11-18T10:05:00Z".to_owned(),
-                "retained-command".to_owned(),
-                "2026-11-18T10:00:00Z".to_owned()
-            )
-        );
-    }
-
-    #[test]
-    fn version_23_keeps_every_stored_reply_as_a_not_own_one() {
-        // The shape before version 23.
-        let before = 22;
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(before) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
             .unwrap();
             tx.commit().unwrap();
         }
-        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
-            .unwrap();
-        conn.execute("INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,attempted_at) VALUES('acme','slack','C1/1','turn-1',0,'Kept answer','2026-11-18T10:00:00Z')", []).unwrap();
-        conn.execute_batch(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,written_us,written_at,arrived_at,state,text,turn,unavailable_since,turn_update)
-             VALUES ('acme','slack','C1/1','pending-piece',1,'2026-11-18T10:00:00Z','2026-11-18T10:00:00Z','answered','First','turn-1','2026-11-18T10:00:00Z','Working'),
-                    ('acme','slack','C1/1','posted-piece',2,'2026-11-18T10:00:01Z','2026-11-18T10:00:01Z','answered','Second','turn-2','2026-11-18T10:00:01Z','Working');
-             INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,posted_at)
-             VALUES ('acme','slack','C1/1','turn-2',0,'Posted answer','2026-11-18T10:00:02Z');",
-        ).unwrap();
-        conn.execute_batch("INSERT INTO conversation_refusals(company,connector,conversation,sender,received_at,replied_at) VALUES('acme','slack','C1/1','UOTHER','2026-11-18T10:00:00Z','2026-11-18T10:00:02Z');INSERT INTO conversation_refusals(company,connector,conversation,sender,received_at,failure) VALUES('acme','slack','D1/2','UGUEST','2026-11-18T10:01:00Z','Slack chat.postMessage: timeout');").unwrap();
+
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        let attempt = conn
-            .query_row(
-                "SELECT attempted_at,provider_post_id FROM conversation_answers WHERE turn='turn-1'",
-                [],
-                |row| Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                )),
-            )
-            .unwrap();
-        assert_eq!(attempt, ("2026-11-18T10:00:00Z".to_owned(), None));
-        let positions: Vec<(i64, i64)> = conn
-            .prepare("SELECT m.admission_position,a.admission_position FROM conversation_messages m JOIN conversation_answers a USING(company,connector,conversation,turn) ORDER BY m.admission_position")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(positions, [(1, 1), (2, 2)]);
-        let intervals: Vec<(Option<String>, Option<String>)> = conn
-            .prepare("SELECT unavailable_since,turn_update FROM conversation_messages ORDER BY written_us")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
         assert_eq!(
-            intervals,
-            [
-                (
-                    Some("2026-11-18T10:00:00Z".to_owned()),
-                    Some("Working".to_owned())
-                ),
-                (None, None)
-            ]
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
         );
-        type Row = (
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let kept: Vec<Row> = conn
-            .prepare("SELECT sender,reason,attempted_at,replied_at,failure FROM conversation_refusals ORDER BY rowid")
-            .unwrap()
-            .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-            })
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        insta::assert_debug_snapshot!(kept, @r#"
-        [
-            (
-                "UOTHER",
-                "not_own",
-                None,
-                Some(
-                    "2026-11-18T10:00:02Z",
-                ),
-                None,
-            ),
-            (
-                "UGUEST",
-                "not_own",
-                None,
-                None,
-                Some(
-                    "Slack chat.postMessage: timeout",
-                ),
-            ),
-        ]
-        "#);
-        // The widened state retains an unserved message without changing its
-        // position in the notice's coverage.
-        conn.execute(
-            "UPDATE conversation_messages SET state='failed' WHERE message='pending-piece'",
-            [],
-        )
-        .unwrap();
-        let failed: (String, i64) = conn
-            .query_row(
-                "SELECT state,admission_position FROM conversation_messages WHERE message='pending-piece'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(failed, ("failed".to_owned(), 1));
-        // A sender retains the unavailable attempt beside their fixed reply.
-        conn.execute("INSERT INTO conversation_refusals(company,connector,conversation,sender,reason,received_at,attempted_at) VALUES('acme','slack','C1/1','UOTHER','unavailable','2026-11-18T10:03:00Z','2026-11-18T10:04:00Z')", []).unwrap();
-    }
 
-    #[test]
-    fn version_24_keeps_failed_messages_and_their_notice_order() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(23) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", 23).unwrap();
-        conn.execute_batch(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,written_us,written_at,arrived_at,
-              state,text,boundary,content,attempted_at,admission_position,unavailable_since,superseded_at)
-             VALUES ('acme','slack','C1/1','failed',1,'2026-11-18T10:00:00Z','2026-11-18T10:00:00Z',
-                       'failed','Question','boundary','Framed question','old-accepted-send',1,'still-unavailable',NULL),
-                    ('acme','slack','C1/1','superseded',2,'2026-11-18T10:00:00Z','2026-11-18T10:00:00Z',
-                       'failed','Question','superseded-boundary','Framed question','historical-send',2,NULL,'retained-supersession'),
-                    ('acme','slack','C1/1','sent',3,'2026-11-18T10:00:00Z','2026-11-18T10:00:00Z',
-                       'sent','Question','sent-boundary','Framed question','unconfirmed-send',3,NULL,NULL);",
-        ).unwrap();
-        // Retain the version-24 initialization, then carry an old moved-source finding forward.
-        let tx = conn.transaction().unwrap();
-        match &_schema::MIGRATIONS[23] {
-            _schema::Migration::Sql(script) => tx.execute_batch(script),
-            _schema::Migration::Step(step) => step(&tx),
-        }
-        .unwrap();
-        tx.pragma_update(None, "user_version", 24).unwrap();
-        tx.commit().unwrap();
-        conn.execute_batch("INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,source_identity,position_json)
-            VALUES('acme','slack','C1/1','binding','t3:bound','adopted-source','{}');
-            UPDATE conversation_messages SET source_uncertain=1,failure='retained finding' WHERE message='sent';").unwrap();
-        migrate(&mut conn, Path::new(":memory:")).unwrap();
-        let uncertain: i64 = conn
+        let review_asks_exists: u64 = conn
             .query_row(
-                "SELECT count(*) FROM pragma_table_info('conversation_messages') WHERE name='source_uncertain'",
+                "SELECT count(*) FROM sqlite_master WHERE name = 'review_asks'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(uncertain, 0);
-        let binding: (Option<String>, String, String, String) = conn.query_row(
-            "SELECT c.source_identity,c.session,c.position_json,m.failure FROM connected_conversations c JOIN conversation_messages m USING(company,connector,conversation) WHERE m.message='sent'",
-            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        ).unwrap();
-        assert_eq!(binding, (None, "t3:bound".into(), "{}".into(), "retained finding; native input unmatched after an earlier source move; original source identity unavailable".into()));
-        let retained = conn
+        assert_eq!(review_asks_exists, 0);
+
+        let remaining: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT kind, dispatch_command_id FROM runtime_inputs ORDER BY input_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            remaining,
+            vec![
+                ("event".to_owned(), None),
+                ("github_mention".to_owned(), Some("cmd-77".to_owned())),
+            ]
+        );
+
+        let indexes: Vec<String> = conn
             .prepare(
-                "SELECT state,boundary,admission_position,unavailable_since,superseded_at,attempted_at,retry_at,failed_turns
-                 FROM conversation_messages ORDER BY admission_position",
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+                    'review_settlements_stands', 'review_settlements_commit', 'review_versions_name', 'events_name_project'
+                 ) ORDER BY name",
             )
             .unwrap()
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, i64>(7)?,
-                ))
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            indexes,
+            vec![
+                "events_name_project",
+                "review_settlements_commit",
+                "review_settlements_stands",
+                "review_versions_name"
+            ]
+        );
+
+        // Unique standing constraint on (project, commit_id) WHERE standing = 'stands'.
+        conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'stands', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let dup = conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'stands', '2026-01-01T00:01:00Z')",
+            [],
+        );
+        assert!(dup.is_err());
+        // Non-standing row for same (project, commit_id) is allowed.
+        conn.execute(
+            "INSERT INTO review_settlements (project, commit_id, standing, changed_at) VALUES ('demo', 'aaaa', 'set_aside', '2026-01-01T00:02:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn version_50_migrates_mixed_runtime_input_group_leadership_without_stranding() {
+        let mut conn = at_version_46("");
+        conn.execute_batch(
+            "DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (
+                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+                 PRIMARY KEY (project, worktree)
+             );
+             CREATE INDEX worktree_submissions_project ON worktree_submissions (project);
+             -- Session s-selected: retired review_ask leads a selected waiting batch with two surviving rows.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked
+             ) VALUES
+                 ('t3', 's-selected', 'in-ask-1', 'asap', 'ask', 'selected', 'review_ask', '2026-01-01T00:00:00Z',
+                  'in-ask-1', 'combined selected body', 1, 1),
+                 ('t3', 's-selected', 'in-ev-1', 'asap', 'event 1', 'selected', 'event', '2026-01-01T00:00:01Z',
+                  'in-ask-1', NULL, 0, 0),
+                 ('t3', 's-selected', 'in-app-1', 'asap', 'approval 1', 'selected', 'approval', '2026-01-01T00:00:02Z',
+                  'in-ask-1', NULL, 0, 0);
+             -- Session s-accepted: retired verdict leads an accepted waiting batch with acceptance evidence.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked, accepted_at, evidence_source, evidence_at
+             ) VALUES
+                 ('t3', 's-accepted', 'in-verdict-1', 'asap', 'verdict', 'accepted', 'verdict', '2026-01-01T00:01:00Z',
+                  'in-verdict-1', 'combined accepted body', 1, 0, '2026-01-01T00:01:05Z', 't3 adapter acceptance', '2026-01-01T00:01:05Z'),
+                 ('t3', 's-accepted', 'in-ev-2', 'asap', 'event 2', 'accepted', 'event', '2026-01-01T00:01:01Z',
+                  'in-verdict-1', NULL, 0, 0, NULL, NULL, NULL);
+             -- Session s-entered: retired review_ask leads an entered watched run batch.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, entered_run, replayed_run, watch_run
+             ) VALUES
+                 ('t3', 's-entered', 'in-ask-2', 'asap', 'ask 2', 'entered', 'review_ask', '2026-01-01T00:02:00Z',
+                  'in-ask-2', 'combined entered body', 0, 'run-42', 'run-41', 1),
+                 ('t3', 's-entered', 'in-rec-1', 'asap', 'recovery 1', 'entered', 'recovery', '2026-01-01T00:02:01Z',
+                  'in-ask-2', NULL, 0, NULL, NULL, 0);
+             -- Session s-dangling: surviving accepted row whose group_id already pointed to a missing leader.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting, retry_blocked
+             ) VALUES
+                 ('t3', 's-dangling', 'in-ev-3', 'asap', 'event 3', 'accepted', 'event', '2026-01-01T00:03:00Z',
+                  'in-missing-leader', NULL, 0, 1);
+             -- Session s-pure-retired: retired-only batch disappears cleanly.
+             INSERT INTO runtime_inputs (
+                 runtime, session, input_id, intent, content, state, kind, arrived_at,
+                 group_id, selected_content, waiting
+             ) VALUES
+                 ('t3', 's-pure-retired', 'in-ask-only', 'asap', 'ask only', 'accepted', 'review_ask', '2026-01-01T00:04:00Z',
+                  'in-ask-only', 'only ask', 1);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 48).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        let retired_left: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_left, 0);
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct InputRow {
+            input_id: String,
+            state: String,
+            group_id: Option<String>,
+            selected_content: Option<String>,
+            waiting: i64,
+            retry_blocked: i64,
+            accepted_at: Option<String>,
+            evidence_source: Option<String>,
+            evidence_at: Option<String>,
+            entered_run: Option<String>,
+            replayed_run: Option<String>,
+            watch_run: i64,
+        }
+        let read_session = |session: &str| -> Vec<InputRow> {
+            conn.prepare(
+                "SELECT input_id, state, group_id, selected_content, waiting, retry_blocked,
+                        accepted_at, evidence_source, evidence_at, entered_run, replayed_run, watch_run
+                 FROM runtime_inputs WHERE session = ?1 ORDER BY rowid",
+            )
+            .unwrap()
+            .query_map([session], |row| {
+                Ok(InputRow {
+                    input_id: row.get(0)?,
+                    state: row.get(1)?,
+                    group_id: row.get(2)?,
+                    selected_content: row.get(3)?,
+                    waiting: row.get(4)?,
+                    retry_blocked: row.get(5)?,
+                    accepted_at: row.get(6)?,
+                    evidence_source: row.get(7)?,
+                    evidence_at: row.get(8)?,
+                    entered_run: row.get(9)?,
+                    replayed_run: row.get(10)?,
+                    watch_run: row.get(11)?,
+                })
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+
+        // s-selected: in-ev-1 became leader; in-app-1 kept its own input_id and points to in-ev-1.
+        assert_eq!(
+            read_session("s-selected"),
+            vec![
+                InputRow {
+                    input_id: "in-ev-1".to_owned(),
+                    state: "selected".to_owned(),
+                    group_id: Some("in-ev-1".to_owned()),
+                    selected_content: Some("combined selected body".to_owned()),
+                    waiting: 1,
+                    retry_blocked: 1,
+                    accepted_at: None,
+                    evidence_source: None,
+                    evidence_at: None,
+                    entered_run: None,
+                    replayed_run: None,
+                    watch_run: 1,
+                },
+                InputRow {
+                    input_id: "in-app-1".to_owned(),
+                    state: "selected".to_owned(),
+                    group_id: Some("in-ev-1".to_owned()),
+                    selected_content: None,
+                    waiting: 0,
+                    retry_blocked: 0,
+                    accepted_at: None,
+                    evidence_source: None,
+                    evidence_at: None,
+                    entered_run: None,
+                    replayed_run: None,
+                    watch_run: 1,
+                },
+            ]
+        );
+
+        // s-accepted: in-ev-2 inherited waiting=1, selected_content, and acceptance evidence.
+        assert_eq!(
+            read_session("s-accepted"),
+            vec![InputRow {
+                input_id: "in-ev-2".to_owned(),
+                state: "accepted".to_owned(),
+                group_id: Some("in-ev-2".to_owned()),
+                selected_content: Some("combined accepted body".to_owned()),
+                waiting: 1,
+                retry_blocked: 0,
+                accepted_at: Some("2026-01-01T00:01:05Z".to_owned()),
+                evidence_source: Some("t3 adapter acceptance".to_owned()),
+                evidence_at: Some("2026-01-01T00:01:05Z".to_owned()),
+                entered_run: None,
+                replayed_run: None,
+                watch_run: 1,
+            }]
+        );
+
+        // s-entered: in-rec-1 inherited selected_content, entered_run, replayed_run, and watch_run=1.
+        assert_eq!(
+            read_session("s-entered"),
+            vec![InputRow {
+                input_id: "in-rec-1".to_owned(),
+                state: "entered".to_owned(),
+                group_id: Some("in-rec-1".to_owned()),
+                selected_content: Some("combined entered body".to_owned()),
+                waiting: 0,
+                retry_blocked: 0,
+                accepted_at: None,
+                evidence_source: None,
+                evidence_at: None,
+                entered_run: Some("run-42".to_owned()),
+                replayed_run: Some("run-41".to_owned()),
+                watch_run: 1,
+            }]
+        );
+
+        // s-dangling: defensive sweep reset the orphaned active row to pending.
+        assert_eq!(
+            read_session("s-dangling"),
+            vec![InputRow {
+                input_id: "in-ev-3".to_owned(),
+                state: "pending".to_owned(),
+                group_id: None,
+                selected_content: None,
+                waiting: 0,
+                retry_blocked: 0,
+                accepted_at: None,
+                evidence_source: None,
+                evidence_at: None,
+                entered_run: None,
+                replayed_run: None,
+                watch_run: 1,
+            }]
+        );
+
+        // s-pure-retired: gone.
+        assert!(read_session("s-pure-retired").is_empty());
+    }
+
+    /// A database brought cleanly to version 50, ready for v50 -> v51 golden
+    /// fixture migration tests.
+    fn at_version_50() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(_schema::SCHEMA.create).unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if target_version > 50 {
+                    break;
+                }
+                match migration {
+                    Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                    Migration::Step(step) => step(&tx).unwrap(),
+                    Migration::StepWithContext(step) => {
+                        step(&tx, &StateMigrationContext::default()).unwrap()
+                    }
+                }
+            }
+            tx.pragma_update(None, "user_version", 50).unwrap();
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_51_backfills_turns_reconciles_watermarks_and_drops_retired_tables() {
+        let mut conn = at_version_50();
+        conn.execute_batch(
+            "INSERT INTO connected_conversations (company, connector, conversation, semantic_key, session)
+             VALUES ('acme', 'slack', 'C1', 'instrukt:conversation:acme:slack:C1', 't3:s1');
+
+             -- Connector 1 (acme/slack): has unsettled received (written_us=200) + pending (written_us=300)
+             -- alongside settled answered (written_us=100) and dispatched sent/failed rows, plus a newer
+             -- legacy retained_until (900). Watermark must stay at min(unsettled) = 200.
+             INSERT INTO conversation_messages (
+                 company, connector, conversation, message, sender, sender_name, sender_email,
+                 sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text,
+                 boundary, content, attempted_at, turn, turn_ended_at, dispatch_command_id,
+                 observed_run_id, failed_turns, failure
+             ) VALUES
+                 ('acme', 'slack', 'C1', 'm-ans', 'U1', 'Alice', 'alice@acme.test',
+                  1, 0, 100, '2026-01-01T00:00:00.000100Z', '2026-01-01T00:00:00Z', 'answered', 'secret body 1',
+                  'bnd-1', 'framed-1', '2026-01-01T00:00:01Z', 'turn-1', '2026-01-01T00:00:05Z', 'cmd-1',
+                  'run-1', 0, NULL),
+                 ('acme', 'slack', 'C1', 'm-recv', 'U1', NULL, NULL,
+                  0, 0, 200, '2026-01-01T00:00:00.000200Z', '2026-01-01T00:00:01Z', 'received', 'secret body 2',
+                  NULL, NULL, NULL, NULL, NULL, NULL,
+                  NULL, 0, NULL),
+                 ('acme', 'slack', 'C1', 'm-sent', 'U2', 'Bob', 'bob@acme.test',
+                  0, 1, 300, '2026-01-01T00:00:00.000300Z', '2026-01-01T00:00:02Z', 'sent', 'secret body 3',
+                  'bnd-3', 'framed-3', '2026-01-01T00:00:03Z', NULL, NULL, 'cmd-3',
+                  'run-3', 0, NULL),
+                 ('acme', 'slack', 'C1', 'm-fail', 'U2', 'Bob', 'bob@acme.test',
+                  0, 0, 400, '2026-01-01T00:00:00.000400Z', '2026-01-01T00:00:04Z', 'failed', 'secret body 4',
+                  'bnd-4', 'framed-4', '2026-01-01T00:00:05Z', NULL, NULL, 'cmd-4',
+                  NULL, 2, 'turn failed');
+
+             INSERT INTO conversation_answers (
+                 company, connector, conversation, turn, piece, text, posted_at, provider_post_id, source_message
+             ) VALUES
+                 ('acme', 'slack', 'C1', 'turn-1', 0, 'answer 1', '2026-01-01T00:00:04Z', 'ts-101', 'm-ans');
+
+             -- Connector 2 (beta/slack): settled-only messages (max written_us=500), superseded failed row (written_us=1200),
+             -- seed first_seen=450, and legacy retained_until=1500 -> watermark must be max(1200, 450, 1500) = 1500.
+             INSERT INTO conversation_messages (
+                 company, connector, conversation, message, written_us, written_at, arrived_at, state, text, superseded_at
+             ) VALUES
+                 ('beta', 'slack', 'C2', 'b1', 500, '2026-01-01T00:00:00.000500Z', '2026-01-01T00:00:01Z', 'answered', 'body', NULL),
+                 ('beta', 'slack', 'C2', 'b2', 1200, '2026-01-01T00:00:00.001200Z', '2026-01-01T00:00:02Z', 'failed', 'body', '2026-01-01T00:00:03Z');
+             INSERT INTO connector_read_back_seed (company, connector, first_seen)
+             VALUES ('beta', 'slack', 450),
+                    ('gamma', 'slack', 777);
+
+             INSERT INTO conversation_relay (id, failure, updated_at) VALUES (1, 'old relay err', '2026-01-01T00:00:00Z');
+             INSERT INTO conversation_refusals (company, connector, conversation, sender, reason, received_at)
+             VALUES ('acme', 'slack', 'C1', 'U9', 'not_own', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+
+        let mut legacy_watermarks = BTreeMap::new();
+        legacy_watermarks.insert(("acme".to_owned(), "slack".to_owned()), 900);
+        legacy_watermarks.insert(("beta".to_owned(), "slack".to_owned()), 1500);
+        legacy_watermarks.insert(("delta".to_owned(), "slack".to_owned()), 2222);
+
+        let compute_packet_ref = |content: &str, boundary: &str| -> Option<String> {
+            Some(format!("pkt:{boundary}:{}", content.len()))
+        };
+        let ctx = StateMigrationContext {
+            legacy_read_back_watermarks: legacy_watermarks,
+            packet_ref: Some(&compute_packet_ref),
+        };
+
+        migrate_with(&mut conn, Path::new(":memory:"), &ctx).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // connected_conversations.turns_pruned defaults to 0.
+        let turns_pruned: i64 = conn
+            .query_row(
+                "SELECT turns_pruned FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='C1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(turns_pruned, 0);
+
+        // All 7 retired tables are gone.
+        let retired_left: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+                    'conversation_messages',
+                    'conversation_context_receipts',
+                    'conversation_answers',
+                    'conversation_refusals',
+                    'conversation_missed_identities',
+                    'connector_read_back_seed',
+                    'conversation_relay'
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_left, 0);
+
+        // Watermarks reconciled accurately:
+        // - acme/slack pinned at min(unsettled) = 200 despite legacy retained_until = 900
+        // - beta/slack seeded at max(1200, 450, 1500) = 1500
+        // - gamma/slack seeded from connector_read_back_seed = 777
+        // - delta/slack seeded from legacy_read_back_watermarks = 2222
+        let watermarks: Vec<(String, String, Option<i64>)> = conn
+            .prepare("SELECT company, connector, watermark_us FROM connector_watermarks ORDER BY company, connector")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            watermarks,
+            vec![
+                ("acme".to_owned(), "slack".to_owned(), Some(200)),
+                ("beta".to_owned(), "slack".to_owned(), Some(1500)),
+                ("delta".to_owned(), "slack".to_owned(), Some(2222)),
+                ("gamma".to_owned(), "slack".to_owned(), Some(777)),
+            ]
+        );
+
+        // Dispatched/answered/failed rows backfilled into conversation_turns (un-dispatched m-recv omitted).
+        #[derive(Debug, PartialEq, Eq)]
+        struct TurnRow {
+            message: String,
+            dispatch_command_id: Option<String>,
+            attempt_status: String,
+            retry_count: i64,
+            packet_ref: Option<String>,
+            replied_at: Option<String>,
+            provider_post_id: Option<String>,
+            settled_at: Option<String>,
+            failure: Option<String>,
+        }
+        let turns: Vec<TurnRow> = conn
+            .prepare(
+                "SELECT message, dispatch_command_id, attempt_status, retry_count, packet_ref,
+                        replied_at, provider_post_id, settled_at, failure
+                 FROM conversation_turns
+                 WHERE company='acme' AND connector='slack' AND conversation='C1'
+                 ORDER BY message",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok(TurnRow {
+                    message: r.get(0)?,
+                    dispatch_command_id: r.get(1)?,
+                    attempt_status: r.get(2)?,
+                    retry_count: r.get(3)?,
+                    packet_ref: r.get(4)?,
+                    replied_at: r.get(5)?,
+                    provider_post_id: r.get(6)?,
+                    settled_at: r.get(7)?,
+                    failure: r.get(8)?,
+                })
             })
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(
-            retained,
-            [
-                (
-                    "failed".into(),
-                    "boundary".into(),
-                    1,
-                    Some("still-unavailable".into()),
-                    None,
-                    None,
-                    None,
-                    0
-                ),
-                (
-                    "failed".into(),
-                    "superseded-boundary".into(),
-                    2,
-                    None,
-                    Some("retained-supersession".into()),
-                    Some("historical-send".into()),
-                    None,
-                    0
-                ),
-                (
-                    "sent".into(),
-                    "sent-boundary".into(),
-                    3,
-                    None,
-                    None,
-                    Some("unconfirmed-send".into()),
-                    None,
-                    0
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn version_21_keeps_stored_messages_with_nothing_open() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(20) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", 20).unwrap();
-        conn.execute_batch("INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,state,text) VALUES('acme','slack','C1/1','1.1','USTEVEN','Steven',1,'2026-11-18T10:00:00Z','2026-11-18T10:00:01Z','sent','When do we ship?');").unwrap();
-        migrate(&mut conn, Path::new(":memory:")).unwrap();
-        // A stored message keeps its stage, with no admission time, no open
-        // interval, no update and no turn end.
-        type Row = (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let message: Row = conn
-            .query_row(
-                "SELECT state,admitted_at,unavailable_since,turn_update,turn_ended_at FROM conversation_messages",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            )
-            .unwrap();
-        assert_eq!(message, ("sent".to_owned(), None, None, None, None));
-    }
-
-    #[test]
-    fn version_19_adds_the_runners_own_state_and_keeps_the_relays() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(18) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", 18).unwrap();
-        let seeded = "T3 is unreachable";
-        conn.execute("INSERT INTO conversation_relay(id,failure,updated_at) VALUES(1,?1,'2026-11-18T10:00:00Z')", [seeded]).unwrap();
-        migrate(&mut conn, Path::new(":memory:")).unwrap();
-        // The relay's recorded failure is kept as it was stored.
-        let kept: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM conversation_relay WHERE id=1 AND failure=?1",
-                [seeded],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(kept, 1);
-        conn.execute("INSERT INTO runner_workers(worker,failure,since) VALUES('history-extraction','unwatchable','2026-11-18T10:00:00Z')", []).unwrap();
-        let workers: i64 = conn
-            .query_row("SELECT count(*) FROM runner_workers", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(workers, 1);
-        conn.execute("INSERT INTO runner_skipped_wake(id,at,cause) VALUES(1,'2026-11-18T10:00:00Z','the dispatch lock is held')", []).unwrap();
-        assert!(
-            conn.execute("INSERT INTO runner_skipped_wake(id,at,cause) VALUES(2,'2026-11-18T10:01:00Z','again')", [])
-                .is_err(),
-            "one skipped wake at most"
-        );
-        conn.execute(
-            "INSERT INTO runner_admission(id,at,outcome) VALUES(1,'2026-11-18T10:00:00Z','kept')",
-            [],
-        )
-        .unwrap();
-        assert!(
-            conn.execute("INSERT INTO runner_admission(id,at,outcome) VALUES(1,'2026-11-18T10:01:00Z','lost') ON CONFLICT(id) DO UPDATE SET outcome=excluded.outcome", [])
-                .is_err(),
-            "an outcome is replaced or kept"
-        );
-    }
-
-    #[test]
-    fn version_18_keeps_an_earlier_message_with_its_member_key_as_its_senders_name() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(17) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", 17).unwrap();
-        conn.execute("INSERT INTO conversation_messages(company,connector,conversation,message,member,written_us,written_at,arrived_at,state,text) VALUES('acme','slack','C1/1.1','1.1','steven',1,'2026-11-01T10:00:00Z','2026-11-01T10:00:00Z','pending','a question')", []).unwrap();
-        migrate(&mut conn, Path::new(":memory:")).unwrap();
-        let kept = |conn: &Connection| -> (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            String,
-            String,
-        ) {
-            conn.query_row(
-                "SELECT sender,sender_name,sender_email,state,text FROM conversation_messages WHERE message='1.1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            )
-            .unwrap()
-        };
-        let before = kept(&conn);
-        assert_eq!(before.0, None);
-        assert_eq!(before.1.as_deref(), Some("steven"));
-        assert_eq!(before.2, None);
-        // A message can be refused now.
-        conn.execute("INSERT INTO conversation_messages(company,connector,conversation,message,sender,written_us,written_at,arrived_at,state,text) VALUES('acme','slack','C1/1.1','1.2','U1',2,'2026-11-01T10:01:00Z','2026-11-01T10:01:00Z','refused','hello')", []).unwrap();
-        // Applied again, it changes nothing.
-        let tx = conn.transaction().unwrap();
-        if let Some(_schema::Migration::Step(step)) = _schema::MIGRATIONS.get(17) {
-            step(&tx).unwrap();
-        }
-        tx.commit().unwrap();
-        assert_eq!(kept(&conn), before);
-        let rows: i64 = conn
-            .query_row("SELECT count(*) FROM conversation_messages", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(rows, 2);
-    }
-
-    #[test]
-    fn version_34_upgrades_v33_conversations_and_refusals_without_loss() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        for migration in _schema::MIGRATIONS.iter().take(33) {
-            let tx = conn.transaction().unwrap();
-            match migration {
-                _schema::Migration::Sql(script) => tx.execute_batch(script),
-                _schema::Migration::Step(step) => step(&tx),
-            }
-            .unwrap();
-            tx.commit().unwrap();
-        }
-        conn.pragma_update(None, "user_version", 33).unwrap();
-        conn.execute_batch(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,opening,session,source_identity,display_title)
-             VALUES ('acme','slack','C1/1.1','instrukt:conversation:acme:slack:C1/1.1','1.1','t3:sess-1','src-1','acme — #general');
-             INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,sender_email,written_us,written_at,arrived_at,state,text,admission_position)
-             VALUES ('acme','slack','C1/1.1','1.1','U1','Alex','alex@example.com',1,'2026-11-20T10:00:00Z','2026-11-20T10:00:01Z','answered','Hello',1);
-             INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,posted_at,admission_position)
-             VALUES ('acme','slack','C1/1.1','t1',0,'Hi there','2026-11-20T10:00:02Z',1);
-             INSERT INTO conversation_refusals(company,connector,conversation,sender,reason,received_at,replied_at)
-             VALUES ('acme','slack','C1/1.1','UGUEST','not_own','2026-11-20T10:00:00Z','2026-11-20T10:00:01Z'),
-                    ('acme','slack','C1/1.1','U1','unavailable','2026-11-20T10:01:00Z',NULL);",
-        )
-        .unwrap();
-
-        migrate(&mut conn, Path::new(":memory:")).unwrap();
-        let version: u32 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, schema_version());
-
-        let conv: (String, String, String, Option<String>, Option<String>) = conn
-            .query_row(
-                "SELECT role, session_scope, reply_mode, opening_conversation, display_title FROM connected_conversations WHERE conversation='C1/1.1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            )
-            .unwrap();
-        assert_eq!(
-            conv,
-            (
-                "company-agent".to_owned(),
-                "conversation".to_owned(),
-                "turn_output".to_owned(),
-                None,
-                Some("acme — #general".to_owned()),
-            )
-        );
-
-        let display_and_thread: (Option<String>, Option<String>) = conn
-            .query_row(
-                "SELECT conversation_display, thread FROM conversation_messages WHERE message='1.1'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(display_and_thread, (None, None));
-
-        let refusals: Vec<(String, String, Option<String>)> = conn
-            .prepare("SELECT sender, reason, replied_at FROM conversation_refusals ORDER BY sender, reason")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            refusals,
+            turns,
             vec![
-                ("U1".into(), "unavailable".into(), None),
-                (
-                    "UGUEST".into(),
-                    "not_own".into(),
-                    Some("2026-11-20T10:00:01Z".into())
-                ),
+                TurnRow {
+                    message: "m-ans".to_owned(),
+                    dispatch_command_id: Some("cmd-1".to_owned()),
+                    attempt_status: "settled".to_owned(),
+                    retry_count: 0,
+                    packet_ref: Some("pkt:bnd-1:8".to_owned()),
+                    replied_at: Some("2026-01-01T00:00:04Z".to_owned()),
+                    provider_post_id: Some("ts-101".to_owned()),
+                    settled_at: Some("2026-01-01T00:00:05Z".to_owned()),
+                    failure: None,
+                },
+                TurnRow {
+                    message: "m-fail".to_owned(),
+                    dispatch_command_id: Some("cmd-4".to_owned()),
+                    attempt_status: "retry_pending".to_owned(),
+                    retry_count: 2,
+                    packet_ref: Some("pkt:bnd-4:8".to_owned()),
+                    replied_at: None,
+                    provider_post_id: None,
+                    settled_at: None,
+                    failure: Some("turn failed".to_owned()),
+                },
+                TurnRow {
+                    message: "m-sent".to_owned(),
+                    dispatch_command_id: Some("cmd-3".to_owned()),
+                    attempt_status: "dispatched".to_owned(),
+                    retry_count: 0,
+                    packet_ref: Some("pkt:bnd-3:8".to_owned()),
+                    replied_at: None,
+                    provider_post_id: None,
+                    settled_at: None,
+                    failure: None,
+                },
             ]
         );
 
-        // `not_admin` is now admitted by the CHECK constraint; invalid reasons are rejected.
-        conn.execute(
-            "INSERT INTO conversation_refusals(company,connector,conversation,sender,reason,received_at) VALUES('acme','slack','C1/1.1','UNONADMIN','not_admin','2026-11-20T10:02:00Z')",
-            [],
+        // Idempotent re-open at v51 does not error or disturb watermarks.
+        migrate_with(
+            &mut conn,
+            Path::new(":memory:"),
+            &StateMigrationContext::default(),
         )
         .unwrap();
-        assert!(
-            conn.execute(
-                "INSERT INTO conversation_refusals(company,connector,conversation,sender,reason,received_at) VALUES('acme','slack','C1/1.1','UBAD','bogus','2026-11-20T10:02:00Z')",
-                [],
-            )
-            .is_err()
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
         );
+    }
 
-        // Re-running v34 and v35 is idempotent and preserves every row.
-        let tx = conn.transaction().unwrap();
-        if let Some(_schema::Migration::Step(step)) = _schema::MIGRATIONS.get(33) {
-            step(&tx).unwrap();
-        }
-        if let Some(_schema::Migration::Step(step)) = _schema::MIGRATIONS.get(34) {
-            step(&tx).unwrap();
-        }
-        tx.commit().unwrap();
-        let count: i64 = conn
-            .query_row("SELECT count(*) FROM conversation_refusals", [], |r| {
+    #[test]
+    fn version_51_leaves_brand_new_connector_absent_from_watermarks() {
+        let mut conn = at_version_50();
+        migrate_with(
+            &mut conn,
+            Path::new(":memory:"),
+            &StateMigrationContext::default(),
+        )
+        .unwrap();
+        let count: u64 = conn
+            .query_row("SELECT count(*) FROM connector_watermarks", [], |r| {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 0);
     }
 
     #[test]

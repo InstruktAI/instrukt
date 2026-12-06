@@ -1,23 +1,23 @@
 use serde_yaml_ng::Value;
 
 use super::_error::ConfigError;
-use super::_runtime::{Env, Runtime};
+use super::_runtime::{Env, resolve_runtime};
 
 /// What the interpolator resolves `${VAR}` and `runtime.*` against.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Mode<'a> {
     /// Expand against the caller's environment.
     Expand(&'a Env),
-    Secrets(&'a crate::home::Home),
     /// Check references without an environment; variables and the derived
     /// caller session expand to empty values.
     Check,
 }
 
 /// Whether the value at `path` keeps its stored `${NAME}` references: webhook
-/// signing material, App keys, and a company home's member logins and
-/// connector tokens resolve only through their typed accessors.
-fn stored_reference(path: &str) -> bool {
+/// signing material, App keys, home backup credentials, LLM endpoint API keys,
+/// and a company home's member logins and connector tokens resolve only through
+/// their typed accessors.
+pub(super) fn stored_reference(path: &str) -> bool {
     [
         "webhooks",
         "github.apps",
@@ -25,7 +25,8 @@ fn stored_reference(path: &str) -> bool {
         "connectors",
         "mcp",
         "mcp_clients",
-        "issuer",
+        "backup",
+        "llm",
     ]
     .iter()
     .any(|root| {
@@ -115,7 +116,6 @@ impl<'a> Interpolator<'a> {
     fn variable(&self, name: &str) -> Result<String, ConfigError> {
         match self.mode {
             Mode::Check => Ok(String::new()),
-            Mode::Secrets(home) => super::resolve_secret(home, &format!("${{{name}}}")),
             Mode::Expand(env) => {
                 env.get(name)
                     .map(str::to_owned)
@@ -189,13 +189,8 @@ impl<'a> Interpolator<'a> {
                 .and_then(|r| r.get("runtime"))
                 .and_then(Value::as_str)
                 .ok_or(ConfigError::NoActiveRuntime)?;
-            if Runtime::named(runtime).is_none() {
-                return Err(ConfigError::InvalidValue {
-                    key: "runner.runtime".into(),
-                    message: format!("unknown compiled runtime adapter `{runtime}`"),
-                });
-            }
-            return self.walk(&["runtimes", runtime, fields[0]], path);
+            let runtime = resolve_runtime(Some(runtime))?;
+            return self.walk(&["runtimes", runtime.name(), fields[0]], path);
         }
         if let Mode::Check = self.mode {
             return Ok(Located::Derived(String::new()));
@@ -208,7 +203,7 @@ impl<'a> Interpolator<'a> {
             .get("runner")
             .and_then(|r| r.get("runtime"))
             .and_then(Value::as_str)
-            .and_then(Runtime::named);
+            .and_then(|name| resolve_runtime(Some(name)).ok());
         let session = selected
             .and_then(|r| r.caller(env))
             .ok_or(ConfigError::NoActiveRuntime)?;
@@ -216,34 +211,42 @@ impl<'a> Interpolator<'a> {
     }
 
     fn walk(&self, segments: &[&str], asked: &str) -> Result<Located<'a>, ConfigError> {
-        let mut value = self.root;
-        let mut walked = String::new();
-        for segment in segments {
-            let next = match value {
-                Value::Mapping(map) => map.get(*segment),
-                Value::Sequence(seq) => segment.parse::<usize>().ok().and_then(|i| seq.get(i)),
-                _ => None,
-            };
-            let Some(next) = next else {
-                let parent = if walked.is_empty() {
-                    "the configuration".to_owned()
-                } else {
-                    format!("`{walked}`")
-                };
-                return Err(ConfigError::MissingKey {
-                    path: asked.to_owned(),
-                    segment: (*segment).to_owned(),
-                    parent,
-                });
-            };
-            walked = join(&walked, segment);
-            value = next;
-        }
-        Ok(Located::Value {
-            path: walked,
-            value,
-        })
+        let (path, value) = at_path(self.root, segments, asked)?;
+        Ok(Located::Value { path, value })
     }
+}
+
+/// Traverses dotted path `segments` under `root` without interpolation,
+/// returning the walked path and literal value, or `ConfigError::MissingKey`.
+pub(crate) fn at_path<'a>(
+    root: &'a Value,
+    segments: &[&str],
+    asked: &str,
+) -> Result<(String, &'a Value), ConfigError> {
+    let mut value = root;
+    let mut walked = String::new();
+    for segment in segments {
+        let next = match value {
+            Value::Mapping(map) => map.get(*segment),
+            Value::Sequence(seq) => segment.parse::<usize>().ok().and_then(|i| seq.get(i)),
+            _ => None,
+        };
+        let Some(next) = next else {
+            let parent = if walked.is_empty() {
+                "the configuration".to_owned()
+            } else {
+                format!("`{walked}`")
+            };
+            return Err(ConfigError::MissingKey {
+                path: asked.to_owned(),
+                segment: (*segment).to_owned(),
+                parent,
+            });
+        };
+        walked = join(&walked, segment);
+        value = next;
+    }
+    Ok((walked, value))
 }
 
 /// One reference found in a text.
@@ -374,6 +377,7 @@ mod tests {
     }
     #[test]
     fn caller_context_never_selects_a_runtime() {
+        crate::config::_runtime::install_fixture();
         let env = Env::from_pairs([("TEST_SESSION", "thread:1")]).with_caller(&NativeCaller);
         let root: Value = serde_yaml_ng::from_str("runner: {runtime: t3}").unwrap();
         assert_eq!(

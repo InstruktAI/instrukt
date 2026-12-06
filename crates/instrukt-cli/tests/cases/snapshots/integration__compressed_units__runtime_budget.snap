@@ -1,0 +1,57 @@
+---
+source: crates/instrukt-cli/tests/cases/compressed-units.rs
+assertion_line: 518
+expression: "format!(\"FIT\\n{fit}\\nOVER\\n{over}\\nFINDING\\n{finding}\\nNONE\\n{none}\\nSYNC_OVER\\n{sync_over}\")"
+---
+FIT
+{
+  "passed": true,
+  "entrypoints": [
+    {
+      "runtime": "antigravity",
+      "bytes": 737,
+      "cap": 24000,
+      "over_budget": false
+    }
+  ],
+  "findings": []
+}
+
+OVER
+{
+  "passed": false,
+  "entrypoints": [
+    {
+      "runtime": "antigravity",
+      "bytes": 33763,
+      "cap": 24000,
+      "over_budget": true
+    }
+  ],
+  "findings": []
+}
+
+FINDING
+{
+  "passed": false,
+  "entrypoints": [],
+  "findings": [
+    {
+      "runtime": "antigravity",
+      "path": "docs/_compressed/general/policy/large.md",
+      "finding": "unreadable",
+      "detail": "cannot be read as a unit: it opens with no frontmatter"
+    }
+  ]
+}
+
+NONE
+{
+  "passed": true,
+  "entrypoints": [],
+  "findings": []
+}
+
+SYNC_OVER
+antigravity: 33684 B (+[HOME_LEN]) / 24000 B (over budget)
+instrukt: platform at [COMMIT] is not published: 1 global runtime entrypoint(s) exceed their declared byte cap; trim or compress the always-on selection and verify with `instrukt docs budget` before committing

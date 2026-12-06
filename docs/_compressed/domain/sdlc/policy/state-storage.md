@@ -1,17 +1,25 @@
 ---
-source_sha256: acd7fdce8428cb2f7214953d50948ce5f5534c4b569e3d888f90b430718002ef
-model: claude-opus-5-5
+source_sha256: e49521ae8dca23f2cb52c8a7cf3323c690991f40bd091b17021f489791e79e3a
+model: antigravity
 ---
-- MUST state, before durable state gets a home, its nature (authoritative | derived from a named source | external bookkeeping: fingerprints, cursors, delivery marks | transient), its one writing owner and its loss cost (nothing | recomputation | network transfer | repeated external effect | lost intent) -- the home follows from them.
-- MUST have the owner persist state whose loss forces more than cheap local recomputation when learned, surviving restarts, installs and crashes; process memory holds only what start rebuilds without network or repeated effects, never the only copy -- restarts otherwise cost traffic and duplicated actions.
-- MUST record the intent of an external effect durably before it when its outcome must be recognised -- recovery then completes or recognises it instead of repeating.
-- MUST state how a derived store is rebuilt and the cost, network included; NEVER keep state of another nature inside it -- rebuilding destroys it.
-- state file = small, bounded, one writer, read whole or by key, never queried across; one document per owner and scope, written whole and atomically (beside the previous, renamed over).
-- database = grows without fixed bound, frequent partial updates, several writing processes, queries/indexes, or several records changed in one transaction.
-- write-isolation unit = scope in which writers wait on each other (SQLite: one database file).
-- MUST share a write-isolation unit only within one owning domain with a compatible write pattern; NEVER let background writers (pollers, outboxes, delivery queues, maintenance) share one with a path a person or agent waits on; a domain whose write pattern or lifecycle differs gets its own -- fewer files is no reason; shared waits add latency.
-- MUST name each state's scope (machine | project | home | cluster); state of a responsibility moving between computers moves with it by a defined transfer -- else the new owner rebuilds it.
-- MUST give a growing store its bound and retirement, keeping current state apart from history, logs and outboxes -- retention prunes history, never current state.
-- scope = durable state a delivery introduces, relocates or changes; an existing store is brought in line when the change path touches it or by work for that purpose.
-- enforcement = architecture records each piece of durable state and its review verifies it; work without reviewed architecture records it in the plan; build and commit review reject undeclared state or storage breaking these rules.
-- MAY share one database across its domains, for a tool with no background process whose every write runs in a bounded invocation (a command, or a scheduled run that exits) under one per-computer writer lock; the architecture names the lock as the unit and the invocations that hold it -- the lock already serializes all writers.
+- MUST treat ephemeral state as default (process memory, on-demand compute, structured logs, live calls/RPC/broker); state earns durable storage only when loss on restart destroys authoritative user/system intent no external source reconstructs, a compact correlation bookmark (conditional-read validator/high-water cursor) bounds external reads, or a derived index/projection is too expensive to rebuild on demand (declaring rebuild source and cost).
+- NEVER persist live runtime diagnostics/status summaries, transient in-flight work/job handles, or inter-component command/status handoffs (storage-as-IPC) -- crash loss costing only retry or next scheduled pass stays ephemeral, never database or state file.
+- MUST classify before giving state home: nature = authoritative (source of fact) | derived (cache/projection/working copy rebuilt from named source) | external bookkeeping (compact remote correlation e.g. conditional-read validators/cursors) | transient (in-flight operation); owner = one writing component (`sdlc/principle/architectural-defaults`, State has a single owner), logical single writer per concern not dedicated DB; loss cost = nothing | recompute | conditional cold re-read | lost authoritative intent.
+- MUST owner persist authoritative local facts held nowhere else when learned, survive restart/upgrade/crash; MAY persist compact conditional-read validators/cursors when needed for bounded remote reads, remote stays authoritative.
+- MUST external handoffs (external API, issue tracker, chat, mail, broker, external runtime) via service SDK, CLI or message broker (`sdlc/policy/substrate-anchoring`); pass native idempotency key if offered, else accept rare crash-window duplicate over pre-effect intent persistence/local outbox/custom retry queue -- no bespoke distributed transaction around transport/retry/deduplication that cannot prove uncertain remote success.
+- MUST pre-effect persistence only when approved intent explicitly requires preventing duplicate irreversible financial, legal or destructive side effects.
+- MUST external systems remain own source of truth; SDK conditional reads, never shadow mirrors -- stale copies/reconciliation bugs.
+- MUST derived store declare rebuild source/method/cost; never store other nature there -- rebuild destroys it.
+- in-memory/ephemeral = default for state not crossing the persistence gate (process memory, structured logs, live transport).
+- state file = durable small bounded, serialized single-writer updates, whole/by-key reads, never queried across; one document per owner and scope, whole atomic write beside prior version then rename over it.
+- database = durable unbounded growth | frequent partial updates | queried/indexed | multi-record atomic transaction; concurrent ephemeral callers = coordination concern, not database justification.
+- MUST local authoritative state + compact external bookkeeping in existing primary store; short local transactions never span external network I/O -- contention solved by short off-network transactions, not multiplying DBs.
+- MAY additional durable store only for distinct workload with incompatible storage/retention lifecycle primary cannot serve cleanly (e.g. independently pruned large full-text archive).
+- consolidation scope = new placement/deliberate consolidation; unrelated existing store touch does not force wholesale migration on unrelated delivery.
+- MUST declare scope per state: machine | project | home | cluster; state for mobile responsibility moves with it via defined transfer.
+- MUST growing store declare bound and entry retirement; separate current state from history/logs, retention prunes history never still-current durable state.
+- scope = all durable state introduced, relocated or changed in every project.
+- MUST architecture record each durable state against rules (`sdlc/procedure/lifecycle/prepare/architecture`); architecture review verify (`sdlc/procedure/lifecycle/prepare/review-architecture`).
+- MUST work lacking reviewed architecture carry same record in plan -- storage placement structural decision (`sdlc/policy/preparation-artifact-quality`, Structural decisions carry architecture review).
+- MUST build/commit review reject violations of these rules (`sdlc/policy/definition-of-done-lanes`, Paradigm-fit assessment).
+- exceptions = none.

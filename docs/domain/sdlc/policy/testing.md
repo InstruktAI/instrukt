@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Testing doctrine: test authorship is opt-in and no test is authored in a project that has not declared otherwise; where a project does opt in, tests bind feature-spec scenarios authored upstream under authorized intent, functional + smoke are the levels, coverage is measured against the scenario inventory, files mirror the spec, and drift is caught by the spec → test → code change process. Language specifics live in the per-language testing policy.'
+description: 'Choose tests by the failure they protect, the component that owns it and the smallest real boundary that exposes it. Acceptance bindings measure coverage of independently authored scenarios.'
 visibility: 'public'
 ---
 
@@ -8,46 +8,40 @@ visibility: 'public'
 
 ## Rules
 
-### Test authorship is opt-in
+### Test authorship applies to SDLC delivery by default
 
-**No test is authored in a project that has not declared otherwise.** Absent a
-declaration, agents do not author, demand, or reward tests in that project, and
-the project's ordinary build review and post-activation operations still apply.
+**Test authorship applies by default to every SDLC delivery that adds or
+changes scenario-bound software behavior.** Every mandate below governs by
+default unless the project explicitly opts out through a project-scope ruling
+(`general/policy/conflict-resolution`) — declaring either no new tests (frozen
+corpus) or no test corpus at all.
 
-A project that keeps or grows a test corpus declares that in a project-scope
-ruling, per `general/policy/conflict-resolution`. The declaration states which
-it is: existing tests are kept and run but none are added, or new tests are
-authored under the mandates in the rest of this policy. Every mandate below
-governs only a project whose ruling opts into authorship — the binding rules,
-levels, file organization, coverage measurement, and assertion craft — and is
-inert elsewhere.
+One-off scripts and work outside the SDLC lifecycle that carry no feature-spec
+scenarios owe no scenario-bound tests.
 
-Holding a corpus is not a declaration. A brownfield project's existing tests are
-kept, frozen, or removed by a recorded decision.
+**Removing an obsolete test whose scenario was retired is always permitted.**
 
-**Removing a test is always permitted; authoring one is what the default
-forbids.**
-
-The default, and any project ruling under it, reaches checks where the agent
-that wrote the code also wrote down what the correct result is. Post-activation
-operational inspection follows the integration procedure and creates no
-per-change proof obligation. The build smoke and downstream live behavioral
-verification (`sdlc/policy/live-verification`) required by the Definition of
-Done are delivery checks, not test authorship. A committed
-screenshot-regression harness with baselines captured from the rendered system
-and approved outside the authoring session may survive a test ban. Baselines
-are updated only with approval from outside the authoring session; an agent
-never blesses a diff its own change produced.
+A project ruling that opts out of test authorship applies to agent-authored
+tests (including old-shape golden-fixture tests under schema evolution, without
+suspending forward migration itself). Build smoke, live behavioral verification
+(`sdlc/policy/live-verification`), and post-activation operational inspection
+remain required delivery checks even in a project that opts out of test
+authorship. A committed screenshot-regression harness with baselines captured
+from the rendered system and approved outside the authoring session may also
+survive a test opt-out; baselines are updated only with approval from outside
+the authoring session.
 
 ### What a test is
 
-1. **Tests bind feature-spec scenarios; they never invent assertions.** Every test names the
-   scenario it realizes — `<spec_id>` and a stable scenario id (`UC-<area><n>`). The feature spec's
-   Gherkin (`Given / When / Then`) is the contract; the test body only drives the real system to
-   exercise that scenario. An agent binds an unbound scenario — it does not author the assertion.
-   **A test that binds no scenario and is not a smoke/wiring check (rule 5) must not exist — do not
-   write it, and delete it if it is already there. A missing bindable scenario is the reason there
-   is no test, never a licence to invent one.**
+1. **Acceptance tests bind independently specified outcomes.** Each names the feature spec and stable scenario ID (`<spec_id>` and `UC-<area><n>`) whose Given / When / Then it exercises. Bind the complete situation at the smallest real caller surface where all its outcomes can be observed. An internal check or wiring smoke carries no scenario binding. The required old-shape migration fixture (`sdlc/policy/quality-predicate-registry`, `TQ-11`) also needs no binding in any language where test authorship applies. It loads old data through the production migration path. These checks do not add to the scenario inventory.
+
+   **Tests verify code behavior against synthetic fixtures.** Every test drives code against fixtures it constructs or owns rather than asserting on the prose
+   or selection contents of repository-authored documentation snippets and `index.yaml` files.
+   Authored documentation (`docs/`), instruction prose, and repository `index.yaml` selections are
+   verified by `instrukt docs validate` and independent review
+   (`general/policy/documentation-discipline`, `sdlc/policy/no-semantic-validators`). Machine-parsed
+   executable assets (such as shipped workflow definitions) and spec-bound release snapshots
+   (rule 12) remain governed by their own contracts.
 2. **The scenario author and the test binder are distinct roles.** A scenario is authored and
    frozen at intake, under authorized intent, per
    `sdlc/procedure/feature-spec-authoring` — agent-authored and agent-audited, with
@@ -59,16 +53,13 @@ never blesses a diff its own change produced.
    The bug lane, which has no intake, carries one bounded exception: the
    bug's plan phase authors at most one pending regression scenario encoding exactly the reported
    symptom (see `lifecycle/prepare/plan-draft`, bug-scope clamp), and the build pass binds it — the
-   author/binder separation holds across the phases. Any scenario beyond that one is invention, not
+   author/binder separation holds across the phases. Reuse an existing scenario only when it specifies the failing situation and outcomes. A test of the internal cause alone cannot reproduce a symptom experienced by a caller. Any scenario beyond that one is invention, not
    the exception.
 
-   **A test that seems missing has three routes and no other.** When a builder or reviewer believes
-   behavior lacks a test:
+   **When a builder or reviewer proposes more behavior coverage**, check the existing obligations for smoke and migration fixtures, then locate the behavior:
    - the behavior is among an existing scenario's required outcomes: that scenario's one test checks
      it (rule 8);
-   - it is the project's own internal logic: a fast test of that logic covers it where the
-     applicable language testing policy and project ruling admit one, bound to no scenario; where
-     they admit none, it has no test at that level;
+   - it concerns the project's own decision or interaction: consider an unbound test under rules 3–6. Omit a check when the language or project does not admit it, or it adds no distinct protection;
    - it is a new user goal: that is new intent, which only the human brings
      (`general/policy/human-contract`). No agent authors it, and neither a builder nor a reviewer
      admits it alone.
@@ -76,32 +67,20 @@ never blesses a diff its own change produced.
    Wanting a test, or being unable to guarantee behavior without one, is never grounds for a
    scenario. A scenario added or widened inside a build pass is a review finding, not a remedy.
 
-3. **The applicable language testing policy owns unit-test eligibility.** It states whether the
-   language's compile-time guarantees justify colocated unit tests or whether behavior is verified
-   only through functional and smoke tests. Generic testing doctrine does not infer that decision
-   from a language label.
+3. **Language and project policies govern eligibility.** An unbound internal decision or interaction test requires permission from the applicable language testing policy and must fit the project ruling. The specific migration obligation in rule 1 applies independently of permission for discretionary internal tests.
 
 ### Levels
 
-4. **Functional is the primary level.** One real interaction chain at a boundary: real in-process
-   components, mocking only what crosses the process or network line. Each functional test asserts
-   its own boundary contract — the shape, event, or response it emits or consumes — so composition
-   is trustworthy without broad end-to-end tests. What counts as the boundary, which mocks are
-   legitimate (only the process or network line), and the tells of a unit test wearing the
-   functional label are defined in `sdlc/concept/functional-test-boundary`. The
-   marker is self-asserted by the author and proves nothing; the functional-versus-unit distinction
-   is a review judgment against that definition, never a path check or a scanner.
+4. **Choose the owner and the smallest real boundary that catches the failure.** Name the production mistake and the observable result it would change. Exercise a decision made from ordinary values beside the code that makes it, where the language admits unit tests. Use representative inputs for distinct risks. Skip a proposed check when the compiler, a declaration, a dependency guarantee or an existing test already supplies the same protection, or when there is no distinct credible failure worth maintaining. Required scenario, migration, smoke and live-verification evidence still applies.
+
+   A functional test enters a real caller surface, runs the in-process chain and observes the outcome. It fakes only at process or network boundaries (`sdlc/concept/functional-test-boundary`). Use a full product journey when independently correct components can still deliver a wrong user outcome. A broader fixture needs a failure that would escape a smaller one. Reviewers establish this from the code and assertions.
 5. **Smoke proves wiring, machine-checkably.** A small set of tests assert concrete wiring facts —
-   services registered, routes mounted, the bus subscribed, one request flowing end to end. "It
-   started without crashing" is not a smoke test; assert the structural facts.
-6. **Integration is a rare, justified exception.** Reserved for behavior that cannot be faked at the
-   functional level — real external-system semantics (a broker's redelivery rules, a database's
-   isolation behavior). Not a tier to grow; a short list, each entry justified.
+   services registered, routes mounted, the bus subscribed, one request flowing end to end. A journey that observes the same wiring failure already provides that proof. A successful startup alone proves too little.
+6. **Exercise an owned interaction where it can actually fail.** Drive the production caller and collaborator together. Retain the real store, broker, clock sampling or process lifecycle when the claimed result depends on its semantics. Double only dependencies outside the interaction being claimed. For example, a writer and reader can each pass with hand-built fixtures while the producer emits a record the consumer cannot read. Pass the production record between them to expose that failure. When no smaller existing interface exposes the failure, retain the broader proof until a replacement catches it.
 
 ### File organization
 
-7. **One test file per feature spec, path-mirrored.** The feature spec determines the test file's
-   domain and identity; an agent never invents an unrelated test path. The applicable language
+7. **Mirror the feature spec for acceptance tests.** Within each owning test target, group bindings for a spec in one mirrored file. Different targets may serve different caller surfaces from the same spec. Each scenario still has one binding across all targets. Unbound checks live with the owner of their behavior. The applicable language
    testing policy owns the root, filename normalization, suffix, runner discovery rules, and the
    concrete form of functional or integration classification.
 
@@ -120,7 +99,7 @@ never blesses a diff its own change produced.
    source-to-test file mapping. Bind `@critical`-tagged scenarios first; the remainder is a measured
    backlog. Two tests are a duplicate when they exercise the same behavior — the same failure mode
    or branch — whether or not they name the same scenario; duplicates are rejected at review;
-   automated failure conditions are owned by the coverage tool's spec.
+   automated failure conditions are owned by the coverage tool's spec. A representative journey and a local decision test may share inputs when each detects a different failure. Before moving, narrowing or removing an existing test, identify where its distinct regressions will still be caught, or explain why it supplied no independent protection.
    One scenario is realized by exactly one test, which drives one execution of the scenario's situation and checks
    all of its required outcomes — never a bundle of sibling cases or a fault matrix; a second test bound to the same scenario is a duplicate, whatever
    behavior it claims to add. A binding to a non-existent scenario is an orphan; it too
@@ -182,7 +161,7 @@ never blesses a diff its own change produced.
     value. Hoisting a literal into a test-local constant is not a remedy but literal-echo;
     "extract this string into a constant" is therefore not a valid review finding against a test.
 13. **Rejected as primary assertions:** logger/metric/trace calls and log text; native
-    struct/model/config shapes that are not an external wire contract; private helpers; constructor
+    struct/model/config shapes that are not an external wire contract; calls to private helpers as evidence of behavior; constructor
     or dependency-injection wiring; mock-call echoes where the mocked thing is not an architectural
     boundary; literal-echo (rebuilding an expected value from source-visible literals); primitive
     side-effects (only that a file/record was created) with no application logic exercised;
@@ -230,16 +209,13 @@ never blesses a diff its own change produced.
 
 ## Rationale
 
-- Authorship is opt-in because a change is verified only against a standard that
-  originated outside the session that produced it
-  (`general/principle/verification-independence`). An agent authoring its own test
-  supplies both the work and the standard, so a green run demonstrates agreement
-  rather than correctness. The asymmetry between removing and adding follows from
-  the same point: deletion withdraws a claim, while authoring without an external
-  standard manufactures assurance that was never earned.
-- Agents reliably honor a specified contract but reliably produce poor tests and poor coherence
-  across a codebase. So tests exist to preserve coherence and yield a measurable, un-gameable
-  coverage signal against the authorized contract — not to catch bugs the agent would not have made.
+- Verification independence (`general/principle/verification-independence`) is
+  preserved by upstream role separation — scenarios are authored and reviewed
+  under authorized intent before the builder binds them — so SDLC deliveries
+  carry scenario-bound tests by default while ad-hoc scripts outside the SDLC
+  lifecycle carry no scenario-bound test burden. Explicit project opt-out
+  remains available for repositories that intentionally keep no test corpus.
+- A complete scenario binding preserves the independently specified outcome. Tests of decisions and interactions catch failures at their owner without replaying unrelated parts of that journey.
 - Binding to tech-agnostic Gherkin authored upstream of the build — under authorized intent, with
   independent derivation review — removes agent discretion over what to assert, makes coverage
   objective and non-redundant, and lets the same scenarios bind to a future re-implementation — a
@@ -256,7 +232,7 @@ never blesses a diff its own change produced.
 ## Scope
 
 - All repositories and all behavior-changing work, in every language. Language-specific idioms,
-  runners, file paths, and the unit-test exception are defined in the per-language testing policy.
+  runners, file paths, and eligibility for internal tests are defined in the per-language testing policy.
 
 ## Enforcement
 
@@ -270,8 +246,8 @@ never blesses a diff its own change produced.
 - The test-quality review lane rejects a test that couples correctness to a real-clock margin — an
   arbitrary sleep, or a shrunk timeout raced against a real delay; the remedy is condition-based
   synchronization or a controlled clock, never a widened margin.
+- The test-quality review lane enforces the synthetic-fixture boundary (rule 1).
 
 ## Exceptions
 
-- Language testing policies may permit colocated unit tests where their compile-time guarantees
-  justify them. The exception and its exact placement are owned there.
+- Language testing policies own eligibility and placement for unbound internal tests (rule 3).

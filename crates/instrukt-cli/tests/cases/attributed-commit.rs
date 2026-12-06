@@ -9,7 +9,8 @@ use crate::common;
 use std::io::{Read, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,10 +18,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use rustix::process::Signal;
 
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
-use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+use sha2::{Digest, Sha256};
 
 /// Emitted text with the test's temporary directory shown as `[TMP]`.
 fn shown(env: &TestEnv, bytes: &[u8]) -> String {
@@ -192,6 +195,10 @@ impl Running {
         running
     }
 
+    fn pid(&self) -> rustix::process::Pid {
+        rustix::process::Pid::from_child(&self.child)
+    }
+
     /// instrukt's status, once it has ended.
     fn exited(&mut self) -> std::io::Result<Option<ExitStatus>> {
         if self.status.is_none() {
@@ -264,10 +271,29 @@ impl Drop for Running {
     }
 }
 
-/// Runs `instrukt repo commit <args>` in `repo` while the project's
-/// pre-commit hook holds the commit: once the hook's entry arrives, the
-/// hook is released to end.
-fn commit_with_a_held_project_hook(env: &TestEnv, repo: &Repo, args: &[&str]) -> Assert {
+/// A running `instrukt repo commit` paused inside the project's pre-commit hook.
+struct HeldCommit {
+    running: Running,
+    release: std::fs::File,
+    hook: PathBuf,
+}
+
+/// Installs a FIFO-held `pre-commit` hook in `repo`, starts
+/// `instrukt repo commit <args>`, and waits until the hook signals entry.
+/// When `lock` is given, the hook creates it before signalling entry and
+/// removes it before exiting on `SIGINT`/`SIGTERM`.
+///
+/// The hook uses a self-pipe (`signal.set_wakeup_fd` + `select`) rather than
+/// a `/bin/sh` `trap` + `read` because POSIX shells (`dash`, macOS `bash 3.2`)
+/// defer trapped signals to a pending flag without re-checking it before
+/// entering `read(0, ...)`, causing a lost wakeup when a signal arrives
+/// between signalling entry and blocking on `release`.
+fn start_commit_with_a_held_project_hook(
+    env: &TestEnv,
+    repo: &Repo,
+    args: &[&str],
+    lock: Option<&Path>,
+) -> HeldCommit {
     let held = env.path("held");
     std::fs::create_dir_all(&held).unwrap();
     let entered = held.join("entered");
@@ -276,19 +302,57 @@ fn commit_with_a_held_project_hook(env: &TestEnv, repo: &Repo, args: &[&str]) ->
         nix::unistd::mkfifo(fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
     }
     let hook = repo.path().join(".git/hooks/pre-commit");
+    let py_str = |path: &Path| serde_json::to_string(&path.display().to_string()).unwrap();
+    let lock_literal = lock.map_or_else(|| "None".to_owned(), py_str);
+    let entered_literal = py_str(&entered);
+    let release_literal = py_str(&release);
     std::fs::write(
         &hook,
         format!(
-            "#!/bin/sh\necho entered > {}\nread -r _ < {}\n",
-            instrukt_core::process::shell_quote(&entered.display().to_string()),
-            instrukt_core::process::shell_quote(&release.display().to_string()),
+            "#!/usr/bin/env python3\n\
+             from __future__ import annotations\n\
+             import os\n\
+             import select\n\
+             import signal\n\
+             from types import FrameType\n\
+             from typing import NoReturn\n\
+             LOCK: str | None = {lock_literal}\n\
+             ENTERED = {entered_literal}\n\
+             RELEASE = {release_literal}\n\
+             wake_r, wake_w = os.pipe()\n\
+             os.set_blocking(wake_r, False)\n\
+             os.set_blocking(wake_w, False)\n\
+             signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)\n\
+             def cleanup(signum: int, _frame: FrameType | None = None) -> NoReturn:\n\
+             \x20   if LOCK is not None:\n\
+             \x20       try:\n\
+             \x20           os.unlink(LOCK)\n\
+             \x20       except FileNotFoundError:\n\
+             \x20           pass\n\
+             \x20   os._exit(128 + signum)\n\
+             signal.signal(signal.SIGINT, cleanup)\n\
+             signal.signal(signal.SIGTERM, cleanup)\n\
+             if LOCK is not None:\n\
+             \x20   with open(LOCK, 'wb'):\n\
+             \x20       pass\n\
+             rel_fd = os.open(RELEASE, os.O_RDONLY)\n\
+             ent_fd = os.open(ENTERED, os.O_WRONLY)\n\
+             os.write(ent_fd, b'entered\\n')\n\
+             os.close(ent_fd)\n\
+             while True:\n\
+             \x20   readable, _, _ = select.select([rel_fd, wake_r], [], [])\n\
+             \x20   if wake_r in readable:\n\
+             \x20       cleanup(os.read(wake_r, 1)[0])\n\
+             \x20   if rel_fd in readable:\n\
+             \x20       os.read(rel_fd, 1)\n\
+             \x20       break\n",
         ),
     )
     .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Each pipe is opened for reading and writing: opening waits for no
     // one, reading the entry sees no end before the hook writes, and the
-    // release line stays in its pipe until the hook reads it.
+    // release pipe stays open so the hook blocks in `read` until released.
     let open = |fifo: &Path| {
         std::fs::OpenOptions::new()
             .read(true)
@@ -297,6 +361,7 @@ fn commit_with_a_held_project_hook(env: &TestEnv, repo: &Repo, args: &[&str]) ->
             .unwrap()
     };
     let mut entry = open(&entered);
+    let release = open(&release);
 
     let mut command = env.instrukt_process(repo.path());
     command.args(["repo", "commit"]).args(args);
@@ -329,13 +394,25 @@ fn commit_with_a_held_project_hook(env: &TestEnv, repo: &Repo, args: &[&str]) ->
         "the hook's entry arrived"
     );
 
-    let mut released = open(&release);
-    released.write_all(b"go\n").unwrap();
-    let output = running
+    HeldCommit {
+        running,
+        release,
+        hook,
+    }
+}
+
+/// Runs `instrukt repo commit <args>` in `repo` while the project's
+/// pre-commit hook holds the commit: once the hook's entry arrives, the
+/// hook is released to end.
+fn commit_with_a_held_project_hook(env: &TestEnv, repo: &Repo, args: &[&str]) -> Assert {
+    let mut held = start_commit_with_a_held_project_hook(env, repo, args, None);
+    held.release.write_all(b"go\n").unwrap();
+    let output = held
+        .running
         .output_by(Instant::now() + STEP_BOUND)
         .map_err(|missing| format!("{STEP_BOUND:?} after the hook was released, {missing}"))
         .unwrap();
-    std::fs::remove_file(&hook).unwrap();
+    std::fs::remove_file(&held.hook).unwrap();
     Assert::new(output)
 }
 
@@ -354,12 +431,11 @@ fn a_native_session_commits_with_its_session_without_guessing_an_agent_author() 
     repo.commit("the developer's first commit");
     repo.git(["switch", "-c", "ad-hoc"]);
     repo.write(
-        "staged-by-developer.md",
-        "staged, not part of the agent's work\n",
+        "unstaged-by-developer.md",
+        "unstaged, not part of the agent's work\n",
     );
-    repo.git(["add", "staged-by-developer.md"]);
     repo.write("parser.rs", "fn parse() {}\n");
-    let staged_before = staged(&repo);
+    repo.git(["add", "parser.rs"]);
 
     let committed = commit_with_a_held_project_hook(
         &env,
@@ -371,8 +447,6 @@ fn a_native_session_commits_with_its_session_without_guessing_an_agent_author() 
             "true",
             "--todo",
             "nested-lists",
-            "--only",
-            "parser.rs",
         ],
     )
     .success();
@@ -380,14 +454,12 @@ fn a_native_session_commits_with_its_session_without_guessing_an_agent_author() 
     assert_eq!(printed.trim_end(), repo.head(), "prints the commit's id");
     insta::assert_snapshot!("agent-commit", last_commit(&repo));
     insta::assert_snapshot!(commit_paths(&repo), @"parser.rs");
-    assert_eq!(
-        staged(&repo),
-        staged_before,
-        "the developer's index is as it was"
-    );
+    assert!(staged(&repo).is_empty(), "nothing else was staged");
 
     let head = repo.head();
     repo.write("parser.rs", "fn parse() { todo }\n");
+    repo.git(["add", "parser.rs"]);
+    let staged_before = staged(&repo);
     let refused = env
         .run(
             repo.path(),
@@ -396,8 +468,6 @@ fn a_native_session_commits_with_its_session_without_guessing_an_agent_author() 
                 "commit",
                 "--message",
                 "Follow-up\n\nsession: t3:thread-7",
-                "--only",
-                "parser.rs",
             ],
         )
         .failure();
@@ -420,12 +490,10 @@ fn a_developer_outside_any_session_commits_as_themselves() {
     std::fs::write(&refusing, "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n").unwrap();
     std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755)).unwrap();
     repo.write("notes.md", "a new file\n");
+    repo.git(["add", "notes.md"]);
     let head = repo.head();
-    env.run(
-        repo.path(),
-        ["repo", "commit", "--message", MESSAGE, "--only", "notes.md"],
-    )
-    .failure();
+    env.run(repo.path(), ["repo", "commit", "--message", MESSAGE])
+        .failure();
     assert_eq!(
         repo.head(),
         head,
@@ -433,12 +501,320 @@ fn a_developer_outside_any_session_commits_as_themselves() {
     );
     insta::assert_snapshot!(
         repo.git(["status", "--porcelain", "--untracked-files=all"]),
-        @"?? notes.md"
+        @"A  notes.md"
     );
     std::fs::remove_file(&refusing).unwrap();
 
-    repo.git(["add", "notes.md"]);
     commit_with_a_held_project_hook(&env, &repo, &["--message", MESSAGE]).success();
     insta::assert_snapshot!("developer-commit", last_commit(&repo));
     insta::assert_snapshot!(commit_paths(&repo), @"notes.md");
+}
+
+// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC4
+#[test]
+fn an_interrupted_commit_leaves_the_repository_as_it_was() {
+    let signal = Signal::INT;
+    let env = TestEnv::new();
+    configure_machine(&env);
+    let repo = env.git_repo("interrupted");
+    repo.write("README.md", "# interrupted\n");
+    repo.commit("the developer's first commit");
+    repo.git(["switch", "-c", "ad-hoc"]);
+
+    repo.write("new.rs", "pub fn staged() {}\n");
+    repo.git(["add", "new.rs"]);
+    let head = repo.head();
+    let staged_before = staged(&repo);
+
+    let lock = env.path("held").join("hook.lock");
+    let mut held =
+        start_commit_with_a_held_project_hook(&env, &repo, &["--message", MESSAGE], Some(&lock));
+    assert!(
+        lock.exists(),
+        "the hook holds its lock while waiting for release"
+    );
+
+    rustix::process::kill_process(held.running.pid(), signal).unwrap();
+    let output = held
+        .running
+        .output_by(Instant::now() + STEP_BOUND)
+        .map_err(|missing| format!("{STEP_BOUND:?} after {signal:?}, {missing}"))
+        .unwrap();
+    assert_eq!(
+        output.status.signal(),
+        Some(signal.as_raw()),
+        "instrukt ends with the signal it received ({signal:?}); stderr: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        !lock.exists(),
+        "forwarded {signal:?} let the hook remove its lock before exit"
+    );
+    assert_eq!(repo.head(), head, "nothing was committed");
+    assert!(
+        !repo.path().join(".git/index.lock").exists(),
+        "no git index.lock remains"
+    );
+    assert_eq!(
+        staged(&repo),
+        staged_before,
+        "the staged change remains cleanly staged in the index"
+    );
+
+    std::fs::remove_file(&held.hook).unwrap();
+    env.run(repo.path(), ["repo", "commit", "--message", MESSAGE])
+        .success();
+    insta::assert_snapshot!(commit_paths(&repo), @"new.rs");
+}
+
+// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC5
+#[test]
+fn canonical_branch_commits_follow_the_projects_todos_switch() {
+    let mut env = TestEnv::new();
+    configure_machine(&env);
+    env.set_env("T3CODE_THREAD_ID", "thread-9");
+    env.set_env("AGENT_EMAIL", "claude-agent@example.test");
+
+    // 1. Adopted project on canonical branch with default-on modules.todos: refused.
+    let adopted = env.git_repo("adopted");
+    adopted.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: adopted\n"),
+    );
+    adopted.commit("chore: adopt");
+    let head_before = adopted.head();
+    adopted.write("change.txt", "on main with todos on\n");
+    adopted.git(["add", "change.txt"]);
+    let refused = env
+        .run(
+            adopted.path(),
+            ["repo", "commit", "--message", MESSAGE, "--review"],
+        )
+        .failure();
+    assert_eq!(adopted.head(), head_before, "nothing was committed");
+    insta::assert_snapshot!(
+        stderr(&env, &refused),
+        @"instrukt: main is integrator-only while modules.todos is enabled; commit in the todo worktree or a short-lived ad hoc worktree, then review its head before integration (or set modules.todos: false when this repository does not use an integrator)"
+    );
+
+    // 2. Adopted project with modules.todos: false on canonical branch: succeeds with
+    //    normal attribution and review-routing enforcement.
+    adopted.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: adopted\nmodules:\n  todos: false\n"
+        ),
+    );
+    adopted.git(["add", "instrukt.yaml"]);
+    // Review-routing choice is still required in an adopted project.
+    env.run(adopted.path(), ["repo", "commit", "--message", MESSAGE])
+        .failure();
+    assert_eq!(
+        adopted.head(),
+        head_before,
+        "missing review routing still refuses commit"
+    );
+    let committed = env
+        .run(
+            adopted.path(),
+            ["repo", "commit", "--message", MESSAGE, "--review"],
+        )
+        .success();
+    let sha = String::from_utf8(committed.get_output().stdout.clone()).unwrap();
+    assert_eq!(sha.trim_end(), adopted.head());
+    assert_ne!(adopted.head(), head_before);
+    insta::assert_snapshot!(
+        last_commit(&adopted),
+        @"
+    author: Test Developer <developer@example.test>
+    committer: Test Developer <developer@example.test>
+
+    Teach the parser nested lists
+
+    Nested lists were flattened; they now keep their depth.
+
+    Session: t3:thread-9
+    Human-Involved: false
+    "
+    );
+
+    // 3. Unadopted repository on canonical branch even with global modules.todos: true:
+    //    no integrator restriction blocks the commit.
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    std::fs::write(
+        &global_path,
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules:\n  todos: true\n"
+        ),
+    )
+    .unwrap();
+    let unadopted = env.git_repo("unadopted");
+    unadopted.write("README.md", "# unadopted\n");
+    unadopted.commit("init");
+    let unadopted_before = unadopted.head();
+    unadopted.write("work.txt", "direct on main\n");
+    unadopted.git(["add", "work.txt"]);
+    let unadopted_committed = env
+        .run(unadopted.path(), ["repo", "commit", "--message", MESSAGE])
+        .success();
+    let unadopted_sha = String::from_utf8(unadopted_committed.get_output().stdout.clone()).unwrap();
+    assert_eq!(unadopted_sha.trim_end(), unadopted.head());
+    assert_ne!(unadopted.head(), unadopted_before);
+}
+
+// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC6
+#[test]
+fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_skip_the_gate() {
+    let unit_for = |doc: &str, body: &str| {
+        let prose = doc.split_once("\n---\n").unwrap().1;
+        let digest = hex::encode(Sha256::digest(prose.as_bytes()));
+        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n{body}")
+    };
+    let policy = |title: &str, rule: &str| {
+        format!(
+            "---\ndescription: About {title}.\n---\n\n# {title} — Policy\n\n## Rules\n\n{rule}\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n"
+        )
+    };
+
+    let mut env = TestEnv::new();
+    configure_machine(&env);
+    env.set_env("T3CODE_THREAD_ID", "thread-9")
+        .set_env("AGENT_EMAIL", "agent@example.test");
+
+    let repo = env.git_repo("demo");
+    let care = policy("Care", "Take care.");
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n"
+        ),
+    )
+    .write("README.md", "# demo\n")
+    .write(
+        "docs/general/index.yaml",
+        "expanded:\n  - general/policy/care\n",
+    )
+    .write("docs/general/policy/care.md", &care)
+    .write(
+        "docs/_compressed/general/policy/care.md",
+        &unit_for(&care, "- MUST take care\n"),
+    );
+    repo.commit("initial valid docs");
+    repo.git(["checkout", "--quiet", "-b", "feat/docs-gate"]);
+
+    // 1. Staged doc change introducing validation finding, stale unit, orphaned
+    //    unit, and over-cap entrypoint is refused in one aggregated pass.
+    let head_before = repo.head();
+    let huge = policy("Huge", &"Stay within cap.\n".repeat(2500));
+    let stale_care = policy("Care", "Changed without unit renewal.");
+    let broken_side = "---\ndescription: About Side.\n---\n\n# Side — Policy\n\n## Required reads\n\n- general/policy/does-not-exist\n\n## Rules\n\nKeep side clean.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    repo.write(
+        "docs/general/index.yaml",
+        "expanded:\n  - general/policy/care\n  - general/policy/huge\n",
+    )
+    .write("docs/general/policy/care.md", &stale_care)
+    .write("docs/general/policy/side.md", broken_side)
+    .write("docs/general/policy/huge.md", &huge)
+    .write(
+        "docs/_compressed/general/policy/huge.md",
+        &unit_for(&huge, &"- MUST stay within cap\n".repeat(1500)),
+    )
+    .write(
+        "docs/_compressed/general/policy/orphan.md",
+        &unit_for(&care, "- orphan\n"),
+    );
+    repo.git(["add", "docs"]);
+    let refused = env
+        .run(
+            repo.path(),
+            [
+                "repo",
+                "commit",
+                "--review",
+                "--message",
+                "docs: broken change\n\nShould be refused by the commit gate.",
+            ],
+        )
+        .failure();
+    assert_eq!(repo.head(), head_before, "failed gate must commit nothing");
+    let refused_stderr = stderr(&env, &refused);
+
+    // 2. Staged index is evaluated independently of unstaged working-tree edits,
+    //    and --exempt continues recording exemptions via commit_wiring.
+    repo.git(["reset", "--quiet", "--hard", "HEAD"]);
+    let updated_care = policy("Care", "Take care every day.");
+    repo.write("docs/general/policy/care.md", &updated_care)
+        .write(
+            "docs/_compressed/general/policy/care.md",
+            &unit_for(&updated_care, "- MUST take care every day\n"),
+        );
+    repo.git(["add", "docs"]);
+    // Corrupt working tree AFTER staging; gate reads the staged index only.
+    repo.write("docs/general/policy/care.md", "broken unstaged edit\n");
+    env.run(
+        repo.path(),
+        [
+            "repo",
+            "commit",
+            "--exempt",
+            "typo fix",
+            "--message",
+            "docs: clarify care\n\nStaged docs and units are valid.",
+        ],
+    )
+    .success();
+    assert_ne!(repo.head(), head_before);
+    repo.git(["checkout", "--quiet", "--", "docs/general/policy/care.md"]);
+
+    // 3. Target-aware --todo <slug> evaluates pending documentation and its
+    //    target compressed unit without false positives.
+    let pending_care = "---\ndescription: About Care.\n---\n\n# Care — Policy\n\n## Rules\n\n<!-- planned-change:doc-wave -->\nTake care every day.\n<!-- change:doc-wave -->\nTake care every single day.\n<!-- /planned-change:doc-wave -->\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    let target_body = "\n# Care — Policy\n\n## Rules\n\nTake care every single day.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    let target_digest = hex::encode(Sha256::digest(target_body.as_bytes()));
+    let pending_proc = "---\ndescription: Pending procedure.\nactivation_trigger: When doc-wave runs.\ndelivered_by:\n  - doc-wave\n---\n\n# Wave — Procedure\n\n## Goal\n\nRun.\n\n## Preconditions\n\nNone.\n\n## Steps\n\n1. Go.\n\n## Outputs\n\nDone.\n\n## Recovery\n\nRetry.\n";
+    repo.write("docs/general/policy/care.md", pending_care)
+        .write(
+            "docs/_compressed/general/policy/care.md",
+            &format!("---\nsource_sha256: {target_digest}\nmodel: test-model\n---\n- MUST take care every single day\n"),
+        )
+        .write("docs/general/procedure/wave.md", pending_proc);
+    repo.git(["add", "docs"]);
+    env.run(
+        repo.path(),
+        [
+            "repo",
+            "commit",
+            "--review",
+            "--todo",
+            "doc-wave",
+            "--message",
+            "docs: stage pending doc-wave update\n\nIncludes target-current unit.",
+        ],
+    )
+    .success();
+
+    // 4. Non-doc commits skip the documentation gate even when an unrelated
+    //    doc defect exists outside the staged diff.
+    repo.write(
+        "docs/general/policy/care.md",
+        "broken doc outside staged diff\n",
+    );
+    repo.write("README.md", "# demo updated\n");
+    repo.git(["add", "README.md"]);
+    let head_before_nondoc = repo.head();
+    env.run(
+        repo.path(),
+        [
+            "repo",
+            "commit",
+            "--review",
+            "--message",
+            "chore: update readme\n\nNon-doc commit bypasses the doc gate.",
+        ],
+    )
+    .success();
+    assert_ne!(repo.head(), head_before_nondoc);
+    assert_eq!(commit_paths(&repo), "README.md");
+
+    insta::assert_snapshot!("doc_gate_aggregated_refusal", refused_stderr);
 }

@@ -1,7 +1,7 @@
 ---
 source_sha256: a9bdcf48da586d5ddbedd6ecb2386b185de6bd54b86c79302030b435ba71b05d
-model: claude-opus-5-5
+model: gpt-6.2-sol
 ---
-- record identity (author, account, approval) = authority work ran under, not doer.
-- NEVER tell human they authored what identity shows; attribute only from creation records, commit `Session:` trailers, transcripts -- audits stay true.
-- NEVER gate mechanism on identity: unresolved session commits normally, no `Session:` trailer; never refuse, hold, degrade or guess -- absence is true state.
+- durable record identity (commit author, todo account, approval identity) = execution authority, lineage, NEVER authorship; human account threads through autonomous agent work.
+- MUST attribute creation/authorship using todo creation record, commit `Session:` trailer, session transcripts; NEVER infer from account identity -- corrupts audit and trust.
+- NEVER gate a mechanism on identity; work with no resolvable session commits identically without `Session:` trailer (true state, not missing value); NEVER refuse, hold, degrade or guess identity on absence.

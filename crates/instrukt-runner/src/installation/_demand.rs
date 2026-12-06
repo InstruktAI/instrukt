@@ -47,11 +47,15 @@ pub(super) struct Demand {
     pub blueprint: Vec<String>,
     pub events: Vec<String>,
     pub history: Vec<String>,
-    pub history_owned_redis: Vec<String>,
+    /// History demand that also serves merged search: operator scope only.
+    pub history_search: Vec<String>,
     pub sources: Vec<SourceDemand>,
     /// Company homes declaring a connector while conversations are on, as
     /// `company:<name>`: they demand the runner service.
     pub conversations: Vec<String>,
+    /// Company homes declaring an MCP server with sign-in, as
+    /// `company:<name>`: they demand messaging.
+    pub sign_in: Vec<String>,
     /// Why declared conversation demand cannot be served: a connector's
     /// company whose runtime cannot carry conversations.
     pub conversation_blockers: Vec<String>,
@@ -59,13 +63,52 @@ pub(super) struct Demand {
     /// the demand unresolved, since each may declare a connector.
     pub unreadable_homes: Vec<String>,
     pub complete: bool,
-    pub redis_references: Vec<String>,
     pub runtime_projects: Vec<RuntimeProjectDemand>,
 }
 impl Demand {
+    /// Whether `request` covers a demand for the messaging endpoints:
+    /// operator history, which serves merged search; events (the ingress's
+    /// included, which publishes whether or not a source is declared) or a
+    /// sign-in server; and, once `nats` is written, the todos or events
+    /// wake-up or the runner service, whose runner keeps this computer in the
+    /// computer fleet. Company history and a wake-up that serves only history
+    /// maintenance demand none
+    /// (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server).
+    pub fn messaging(
+        &self,
+        request: &super::Request<'_>,
+        global: &Configuration,
+    ) -> anyhow::Result<bool> {
+        self.messaging_for(request.home, request.scope, global)
+    }
+
+    fn messaging_for(
+        &self,
+        home: &Home,
+        scope: super::InstallScope,
+        global: &Configuration,
+    ) -> anyhow::Result<bool> {
+        let history = !self.history_search.is_empty();
+        let events = !self.events.is_empty()
+            || !self.sign_in.is_empty()
+            || (global.events_active(home)? && global.ingress_url()?.is_some());
+        let written = global.nats_declaration()?.is_some();
+        let dispatching = !self.todos.is_empty() || !self.events.is_empty();
+        let wake_up = written && dispatching && global.ticks_enabled()?;
+        let service = !self.conversations.is_empty();
+        Ok(match scope {
+            super::InstallScope::All => history || events || wake_up || service,
+            super::InstallScope::History => history,
+            super::InstallScope::Events => events,
+            super::InstallScope::Todos => wake_up,
+            super::InstallScope::Conversations => service,
+        })
+    }
+
     pub fn projects(&self) -> Vec<String> {
         let mut names = self.todos.clone();
         names.extend(self.events.clone());
+        names.extend(self.history.clone());
         names.sort();
         names.dedup();
         names
@@ -75,6 +118,7 @@ pub(super) fn read(
     home: &Home,
     cwd: &std::path::Path,
     report: &mut Report,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
 ) -> anyhow::Result<Demand> {
     let mut demand = Demand {
         work: vec![],
@@ -82,15 +126,36 @@ pub(super) fn read(
         blueprint: vec![],
         events: vec![],
         history: vec![],
-        history_owned_redis: vec![],
+        history_search: vec![],
         sources: vec![],
         conversations: vec![],
+        sign_in: vec![],
         conversation_blockers: vec![],
         unreadable_homes: vec![],
         complete: true,
-        redis_references: Vec::new(),
         runtime_projects: Vec::new(),
     };
+    let scope = match company
+        .map(|company| company.history_scope(home))
+        .transpose()
+    {
+        Ok(scope) => scope,
+        Err(error) => {
+            tracing::warn!(event="history_installation_scope_unavailable",%error);
+            None
+        }
+    };
+    let operator = scope == Some(crate::interfaces::HistoryScope::Operator);
+    let global = Configuration::load_global(home)?;
+    let events = global.events_active(home)?;
+    let records = PublishedRecord::load_all(home)?;
+    if records.is_empty() && global.module_enabled(Module::History)? {
+        let label = match &scope {
+            Some(crate::interfaces::HistoryScope::Company(company)) => format!("company:{company}"),
+            _ => "machine".into(),
+        };
+        demand.history.push(label);
+    }
     let current = instrukt_core::git::worktree_root(cwd)?;
     let current_project = current
         .as_ref()
@@ -98,9 +163,9 @@ pub(super) fn read(
         .transpose()?
         .and_then(|c| c.project().transpose())
         .transpose()?;
-    for record in PublishedRecord::load_all(home)? {
+    for record in records {
         let result = (|| -> anyhow::Result<()> {
-            let config = if home.is_inspection() {
+            let config = if home.opening() == instrukt_core::home::Opening::Diagnostic {
                 if current_project.as_ref() == Some(&record.project) {
                     Configuration::load(home, current.as_deref())?
                 } else {
@@ -118,36 +183,18 @@ pub(super) fn read(
                 config.project()?.as_ref() == Some(&record.project),
                 "registered project identity differs from checkout"
             );
-            if config
-                .project_local_redis()?
-                .as_deref()
-                .map(|url| owned_server(url, &home.redis_socket()))
-                .transpose()?
-                .unwrap_or(false)
-            {
-                demand.redis_references.push(record.project.to_string());
-            }
-            if config.module_enabled(Module::Blueprint)? {
+            let todos = config.module_enabled(Module::Todos)?;
+            if todos {
                 demand.blueprint.push(record.project.to_string());
             }
-            let todos = config.module_enabled(Module::Todos)?;
-            let events = config.module_enabled(Module::Events)?;
             if config.module_enabled(Module::History)? {
                 demand.history.push(record.project.to_string());
-                if config
-                    .cluster_redis_url()?
-                    .as_deref()
-                    .map(|url| owned_server(url, &home.redis_socket()))
-                    .transpose()?
-                    .unwrap_or(false)
-                {
-                    demand.history_owned_redis.push(record.project.to_string());
-                    demand.redis_references.push(record.project.to_string());
-                }
             }
             let repository = if todos {
                 demand.todos.push(record.project.to_string());
-                if home.is_inspection() && current_project.as_ref() != Some(&record.project) {
+                if home.opening() == instrukt_core::home::Opening::Diagnostic
+                    && current_project.as_ref() != Some(&record.project)
+                {
                     anyhow::ensure!(
                         config.github_repository()?.is_some(),
                         "missing recorded GitHub repository; run instrukt install"
@@ -187,10 +234,6 @@ pub(super) fn read(
                     .push(runtime_project(RuntimeProjectModule::Events));
             }
             let sources = config.webhooks()?;
-            anyhow::ensure!(
-                events || sources.is_empty(),
-                "webhook sources with events off; explicitly enable events or remove sources"
-            );
 
             let features = if todos {
                 vec![Feature::TodoDispatch, Feature::RecurringTasks]
@@ -202,10 +245,10 @@ pub(super) fn read(
             if let Some(unavailable) = config.unavailable(&features)? {
                 anyhow::bail!("{}", unavailable.describe(&features));
             }
-            if !home.is_inspection() {
+            if home.opening() != instrukt_core::home::Opening::Diagnostic {
                 config.record_project(&record.project, repository.as_deref())?;
             }
-            if !sources.is_empty() {
+            if events && !sources.is_empty() {
                 demand.sources.push(SourceDemand {
                     kind: "project",
                     slug: record.project.clone(),
@@ -220,21 +263,55 @@ pub(super) fn read(
             report.finding(format!("project {}", record.project), error);
         }
     }
+    if operator {
+        demand.history_search = demand.history.clone();
+    }
     companies(home, &mut demand, report)?;
+    platform(home, &mut demand, report)?;
     Ok(demand)
 }
 
-/// Company homes follow the machine's global switches: a nonempty valid
-/// source map demands events infrastructure and the receiver while events is
-/// on, and a declared connector demands the runner service. A connector, or
-/// events on where this computer activates standing procedures, demands the
-/// home's runtime project, with or without sources. A company folder
-/// whose document cannot be read or is invalid makes demand incomplete, so
-/// shared resources are never withdrawn on its account; where no readable
-/// home declares a connector, it keeps the runner service unmet, since it may
-/// declare one.
+/// Active event responses (`runner.runtime` configured or receive-only
+/// ingress) establish platform-level `events` demand even with zero adopted
+/// projects or company homes, and demand `Feature::StandingAgents` plus the
+/// machine-local `~/.instrukt/platform/` runtime project unless this computer
+/// only receives external facts (`global.receives_only(home)`).
+fn platform(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::Result<()> {
+    let global = Configuration::load_global(home)?;
+    if !global.events_active(home)? {
+        return Ok(());
+    }
+    if demand.events.is_empty() {
+        demand.events.push("platform".into());
+    }
+    if !global.receives_only(home) {
+        let features = [Feature::StandingAgents];
+        if let Some(unavailable) = global.unavailable(&features)? {
+            demand.complete = false;
+            report.finding("platform", unavailable.describe(&features));
+        } else {
+            demand.runtime_projects.push(RuntimeProjectDemand {
+                checkout: home.platform_dir(),
+                label: "platform".into(),
+                module: RuntimeProjectModule::Events,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Company homes follow the machine's global runner/ingress configuration: a
+/// nonempty valid source map demands events infrastructure and the receiver
+/// while `events_active` is true (never on a plain non-runner CLI host), and a
+/// declared connector demands the runner service. A connector, or active
+/// events where this computer runs standing procedures, demands the home's
+/// runtime project, with or without sources. A company folder whose document
+/// cannot be read or is invalid makes demand incomplete, so shared resources
+/// are never withdrawn on its account; where no readable home declares a
+/// connector, it keeps the runner service unmet, since it may declare one.
 fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::Result<()> {
     let global = Configuration::load_global(home)?;
+    let events = global.events_active(home)?;
     for (name, config) in instrukt_core::config::company_homes(home)? {
         let label = format!("company:{name}");
         let mut blocker = None;
@@ -254,6 +331,13 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
                 label: format!("company {name}"),
                 module,
             };
+            if config
+                .mcp_servers(instrukt_core::config::LayerKind::Company)?
+                .values()
+                .any(|server| server.speaker_login == instrukt_core::config::SpeakerLogin::SignIn)
+            {
+                demand.sign_in.push(label.clone());
+            }
             if !config.connectors()?.is_empty() {
                 demand.conversations.push(label.clone());
                 let features = [Feature::Conversations];
@@ -266,7 +350,10 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
                     .runtime_projects
                     .push(runtime_project(RuntimeProjectModule::Conversations));
             }
-            if global.module_enabled(Module::Events)? && !global.receives_only(home) {
+            if !events {
+                return Ok(());
+            }
+            if !global.receives_only(home) {
                 let features = [Feature::StandingAgents];
                 if let Some(unavailable) = global.unavailable(&features)? {
                     anyhow::bail!("{}", unavailable.describe(&features));
@@ -278,16 +365,6 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
             let sources = config.webhooks()?;
             if sources.is_empty() {
                 return Ok(());
-            }
-            anyhow::ensure!(
-                global.module_enabled(Module::Events)?,
-                "webhook sources with the machine's events off; explicitly enable events or remove sources"
-            );
-            let features = [Feature::StandingAgents];
-            if !global.receives_only(home)
-                && let Some(unavailable) = global.unavailable(&features)?
-            {
-                anyhow::bail!("{}", unavailable.describe(&features));
             }
             demand.events.push(label.clone());
             demand.sources.push(SourceDemand {
@@ -316,20 +393,158 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
     Ok(())
 }
 
-pub(super) fn owned_server(url: &str, owned: &std::path::Path) -> anyhow::Result<bool> {
-    use redis::IntoConnectionInfo;
-    let info = url.into_connection_info().map_err(|_| {
-        anyhow::anyhow!("invalid local Redis reference; repair it before withdrawal")
-    })?;
-    let redis::ConnectionAddr::Unix(socket) = info.addr() else {
-        return Ok(false);
-    };
-    let canonical = |path: &std::path::Path| {
-        path.parent()
-            .and_then(|p| p.canonicalize().ok())
-            .zip(path.file_name())
-            .map(|(parent, name)| parent.join(name))
-            .unwrap_or_else(|| path.into())
-    };
-    Ok(canonical(socket) == canonical(owned))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    use instrukt_core::home::Opening;
+
+    fn setup_home(yaml: &str) -> (tempfile::TempDir, Home) {
+        crate::history::install_test_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Diagnostic);
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(home.global_config(), yaml).unwrap();
+        (dir, home)
+    }
+
+    #[test]
+    fn checkout_free_global_events_demands_platform_events_and_runtime_project() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\nrunner: {{runtime: t3}}\n"
+        ));
+        let mut report = Report::default();
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(demand.events, vec!["platform"]);
+        assert_eq!(demand.runtime_projects.len(), 1);
+        assert_eq!(demand.runtime_projects[0].checkout, home.platform_dir());
+        assert_eq!(demand.runtime_projects[0].label, "platform");
+        assert_eq!(
+            demand.runtime_projects[0].module,
+            RuntimeProjectModule::Events
+        );
+    }
+
+    #[test]
+    fn receive_only_ingress_excludes_platform_standing_agents_and_runtime_project() {
+        let self_id = "0123456789abcdef";
+        let other_id = "fedcba9876543210";
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ningress: {{computer: '{self_id}', reactions: '{other_id}', port: 8787}}\n"
+        ));
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        std::fs::write(home.machine_id_file(), format!("{self_id}\n")).unwrap();
+        let mut report = Report::default();
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(demand.events, vec!["platform"]);
+        assert!(demand.runtime_projects.is_empty());
+    }
+
+    #[test]
+    fn core_only_machine_retains_no_demand() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
+        ));
+        let mut report = Report::default();
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert!(demand.projects().is_empty());
+        assert!(demand.events.is_empty());
+        assert!(demand.runtime_projects.is_empty());
+    }
+    #[test]
+    fn non_runner_cli_host_with_webhooks_demands_no_events_or_sources() {
+        let (dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
+        ));
+        // Adopted project declaring webhooks and modules.todos: false.
+        let repo = dir.path().join("docs-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nproject: docs-repo\nmodules: {{todos: false}}\nwebhooks:\n  github:\n    secret: '${{HOOK_SECRET}}'\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        let record = PublishedRecord {
+            project: instrukt_core::ids::ProjectSlug::parse("docs-repo").unwrap(),
+            checkout: repo.clone(),
+            commit: instrukt_core::ids::CommitSha::parse(
+                "0123456789abcdef0123456789abcdef01234567",
+            )
+            .unwrap(),
+            remote: None,
+        };
+        std::fs::write(
+            home.publication_state_dir().join("docs-repo.yaml"),
+            serde_yaml_ng::to_string(&record).unwrap(),
+        )
+        .unwrap();
+        // Record retained desired project config (read() in Diagnostic mode loads it).
+        let cfg = Configuration::load(&home, Some(&repo)).unwrap();
+        cfg.record_project(&record.project, None).unwrap();
+        // Company home declaring webhooks.
+        let company = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        std::fs::write(
+            company_dir.join(instrukt_core::config::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {}\ncompany: acme\nwebhooks:\n  erp:\n    secret: '${{ERP_SECRET}}'\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let mut report = Report::default();
+        let demand = read(&home, &repo, &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert!(demand.events.is_empty());
+        assert!(demand.sources.is_empty());
+        assert!(demand.blueprint.is_empty());
+        assert!(demand.todos.is_empty());
+        assert!(demand.runtime_projects.is_empty());
+    }
+
+    #[test]
+    fn declared_company_connectors_demand_local_nats_even_before_nats_is_written() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
+        ));
+        let global = Configuration::load_global(&home).unwrap();
+        let demand = Demand {
+            work: vec![],
+            todos: vec![],
+            blueprint: vec![],
+            events: vec![],
+            history: vec![],
+            history_search: vec![],
+            sources: vec![],
+            conversations: vec!["company:acme".into()],
+            sign_in: vec![],
+            conversation_blockers: vec![],
+            unreadable_homes: vec![],
+            complete: true,
+            runtime_projects: vec![],
+        };
+        assert!(
+            demand
+                .messaging_for(&home, super::super::InstallScope::All, &global)
+                .unwrap()
+        );
+        assert!(
+            demand
+                .messaging_for(&home, super::super::InstallScope::Conversations, &global)
+                .unwrap()
+        );
+        assert!(
+            !demand
+                .messaging_for(&home, super::super::InstallScope::Todos, &global)
+                .unwrap()
+        );
+    }
 }

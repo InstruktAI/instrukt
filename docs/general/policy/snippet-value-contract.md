@@ -55,6 +55,10 @@ The default is **skip unless justified**, not "produce when applicable."
   (`general/policy/referencing-doc-snippets`). This holds between two
   policies, between a principle and the policy that operationalizes it, and
   between a snippet's own sections.
+  The permitted reference boundary governs this citation rule
+  (`general/policy/referencing-doc-snippets`); an author's duty to keep a
+  skill body complete is not discharged by an outside citation or by bundling
+  material outside its declared authored body.
 - **Section echo.** A required section that restates another section of the
   same snippet. Enforcement names who detects a violation and where — the gate,
   the review lane, the check — and never re-lists the Rules as "X is a
@@ -92,11 +96,14 @@ The default is **skip unless justified**, not "produce when applicable."
   snippets that an always-on rule names at the moment it applies. A `listed`
   line and a procedure's `activation_trigger` are ambient too: each is one line
   in the context of every session its position reaches, earned only by knowledge
-  those agents need to know exists before a task names it. Each ambient
+  those agents need to know exists before a task names it — never by ADRs,
+  feature specs, subsystem designs, or a catalog of every snippet in a position
+  (all of which `instrukt docs index` already discovers on demand). Each ambient
   character is paid by every session that loads its position — for
   `docs/general/`, every session on every computer that adopts it; for a domain,
-  every session that loads that domain — and dilutes the attention every other
-  rule receives.
+  every session that loads that domain; for `docs/project/`, every session
+  landing in that repository — and dilutes the attention every other rule
+  receives.
 - **Genericity.** Asserting things true of every repository in the same
   language or framework. The global language policy already covers it.
 - **Vendor restatement.** Stating how a system we do not own behaves as if it
@@ -145,10 +152,35 @@ The default is **skip unless justified**, not "produce when applicable."
     field, never inline body prose. The delivering slug is coordination
     metadata; it never appears in the body. A pending snippet's body reads as
     present-tense contract — `delivered_by` is the only thing that says "not
-    yet" (`sdlc/principle/documentation-first-development`).
+    yet" (`general/principle/documentation-first-development`).
   - **Future framing** ("will", "is planned", "the new surface is going to")
     → present-tense description of the intended shape. Forward design is
     written as contract, not as forecast.
+
+### Commands and placeholders in shared doctrine
+
+- **No redundant retrieval commands.** How to retrieve snippets is stated once
+  per target (`general/policy/context-retrieval` locally; `SKILL.md` in
+  published skills). Outside the baseline and schema snippets that define local
+  retrieval (`general/policy/context-retrieval`,
+  `general/policy/agent-artifact-governance`,
+  `general/spec/snippet-authoring-schema`,
+  `general/policy/referencing-doc-snippets`,
+  `general/concept/documentation-snippets`), every other snippet body simply
+  names the snippet ID ("read `<id>`") rather than repeating `instrukt docs get`.
+- **No copied `--flag` recipes.** Local-only shared doctrine keeps naming
+  `instrukt <subcommand>` as an exact tool anchor and leaves flag syntax to
+  `<command> -h` (`general/policy/command-contract-read`), applying the ban on
+  restatement above.
+- **Placeholders for multi-target steps.** Where a snippet serves multiple
+  targets (local runtimes alongside published skills or remote targets),
+  target-specific steps sit behind `<!-- @config: ... -->` placeholders filled
+  per target rather than replacing local commands with vague prose operation
+  names.
+- **Code-container convention and project exemption.** CLI commands written in
+  snippets sit inside inline code spans (backticks) or fenced code blocks
+  (`general/spec/snippet-authoring-schema`). Project snippets are exempt from
+  the shared-doctrine retrieval and `--flag` restrictions.
 
 ### A statement's owner decides its home
 
@@ -262,6 +294,14 @@ read without surface words, show that the deciding party is elsewhere. Every
 such copy is a fence a test could bind to the owner's current wording, and a
 change at the owner leaves every copy stale.
 
+Repeating `instrukt docs get` beside every reference duplicates retrieval
+mechanics already taught once per target, and copying `--flag` recipes drifts
+whenever command flags move. Keeping `instrukt <subcommand>` in local-only
+shared doctrine preserves exact tool anchors so agents do not drift back to raw
+defaults, `<!-- @config: ... -->` placeholders adapt multi-target snippets
+without turning local commands into vague prose, and project specs stay exempt
+because describing a project's own commands is their job.
+
 ## Scope
 
 Applies to all snippet authoring contexts and company home knowledge:
@@ -269,11 +309,11 @@ Applies to all snippet authoring contexts and company home knowledge:
 - Manual snippet authoring via `general/procedure/doc-snippet-authoring`.
 - Automated authoring during `sdlc/procedure/project-analysis` via
   `sdlc/procedure/project-analysis`.
-- Company home knowledge (the documents anywhere under `docs/` in a company
-  repository and the `docs/index.yaml` that selects them): the value test,
-  `general/policy/agent-facing-text`, and all anti-patterns (including
-  Narration) apply in full while company documents remain self-contained
-  without taxonomy IDs or external doctrine references.
+- Company home knowledge (a company repository's ordinary project snippets
+  and their index): the value test, `general/policy/agent-facing-text`, and
+  all anti-patterns (including Narration) apply in full, within the
+  self-contained reference boundary of a body selected for skill publication
+  (`general/policy/referencing-doc-snippets`).
 - Future authoring flows (scaffolding, manual updates).
 
 The contract is procedural, not structural. It is enforced by the author

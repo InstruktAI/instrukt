@@ -1,5 +1,5 @@
 //! Runtime capability requirements at module admission.
-use super::Runtime;
+use super::RuntimeDeclaration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
@@ -14,7 +14,7 @@ pub enum Feature {
     /// Conversations through company connectors: a company home's declared
     /// connector gives them.
     Conversations,
-    /// Archiving long-quiet finished threads: a global retention window
+    /// Guarded purge of long-quiet finished threads: a global retention window
     /// gives it.
     ThreadRetention,
 }
@@ -35,7 +35,6 @@ impl Feature {
     }
     pub(crate) fn switched_on_by(module: &str) -> &'static [Self] {
         match module {
-            "events" => &[Self::StandingAgents],
             "todos" => &[Self::TodoDispatch, Self::RecurringTasks],
             _ => &[],
         }
@@ -66,7 +65,7 @@ impl Unavailable {
         }
     }
 }
-pub fn availability(runtime: Runtime, features: &[Feature]) -> Option<Unavailable> {
+pub fn availability(runtime: &RuntimeDeclaration, features: &[Feature]) -> Option<Unavailable> {
     if features.is_empty() {
         return None;
     }
@@ -74,14 +73,15 @@ pub fn availability(runtime: Runtime, features: &[Feature]) -> Option<Unavailabl
     for feature in features {
         let missing = match feature {
             Feature::StandingAgents => None,
-            Feature::AnomalyNotification => Some("notification"),
-            Feature::LinkedSessionInput => Some("link"),
+            Feature::HistoryExtraction if !runtime.cold_text_source => Some("cold text source"),
+            Feature::AnomalyNotification if !runtime.notify => Some("notification"),
+            Feature::LinkedSessionInput if !runtime.link => Some("link"),
             Feature::WorktreeAttachment
                 if !super::WorkflowCapability::WorktreeAttach.supported_by(runtime) =>
             {
                 Some("worktree attachment")
             }
-            Feature::ThreadRetention if !runtime.archives_threads() => Some("thread archiving"),
+            Feature::ThreadRetention if !runtime.purges_threads => Some("guarded thread purge"),
             _ => None,
         };
         if let Some(missing) = missing
@@ -94,4 +94,26 @@ pub fn availability(runtime: Runtime, features: &[Feature]) -> Option<Unavailabl
         runtime: runtime.name().into(),
         capabilities,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retention_requires_guarded_purge_capability() {
+        crate::config::_runtime::install_fixture();
+        let runtime = crate::config::_runtime::runtime_declaration("t3").unwrap();
+        assert_eq!(
+            availability(runtime, &[Feature::ThreadRetention]),
+            Some(Unavailable::MissingCapabilities {
+                runtime: "t3".into(),
+                capabilities: vec!["guarded thread purge"]
+            })
+        );
+        let purge = RuntimeDeclaration {
+            purges_threads: true,
+            ..*runtime
+        };
+        assert_eq!(availability(&purge, &[Feature::ThreadRetention]), None);
+    }
 }

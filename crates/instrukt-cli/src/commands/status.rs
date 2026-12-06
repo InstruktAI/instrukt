@@ -3,7 +3,7 @@ use crate::context::Ctx;
 use std::process::ExitCode;
 #[derive(Debug, clap::Args)]
 pub struct StatusArgs {
-    /// Print the same seven sections as a JSON object.
+    /// Print the same nine sections as a JSON object.
     #[arg(long)]
     pub json: bool,
 }
@@ -35,11 +35,14 @@ pub fn run(
         instrukt_core::publication::status::inspect(&instrukt_core::publication::status::Request {
             home: &ctx.home,
             cwd: &ctx.cwd,
-            version: env!("CARGO_PKG_VERSION"),
+            version: instrukt_core::BUILD_VERSION,
             executable: std::env::current_exe(),
             caller_error,
             env: &env,
             instructions,
+            backup: &instrukt_runner::backup::Standing,
+            self_update: &instrukt_runner::self_update::Standing,
+            now: ctx.clock.now(),
         });
     if args.json {
         ctx.out.json(&report)?;

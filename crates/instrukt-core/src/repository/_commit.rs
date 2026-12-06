@@ -1,16 +1,22 @@
 //! `instrukt repo commit`: an attributed commit — the acting agent as
 //! author, the session it ran in and the caller's declaration of human
 //! involvement as trailers, and the work item when given. What the
-//! environment does not resolve is left out, never guessed.
+//! environment does not resolve is left out, never guessed. In an adopted
+//! project it also takes the author's review-routing choice and, for a
+//! no-review choice, has work record the commit's exemption once the commit
+//! exists (`project/instrukt/spec/feature/repository/attributed-commit`,
+//! Review routing).
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 use std::time::Instant;
 
-use crate::config::{Configuration, Env};
+use crate::config::{CONFIG_FILE_NAME, Configuration, Env, Layer, Module};
+use crate::docs::{self, ValidationRequest};
 use crate::git;
 use crate::home::Home;
 use crate::ids::{CommitSha, TodoSlug};
-use crate::interfaces::CoreWiring;
+use crate::interfaces::{CommitExemption, CoreWiring};
+use crate::publication::{self, RepositoryView, UnitsOutcome};
 
 use super::_error::RepositoryError;
 use super::_git;
@@ -36,9 +42,68 @@ pub struct CommitRequest {
     pub human_involved: bool,
     /// The work item the commit belongs to.
     pub todo: Option<TodoSlug>,
-    /// Commit exactly these paths as they are in the working tree, leaving
-    /// the rest of the index as it is; empty commits what is staged.
-    pub only: Vec<PathBuf>,
+    /// The author's review-routing choice; required in an adopted project.
+    pub routing: Option<ReviewRouting>,
+}
+
+/// The either-or of `general/policy/commits`: the commit goes to the
+/// independent review of a head that contains it, or it owes none for the
+/// stated basis. It is never written as a trailer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewRouting {
+    Review,
+    Exempt(String),
+}
+
+impl ReviewRouting {
+    /// The choice the command's `--review` flag and `--exempt <basis>`
+    /// option state; none when neither is given, refused when both are.
+    pub fn from_options(
+        review: bool,
+        exempt: Option<String>,
+    ) -> Result<Option<Self>, RepositoryError> {
+        match (review, exempt) {
+            (true, Some(_)) => Err(RepositoryError::RoutingBoth),
+            (true, None) => Ok(Some(Self::Review)),
+            (false, Some(basis)) => Ok(Some(Self::Exempt(basis))),
+            (false, None) => Ok(None),
+        }
+    }
+}
+
+/// What an admitted routing choice asks of the commit once it exists.
+enum Admitted<'a> {
+    /// Nothing is recorded: a review choice, or no choice outside an
+    /// adopted project.
+    Nothing,
+    /// Work records the commit's exemption with this basis.
+    Exemption {
+        basis: &'a str,
+        port: &'a dyn CommitExemption,
+    },
+}
+
+/// Admits the routing choice before anything is committed: in an adopted
+/// project exactly one choice with a non-empty basis, and a no-review
+/// choice only while work's exemption admission is wired; outside one a
+/// no-review choice is refused, since no review evidence is kept there.
+fn admit_routing<'a>(
+    adopted: bool,
+    routing: Option<&'a ReviewRouting>,
+    port: Option<&'a dyn CommitExemption>,
+) -> Result<Admitted<'a>, RepositoryError> {
+    match (adopted, routing) {
+        (_, Some(ReviewRouting::Review)) | (false, None) => Ok(Admitted::Nothing),
+        (false, Some(ReviewRouting::Exempt(_))) => Err(RepositoryError::ExemptOutsideProject),
+        (true, None) => Err(RepositoryError::RoutingMissing),
+        (true, Some(ReviewRouting::Exempt(basis))) if basis.trim().is_empty() => {
+            Err(RepositoryError::RoutingBasisEmpty)
+        }
+        (true, Some(ReviewRouting::Exempt(basis))) => match port {
+            Some(port) => Ok(Admitted::Exemption { basis, port }),
+            None => Err(RepositoryError::ExemptionUnavailable),
+        },
+    }
 }
 
 /// The association a commit names with a work item.
@@ -50,7 +115,11 @@ enum TodoTrailer {
 
 /// Makes an attributed commit in the repository containing `cwd`, running
 /// the project's own hooks as any commit does; returns its id. A message
-/// carrying an owned trailer is refused before anything is committed.
+/// carrying an owned trailer, and a routing choice [`admit_routing`]
+/// refuses, are refused before anything is committed. A no-review choice is
+/// recorded as the commit's exemption once the commit exists; when that
+/// fails the commit stands and [`RepositoryError::ExemptionNotRecorded`]
+/// names it with the door.
 pub fn commit(
     home: &Home,
     cwd: &Path,
@@ -61,12 +130,25 @@ pub fn commit(
     let started = Instant::now();
     refuse_owned_trailers(&request.message)?;
     let root = _git::root(cwd)?;
-    if git::run(&root, ["branch", "--show-current"])? == crate::github::default_branch(&root)? {
+    let configuration = Configuration::load(home, Some(&root))?;
+    let adopted = configuration.project()?.is_some();
+    if adopted
+        && configuration.module_enabled(Module::Todos)?
+        && git::run(&root, ["branch", "--show-current"])? == crate::github::default_branch(&root)?
+    {
         return Err(RepositoryError::CanonicalAuthoring);
     }
-    let configuration = Configuration::load(home, Some(&root))?;
+    let admitted = admit_routing(
+        adopted,
+        request.routing.as_ref(),
+        wiring.commit_exemption.as_deref(),
+    )?;
+    if adopted {
+        doc_gate(home, &root, wiring, request.todo.as_ref())?;
+    }
     let author = author(&configuration, env, wiring)?;
-    let session = session(&configuration, env)?;
+    let caller = configuration.caller(env)?;
+    let session = caller.as_ref().map(ToString::to_string);
     let todo = match &request.todo {
         Some(slug) => Some(todo_trailer(&configuration, wiring, slug)?),
         None => None,
@@ -87,11 +169,7 @@ pub fn commit(
     if let Some(author) = &author {
         args.push(format!("--author={author}"));
     }
-    if request.only.is_empty() {
-        git::run_with_hooks(cwd, &args)?;
-    } else {
-        commit_only(cwd, &mut args, &request.only)?;
-    }
+    git::run_with_hooks(cwd, &args)?;
     let sha = CommitSha::parse(&git::run(cwd, ["rev-parse", "HEAD"])?)?;
     tracing::debug!(
         event = "commit_created",
@@ -99,10 +177,194 @@ pub fn commit(
         agent_author = author.is_some(),
         session = session.is_some(),
         human_involved = request.human_involved,
-        only_paths = request.only.len(),
         duration_ms = started.elapsed().as_millis() as u64,
     );
+    if let Admitted::Exemption { basis, port } = admitted {
+        if let Err(cause) = port.exempt(&sha, basis, caller.as_ref()) {
+            tracing::warn!(event = "commit_exemption_not_recorded", sha = %sha, error = %cause);
+            return Err(RepositoryError::ExemptionNotRecorded {
+                commit: sha,
+                basis: basis.to_owned(),
+                cause,
+            });
+        }
+        tracing::debug!(event = "commit_exemption_recorded", sha = %sha);
+    }
     Ok(sha)
+}
+
+/// Runs the fail-fast documentation gate against the staged index whenever the
+/// staged diff touches any path under `docs/`: validation, compressed-unit
+/// inspection, and runtime entrypoint budgets in one aggregated pass.
+fn doc_gate(
+    home: &Home,
+    root: &Path,
+    wiring: &CoreWiring,
+    todo: Option<&TodoSlug>,
+) -> Result<(), RepositoryError> {
+    let touched = git::run_bytes(
+        root,
+        ["diff", "--cached", "--name-only", "-z", "--", "docs"],
+    )?;
+    if touched.is_empty() {
+        return Ok(());
+    }
+    let mut diagnostics = Vec::new();
+    let staged = materialize_staged_docs(root)?;
+    if staged.path().join(CONFIG_FILE_NAME).is_file() {
+        crate::config::bring_current(home, &Layer::Project(staged.path().to_path_buf()))?;
+    }
+    let todos = Configuration::load(home, Some(staged.path()))?.module_enabled(Module::Todos)?;
+    let validation_wiring = CoreWiring {
+        todo_existence: wiring.todo_existence.clone().filter(|_| todos),
+        flavor_roles: wiring.flavor_roles.clone().filter(|_| todos),
+        ..wiring.clone()
+    };
+    let validation = docs::validate(&ValidationRequest {
+        repo_root: staged.path(),
+        home,
+        paths: &[],
+        wiring: &validation_wiring,
+    })?;
+    for finding in validation.findings {
+        diagnostics.push(format!("validate: {finding}"));
+    }
+    drop(staged);
+
+    let view = RepositoryView::Index { root, index: None };
+    let units = publication::inspect_units_in_view(view, todo)?;
+    if units.outcome() != UnitsOutcome::NothingToCompress {
+        for item in &units.stale {
+            diagnostics.push(format!(
+                "units: stale {} ({}): renew {} declaring source_sha256 {}",
+                item.source, item.file, item.unit, item.source_sha256
+            ));
+        }
+        for item in &units.missing {
+            diagnostics.push(format!(
+                "units: missing {} ({}): write {} declaring source_sha256 {}",
+                item.source, item.file, item.unit, item.source_sha256
+            ));
+        }
+        for unit in &units.orphaned {
+            diagnostics.push(format!(
+                "units: orphaned {unit}: its source no longer exists or is outside compression scope; remove it"
+            ));
+        }
+        for finding in &units.findings {
+            diagnostics.push(format!("units: {finding}"));
+        }
+    }
+
+    let budget = publication::check_budget_in_view(view, todo)?;
+    if !budget.passed() {
+        for entry in budget
+            .entrypoints
+            .iter()
+            .filter(|entry| entry.over_budget())
+        {
+            diagnostics.push(format!(
+                "budget: {}: {} B / {} B (over budget)",
+                entry.runtime, entry.bytes, entry.cap
+            ));
+        }
+        for finding in &budget.findings {
+            let runtime = finding
+                .runtime
+                .as_deref()
+                .map(|runtime| format!("{runtime}: "))
+                .unwrap_or_default();
+            diagnostics.push(format!(
+                "budget: {runtime}{}: {}: {}",
+                finding.path,
+                finding.kind.code(),
+                finding.kind.detail()
+            ));
+        }
+    }
+
+    tracing::debug!(
+        event = "commit_doc_gate",
+        passed = diagnostics.is_empty(),
+        issues = diagnostics.len(),
+    );
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(RepositoryError::DocGate { diagnostics })
+    }
+}
+
+/// Materializes stage-0 regular files matching `instrukt.yaml` and `docs/`
+/// from the repository's git index into a private temporary directory so
+/// `docs::validate` evaluates exactly what `git commit` will record.
+fn materialize_staged_docs(root: &Path) -> Result<tempfile::TempDir, RepositoryError> {
+    let staged = crate::fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-commit-gate-"))
+        .map_err(|source| RepositoryError::Create {
+            path: std::env::temp_dir(),
+            source,
+        })?;
+    let listing = git::run_on_index(
+        root,
+        None,
+        ["ls-files", "--stage", "-z", "--", CONFIG_FILE_NAME, "docs"],
+        b"",
+    )?;
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        let Some((meta, path)) = record.split_once('\t') else {
+            continue;
+        };
+        let mut meta = meta.split(' ');
+        let (Some(mode), Some(object), Some(stage)) = (meta.next(), meta.next(), meta.next())
+        else {
+            continue;
+        };
+        if stage != "0" || !matches!(mode, "100644" | "100755") {
+            continue;
+        }
+        wanted.push((object.to_owned(), path.to_owned()));
+    }
+    if wanted.is_empty() {
+        return Ok(staged);
+    }
+    let input: String = wanted
+        .iter()
+        .map(|(object, _)| format!("{object}\n"))
+        .collect();
+    let output = git::run_with_input(root, ["cat-file", "--batch"], input.as_bytes())?;
+    let mut rest = output.as_slice();
+    for (object, rel) in wanted {
+        let (contents, after) = git::next_batch_blob(rest).ok_or_else(|| {
+            RepositoryError::Publication(publication::PublicationError::UnreadableObject {
+                object,
+                path: rel.clone(),
+            })
+        })?;
+        rest = after;
+        let rel_path = Path::new(&rel);
+        if !rel_path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return Err(RepositoryError::Publication(
+                publication::PublicationError::UnsafePath { path: rel },
+            ));
+        }
+        let target = staged.path().join(rel_path);
+        if let Some(parent) = target.parent() {
+            crate::fsx::create_dir_all(parent).map_err(|source| RepositoryError::Create {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        crate::fsx::write(&target, contents).map_err(|source| RepositoryError::Create {
+            path: target,
+            source,
+        })?;
+    }
+    Ok(staged)
 }
 
 /// The author of an attributed commit: the verified bot of the acting
@@ -167,57 +429,6 @@ pub(super) fn root_commit(
     }
     git::run(root, &args)?;
     Ok(CommitSha::parse(&git::run(root, ["rev-parse", "HEAD"])?)?)
-}
-
-/// Commits exactly `paths`: untracked ones are made known to the index
-/// (intent to add) so `--only` takes them, and made unknown again when the
-/// commit does not happen.
-fn commit_only(
-    cwd: &Path,
-    args: &mut Vec<String>,
-    paths: &[PathBuf],
-) -> Result<(), RepositoryError> {
-    let mut listing = vec![
-        "ls-files".to_owned(),
-        "-z".to_owned(),
-        "--others".to_owned(),
-        "--exclude-standard".to_owned(),
-        "--".to_owned(),
-    ];
-    listing.extend(paths.iter().map(|path| path.display().to_string()));
-    let untracked: Vec<String> = git::run(cwd, &listing)?
-        .split('\0')
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if !untracked.is_empty() {
-        let mut add = vec![
-            "add".to_owned(),
-            "--intent-to-add".to_owned(),
-            "--".to_owned(),
-        ];
-        add.extend(untracked.iter().cloned());
-        git::run(cwd, &add)?;
-    }
-    args.push("--only".into());
-    args.push("--".into());
-    args.extend(paths.iter().map(|path| path.display().to_string()));
-    let committed = git::run_with_hooks(cwd, &*args);
-    if committed.is_err() && !untracked.is_empty() {
-        let mut forget = vec![
-            "rm".to_owned(),
-            "--cached".to_owned(),
-            "--quiet".to_owned(),
-            "--ignore-unmatch".to_owned(),
-            "--".to_owned(),
-        ];
-        forget.extend(untracked);
-        if let Err(err) = git::run(cwd, &forget) {
-            tracing::warn!(event = "commit_index_not_restored", error = %err);
-        }
-    }
-    committed?;
-    Ok(())
 }
 
 /// Refuses a message with a line whose key is a trailer instrukt owns, in
@@ -296,6 +507,9 @@ fn todo_trailer(
     wiring: &CoreWiring,
     slug: &TodoSlug,
 ) -> Result<TodoTrailer, RepositoryError> {
+    if !configuration.module_enabled(Module::Todos)? {
+        return Ok(TodoTrailer::Recorded(slug.clone()));
+    }
     let (Some(existence), Some(project)) = (&wiring.todo_existence, configuration.project()?)
     else {
         return Ok(TodoTrailer::Recorded(slug.clone()));
@@ -387,5 +601,112 @@ mod tests {
         );
         let bare = compose("subject", None, false, None);
         assert_eq!(bare.lines().count(), 3);
+    }
+
+    struct Recording;
+
+    impl CommitExemption for Recording {
+        fn exempt(
+            &self,
+            _commit: &CommitSha,
+            _basis: &str,
+            _caller: Option<&crate::ids::SessionRef>,
+        ) -> Result<(), crate::interfaces::InterfaceError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn both_routing_options_together_are_refused() {
+        assert!(matches!(
+            ReviewRouting::from_options(true, Some("typo".into())),
+            Err(RepositoryError::RoutingBoth)
+        ));
+    }
+
+    #[test]
+    fn the_review_flag_alone_is_the_review_choice() {
+        assert_eq!(
+            ReviewRouting::from_options(true, None).unwrap(),
+            Some(ReviewRouting::Review)
+        );
+    }
+
+    #[test]
+    fn an_exempt_basis_alone_is_the_no_review_choice() {
+        assert!(matches!(
+            ReviewRouting::from_options(false, Some("typo".into())),
+            Ok(Some(ReviewRouting::Exempt(_)))
+        ));
+    }
+
+    #[test]
+    fn neither_option_is_no_choice() {
+        assert_eq!(ReviewRouting::from_options(false, None).unwrap(), None);
+    }
+
+    #[test]
+    fn an_adopted_project_refuses_a_commit_without_a_choice() {
+        assert!(matches!(
+            admit_routing(true, None, Some(&Recording)),
+            Err(RepositoryError::RoutingMissing)
+        ));
+    }
+
+    #[test]
+    fn an_adopted_project_refuses_an_exemption_with_a_blank_basis() {
+        let blank = ReviewRouting::Exempt(" \n".into());
+        assert!(matches!(
+            admit_routing(true, Some(&blank), Some(&Recording)),
+            Err(RepositoryError::RoutingBasisEmpty)
+        ));
+    }
+
+    #[test]
+    fn an_exemption_is_refused_while_works_admission_is_not_wired() {
+        let exempt = ReviewRouting::Exempt("fixes a typo".into());
+        assert!(matches!(
+            admit_routing(true, Some(&exempt), None),
+            Err(RepositoryError::ExemptionUnavailable)
+        ));
+    }
+
+    #[test]
+    fn an_adopted_projects_exemption_is_handed_to_works_admission() {
+        let exempt = ReviewRouting::Exempt("fixes a typo".into());
+        assert!(matches!(
+            admit_routing(true, Some(&exempt), Some(&Recording)),
+            Ok(Admitted::Exemption { .. })
+        ));
+    }
+
+    #[test]
+    fn outside_an_adopted_project_a_commit_needs_no_choice() {
+        assert!(matches!(
+            admit_routing(false, None, None),
+            Ok(Admitted::Nothing)
+        ));
+    }
+
+    #[test]
+    fn outside_an_adopted_project_an_exemption_is_refused() {
+        let exempt = ReviewRouting::Exempt("fixes a typo".into());
+        assert!(matches!(
+            admit_routing(false, Some(&exempt), Some(&Recording)),
+            Err(RepositoryError::ExemptOutsideProject)
+        ));
+    }
+
+    #[test]
+    fn every_routing_refusal_names_both_options_and_the_policy() {
+        let refusals = [
+            RepositoryError::RoutingMissing,
+            RepositoryError::RoutingBoth,
+            RepositoryError::RoutingBasisEmpty,
+            RepositoryError::ExemptOutsideProject,
+            RepositoryError::ExemptionUnavailable,
+        ]
+        .map(|refusal| refusal.to_string());
+        insta::assert_snapshot!("routing-refusals", refusals.join("\n\n"));
     }
 }

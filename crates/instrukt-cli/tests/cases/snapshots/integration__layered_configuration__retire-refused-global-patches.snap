@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: "stderr(&env, &global_refused)"
+---
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: modules.events: unknown key; [TMP]/home/.instrukt/instrukt.yaml: modules.blueprint: unknown key; [TMP]/home/.instrukt/instrukt.yaml: modules.todos: not permitted in the global layer (project layer only)

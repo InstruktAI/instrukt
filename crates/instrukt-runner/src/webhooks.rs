@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    Configuration, Env, Module, SecretSource, WebhookProtocol, company_homes, webhook_domain,
+    Configuration, SecretSource, WebhookProtocol, company_homes, webhook_domain,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -22,12 +22,8 @@ use tiny_http::{Method, Request, Response, Server};
 use crate::events::{
     EventEnvelope, EventHome, EventHomeOwner, EventRef, ReferenceKind, occurrence_id,
 };
-use crate::state::RunnerState;
-use crate::transport::ScopedTransport;
 
 pub use _github::{GithubView, github_view};
-
-const CLAIM_TTL: u64 = 3 * 24 * 60 * 60;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -47,36 +43,12 @@ pub enum WebhookError {
     Listen(std::io::Error),
 }
 
-/// Internal service entry for a direct, placement-checked loopback listener.
-pub fn serve(
-    home: &Home,
-    env: &Env,
-    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
-) -> Result<(), WebhookError> {
-    serve_with_socket(home, env, clock, false)
-}
-
-pub fn serve_with_socket(
-    home: &Home,
-    env: &Env,
-    clock: std::sync::Arc<dyn Fn() -> Timestamp + Send + Sync>,
-    socket_activation: bool,
-) -> Result<(), WebhookError> {
-    serve_prepared(ServeRequest {
-        home,
-        env,
-        clock,
-        socket_activation,
-        prepared: None,
-    })
-}
 pub struct PreparedReceiver {
     listener: TcpListener,
     installed_port: Option<u16>,
 }
 pub struct ServeRequest<'a> {
     pub home: &'a Home,
-    pub env: &'a Env,
     pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     pub socket_activation: bool,
     pub prepared: Option<PreparedReceiver>,
@@ -84,16 +56,19 @@ pub struct ServeRequest<'a> {
 pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
     let ServeRequest {
         home,
-        env,
         clock,
         socket_activation,
         prepared,
     } = request;
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let computer = machine_id(home)?;
-    let ingress = Configuration::load_global(&inspection)?.ingress()?;
+    let global = Configuration::load_global(&inspection)?;
+    let ingress = global.ingress()?;
     if ingress.computer != computer {
         return Err(WebhookError::Placement);
+    }
+    if !global.events_active(&inspection)? {
+        return Err(WebhookError::NoSources);
     }
     let mut demand = false;
     let mut invalid = None;
@@ -102,12 +77,6 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             let config = Configuration::load(&inspection, Some(&record.checkout))
                 .map_err(|_| "cannot read webhook configuration".to_owned())?;
             let sources = config.webhooks().map_err(|error| error.to_string())?;
-            if !config
-                .module_enabled(Module::Events)
-                .map_err(|_| "cannot read modules.events".to_owned())?
-            {
-                return Ok(false);
-            }
             for source in sources.values() {
                 source
                     .resolve(home, &SecretSource::Machine)
@@ -126,32 +95,28 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             }
         }
     }
-    // A company home's sources add demand only while the machine's events
-    // switch is on.
-    if Configuration::load_global(&inspection)?.module_enabled(Module::Events)? {
-        if ingress.url.is_some() {
-            demand = true;
-        }
-        for (name, config) in company_homes(&inspection)? {
-            let declaration = (|| -> Result<bool, String> {
-                let config = config.map_err(|error| error.to_string())?;
-                let sources = config.webhooks().map_err(|error| error.to_string())?;
-                for source in sources.values() {
-                    source
-                        .resolve(home, &SecretSource::Company(name.clone()))
-                        .map_err(|error| error.to_string())?;
-                }
-                Ok(!sources.is_empty())
-            })();
-            match declaration {
-                Ok(enabled) => demand |= enabled,
-                Err(detail) => {
-                    tracing::warn!(event = "webhook_declaration_unreadable", company = %name, error = %detail);
-                    invalid = Some(WebhookError::Declaration {
-                        home: format!("company {name}"),
-                        detail,
-                    });
-                }
+    if ingress.url.is_some() {
+        demand = true;
+    }
+    for (name, config) in company_homes(&inspection)? {
+        let declaration = (|| -> Result<bool, String> {
+            let config = config.map_err(|error| error.to_string())?;
+            let sources = config.webhooks().map_err(|error| error.to_string())?;
+            for source in sources.values() {
+                source
+                    .resolve(home, &SecretSource::Company(name.clone()))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(!sources.is_empty())
+        })();
+        match declaration {
+            Ok(enabled) => demand |= enabled,
+            Err(detail) => {
+                tracing::warn!(event = "webhook_declaration_unreadable", company = %name, error = %detail);
+                invalid = Some(WebhookError::Declaration {
+                    home: format!("company {name}"),
+                    detail,
+                });
             }
         }
     }
@@ -190,36 +155,11 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         port = ingress.port,
         "signed webhook receiver ready on loopback"
     );
-    // Rebuild derived public per-company OIDC issuer documents in cluster Redis
-    // from authoritative `company_issuers` + current `ingress.url` without rotating keys.
-    let mut last_ingress_url = ingress.url.clone();
-    if last_ingress_url.is_some()
-        && let Err(error) = crate::mcp::republish_company_issuers(&inspection, None)
-    {
-        tracing::warn!(
-            event = "issuer_republish_failed",
-            error = %error,
-            "could not republish public company issuer metadata at receiver startup"
-        );
-    }
     loop {
         // A valid placement change withdraws this receiver even when no requests arrive.
         match Configuration::load_global(&inspection).and_then(|config| config.ingress()) {
             Ok(current) if current.computer != computer => return Err(WebhookError::Placement),
-            Ok(current) => {
-                if current.url != last_ingress_url {
-                    last_ingress_url = current.url;
-                    if last_ingress_url.is_some()
-                        && let Err(error) = crate::mcp::republish_company_issuers(&inspection, None)
-                    {
-                        tracing::warn!(
-                            event = "issuer_republish_failed",
-                            error = %error,
-                            "could not republish public company issuer metadata after ingress.url change"
-                        );
-                    }
-                }
-            }
+            Ok(_) => {}
             Err(error) => tracing::warn!(event = "webhook_configuration_invalid", error = %error),
         }
         let Some(mut request) = server
@@ -239,7 +179,7 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
                 }
             }
         } else {
-            receive_http(home, env, computer.as_str(), &mut request, clock())
+            receive_http(home, computer.as_str(), &mut request, clock())
         };
         let mut http_response = Response::from_string(reply.body).with_status_code(reply.status);
         for (name, value) in reply.headers {
@@ -390,7 +330,12 @@ impl Declaring {
 
     /// Persist a pending conversion of the declaring home's documents
     /// before publication; only a verified, valid delivery reaches it.
-    fn migrate(&self, writing: &Home) -> Result<Configuration, instrukt_core::config::ConfigError> {
+    /// The declaring home's configuration as a writing path reads it: an
+    /// older machine-owned document is refused, never converted.
+    fn require_current(
+        &self,
+        writing: &Home,
+    ) -> Result<Configuration, instrukt_core::config::ConfigError> {
         match self.kind {
             HomeKind::Project => Configuration::load(writing, self.checkout.as_deref()),
             HomeKind::Company => {
@@ -414,7 +359,7 @@ fn declaring(home: &Home, kind: HomeKind, slug: ProjectSlug) -> Result<Declaring
             ),
         )
     };
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     match kind {
         HomeKind::Project => {
             let records = PublishedRecord::load_all(home).map_err(|_| unreadable())?;
@@ -495,14 +440,6 @@ impl HttpReply {
         }
     }
 
-    fn json(status: u16, body: String) -> Self {
-        Self {
-            status,
-            body,
-            headers: vec![("Content-Type", "application/json")],
-        }
-    }
-
     fn sign_in_page() -> Self {
         Self {
             status: 200,
@@ -522,16 +459,10 @@ fn is_hex_128(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn receive_http(
-    home: &Home,
-    env: &Env,
-    computer: &str,
-    request: &mut Request,
-    now: Timestamp,
-) -> HttpReply {
+fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
     let url = request.url();
     if url.starts_with("/hooks/inbound/sign-in/") {
-        let mut reply = receive_sign_in(home, request, now);
+        let mut reply = receive_sign_in(home, request);
         // Every reply on the sign-in return path carries no-store & no-referrer,
         // including 4xx/5xx error replies, because the request URL may carry `code`/`state`.
         if !reply
@@ -550,16 +481,13 @@ fn receive_http(
         }
         return reply;
     }
-    if url.starts_with("/hooks/inbound/issuers/") {
-        return receive_issuer(home, request);
-    }
-    let (status, body) = receive(home, env, computer, request, now);
+    let (status, body) = receive(home, computer, request, now);
     HttpReply::plain(status, body)
 }
 
 /// Handle `GET /hooks/inbound/sign-in/<return_id>?state=...&code=...` (or `error=...`).
 /// Never logs query parameters, state, code, or tokens.
-fn receive_sign_in(home: &Home, request: &Request, now: Timestamp) -> HttpReply {
+fn receive_sign_in(home: &Home, request: &Request) -> HttpReply {
     if request.method() != &Method::Get {
         return HttpReply::plain(405, "GET required\n".into());
     }
@@ -637,23 +565,21 @@ fn receive_sign_in(home: &Home, request: &Request, now: Timestamp) -> HttpReply 
         iss,
     };
 
-    let inspection = home.for_inspection();
+    let inspection = home.clone();
     let global = match Configuration::load_global(&inspection) {
         Ok(config) => config,
         Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
     };
-    let transport = match ScopedTransport::cluster_only(&global, &RunnerState::new(&inspection)) {
-        Ok(transport) => transport,
-        Err(_) => return HttpReply::plain(502, "cluster Redis unavailable\n".into()),
-    };
-    match crate::mcp::store_sign_in_return(&transport, &state_digest, &entry, now.as_second()) {
+    let stored =
+        crate::mcp::SignInStore::open(&global).and_then(|store| store.store(&state_digest, &entry));
+    match stored {
         Ok(crate::mcp::StoreOutcome::Stored | crate::mcp::StoreOutcome::Duplicate) => {
             HttpReply::sign_in_page()
         }
         Ok(crate::mcp::StoreOutcome::Full) => {
             HttpReply::plain(503, "sign-in capacity reached; retry shortly\n".into())
         }
-        Err(_) => HttpReply::plain(502, "cluster Redis unavailable\n".into()),
+        Err(_) => HttpReply::plain(502, "cluster store unavailable\n".into()),
     }
 }
 
@@ -676,60 +602,7 @@ fn valid_percent_encoding(query: &str) -> bool {
     true
 }
 
-/// Handle read-only built-in per-company OIDC issuer endpoints:
-/// - `GET /hooks/inbound/issuers/<issuer_id>/.well-known/openid-configuration`
-/// - `GET /hooks/inbound/issuers/<issuer_id>/jwks.json`
-fn receive_issuer(home: &Home, request: &Request) -> HttpReply {
-    if request.method() != &Method::Get {
-        return HttpReply::plain(405, "GET required\n".into());
-    }
-    let path = request.url();
-    if path.contains('?') {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    }
-    let Some(rest) = path.strip_prefix("/hooks/inbound/issuers/") else {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    };
-    let Some((issuer_id, suffix)) = rest.split_once('/') else {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    };
-    if !is_hex_128(issuer_id) {
-        return HttpReply::plain(404, "endpoint absent\n".into());
-    }
-    let is_discovery = match suffix {
-        ".well-known/openid-configuration" => true,
-        "jwks.json" => false,
-        _ => return HttpReply::plain(404, "endpoint absent\n".into()),
-    };
-
-    let inspection = home.for_inspection();
-    let global = match Configuration::load_global(&inspection) {
-        Ok(config) => config,
-        Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
-    };
-    let transport = match ScopedTransport::cluster_only(&global, &RunnerState::new(&inspection)) {
-        Ok(transport) => transport,
-        Err(_) => return HttpReply::plain(502, "cluster Redis unavailable\n".into()),
-    };
-    let doc = if is_discovery {
-        crate::mcp::read_issuer_discovery(&transport, issuer_id)
-    } else {
-        crate::mcp::read_issuer_jwks(&transport, issuer_id)
-    };
-    match doc {
-        Ok(Some(json_body)) => HttpReply::json(200, json_body),
-        Ok(None) => HttpReply::plain(404, "issuer not found\n".into()),
-        Err(_) => HttpReply::plain(502, "cluster Redis unavailable\n".into()),
-    }
-}
-
-fn receive(
-    home: &Home,
-    env: &Env,
-    computer: &str,
-    request: &mut Request,
-    now: Timestamp,
-) -> (u16, String) {
+fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> (u16, String) {
     let Some((kind, slug, domain)) = route(request.url()) else {
         return (404, "endpoint absent\n".into());
     };
@@ -751,9 +624,14 @@ fn receive(
     let Some(source) = sources.get(&domain) else {
         return (404, "endpoint absent\n".into());
     };
-    match declaring.transport.module_enabled(Module::Events) {
+    match declaring.transport.events_active(home) {
         Ok(true) => {}
-        Ok(false) => return (404, "source requires modules.events enabled\n".into()),
+        Ok(false) => {
+            return (
+                404,
+                "source requires `runner.runtime` or receive-only ingress\n".into(),
+            );
+        }
         Err(_) => return fail_config(),
     }
     if request.method() != &Method::Post {
@@ -853,12 +731,11 @@ fn receive(
         }
     };
     let result = (|| -> Result<(), crate::transport::TransportError> {
-        let writing = home.for_writing();
-        // Only a verified, valid delivery reaches the writing migration boundary.
-        declaring.migrate(&writing)?;
-        let transport =
-            ScopedTransport::from_config(&declaring.transport, env, &RunnerState::new(&writing))?;
-        transport.publish_claimed(&event, &claim, CLAIM_TTL)?;
+        let writing = home.opened(instrukt_core::home::Opening::Write);
+        // Only a verified, valid delivery reaches the writing check.
+        declaring.require_current(&writing)?;
+        crate::transport::EventTransport::from_config(&declaring.transport)?
+            .publish_claimed(&event, &claim)?;
         Ok(())
     })();
     match result {

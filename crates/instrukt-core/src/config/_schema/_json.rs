@@ -12,20 +12,7 @@ use super::{LayerKind, Node, Rule, SHIPPED_BLUEPRINT_ENGINES, Shape, schema};
 /// project layer with: a key only the global layer may hold is absent, and
 /// every map admits exactly the keys validation admits.
 pub fn editor_schema() -> serde_json::Value {
-    let mut schema = json_node(&schema(), LayerKind::Project).unwrap_or_else(|| json!({}));
-    if let Some(object) = schema.as_object_mut() {
-        object.insert("required".to_owned(), json!(["schema_version"]));
-        let mut head = serde_json::Map::new();
-        head.insert(
-            "$schema".to_owned(),
-            json!("https://json-schema.org/draft/2020-12/schema"),
-        );
-        head.insert("title".to_owned(), json!("instrukt.yaml (project layer)"));
-        head.extend(std::mem::take(object));
-        *object = head;
-    }
-    schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
-    schema
+    layer_json_schema(LayerKind::Project)
 }
 
 /// JSON Schema of `layer` (`Global`, `Project`, or `Company`), generated from
@@ -51,6 +38,15 @@ pub fn layer_json_schema(layer: LayerKind) -> serde_json::Value {
         head.insert("title".to_owned(), json!(title));
         head.extend(std::mem::take(object));
         *object = head;
+    }
+    match layer {
+        LayerKind::Global => {
+            schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
+        }
+        LayerKind::Project => {
+            schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
+        }
+        LayerKind::Company => {}
     }
     schema
 }
@@ -356,18 +352,26 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Members => super::super::_company::members_schema(),
         Shape::Mcp => super::super::_mcp::mcp_json_schema(layer),
         Shape::McpClients => super::super::_mcp::mcp_clients_json_schema(),
-        Shape::Issuer => super::super::_mcp::issuer_json_schema(),
         Shape::IngressUrl => json!({ "type": "string", "format": "uri" }),
         Shape::Connectors => super::super::_company::connectors_schema(),
         Shape::MachineId => json!({"type": "string", "pattern": "^[0-9a-f]{16,64}$"}),
         Shape::Port => json!({"type": "integer", "minimum": 1, "maximum": 65535}),
-        Shape::Credential | Shape::LocalRedisUrl => json!({ "type": "string" }),
-        Shape::RedisTimeout => json!({ "type": "integer", "minimum": 11 }),
-        Shape::Version => json!({ "type": "integer", "minimum": 1 }),
+        Shape::Credential => json!({ "type": "string" }),
+        Shape::NatsUrl => {
+            json!({ "type": "string", "pattern": "^nats://127\\.0\\.0\\.1:[1-9][0-9]*$" })
+        }
+        Shape::NatsClusterUrl => described(
+            json!({
+                "type": "string",
+                "pattern": super::super::_nats::NATS_CLUSTER_URL_PATTERN,
+            }),
+            "The shared cluster NATS server address: plain `nats://<host>:<port>` or explicit TLS-first `tls://<host>:<port>` (with certificate and hostname verification and no downgrade), without credentials, path, query, or fragment.",
+        ),
         Shape::SchemaVersion => described(
-            json_shape(Shape::Version, layer),
+            json!({ "type": "integer", "minimum": layer.baseline_schema_version() }),
             "The schema version this document is written in; `instrukt config init` writes \
-             the current one, an older document is converted and a newer one refused.",
+             the current one, an older one from the kind's baseline is converted, and one \
+             below that baseline or newer is refused.",
         ),
         Shape::CompanyName => described(
             json_shape(Shape::Slug, layer),
@@ -395,19 +399,20 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
              (project/instrukt/spec/feature/configuration/company-homes, The home). Off, it \
              is a project like any other.",
         ),
+        Shape::CompanyDisplayName => described(
+            json!({ "type": "string", "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$" }),
+            "The name people write the company by: one line of text that is not blank. Valid \
+             only beside `company_repository: true`; with a `project` of the form \
+             `company-<key>` it declares the repository's company identity \
+             (project/instrukt/spec/domain/configuration, The company identity).",
+        ),
         Shape::Apps => json!({"type":"object", "additionalProperties":{"type":"object"}}),
         Shape::Board => json!({
             "anyOf": [{ "const": false }, { "type": "string", "pattern": "^[A-Za-z0-9-]+/[0-9]*[1-9][0-9]*$" }],
         }),
         Shape::OnOff => json!({ "enum": ["on", "off"] }),
-        Shape::Approver => json!({ "enum": ["human", "peer"] }),
 
-        Shape::Autostart => json!({
-            "anyOf": [
-                { "type": "boolean" },
-                { "type": "object", "additionalProperties": { "type": "boolean" } },
-            ],
-        }),
+        Shape::Autostart => super::super::_autostart::json_schema(),
         Shape::BranchPrefixes => {
             json!({ "type": "array", "items": { "type": "string", "minLength": 1, "pattern": "\\S" } })
         }
@@ -425,9 +430,13 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
             json!({
                 "type": "string",
                 "pattern": super::super::_thread_retention::WINDOW_PATTERN,
+                "enum": super::super::_thread_retention::allowed_values(),
                 "default": super::super::_thread_retention::OFF,
             }),
-            super::super::_thread_retention::WINDOW_CONTRACT,
+            &super::super::_thread_retention::window_contract(),
         ),
+        Shape::Backup => super::super::_backup::json_schema(),
+        Shape::Llm => super::super::_llm::json_schema(),
+        Shape::ReleaseChannel => super::super::_channel::json_schema(),
     }
 }

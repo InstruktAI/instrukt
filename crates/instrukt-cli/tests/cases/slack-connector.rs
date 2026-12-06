@@ -265,7 +265,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
         .find(|session| *session != first && *session != second)
         .unwrap();
     assert!(!c.input(&third, 0).contains(history));
-    c.finish_turn(&third, 0, "NOOP");
+    c.finish_turn(&third, 0, "Noted.");
     let conversation = format!("{channel}/{root}");
     wait(
         "the reply has completed before the root event arrives",
@@ -286,73 +286,47 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
     assert!(delivered.left_out);
     assert!(c.input(&third, 1).contains(history));
 
+    // When Slack temporarily refuses thread history reads, the addressed reply
+    // stays saved, surfaces the provider failure on operator status, and
+    // captures fresh context once Slack recovers (including across a restart).
     let channel = "C4";
     let late_root = "<@UAGENT> What needs a decision?";
     let root = c.slack.say(channel, "USTEVEN", late_root, None);
     let intervening = "The team can meet on Friday.";
     c.slack.say(channel, "UBRAM", intervening, Some(&root));
     c.slack.refuse_replies(true);
-    let question = c.slack.mention(
+    c.slack.mention(
         channel,
         "UANNA",
         "<@UAGENT> What should we do?",
         Some(&root),
     );
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    wait(
-        "the reply's first context read fails before the root arrives",
-        || {
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE message=?1
-                AND state='received' AND failure LIKE '%thread_not_found%')",
-                [&question],
-                |row| row.get::<_, bool>(0),
-            )
-            .unwrap()
-        },
-    );
+    let conv_c4 = format!("{channel}/{root}");
+    wait("the reply's failed context read surfaces on status", || {
+        c.conversations().conversations.iter().any(|row| {
+            row.conversation == conv_c4
+                && row
+                    .failures
+                    .iter()
+                    .any(|failure| failure.contains("thread_not_found"))
+        })
+    });
     let previous_sessions = c.sessions();
-    c.slack
-        .notify_mention(&root, channel, "USTEVEN", late_root, None);
-    wait("the root is delivered before Slack recovers", || {
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE message=?1 AND state='sent')",
-            [&root],
-            |row| row.get::<_, bool>(0),
-        )
-        .unwrap()
+    c.runner_dies();
+    c.slack.refuse_replies(false);
+    c.run();
+    wait("the retried reply reaches the agent after recovery", || {
+        c.sessions().len() == previous_sessions.len() + 1
     });
     let session = c
         .sessions()
         .into_iter()
         .find(|session| !previous_sessions.contains(session))
         .unwrap();
-    assert!(c.input(&session, 0).contains("What needs a decision?"));
-    // Drop replies requests begun before the root's acceptance. Recovery
-    // must choose its range from retained delivery state.
-    c.runner_dies();
-    c.slack.refuse_replies(false);
-    c.run();
-    wait(
-        "the reply captures its context while the root's turn is still running",
-        || {
-            db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE message=?1 AND state='pending')",
-            [&question], |row| row.get::<_, bool>(0),
-        ).unwrap()
-        },
-    );
-    c.finish_turn(&session, 0, "NOOP");
-    wait("the retried reply reaches the agent", || {
-        c.runtime.message_count(&session) == 2
-    });
-    let input = c.input(&session, 1);
-    assert!(!input.contains("What needs a decision?"), "{input}");
+    let input = c.input(&session, 0);
+    assert!(input.contains("What should we do?"), "{input}");
     assert!(input.contains(intervening), "{input}");
-    assert_eq!(c.delivered(&session, 1).accompanying, 1);
+    assert_eq!(c.delivered(&session, 0).accompanying, 1);
 }
 
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL4
@@ -377,9 +351,6 @@ fn every_direct_message_reaches_the_agent_without_a_tag() {
         Some("me_message"),
         false,
     );
-    wait("the status on the second direct message", || {
-        c.slack.status(channel, &second).as_deref() == Some(WORKING)
-    });
     let replies = [
         "The invoice is paid.",
         "Noted.",
@@ -389,6 +360,9 @@ fn every_direct_message_reaches_the_agent_without_a_tag() {
     c.finish_turn(&session, 0, replies[0]);
     wait("the second direct message", || {
         c.runtime.message_count(&session) == 2
+    });
+    wait("the status on the second direct message", || {
+        c.slack.status(channel, &second).as_deref() == Some(WORKING)
     });
     wait("the finished message's status cleared", || {
         c.slack.status(channel, &first).is_none()

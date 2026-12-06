@@ -1,6 +1,8 @@
 ---
 source: crates/instrukt-cli/tests/cases/company-homes.rs
+assertion_line: 438
 expression: "on_main(&env, &remote, path)"
 ---
-expanded: []
-listed: []
+compression: off
+expanded:
+  - project/company-acme/concept/company

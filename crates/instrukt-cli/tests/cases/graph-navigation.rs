@@ -41,11 +41,14 @@ impl GraphBuilder {
     }
 }
 
-fn project(env: &TestEnv, blueprint: bool) -> Repo {
+fn project(env: &TestEnv, todos: bool) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 6\nproject: demo\nmodules:\n  blueprint: {blueprint}\n"),
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules:\n  todos: {todos}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     repo.commit("feat: start");
     repo
@@ -168,7 +171,7 @@ fn with_no_graph_or_the_module_off_path_answers_as_blast_radius_does() {
     let assert = env
         .run(repo.path(), ["blueprint", "path", "a", "b"])
         .failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&assert.get_output().stderr), @"instrukt: the blueprint module is off; switch it on with `modules.blueprint: true` in instrukt.yaml");
+    insta::assert_snapshot!(String::from_utf8_lossy(&assert.get_output().stderr), @"instrukt: blueprint is off (enabled whenever `modules.todos` is active for an adopted project; remove `modules.todos: false` or set `modules.todos: true` in instrukt.yaml)");
 }
 
 /// Installs a process-line Graphify stand-in in this temporary instrukt home's
@@ -248,7 +251,10 @@ fn an_engine_that_answers_no_free_questions_says_so() {
     std::fs::create_dir_all(global.parent().unwrap()).unwrap();
     std::fs::write(
         &global,
-        "schema_version: 1\nblueprint:\n  engine: own-engine\n",
+        format!(
+            "schema_version: {}\nblueprint:\n  engine: own-engine\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let repo = project(&env, true);

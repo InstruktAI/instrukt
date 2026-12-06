@@ -19,74 +19,16 @@ use super::_model::{TodoRecord, digest_of};
 use super::_store::{IssueRef, KeptRefusal, LocalItem, ReflectionState, RefusedTarget};
 use crate::evidence::{StampFact, TodoStatus};
 
-/// The `/instrukt` command comments not yet answered.
-fn commands(comments: &[Value], seen: &[u64]) -> Vec<Value> {
-    comments
-        .iter()
-        .filter(|c| {
-            c["body"]
-                .as_str()
-                .is_some_and(|b| b.trim_start().starts_with(super::_inbound::COMMAND))
-                && c["id"].as_u64().is_some_and(|id| !seen.contains(&id))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Answers on the todo's issue. A reply already posted — by an author who
-/// can write to the repository or by the configured bot, as its verified
-/// identity — is recognized by its text among the comments updated since
-/// `since`, the command's time (the whole conversation without it), and
-/// not posted twice.
-pub(crate) fn reply(
-    gh: &GitHub,
-    issue: IssueRef,
-    source: u64,
-    since: Option<&str>,
-    text: &str,
-) -> Result<(), GitHubError> {
-    let text = format!("{text}\n\n<!-- instrukt:command-reply:{source} -->");
-    let comments = gh.list(&comments_path(issue, since))?;
-    let bot = gh.bot().ok();
-    if comments.iter().any(|comment| {
-        (has_write_access(comment)
-            || bot
-                .as_ref()
-                .is_some_and(|bot| bot.matches(&comment["user"])))
-            && comment["body"].as_str() == Some(&text)
-    }) {
-        return Ok(());
-    }
-    gh.post(
-        &format!("/issues/{}/comments", issue.number),
-        &json!({ "body": text }),
-    )
-    .map(|_| ())
-}
-
-/// The path of the comments of `issue` updated since `since`, all of them
-/// without it.
-fn comments_path(issue: IssueRef, since: Option<&str>) -> String {
-    match since {
-        Some(since) => format!("/issues/{}/comments?since={}", issue.number, encode(since)),
-        None => format!("/issues/{}/comments", issue.number),
-    }
-}
-
-/// What a read of a changed issue found: the issue, and the comments
-/// updated since the stored position as (identity, update time), in the
-/// order GitHub lists them. Its `/instrukt` commands not yet answered are
-/// `inbound` on the reflection read; its `ETag` is the reflection's
-/// `etag`, kept only once every control read is applied or answered.
+/// What a read of a changed issue found: the issue snapshot whose `ETag` is
+/// kept on `reflection.etag` once every `on-hold` label action and output-label
+/// check has settled.
 pub(crate) struct IssueRead {
     pub issue: Value,
-    pub comments: Vec<(u64, jiff::Timestamp)>,
 }
 
-/// Reads the item's issue for people's controls: a conditional request
-/// (an unchanged issue is not read further, `None`), then the comments
-/// updated since the stored position. A gone issue leaves the item to be
-/// reflected again by the next flush. Nothing read changes the record.
+/// Reads the item's issue metadata for `on-hold` label controls and output-label
+/// drift via a conditional request (`If-None-Match` on `reflection.etag`).
+/// A gone issue leaves the item to be reflected again by the next flush.
 pub(crate) fn read_issue(
     gh: &GitHub,
     reflection: &mut ReflectionState,
@@ -110,29 +52,8 @@ pub(crate) fn read_issue(
         }
         Err(err) => return Err(err),
     };
-    let path = comments_path(issue, reflection.comments_since.as_deref());
-    let listed = gh.list(&path)?;
-    let mut comments = Vec::with_capacity(listed.len());
-    for comment in &listed {
-        let (Some(id), Some(at)) = (
-            comment["id"].as_u64(),
-            comment["updated_at"]
-                .as_str()
-                .and_then(|at| at.parse::<jiff::Timestamp>().ok()),
-        ) else {
-            return Err(GitHubError::Decode {
-                path,
-                message: "a comment without an id or update time".to_owned(),
-            });
-        };
-        comments.push((id, at));
-    }
-    reflection.inbound = commands(&listed, &reflection.commands_seen);
     reflection.etag = etag;
-    Ok(Some(IssueRead {
-        issue: body,
-        comments,
-    }))
+    Ok(Some(IssueRead { issue: body }))
 }
 
 /// The events of `issue` from the stored position on, as (page, event)
@@ -187,6 +108,7 @@ pub(crate) fn flush(
     base: &str,
     board: Option<&BoardRef>,
     needs_you: bool,
+    preserve_remote_on_hold: bool,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending {
         let Some(issue) = ensure_issue(gh, item)? else {
@@ -198,15 +120,7 @@ pub(crate) fn flush(
         upload_artifacts(gh, item, issue)?;
         let mut fields = _envelope::issue(&item.record);
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
-        if let Some(labels) = snapshot["labels"].as_array() {
-            fields.labels.extend(
-                labels
-                    .iter()
-                    .filter_map(|l| l["name"].as_str())
-                    .filter(|l| !output_label(l))
-                    .map(str::to_owned),
-            );
-        }
+        fields.labels = merge_issue_labels(fields.labels, &snapshot, preserve_remote_on_hold);
         let path = format!("/issues/{}", issue.number);
         let body = fields.update_json();
         send(
@@ -243,6 +157,29 @@ fn board_key(board: &BoardRef) -> String {
     format!("{}/{}", board.owner, board.number)
 }
 
+/// The values instrukt writes to a todo's card, as kept in
+/// `board_status`: its `Record status`, and whether `Needs you` is set.
+/// Compared for equality only.
+fn card(record: &TodoRecord, needs_you: bool) -> String {
+    let status = _envelope::record_status(record).as_str();
+    if needs_you {
+        format!("{status}, needs you")
+    } else {
+        status.to_owned()
+    }
+}
+
+/// Whether `item`'s card on `board` is owed a write: it is not on that
+/// board yet, its last board update failed, or what the record gives differs
+/// from what was last written (`github-record`, the board is a display).
+pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> bool {
+    let reflection = &item.reflection;
+    reflection.board_item.is_none()
+        || reflection.board_failure.is_some()
+        || reflection.board.as_deref() != Some(board_key(board).as_str())
+        || reflection.board_status.as_deref() != Some(card(&item.record, needs_you).as_str())
+}
+
 /// Puts the issue on the board with the record's status. A failure is kept
 /// for the next attempt and never blocks the issue or the record; only a
 /// GitHub that stopped answering ends the command's reflection.
@@ -269,7 +206,7 @@ fn reflect_board(
         Ok(board_item) => {
             item.reflection.board_item = Some(board_item);
             item.reflection.board = Some(board_key(board));
-            item.reflection.board_status = Some(status.to_owned());
+            item.reflection.board_status = Some(card(&item.record, needs_you));
             item.reflection.board_failure = None;
             Ok(())
         }
@@ -433,17 +370,6 @@ fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
     }
 }
 
-/// `author_association` values of authors who can write to the
-/// repository: a command reply already posted by one of them is recognized
-/// as posted. Who may command is decided apart, by `github.approvers` and
-/// GitHub's answer on write access.
-pub(crate) const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
-
-/// Whether the comment's author can write to the repository.
-pub(crate) fn has_write_access(comment: &Value) -> bool {
-    TRUSTED_ASSOCIATIONS.contains(&comment["author_association"].as_str().unwrap_or_default())
-}
-
 /// Uploads every artifact version not yet on GitHub and learns the
 /// provider's version numbers by digest. An upload to an artifact whose
 /// address the record holds reads no earlier version: it is confirmed by
@@ -486,10 +412,12 @@ fn upload_artifacts(gh: &GitHub, item: &mut LocalItem, issue: IssueRef) -> Resul
             Some(address) if recovered => remote_versions(gh, number, address, confirmed)?,
             _ => Vec::new(),
         };
-        // Versions keep their order: a version maps to a remote version
-        // after the one its predecessor maps to.
+        // Uploaded or matched versions map strictly after `floor`; a version
+        // repeating its predecessor's content inherits its remote version or refusal.
         let mut floor = 0;
-        for version in &mut artifact.versions {
+        for i in 0..artifact.versions.len() {
+            let (before, rest) = artifact.versions.split_at_mut(i);
+            let version = &mut rest[0];
             if let Some(n) = version.remote {
                 floor = floor.max(n);
                 continue;
@@ -500,6 +428,12 @@ fn upload_artifacts(gh: &GitHub, item: &mut LocalItem, issue: IssueRef) -> Resul
             {
                 version.remote = Some(*n);
                 floor = *n;
+                continue;
+            }
+            // Content that does not change does not move: a version repeating the
+            // one before it takes that version's place on GitHub, or its refusal.
+            if let Some(previous) = before.last().filter(|p| p.digest == version.digest) {
+                version.remote = previous.remote;
                 continue;
             }
             let Some(content) = version.content.clone() else {
@@ -905,7 +839,7 @@ fn build_verdicts(record: &TodoRecord) -> Vec<BuildVerdictView> {
 
 /// `text` percent-encoded for a URL path or query, keeping unreserved
 /// characters and the `/` and `:` a branch reference uses.
-fn encode(text: &str) -> String {
+pub(super) fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
@@ -917,29 +851,63 @@ fn encode(text: &str) -> String {
     out
 }
 
+/// Combines locally derived output labels with collaborator-owned labels from
+/// `snapshot`. When `preserve_remote_on_hold` is true (inbound `on-hold` events
+/// remained unverified or unread on this tick), preserves remote `on-hold`
+/// presence from `snapshot` instead of overwriting it from local hold state.
+fn merge_issue_labels(
+    mut labels: Vec<String>,
+    snapshot: &Value,
+    preserve_remote_on_hold: bool,
+) -> Vec<String> {
+    let remote_names: Vec<&str> = snapshot["labels"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|l| l["name"].as_str()).collect())
+        .unwrap_or_default();
+    if preserve_remote_on_hold {
+        let remote_has_on_hold = remote_names.contains(&"on-hold");
+        labels.retain(|l| l != "on-hold");
+        if remote_has_on_hold {
+            labels.push("on-hold".to_owned());
+        }
+    }
+    labels.extend(
+        remote_names
+            .into_iter()
+            .filter(|l| !output_label(l))
+            .map(str::to_owned),
+    );
+    labels
+}
+
 pub(crate) fn output_label(label: &str) -> bool {
-    matches!(
-        label,
-        "instrukt:todo"
-            | "kind:feature"
-            | "kind:change"
-            | "kind:bug"
-            | "kind:task"
-            | "status:active"
-            | "status:iceboxed"
-            | "status:structural_holder"
-            | "status:delivered"
-            | "status:removed"
-            | "on-hold"
-    ) || label == TODO_LABEL
+    label == TODO_LABEL
+        || label == "instrukt:todo"
+        || label == "on-hold"
+        || label.strip_prefix("kind:").is_some_and(|k| {
+            instrukt_runner::interfaces::TodoKind::ALL
+                .iter()
+                .any(|kind| kind.as_str() == k)
+        })
+        || label.strip_prefix("status:").is_some_and(|s| {
+            _envelope::ALL_STATUSES
+                .iter()
+                .any(|&status| _envelope::status_name(status) == s)
+        })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use instrukt_core::ids::{ProjectSlug, TodoSlug};
+    use instrukt_runner::interfaces::{CatchUp, TodoKind};
+
+    use crate::evidence::{Actor, HoldRecord, HoldSource};
+
     use super::{
         KeptRefusal, RefusedTarget, refused_before, request_identity, review_body, walk_ends,
     };
-    use serde_json::json;
 
     #[test]
     fn a_request_is_identified_by_what_it_sends_and_the_head_it_concerns() {
@@ -1006,5 +974,133 @@ mod tests {
         assert!(walk_ends(&[205, 204, 203], true, 204));
         assert!(!walk_ends(&[205, 204, 203], true, 120));
         assert!(!walk_ends(&[205], true, 0));
+    }
+
+    #[test]
+    fn merge_issue_labels_preserves_remote_on_hold_when_deferred_even_while_pending() {
+        let local_unheld = vec![
+            "instrukt".to_owned(),
+            "kind:change".to_owned(),
+            "status:active".to_owned(),
+        ];
+        let remote_snapshot = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:change"},
+                {"name": "status:active"},
+                {"name": "on-hold"},
+                {"name": "team-owned"}
+            ]
+        });
+        let preserved = super::merge_issue_labels(local_unheld.clone(), &remote_snapshot, true);
+        assert!(preserved.contains(&"on-hold".to_owned()));
+        assert!(preserved.contains(&"team-owned".to_owned()));
+
+        let overwritten = super::merge_issue_labels(local_unheld, &remote_snapshot, false);
+        assert!(!overwritten.contains(&"on-hold".to_owned()));
+        assert!(overwritten.contains(&"team-owned".to_owned()));
+    }
+
+    #[test]
+    fn every_emitted_issue_label_is_classified_as_output() {
+        let sample_hold = HoldRecord {
+            source: HoldSource::Manual,
+            reason: "waiting".into(),
+            by: Actor::Person { name: "dev".into() },
+            at: jiff::Timestamp::UNIX_EPOCH,
+        };
+        for kind in TodoKind::ALL {
+            for status in super::_envelope::ALL_STATUSES {
+                for held in [false, true] {
+                    let record = super::TodoRecord {
+                        schema: super::super::_model::SCHEMA,
+                        id: super::super::_model::TodoId::parse(&"11".repeat(16)).unwrap(),
+                        project: ProjectSlug::parse("demo").unwrap(),
+                        slug: TodoSlug::parse("item").unwrap(),
+                        prior_slugs: Vec::new(),
+                        kind,
+                        status,
+                        created: jiff::Timestamp::UNIX_EPOCH,
+                        created_by: Actor::Person { name: "dev".into() },
+                        human_involved: None,
+                        revision: 1,
+                        sequence: 1,
+                        artifacts: Vec::new(),
+                        stamps: Vec::new(),
+                        claim: None,
+                        bindings: Vec::new(),
+                        hold: held.then(|| sample_hold.clone()),
+                        hold_history: Vec::new(),
+                        label_actions: Vec::new(),
+                        after: Vec::new(),
+                        group: None,
+                        schedule: None,
+                        catch_up: CatchUp::Once,
+                        agent: None,
+                        branch: None,
+                        delivery: None,
+                        removal: None,
+                    };
+                    for label in super::_envelope::issue(&record).labels {
+                        assert!(
+                            super::output_label(&label),
+                            "emitted label `{label}` for ({kind:?}, {status:?}, held={held}) must be an output label"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!super::output_label("team-owned"));
+    }
+
+    #[test]
+    fn merge_issue_labels_does_not_duplicate_holder_status_label_on_re_reflection() {
+        let remote_holder = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:bug"},
+                {"name": "status:holder"},
+                {"name": "team-owned"}
+            ]
+        });
+        let re_reflected = super::merge_issue_labels(
+            vec![
+                "instrukt".to_owned(),
+                "kind:bug".to_owned(),
+                "status:holder".to_owned(),
+            ],
+            &remote_holder,
+            false,
+        );
+        assert_eq!(
+            re_reflected,
+            vec!["instrukt", "kind:bug", "status:holder", "team-owned"]
+        );
+    }
+
+    #[test]
+    fn merge_issue_labels_removes_holder_status_label_when_withdrawn_while_keeping_collaborator_labels()
+     {
+        let remote_holder = json!({
+            "labels": [
+                {"name": "instrukt"},
+                {"name": "kind:bug"},
+                {"name": "status:holder"},
+                {"name": "team-owned"}
+            ]
+        });
+        let withdrawn = super::merge_issue_labels(
+            vec![
+                "instrukt".to_owned(),
+                "kind:bug".to_owned(),
+                "status:removed".to_owned(),
+            ],
+            &remote_holder,
+            false,
+        );
+        assert_eq!(
+            withdrawn,
+            vec!["instrukt", "kind:bug", "status:removed", "team-owned"]
+        );
     }
 }

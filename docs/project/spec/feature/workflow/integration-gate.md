@@ -19,21 +19,20 @@ branch protection.
 
 ### Candidate and verification
 
-The finalized candidate is the shared `<slug>/work` branch head carrying an
-independent reviewer's `build_review` `approve` stamp bound to that exact commit
-SHA and `--finalize-ready` under
-`project/instrukt/spec/feature/workflow/delivery-cycle`. The integrator reads
-that branch and stamped commit; it does not inherit a shared todo worktree.
+The finalized candidate is the workspace commit identified by the exact-SHA
+approval, verification disposition and `--finalize-ready` stamp defined in
+`project/instrukt/spec/feature/workflow/delivery-cycle`.
 
-The integrator merges finalized candidates into its own integration worktree
-and pushes the resulting commit to `integrate`. It may batch
-candidates according to its judgment. A merge conflict remains work for the
-integrator to resolve before there is a candidate to verify.
-
-The integrator receives reviewed todo or one-off worktree heads. Main has no
-independent authoring commits to discover: only the integrator merges
-candidates, and publication goes live atomically at that integration. A
-dependent todo waits for delivery of the contracts it requires.
+In ordinary project repositories (never in a company home, where only an
+admitted proposal handed off via `runner.proposal_approved` enters automated
+review and integration under `project/instrukt/spec/domain/company`),
+submitted ad-hoc worktree heads (`runner.worktree_submitted`,
+`project/instrukt/spec/feature/runner/worktree-submission`) also enter the
+standing integrator's candidate composition alongside finalized todo commits,
+naming the exact submitted commit and branch. They remain subject to the same
+review-coverage, CI, and canonical-branch admission rules below: submitting a
+worktree wakes the integrator and grants no bypass of independent review
+coverage, required checks, or company-home proposal admission.
 
 The active candidate is the fetched `origin/integrate` head while it is not
 already contained in remote canonical main. An absent integrate ref or a head
@@ -42,7 +41,12 @@ unverified candidate remains active until the integrator promotes it or
 replaces it with a repaired candidate. Candidate observation uses these refs,
 not a separate candidate registry.
 
-CI runs on that candidate push. Each runner tick checks the active integrate
+The integrator starts CI through the project's configured trigger. Publishing
+the candidate ref alone does not imply a run: a project whose candidate checks
+require a pull request needs a PR with that exact head against its canonical
+branch. The PR's source branch may differ from `integrate`; the observed ref
+and the PR must identify the same candidate commit. Each runner tick checks the
+active integrate
 candidate’s GitHub CI status with a conditional request, respecting the
 source’s `X-Poll-Interval` header, and emits
 `runner.ci_completed`. That event wakes the standing integrator and identifies
@@ -87,16 +91,7 @@ project that has not opted in,
 classification reads every status and check run as before, a review status
 published earlier included.
 
-| Observed result | Integrator obligation |
-| --- | --- |
-| Required CI checks are green for the candidate | Fast-forward the canonical branch to that exact commit and push it. |
-| Candidate CI is red | Read the failure and choose the remediation: return it to the responsible todo as findings, make a trivial fix, or isolate the offending member of a batch. |
-| Verification has not completed or its result belongs to another commit | Keep the candidate unpromoted. |
-| The canonical branch no longer admits the verified fast-forward | Reconcile a candidate against the current canonical branch and obtain verification for the resulting commit. |
-
-Any candidate altered by remediation is verified in its resulting form before
-promotion. The standing integrator drives this process; an automatic merge
-queue does not select, merge or discard candidates on its behalf.
+CI evidence applies to the exact commit reported in the result.
 
 ### Review coverage of a candidate
 
@@ -112,16 +107,16 @@ as covering the canonical branch
 evidence, Range). Coverage applies the
 review-currency derivation of
 `project/instrukt/spec/feature/workflow/artifact-currency` to the candidate: it
-follows the candidate's first-parent commits back to the canonical branch, and
-each of them must be one of these.
+takes every commit the candidate contains and the canonical branch does not,
+whichever parent brought it in, and each of them must be one of these.
 
-| Commit on the candidate's first-parent line | Covered when | Evidence |
+| Commit the candidate adds | Covered when | Evidence |
 | --- | --- | --- |
-| An approved head | It is exactly a head that holds a current independent approval of everything it adds to the canonical branch. It covers every commit it contains. | An independent approval bound to that exact commit in a todo's record: a finalized commit's build-review approval (`project/instrukt/spec/feature/workflow/delivery-cycle`), or the approval of a reviewed preparation head with its report, which the record keeps readable (`project/instrukt/spec/feature/work/stamps`, Historical preparation-head stamps). For any other head, work's current evidence for that commit is an approving head verdict that covers the canonical branch (`project/instrukt/spec/feature/work/github-apps`). |
-| A merge of an approved head | Its second parent is exactly such a head, and its tree is what git's own merge of its two parents produces. A commit that an approved head merely contains, and a head that contains an approved commit, are not approved heads. | The head's approval as above; the merge reproduced from its parents. |
-| A merge of the canonical branch | Its second parent is contained in the canonical branch, and its tree is what git's own merge of its two parents produces. | Reproduced from its parents. |
+| Part of an approved head | The candidate contains a head that holds a current independent approval of everything it adds to the canonical branch, and the commit is that head or one it contains. A head that merely contains an approved commit is not an approved head. | An independent approval bound to that exact commit in a todo's record: a finalized commit's build-review approval (`project/instrukt/spec/feature/workflow/delivery-cycle`), or the approval of a reviewed preparation head with its report, which the record keeps readable (`project/instrukt/spec/feature/work/stamps`, Historical preparation-head stamps). For any other head, work's current evidence for that commit is an approving head verdict that covers the canonical branch (`project/instrukt/spec/feature/work/github-apps`). |
+| A merge git reproduces | Its tree is what git's own merge of its parents produces. | Reproduced from its parents. |
 | A documentation fold | Its tree is what folding one delivery's pending documentation produces from its parent's tree, and that delivery's approved head is incorporated below it in this candidate. | The fold reproduced for that delivery (`project/instrukt/spec/feature/docs/pending-documentation`, Delivery fold). |
 | A revert of the failing delivery | The canonical head the candidate is based on is one the runner observed red, and the commit undoes only what that head's own promotion added: its tree is what git's own revert of one commit that promotion added produces from its parent's tree, or it is exactly the tree the canonical branch had before that promotion. | The runner's red observation of that head; work's evidence of that head as a candidate, which names the canonical head it was promoted from; the revert reproduced. |
+| A rendering of the repository's agent material | In a company home, its tree is what rendering the repository's agent material from its parent's tree produces. | The rendering reproduced from its parent by publication's one rendering operation (`project/instrukt/spec/domain/publication`). |
 | A commit its author exempted | Work holds an exemption for it. | Work's exemption record (`project/instrukt/spec/feature/work/github-apps`). |
 
 Approval of a head that is not a todo's is work's answer on that commit's
@@ -149,7 +144,7 @@ this way.
 | Finding | What follows |
 | --- | --- |
 | Every commit is covered | Work records a derived approval with the canonical head and every covering item, each named with the kind of evidence it rests on and where that evidence is kept, and publishes it (`project/instrukt/spec/feature/work/github-apps`). A derived approval recorded earlier that GitHub does not show yet is published with this finding's coverage. The candidate owes no review, and a request for it that is still queued ends. |
-| A commit is not covered | The candidate owes a review. A derived approval recorded earlier that GitHub does not show yet is withdrawn through work and publishes nothing. The runner asks for an independent review of the exact candidate (`project/instrukt/spec/feature/runner/pull-request-review`, Candidate requests), and that review's verdict is the candidate's review status. |
+| A commit is not covered | The candidate is held. A derived approval recorded earlier that GitHub does not show yet is withdrawn through work and publishes nothing. Each commit not covered whose authoring session can decide is asked of that session once: ask for the independent review of its head, or record why it owes none (`general/policy/commits`). The integrator is told once that the candidate is held, for which commits and whose decisions. While the runtime cannot be asked, nothing is asked or started on that account; the ask is retried and the runtime's state reported (`project/instrukt/design/architecture/outside-gate`). A commit that names no authoring session, or one the runtime answers it does not hold or holds archived or deleted, has no author of ours who can decide. Only when no commit left uncovered has an author of ours who can decide does the runner ask for an independent review of the exact candidate (`project/instrukt/spec/feature/runner/pull-request-review`, Candidate requests), and that review's verdict is the candidate's review status. |
 | The repository cannot answer | Nothing is recorded, withdrawn, published or asked; the next tick derives again. |
 
 A derived approval thus reaches GitHub only from a finding of the tick that
@@ -161,8 +156,10 @@ nothing.
 A candidate is never approved on its covered part alone, and a different
 candidate commit is derived afresh. Whether a commit owes review stays its
 author's decision under `general/policy/commits`: a reviewed head and an
-exemption are that decision on record. A commit that carries neither is asked
-for, so nothing reaches the canonical branch because its author forgot to ask.
+exemption are that decision on record. A commit that carries neither goes back
+to its author, so nothing reaches the canonical branch because its author
+forgot to decide, and while an author of ours can decide, no review of it
+starts that the author did not ask for.
 
 Reproduction compares trees and judges no content
 (`general/principle/intelligence-boundaries`): a commit either equals what
@@ -202,15 +199,39 @@ never from a candidate: a canonical head carrying no status and no check run
 means the project has no CI. A just-pushed candidate with nothing reported yet
 is pending, not evidence of a project without CI.
 
-For a project without CI the integrator runs the project's documented test
-command in the integration worktree against the candidate. Success supplies
-the local admission evidence for that exact commit; failure remains with the
-integrator for judgment under the same remediation routes. An unavailable or
-failing command does not establish a green candidate.
+A `no_ci` result identifies the exact candidate and the absence of CI
+evidence. Local verification outcomes apply to the commit tested.
 
-This local check is the integration gate. Builders, reviewers and the pure
-workflow evaluator do not add suite execution to their steps. Project-owned
-hooks and CI retain their own checks.
+### A company home's candidate
+
+A company candidate's source model, entrypoint rendering and reproduction use
+the ordinary company model supplied by publication
+(`project/instrukt/spec/feature/publication/domain-plugin`).
+
+Every company candidate carries the root `AGENTS.md` rendered only from its
+company-owned ordinary project sources. Company-base is not included in local
+candidate entrypoints or their reproduction. The integrator renders and checks that
+entrypoint before candidate verification. Skills and catalog publication remain
+the reviewed CI writer's responsibility under `general/policy/commits`; the
+integrator neither renders nor requires a new skill rendering in its candidate.
+
+A refused or non-reproducible entrypoint leaves the candidate unpromoted under
+the existing remediation routes. For a company home without CI,
+`instrukt docs render --check` on the exact candidate supplies the local
+rendering evidence. Exact-head independent review and candidate gates apply
+uniformly to every company proposal arriving through `runner.proposal_approved`
+— whether from a recorded local proposal or a trusted human pull request
+(`project/instrukt/spec/domain/company`,
+`project/instrukt/spec/feature/runner/pull-request-review`). The standing
+integrator remains the sole writer of the company's canonical branch,
+composing the approved head, rendering and checking root `AGENTS.md`,
+verifying CI or the local check, and fast-forwarding the canonical branch;
+instrukt itself never moves the canonical branch directly. Proposal admission
+is the company context's answer (`project/instrukt/spec/domain/company`),
+including its explicit root rendered entrypoint case; changing company source
+format adds no proposal authority. The commit that carries the rendering is
+covered by reproduction (Review coverage of a candidate) and owes no review of
+its own, as a mechanical change owes none (`general/policy/commits`).
 
 ### Recovery of a red canonical branch
 
@@ -226,7 +247,9 @@ On a project that requires the review status, a candidate that reverts the
 failing delivery of a red canonical head is covered by reproduction and carries
 the status without waiting for a review (Review coverage of a candidate). Which
 delivery to revert remains the integrator's judgment; a recovery that removes
-more than the red head's own promotion added is reviewed as an exact candidate.
+more than the red head's own promotion added is not covered by reproduction,
+and the integrator, as its author, decides whether it owes review like the
+author of any other commit.
 
 When the integrator cannot restore the baseline, the condition is an anomaly
 that can require notification. Ordinary approval and new-intent requests
@@ -249,12 +272,14 @@ On each tick, before dispatch, the runner observes remote main with Git and
 fetches the observed commits without a GitHub API call. When remote main is
 ahead, it fast-forwards the clean project checkout's local main to that exact
 commit with `git merge --ff-only --no-overwrite-ignore`. The existing post-merge
-hook publishes documentation and hands the revision to blueprint when enabled.
-This runs for considered projects with todos or events enabled, independently
-of the events switch. Equal heads require no merge. Dirty checkouts, a checkout
-on another branch, failed fetches and non-fast-forward history are reported;
-no checkout is forced, switched, stashed or discarded. A later tick retries.
-The integrator promotes remote main; it no longer synchronizes other checkouts.
+hook publishes documentation and, whenever `modules.todos` is enabled
+(blueprint implicitly active), hands the revision to blueprint. This runs for
+considered projects whenever `modules.todos` is enabled or the host has
+`runner.runtime` configured. Equal heads require no merge. Dirty checkouts, a
+checkout on another branch, failed fetches and non-fast-forward history are
+reported; no checkout is forced, switched, stashed or discarded. A later tick
+retries. The integrator promotes remote main; it no longer synchronizes other
+checkouts.
 
 `runner.main_failing` wakes the integrator for revert-first recovery. The
 existing recovery obligation keeps subsequent deliveries from building on the
@@ -278,7 +303,6 @@ Then the integrator is woken with the repaired candidate's own result
 But when the project has no CI
 Then the integrator is woken with the exact candidate and told the project has no CI
 ```
-
 ### UC-IG2: A revert is verified as its own candidate
 
 ```gherkin
@@ -307,9 +331,7 @@ But a dirty checkout or non-fast-forward history is reported and preserved for r
 
 ### UC-IG5: Build after preparation contracts are published (retired)
 
-Retired: preparation and build share one `<slug>/work` worktree under the
-unified `todo-orchestrator`, with no separate `<slug>/prepare` integration
-handoff before build.
+Repository todos share one `<slug>/work` worktree.
 
 ### UC-IG6: A developer gets failed dependency updates assessed without watching every bot PR
 
@@ -318,6 +340,19 @@ Given a developer has dependency-update failure evidence for their integrator to
 When their integrator assesses that evidence
 Then it judges whether the failure warrants a bug
 And when warranted it records the bug work once, reusing matching existing work
+```
+
+### UC-IG7: A developer's agent decides whether its commit owes review
+
+```gherkin
+Given a developer's project has opted in to automatic review
+And their agent committed a change it judged to owe no review and declared why when committing
+And every other commit integrated with it has an agent of theirs that can decide for it
+When the change reaches integration
+Then it is integrated without a review being started for it
+But when a commit reaches integration with neither a review nor a declared decision
+Then it is held back and the agent that authored it is asked to decide
+And no review of it starts unless that agent asks for one
 ```
 
 ## Known caveats

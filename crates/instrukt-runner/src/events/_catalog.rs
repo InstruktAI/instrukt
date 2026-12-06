@@ -47,7 +47,8 @@ macro_rules! field_type {
 }
 field_type!(String: String, instrukt_core::ids::ProjectSlug, instrukt_core::ids::CommitSha,
     instrukt_core::ids::TodoSlug, super::CiResult, instrukt_core::ids::SessionRef,
-    instrukt_core::ids::RoleName, instrukt_core::ids::TodoId, jiff::Timestamp, super::StalledCause, super::AttentionHoldSource);
+    instrukt_core::ids::RoleName, instrukt_core::ids::TodoId, jiff::Timestamp, super::StalledCause,
+    super::AttentionHoldSource, super::RequestedReviewKind, crate::interfaces::HeadVerdictValue);
 field_type!(Integer: i64, u64, u32, usize);
 field_type!(Number: f64);
 field_type!(Boolean: bool);
@@ -332,6 +333,8 @@ impl EventCatalog {
     pub fn builtin() -> Result<Self, CatalogError> {
         let mut declarations = Event::declarations();
         declarations.push(super::DeadLettered::declaration());
+        declarations.push(super::EventLost::declaration());
+        declarations.push(super::ReleaseHeld::declaration());
         Self::new(declarations)
     }
 

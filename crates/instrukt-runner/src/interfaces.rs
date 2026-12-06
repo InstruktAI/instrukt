@@ -20,11 +20,13 @@
 //! | [`FleetRecord`] | `fleet-attention` "Attention episodes", "Raised conditions" | work | runner executions, dispatch and raise |
 //! | [`HeadVerdicts`] | `requested-review` "Kinds of ask", "Admission", "Requested review records" | work (`instrukt_todos::work::review`) | `instrukt review start` |
 //! | [`WorkflowAssignments`] | `workflow` "Published contracts", `work-dispatch` "Todo pickup" | workflow (`instrukt_todos::workflow`) | runner dispatch |
+//! | [`EvaluationAnswers`] | `runner` "Fleet query and membership", `eval-report` "Computers in a report" | work (`instrukt_todos::eval`) | runner evaluation responder and tick |
 //!
 //! The CLI wires them into [`RunnerWiring`] (`crates/instrukt-cli/src/
 //! wiring.rs`); the runner checks `modules.todos` per project before using
 //! them, except [`OpenWorkSessions`], which thread retention asks for every
-//! registered project whatever its switches. The event-log
+//! registered project whatever its switches, and [`EvaluationAnswers`],
+//! which answers wherever a cluster connection is configured. The event-log
 //! append work's finalize-ready stamp uses is the other direction: the
 //! runner implements [`crate::events::EventLog`] and the CLI hands it to
 //! work.
@@ -141,13 +143,21 @@ pub struct PickupCandidate {
 }
 
 /// The profile a task prefers, set with `--agent <name> [--tier …]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentPreference {
-    pub agent: instrukt_core::ids::ProfileName,
-    pub tier: Option<Tier>,
-}
+pub use instrukt_core::config::AgentPreference;
 
 pub use instrukt_core::config::Tier;
+
+/// Minimal local summary of an active, unheld, non-withdrawing todo, used by
+/// runner to derive per-todo mention standing and verify delivery targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTodoSummary {
+    pub id: String,
+    pub slug: TodoSlug,
+    pub kind: TodoKind,
+    pub agent: Option<AgentPreference>,
+    pub claimed_session: Option<SessionRef>,
+    pub has_claim: bool,
+}
 
 /// Which todos work offers for pickup.
 pub trait Pickup: Send + Sync {
@@ -164,6 +174,14 @@ pub trait Pickup: Send + Sync {
         project: &ProjectRef,
         kinds: &[TodoKind],
     ) -> Result<Vec<PickupCandidate>, WorkInterfaceError>;
+
+    /// Every active, unheld, non-withdrawing todo of `project` (whether
+    /// claimed or unclaimed) so runner can build `MentionStandingMap` and
+    /// re-verify live target state before handing over a GitHub mention.
+    fn active_unheld_todos(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
@@ -198,8 +216,7 @@ pub enum ClaimOutcome {
 /// session's own command, not a runner write.
 pub trait Claims: Send + Sync {
     /// Records the claim on `todo` for `claimant` in this computer's record,
-    /// then flushes its reflection; the outcome never waits on GitHub's
-    /// answer.
+    /// marking reflection pending; the runner's reflection pass reflects it.
     fn record_claim(
         &self,
         project: &ProjectRef,
@@ -207,8 +224,8 @@ pub trait Claims: Send + Sync {
         claimant: &Claimant,
     ) -> Result<ClaimOutcome, WorkInterfaceError>;
 
-    /// Releases `claimant`'s claim on `todo` and reflects the release
-    /// (`work-dispatch`, "Agent selection": an exhausted agent order
+    /// Releases `claimant`'s claim on `todo` locally, marking reflection
+    /// pending (`work-dispatch`, "Agent selection": an exhausted agent order
     /// releases the runner's own claim). Only the holder on this computer
     /// may release; any other claimant is refused.
     fn release_claim(
@@ -327,13 +344,6 @@ pub trait SessionBindings: Send + Sync {
         ) -> Result<(), crate::state::StateError>,
     ) -> Result<(), WorkInterfaceError>;
 
-    /// Retry reflection after local replacement acceptance has committed.
-    fn reflect_dispatch_replacement(
-        &self,
-        project: &ProjectRef,
-        key: &str,
-    ) -> Result<(), WorkInterfaceError>;
-
     /// Commit the accepted assignment and optional occurrence stamp together.
     fn record_dispatch(
         &self,
@@ -366,15 +376,162 @@ pub struct ReflectionReport {
     pub pending: Vec<TodoSlug>,
 }
 
-/// The tick's reflection pass (`work-dispatch`, "Execution contract";
-/// `github-record`, "Reading GitHub" and "Writer and convergence").
+/// Standing of one active unheld todo for GitHub mention admission, supplied
+/// by the runner from `workflow` standing, `runner.autostart`, and live
+/// orchestrator bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionStanding {
+    /// Active, unheld, and in its orchestrator's hands (claimed, waiting for
+    /// human approval, or eligible for automatic pickup on this tick).
+    OrchestratorAvailable {
+        waiting_for_human_approval: bool,
+        live_session: Option<SessionRef>,
+    },
+    /// Blocked on one or more undelivered prerequisites.
+    WaitingOnPrerequisites(Vec<TodoSlug>),
+    /// Active and unheld, but withheld from automatic pickup by
+    /// `runner.autostart` with no orchestrator yet.
+    NotStartedYet { kind: TodoKind },
+    /// Approved scheduled task running on its schedule (`Lane::TaskRun`).
+    ScheduledTask,
+    /// Finalized (`--finalize-ready`) awaiting integration.
+    Finalized,
+}
+
+/// Per-todo mention standing passed into [`ReflectionPass::pull_inbound`].
+pub type MentionStandingMap = std::collections::BTreeMap<TodoSlug, MentionStanding>;
+
+/// One prior comment entry inside a separated `[Instrukt GitHub Context]`
+/// envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitHubContextEntry {
+    Comment {
+        comment_key: String,
+        comment_url: String,
+        speaker: String,
+        is_instrukt: bool,
+        created_at: String,
+        body: String,
+    },
+    Withheld {
+        comment_key: String,
+        comment_url: String,
+        author_login: String,
+    },
+}
+
+/// Bounded context-only conversation window accompanying an admitted GitHub
+/// mention.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubContextEnvelope {
+    pub omitted_count: usize,
+    pub entries: Vec<GitHubContextEntry>,
+}
+
+/// An admitted, post-strip, post-screen GitHub mention ready for runner
+/// handover into `runtime_inputs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingGitHubMention {
+    pub todo_id: String,
+    pub todo_slug: TodoSlug,
+    pub target_label: String,
+    pub comment_key: String,
+    pub comment_url: String,
+    pub author_login: String,
+    pub writers: Vec<String>,
+    pub owners_only: bool,
+    pub comment_created_at: String,
+    /// Pre-sort effective timestamp used for monotonic surface cursor
+    /// progression (`updated_at` / `max(submitted_at, updatedAt)`).
+    pub effective_at: String,
+    pub stripped_body: String,
+    pub context: Option<GitHubContextEnvelope>,
+    pub thread_key: String,
+    pub target_number: u64,
+    pub surface_kind: String,
+}
+
+/// Whether runner newly enqueued a waking mention into `runtime_inputs` or
+/// short-circuited because a non-failed row already existed (`F-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoverDisposition {
+    /// Newly retained in `runtime_inputs`; advances both `surface:<kind>` and
+    /// `thread:<thread_key>`.
+    Enqueued,
+    /// Already present in `runtime_inputs` (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`); advances ONLY
+    /// `surface:<kind>` and never mutates `thread:<thread_key>`.
+    AlreadyEnqueued,
+}
+
+/// Confirmation passed back to [`ReflectionPass::confirm_mention_handovers`]
+/// after the runner processes a pending waking mention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmedMentionHandover {
+    pub todo_id: String,
+    pub comment_key: String,
+    pub target_number: u64,
+    pub thread_key: String,
+    pub comment_created_at: String,
+    pub effective_at: String,
+    pub surface_kind: String,
+    pub disposition: HandoverDisposition,
+}
+
+/// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
+/// inbound reads before pickup and outbound reflection after, preserving pass
+/// credentials and command-wide failure state without holding `reflection.lock`
+/// across pickup.
+pub trait ReflectionPass {
+    fn pull_inbound(
+        &mut self,
+        standing: &MentionStandingMap,
+    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError>;
+    fn confirm_mention_handovers(
+        &mut self,
+        confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError>;
+    fn sync_reflection(self: Box<Self>) -> Result<ReflectionReport, WorkInterfaceError>;
+}
+
+/// Outcome of re-checking a retained GitHub mention's current text and
+/// writer-rule admission against GitHub right before directing the agent
+/// (`github-record`, Edits and deletions).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshedMention {
+    /// Comment still exists, still mentions the todo's author handle after
+    /// HTML-comment stripping, and every current writer is an admitted
+    /// non-bot collaborator with write/admin access.
+    Admitted {
+        comment_url: String,
+        writers: Vec<String>,
+        owners_only: bool,
+        stripped_body: String,
+    },
+    /// Comment was deleted, the mention was removed, or a disallowed/deleted
+    /// writer edited it; close without directing the agent.
+    Withdrawn { reason: String },
+    /// Transient GitHub or credential error; keep queued without falling back
+    /// to stale text.
+    Deferred { reason: String },
+}
+
+/// The tick's reflection pass factory (`work-dispatch`, `github-record`).
 pub trait Reflection: Send + Sync {
-    /// Reads people's controls on the issues of this computer's live todos,
-    /// with conditional requests, then flushes pending reflection. What a
-    /// tick's reflection publishes is work's. An unreachable GitHub is a
-    /// report, not an error.
-    fn sync_reflection(&self, project: &ProjectRef)
-    -> Result<ReflectionReport, WorkInterfaceError>;
+    fn begin_pass<'a>(
+        &'a self,
+        project: &ProjectRef,
+    ) -> Result<Box<dyn ReflectionPass + 'a>, WorkInterfaceError>;
+
+    /// Live-fetches `comment_key` for `todo_id` outside all database locks,
+    /// strips HTML comments, confirms the author handle is still mentioned,
+    /// and re-evaluates the complete writer set (author + every editor).
+    fn refresh_mention(
+        &self,
+        project: &ProjectRef,
+        todo_id: &str,
+        comment_key: &str,
+        now: Timestamp,
+    ) -> Result<RefreshedMention, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
@@ -609,7 +766,7 @@ pub trait OpenWorkSessions: Send + Sync {
     /// The native sessions work associates with `project`'s todos that have
     /// not reached a terminal outcome, delivered or withdrawn: every session
     /// their bindings hold, whatever the state of each role attempt, and
-    /// each one's execution-claim session. Answered from the local record,
+    /// each one's execution-claim and recorded creator session. Answered from the local record,
     /// with no provider call and no write; none when there is no record.
     fn open_work_sessions(
         &self,
@@ -800,6 +957,38 @@ pub struct Assignment {
     /// Whether the todo waits on a person (a hold, or an approval gate
     /// that waits for a human), as work decides it.
     pub waits_on_person: bool,
+    /// Whether a role attempt of the todo is live: a workspace or child
+    /// attempt neither released nor declared not started. The claim
+    /// holder's own driver or task binding is not one.
+    pub role_attempt_live: bool,
+    /// The lifecycle phase this assignment belongs to (`prep` or `work`),
+    /// derived from recorded evidence (`work-dispatch`, "Todo pickup").
+    pub autostart_phase: instrukt_core::config::AutostartPhase,
+    /// Whether an automatic build-entry hold has been explicitly released for
+    /// the current preparation evidence.
+    pub work_gate_released: bool,
+}
+
+/// Workflow's derived standing of an active, unheld todo for GitHub mention
+/// admission (`workflow` domain).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowMentionStanding {
+    /// Active, unheld, and in its orchestrator's hands (either claimed or
+    /// unclaimed while waiting on a human approval gate).
+    InOrchestratorHands { waiting_for_human_approval: bool },
+    /// Blocked on one or more undelivered prerequisites.
+    BlockedOnPrerequisites { unmet: Vec<TodoSlug> },
+    /// Approved scheduled task running on its configured schedule.
+    ApprovedScheduledTask,
+    /// Finalized (`--finalize-ready`) awaiting integration.
+    FinalizedAwaitingIntegration,
+    /// Active, unheld, unclaimed, and eligible for initial automatic pickup
+    /// subject to `runner.autostart`.
+    AwaitingInitialPickup {
+        phase: instrukt_core::config::AutostartPhase,
+        kind: TodoKind,
+        work_gate_released: bool,
+    },
 }
 
 /// Reading workflow's derived state for dispatch.
@@ -816,6 +1005,14 @@ pub trait WorkflowAssignments: Send + Sync {
         project: &ProjectRef,
         todo: &TodoSlug,
     ) -> Result<Option<Assignment>, WorkflowInterfaceError>;
+
+    /// Derives `todo`'s standing for GitHub mention admission from current
+    /// facts, or `None` when `todo` is absent, not active, or held.
+    fn mention_standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<Option<WorkflowMentionStanding>, WorkflowInterfaceError>;
 }
 
 /// What git still lists on this computer of a delivered todo's working
@@ -901,23 +1098,124 @@ impl std::fmt::Debug for WorkPorts {
     }
 }
 
+/// Work's answer to another computer's evaluation request
+/// (`project/instrukt/spec/feature/work/eval-report`, "Computers in a
+/// report"): the request payload in, the answer out, both opaque to the
+/// runner, which returns the answer unread. What this computer cannot read
+/// becomes a limitation in the answer; only an answer that cannot be encoded
+/// fails, and its request is left unanswered.
+pub trait EvaluationAnswers: Send + Sync {
+    fn answer(&self, request: serde_json::Value) -> Result<serde_json::Value, serde_json::Error>;
+}
+
+/// Exact execution coverage requested from the independent extraction owner.
+/// This carries identities and opaque revisions, never execution payloads.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecutionCoverage {
+    pub home: std::path::PathBuf,
+    pub source: String,
+    pub incarnation: crate::runtime::cold_text::SourceIncarnation,
+    pub members: std::collections::BTreeMap<
+        instrukt_core::ids::SessionRef,
+        crate::runtime::purge::ExecutionRevision,
+    >,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractionFacts {
+    Retained,
+    ExaminedEmpty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum BehavioralCompletion {
+    Completed {
+        coverage: ExecutionCoverage,
+        reference: String,
+        facts: ExtractionFacts,
+    },
+    Pending,
+    Unavailable,
+    Disabled,
+    Unsupported,
+    Failed {
+        detail: String,
+    },
+}
+
+/// Read-only owner query. Completed means durable, revision-specific work,
+/// including an explicit examined-empty result; absence never means completion.
+/// The owner returns within its bounded local inspection and starts no work.
+pub trait BehavioralExtraction: Send + Sync {
+    fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion;
+}
+
+#[derive(Clone, Default)]
+pub enum BehavioralExtractionPort {
+    #[default]
+    Unavailable,
+    Owner(Arc<dyn BehavioralExtraction>),
+}
+impl BehavioralExtractionPort {
+    pub fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion {
+        match self {
+            Self::Unavailable => BehavioralCompletion::Unavailable,
+            Self::Owner(owner) => owner.completion(request),
+        }
+    }
+}
+
+/// Work's read-only, lock-free ownership answer for ad-hoc worktree
+/// submission and reclamation (`project/instrukt/spec/domain/work`): whether
+/// a project's live or delivered todo owns a linked worktree path or branch.
+pub trait TodoWorkspaceOwnership: Send + Sync {
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of `project`
+    /// records `worktree` (compared canonically) in its session bindings.
+    fn owns_worktree(
+        &self,
+        project: &instrukt_core::ids::ProjectSlug,
+        worktree: &std::path::Path,
+    ) -> Result<bool, WorkInterfaceError>;
+
+    /// Whether any `active`, `iceboxed`, or `delivered` todo of `project`
+    /// owns `branch` on its todo row or in its session bindings.
+    fn owns_branch(
+        &self,
+        project: &instrukt_core::ids::ProjectSlug,
+        branch: &str,
+    ) -> Result<bool, WorkInterfaceError>;
+}
+
 /// What the CLI wired into the runner for this invocation. The
 /// implementations serve any project; the runner itself decides per
 /// project whether `modules.todos` is on (`work-dispatch`, "Execution
-/// contract"). A `None` slot means the implementation is not available in
-/// this build, and the runner dispatches no todos.
+/// contract"). A `None` work slot means the implementation is not available
+/// in this build, and the runner dispatches no todos; a `None` evaluation
+/// slot means this computer answers no evaluation requests.
 #[derive(Clone, Default)]
 pub struct RunnerWiring {
+    /// Independent behavioral extraction; this build installs no collector.
+    pub behavioral_extraction: BehavioralExtractionPort,
+    /// Compiled runtime adapters registered at the CLI composition root.
+    pub runtimes: crate::runtime::RuntimeRegistry,
     pub github_credentials: Option<Arc<dyn GitHubCredentials>>,
     /// Work's answers for automatic review, wired whether or not a
     /// project's todos module is on.
     pub review: Option<Arc<dyn AutomaticReview>>,
     pub work: Option<WorkPorts>,
+    /// Work's lock-free todo workspace/branch ownership lookup, wired
+    /// unconditionally for ad-hoc submission and reclamation.
+    pub todo_ownership: Option<Arc<dyn TodoWorkspaceOwnership>>,
     pub workflow: Option<Arc<dyn WorkflowAssignments>>,
     /// Workflow's worktree standing, read for worktree reclamation.
     pub standings: Option<Arc<dyn WorktreeStandings>>,
     /// The company the runner hosts: its conversations. `None` hosts none.
     pub company: Option<Arc<dyn CompanyPorts>>,
+    /// Work's answers to other computers' evaluation requests, apart from
+    /// `work` because answering does not depend on todos pickup.
+    pub evaluation: Option<Arc<dyn EvaluationAnswers>>,
 }
 
 /// Why a company port could not do what was asked, as the company words it.
@@ -925,58 +1223,243 @@ pub struct RunnerWiring {
 #[error("{0}")]
 pub struct CompanyError(pub String);
 
-/// What caused a pass of the company conversation relay.
-#[derive(Clone, Copy)]
-pub enum CompanyRelayPass {
-    /// Startup, intake or a native source change.
-    CatchUp,
-    /// The retry timer, which serves only conversations with work remaining.
-    Retry,
+/// Publishes raw addressed company inbound messages to the local NATS
+/// JetStream conversation stream (`INSTRUKT_CONVERSATIONS`) with deterministic
+/// `Nats-Msg-Id` deduplication.
+pub trait ConversationPublisher: Send + Sync {
+    fn publish(&self, msg_id: &str, payload: Vec<u8>) -> Result<(), String>;
 }
 
-/// The company as the runner hosts it: its connections, the conversation
-/// work the relay serves beside links, and its section of the inspection
-/// report. The runner names no company type; the CLI wires the
-/// implementation.
+/// Dependencies supplied by `instrukt run` when building the keyed conversation
+/// consumer handler.
+pub struct ConversationConsumerContext {
+    pub home: instrukt_core::home::Home,
+    pub current: instrukt_core::config::Current,
+    pub env: instrukt_core::config::Env,
+    pub runtimes: crate::runtime::RuntimeRegistry,
+    pub clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+}
+
+/// The environment whose cold dialogue a company owner can classify.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryScope {
+    Operator,
+    Company(instrukt_core::ids::ProjectSlug),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct MembershipRevision(String);
+
+impl MembershipRevision {
+    pub fn new(reference: String) -> Self {
+        Self(reference)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Membership {
+    Confirmed,
+    NotMember,
+    Unavailable,
+}
+
+pub trait ColdMembership: Send + Sync {
+    fn home(&self) -> &std::path::Path;
+    fn scope(&self) -> &HistoryScope;
+    fn revision(&self) -> &MembershipRevision;
+    fn session(&self, session: &instrukt_core::ids::SessionRef) -> Membership;
+    fn input(
+        &self,
+        session: &instrukt_core::ids::SessionRef,
+        input: Option<&instrukt_core::ids::InputId>,
+        run: Option<&instrukt_core::ids::RunId>,
+    ) -> Membership;
+    fn input_text<'a>(
+        &self,
+        session: &instrukt_core::ids::SessionRef,
+        input: Option<&instrukt_core::ids::InputId>,
+        run: Option<&instrukt_core::ids::RunId>,
+        source_text: &'a str,
+    ) -> Option<&'a str>;
+}
+
+#[derive(Debug, Clone)]
+pub struct HostedHistoryHome {
+    pub company: instrukt_core::ids::ProjectSlug,
+    pub target: HostedHistoryTarget,
+}
+
+#[derive(Debug, Clone)]
+pub enum HostedHistoryTarget {
+    Available(instrukt_core::home::Home),
+    Unavailable(String),
+}
+
+/// Company-owned observations and work, composed by the CLI.
 pub trait CompanyPorts: Send + Sync {
-    /// Retires old offline coverage when the runner starts, even with no
-    /// admitted connectors.
-    fn maintain_read_back(
+    fn history_scope(
         &self,
         _home: &instrukt_core::home::Home,
+    ) -> Result<HistoryScope, CompanyError> {
+        Err(CompanyError("company history scope is unavailable".into()))
+    }
+    fn cold_membership(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Arc<dyn ColdMembership>, CompanyError> {
+        Err(CompanyError(
+            "company history membership is unavailable".into(),
+        ))
+    }
+
+    fn hosted_history_homes(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Vec<HostedHistoryHome>, CompanyError> {
+        Err(CompanyError(
+            "hosted company history catalog is unavailable".into(),
+        ))
+    }
+    /// Runs bounded periodic conversation maintenance (settled
+    /// `conversation_turns` retention pruning and removed-connector cleanup).
+    fn maintain_conversations(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _admitted: &instrukt_core::config::Admitted,
         _now: jiff::Timestamp,
     ) -> Result<(), CompanyError> {
         Ok(())
+    }
+    /// Pre-reads `MAX(retained_until)` per `(company, connector)` read-only
+    /// from legacy `state/connector-read-back.sqlite` (refusing symlinks;
+    /// empty map when absent) for atomic schema v51 watermark reconciliation.
+    fn legacy_read_back_watermarks(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<std::collections::BTreeMap<(String, String), i64>, CompanyError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+    /// Computes the compact masked `packet_ref` digest from `(source, boundary)`
+    /// for cold-history membership and v51 backfill.
+    fn packet_ref(&self, _source: &str, _boundary: &str) -> Option<String> {
+        None
     }
     /// Whether `admitted` hosts any company's connector.
     fn demand(&self, admitted: &instrukt_core::config::Admitted) -> bool;
     /// Opens the hosted connections and supervises them. Each connector kind
     /// is built here, once; a setting a kind refuses is the error, and stops
-    /// the runner at its start. `wake` tells the relay a message arrived;
-    /// `supervise` tells the run loop a connection thread ended.
+    /// the runner at its start. `supervise` tells the run loop a connection
+    /// thread ended.
     fn start(&self, start: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError>;
-    /// One pass of conversation work beside links: finished turns read into
-    /// answers and posted, the next message delivered. Before
-    /// [`CompanyPorts::start`] it does nothing.
-    fn relay(
+    /// Builds the keyed-concurrency consumer handler serving
+    /// `INSTRUKT_CONVERSATIONS` inside `instrukt run`.
+    fn conversation_handler(
         &self,
-        home: &instrukt_core::home::Home,
-        admitted: &instrukt_core::config::Admitted,
-        source: &dyn crate::runtime::conversations::ConversationSource,
-        adapter: &dyn crate::runtime::RuntimeAdapter,
-        pass: CompanyRelayPass,
-    ) -> Result<(), CompanyError>;
-    /// Whether conversation work is outstanding.
-    fn outstanding(&self, home: &instrukt_core::home::Home) -> Result<bool, CompanyError>;
-    /// Records whether the relay serving conversations runs: its failure, or
-    /// none.
-    fn relay_state(&self, home: &instrukt_core::home::Home, failure: Option<&str>);
+        ctx: ConversationConsumerContext,
+    ) -> Result<Arc<dyn crate::consumers::KeyedHandler>, CompanyError>;
     /// The conversations section of the inspection report.
     fn status(
         &self,
         home: &instrukt_core::home::Home,
         now: jiff::Timestamp,
     ) -> Result<serde_json::Value, CompanyError>;
+    /// Whether `head` is an admitted knowledge proposal of the company
+    /// repository checked out at `root`, against its remote-tracking
+    /// canonical branch for `source` (`project/instrukt/spec/domain/company`,
+    /// Knowledge proposal). When `source` is [`ProposalSource::Recorded`],
+    /// reads a snapshot of the proposal store and never migrates or writes it.
+    fn admitted_proposal(
+        &self,
+        home: &instrukt_core::home::Home,
+        root: &std::path::Path,
+        head: &instrukt_core::ids::CommitSha,
+        source: ProposalSource,
+    ) -> Result<bool, CompanyError>;
+    /// The unestablished entries of the company repository checked out at
+    /// `root` whose commit a remote-tracking branch holds, with their
+    /// causes.
+    fn unestablished_proposals(
+        &self,
+        home: &instrukt_core::home::Home,
+        root: &std::path::Path,
+    ) -> Result<Vec<UnestablishedProposal>, CompanyError>;
+    /// The condition of the proposal store of the company repository
+    /// checked out at `root`, derived each time it is asked.
+    fn proposal_store(
+        &self,
+        home: &instrukt_core::home::Home,
+        root: &std::path::Path,
+    ) -> Result<ProposalStoreCondition, CompanyError>;
+    /// Legacy per-company `knowledge-proposals.db` / sidecar / lock files
+    /// waiting for backup-first migration and cleanup at the upgrade boundary.
+    fn pending_legacy_proposal_stores(
+        &self,
+        _home: &instrukt_core::home::Home,
+    ) -> Result<Vec<LegacyProposalStore>, CompanyError> {
+        Ok(Vec::new())
+    }
+    /// Migrates every pending row of `company`'s legacy `knowledge-proposals.db`
+    /// into lock-free per-commit JSON files and removes the legacy DB, sidecar,
+    /// and lock files. Returns the number of rows migrated.
+    fn migrate_legacy_proposal_store(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _company: &instrukt_core::ids::ProjectSlug,
+    ) -> Result<usize, CompanyError> {
+        Ok(0)
+    }
+}
+
+/// How a company head entered proposal admission (`project/instrukt/spec/domain/company`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalSource {
+    /// Every commit added to the remote-tracking canonical branch must be a
+    /// recorded local administrator proposal.
+    Recorded,
+    /// An open, non-draft, in-repository pull request from a runner-classified
+    /// trusted human GitHub author, admitted on its canonical diff and strict
+    /// company-knowledge path guard without local proposal records.
+    TrustedHumanPullRequest,
+}
+
+/// A legacy per-company SQLite knowledge-proposal store waiting for upgrade
+/// migration into per-commit JSON files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyProposalStore {
+    pub company: instrukt_core::ids::ProjectSlug,
+    pub db_path: Option<std::path::PathBuf>,
+    pub legacy_files: Vec<std::path::PathBuf>,
+}
+
+/// A recorded commit whose speaker could not be established.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnestablishedProposal {
+    /// The company's key.
+    pub company: instrukt_core::ids::ProjectSlug,
+    pub commit: instrukt_core::ids::CommitSha,
+    /// Why its speaker could not be established.
+    pub cause: String,
+}
+
+/// The condition of a company's proposal store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalStoreCondition {
+    /// Readable as per-commit JSON files and writable, or not created yet with
+    /// a folder it can be created in.
+    Usable,
+    /// The proposal folder or a recorded file cannot be read or validated: why.
+    Unreadable(String),
+    /// An unmigrated legacy `knowledge-proposals.db` exists; run `instrukt install`.
+    LegacyDatabase,
+    /// Its folder refuses a writer.
+    Unwritable,
 }
 
 /// What [`CompanyPorts::start`] opens the connections with.
@@ -986,8 +1469,8 @@ pub struct CompanyStart<'a> {
     pub env: &'a instrukt_core::config::Env,
     /// The operator's clock, as the connectors read it.
     pub clock: std::sync::Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
-    pub wake: std::sync::mpsc::SyncSender<()>,
-    pub supervise: std::sync::mpsc::SyncSender<()>,
+    pub publisher: Arc<dyn ConversationPublisher>,
+    pub supervise: tokio::sync::mpsc::Sender<()>,
 }
 
 /// The hosted connections, supervised by the run loop; dropping them ends
@@ -1001,10 +1484,12 @@ impl std::fmt::Debug for RunnerWiring {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunnerWiring")
             .field("work", &self.work.is_some())
+            .field("todo_ownership", &self.todo_ownership.is_some())
             .field("github_credentials", &self.github_credentials.is_some())
             .field("review", &self.review.is_some())
             .field("workflow", &self.workflow.is_some())
             .field("company", &self.company.is_some())
+            .field("evaluation", &self.evaluation.is_some())
             .finish()
     }
 }
@@ -1018,6 +1503,19 @@ pub struct ReviewIdentities {
     pub reviewer: instrukt_core::github::Bot,
 }
 
+/// The active integration candidate whose coverage the runner asks work to
+/// derive.
+pub struct CandidateQuery<'a> {
+    pub project: &'a ProjectRef,
+    pub repository: &'a str,
+    pub candidate: &'a instrukt_core::ids::CommitSha,
+    /// The eligible pull requests whose head the candidate is.
+    pub pulls: &'a [u64],
+    /// Whether the selected runtime holds each session an uncovered commit
+    /// names.
+    pub presence: &'a dyn crate::review::SessionPresence,
+}
+
 /// What deriving a candidate's coverage found, as the runner acts on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CandidateFinding {
@@ -1026,15 +1524,17 @@ pub enum CandidateFinding {
     Settled,
     /// Every commit is covered; the derived approval is recorded.
     Covered,
-    /// A commit is not covered: the candidate owes a review.
-    Owed,
+    /// A commit is not covered: the candidate is held, with workflow's
+    /// decision on whose decisions it waits for and whether it owes its own
+    /// review.
+    Held(crate::review::HeldCandidate),
     /// The repository cannot answer; derived again next tick.
     CannotAnswer(String),
 }
 
 /// A head verdict's value as work answers it at the boundary: the runner
 /// cannot name work's own verdict type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadVerdictValue {
     Approve,
@@ -1060,6 +1560,7 @@ pub enum VerdictStanding {
     /// A verdict stands here; `recorder` recorded its current version.
     Stands {
         verdict: HeadVerdictValue,
+        version: u64,
         recorder: SessionRef,
     },
     /// The verdict that stood here was handed off by `export`.
@@ -1077,7 +1578,7 @@ pub struct HeadVerdict {
 
 /// Work's answers a requested review is admitted on
 /// (`project/instrukt/spec/feature/runner/requested-review`, Kinds of ask,
-/// Coordinates, Requested review records). Read-only: no lock is taken.
+/// Coordinates). Reads are read-only and unlocked.
 pub trait HeadVerdicts: Send + Sync {
     /// `head`'s verdict standing on this computer and its pinned base.
     fn head_verdict(
@@ -1085,8 +1586,14 @@ pub trait HeadVerdicts: Send + Sync {
         project: &ProjectRef,
         head: &instrukt_core::ids::CommitSha,
     ) -> Result<HeadVerdict, String>;
-    /// The moment before which review evidence history retires at `now`.
-    fn history_cutoff(&self, now: Timestamp) -> Timestamp;
+
+    /// The commit of `project` whose standing verdict has a version whose
+    /// report digest matches `report`, if any.
+    fn commit_with_report(
+        &self,
+        project: &ProjectRef,
+        report: &str,
+    ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
 }
 
 /// Work's answers the runner asks for automatic review
@@ -1120,27 +1627,25 @@ pub trait AutomaticReview: Send + Sync {
         project: &instrukt_core::ids::ProjectSlug,
         commit: &instrukt_core::ids::CommitSha,
     ) -> Result<bool, String>;
-    /// Derives whether the active integration `candidate` is covered and
-    /// records, publishes or withdraws its derived approval accordingly.
-    /// `pulls` are the eligible pull requests whose head it is. `now` is the
-    /// pass's moment; `clock` is read again when publication's credential is
-    /// issued, since coverage may first have spent seconds.
+    /// Derives whether the active integration candidate `query` names is
+    /// covered and records, publishes or withdraws its derived approval
+    /// accordingly. `now` is the pass's moment; `clock` is read again when
+    /// publication's credential is issued, since coverage may first have
+    /// spent seconds.
     fn candidate(
         &self,
-        project: &ProjectRef,
-        repository: &str,
-        candidate: &instrukt_core::ids::CommitSha,
-        pulls: &[u64],
+        query: &CandidateQuery<'_>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<CandidateFinding, String>;
     /// Publishes every verdict this computer holds for `project`, and
     /// recognises what the reviewer bot already published for each eligible
-    /// head it holds none of. `eligible` is each eligible pull request with
-    /// its current head, as this pass observed them; `candidate` is the
-    /// active integration candidate, whose derived approval is current.
-    /// `now` is the pass's moment; `clock` is read again when publication's
-    /// credential is issued.
+    /// head it holds none of. Returns the commits recognised in this pass so
+    /// observation asks no review for them without a local recognition mirror.
+    /// `eligible` is each eligible pull request with its current head, as this
+    /// pass observed them; `candidate` is the active integration candidate,
+    /// whose derived approval is current. `now` is the pass's moment; `clock`
+    /// is read again when publication's credential is issued.
     fn publish(
         &self,
         project: &instrukt_core::ids::ProjectSlug,
@@ -1149,13 +1654,69 @@ pub trait AutomaticReview: Send + Sync {
         candidate: Option<&instrukt_core::ids::CommitSha>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<(), String>;
+    ) -> Result<std::collections::BTreeSet<instrukt_core::ids::CommitSha>, String>;
+    /// The proposal pull-request credential's readiness on `repository`.
+    fn proposal_readiness(
+        &self,
+        repository: &str,
+        now: Timestamp,
+    ) -> instrukt_core::interfaces::ReviewReadiness;
+    /// Whether any pull request of `repository`, open or closed, has `head`
+    /// as its head commit.
+    fn heads_pull(
+        &self,
+        repository: &str,
+        head: &instrukt_core::ids::CommitSha,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<bool, String>;
+    /// Opens the pull request of the knowledge proposal `proposal` under the
+    /// proposal credential, unless one is open with its branch as head.
+    fn open_proposal(
+        &self,
+        proposal: &ProposalPull<'_>,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<ProposalOpening, String>;
+    /// The pinned base of `head`'s current approving head verdict, when it
+    /// has one that covers the canonical branch.
+    fn approved_head(
+        &self,
+        project: &instrukt_core::ids::ProjectSlug,
+        head: &instrukt_core::ids::CommitSha,
+    ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
+}
+
+/// A knowledge proposal's pull request to open.
+pub struct ProposalPull<'a> {
+    /// The repository's checkout, whose commits the body names.
+    pub root: &'a std::path::Path,
+    /// `owner/name` on GitHub.
+    pub repository: &'a str,
+    /// The proposal's branch, the pull request's head.
+    pub branch: &'a str,
+    /// The canonical branch, the pull request's base.
+    pub base: &'a str,
+    /// The remote-tracking canonical branch the head's commits are read
+    /// from.
+    pub canonical: &'a str,
+    pub head: &'a instrukt_core::ids::CommitSha,
+}
+
+/// What opening a proposal's pull request did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalOpening {
+    /// The pull request was opened, with this number.
+    Opened(u64),
+    /// A pull request with the branch as its head is already open.
+    AlreadyOpen,
 }
 
 /// Work-owned, non-mutating inspection of shared-record GitHub prerequisites,
 /// and of automatic review's.
 pub trait GitHubReadiness:
-    Send + Sync + instrukt_core::interfaces::AutomaticReviewReadiness
+    Send
+    + Sync
+    + instrukt_core::interfaces::AutomaticReviewReadiness
+    + instrukt_core::interfaces::ProposalReadiness
 {
     fn reflection_ready(
         &self,

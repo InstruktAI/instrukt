@@ -4,5 +4,16 @@ AGENTS.override.md
 *.pending-snap
 *.snap.new
 .instrukt/
-
 /.instrukt-home/
+/workspace/
+/scratchpad/
+/trees/
+.DS_Store
+.env
+*.rs.bk
+*.swp
+*.swo
+*~
+
+# Python bytecode the test stand-ins leave beside their shared helper.
+__pycache__/

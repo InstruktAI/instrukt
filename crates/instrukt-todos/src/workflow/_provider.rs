@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use instrukt_core::config::Approver;
+use instrukt_core::config::AutostartPhase;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_runner::interfaces::{AssignmentKind, Lane, TodoKind};
 use serde::Serialize;
@@ -28,29 +28,6 @@ pub(crate) const DRIFT_ARTIFACTS: [&str; 3] = [
     artifact_names::IMPLEMENTATION_PLAN,
 ];
 
-/// Writer and authoring/analysis roles whose sessions cannot independently
-/// approve a build (`setup` is retained for legacy and test-flavor records).
-const WRITER_ROLES: [&str; 11] = [
-    "builder",
-    "fixer",
-    "setup",
-    "finalizer",
-    "intaker",
-    "architect",
-    "planner",
-    "diagnoser",
-    "deferrer",
-    "task-preparer",
-    "drift-analyzer",
-];
-
-/// Who may approve each gate (`approvals.prd`, `approvals.task`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Approvers {
-    pub prd: Approver,
-    pub task: Approver,
-}
-
 /// Where one prerequisite stands, read from its own evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,18 +38,6 @@ pub enum PrerequisiteStanding {
     EmptyHolder,
     /// The record no longer has the todo.
     NotFound,
-}
-
-/// Whether the todo's work changed since a reviewed commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChangeSinceReview {
-    /// The reviewed commit is the exact current head.
-    Unchanged,
-    /// Only clean merges of the canonical branch separate them.
-    CleanUpstreamMerges,
-    TodoChanged,
-    /// The repository could not tell.
-    Undetermined,
 }
 
 /// Whether a referenced path changed on the canonical branch since grounding.
@@ -121,7 +86,7 @@ pub(crate) struct Observations {
     pub worktree_path: Option<PathBuf>,
     pub branch_head: Option<CommitSha>,
     pub remote_head: Option<CommitSha>,
-    pub reviewed_change: Option<ChangeSinceReview>,
+    pub commit_writers: BTreeSet<String>,
     pub grounding: BTreeMap<String, GroundingChange>,
     pub judged_grounding: BTreeMap<String, GroundingChange>,
 }
@@ -190,7 +155,7 @@ impl VerificationBinding {
     }
 }
 
-/// Status of a configured approval gate (`approvals.prd`, `approvals.task`).
+/// Status of a human approval gate (the PRD's, the task plan's).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ApprovalStatus {
@@ -299,14 +264,6 @@ pub struct VerificationFact {
     pub admits_handoff: bool,
 }
 
-/// The latest disposition a verifier recorded for the worktree head when it
-/// is fail or blocked: what limits the orchestrator's skip or deferral there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct VerifierLimitFact {
-    pub disposition: VerificationDisposition,
-    pub commit: CommitSha,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PrerequisiteFact {
     pub slug: TodoSlug,
@@ -347,8 +304,6 @@ pub struct TodoLedger {
     pub deferrals_open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationFact>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verifier_limit: Option<VerifierLimitFact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finalize_ready_commit: Option<CommitSha>,
     pub prerequisites: Vec<PrerequisiteFact>,
@@ -502,13 +457,8 @@ impl TodoLedger {
                 .as_ref()
                 .map(|t| format!(", follow-up {} ({})", t.slug, t.id))
                 .unwrap_or_default();
-            let limit = self
-                .verifier_limit
-                .as_ref()
-                .map(|l| format!(" [verifier recorded {} at this head]", l.disposition))
-                .unwrap_or_default();
             lines.push(format!(
-                "verification: {} ({}, commit {}, report {}, by {}{role}{follow_up}){limit}",
+                "verification: {} ({}, commit {}, report {}, by {}{role}{follow_up})",
                 v.disposition,
                 v.binding.as_str(),
                 v.commit,
@@ -641,14 +591,6 @@ pub(crate) fn selected_workspace(evidence: &TodoEvidence) -> Option<&RoleBinding
     }) {
         return Some(active);
     }
-    if let Some(finalizer) = evidence
-        .bindings
-        .iter()
-        .rev()
-        .find(|b| b.role.as_str() == "finalizer" && b.attempt.completion_sequence.is_some())
-    {
-        return Some(finalizer);
-    }
     evidence.bindings.iter().rev().find(|b| {
         b.attempt.assignment == AssignmentKind::Driver
             && matches!(b.attempt.lane, Some(Lane::Work | Lane::Prepare))
@@ -656,28 +598,32 @@ pub(crate) fn selected_workspace(evidence: &TodoEvidence) -> Option<&RoleBinding
     })
 }
 
-/// Returns whether `actor` is an independent reviewer for a build on this
-/// todo: a session distinct from `caller`, distinct from any driver/claimant
-/// orchestrator session, and distinct from any writer role session on the todo.
-pub fn is_independent_reviewer(
-    claim_session: Option<&SessionRef>,
-    bindings: &[(RoleName, AssignmentKind, Option<&SessionRef>)],
+/// An independent reviewer is a session separate from the claimant, drivers,
+/// and sessions whose Git or workspace evidence shows they wrote the change.
+pub(crate) fn is_independent_reviewer(
+    evidence: &TodoEvidence,
     reviewer: &Actor,
-    caller: Option<&SessionRef>,
+    commit_writers: &BTreeSet<String>,
 ) -> bool {
-    let Actor::Session(reviewer_session) = reviewer else {
+    let Actor::Session(session) = reviewer else {
         return false;
     };
-    if caller == Some(reviewer_session) {
-        return false;
-    }
-    if claim_session == Some(reviewer_session) {
-        return false;
-    }
-    !bindings.iter().any(|(role, assignment, session)| {
-        *session == Some(reviewer_session)
-            && (*assignment == AssignmentKind::Driver || WRITER_ROLES.contains(&role.as_str()))
-    })
+    evidence
+        .claim
+        .as_ref()
+        .and_then(|claim| claim.session.as_ref())
+        != Some(session)
+        && !commit_writers.contains(&session.to_string())
+        && !evidence.bindings.iter().any(|binding| {
+            let attempt = &binding.attempt;
+            let moved_head = attempt
+                .completed_head
+                .as_ref()
+                .or(attempt.failure_head.as_ref());
+            &binding.binding.session == session
+                && (attempt.assignment == AssignmentKind::Driver
+                    || (moved_head.is_some() && moved_head != attempt.base_head.as_ref()))
+        })
 }
 
 /// Pure ledger view over a todo's evidence.
@@ -764,17 +710,12 @@ fn invalidates_phase(artifact: &str, phase: PreparationReview) -> bool {
     }
 }
 
-fn eligible(approver: Approver, by: ApprovedBy) -> bool {
-    match approver {
-        Approver::Human => by == ApprovedBy::Human,
-        Approver::Peer => true,
-    }
-}
-
+/// The latest human approval of `gate` bound to the current `artifact`,
+/// unless a later invalidation at `revoked` cleared it. A peer approval
+/// recorded earlier satisfies no gate.
 fn current_approval<'e>(
     ledger: &Ledger<'e>,
     gate: ApprovalGate,
-    approver: Approver,
     artifact: &str,
     revoked: Option<usize>,
 ) -> Option<(ApprovedBy, &'e ContentDigest)> {
@@ -784,7 +725,7 @@ fn current_approval<'e>(
             by,
             target,
             ..
-        } if *stamped == gate && eligible(approver, *by) => Some((*by, target)),
+        } if *stamped == gate && *by == ApprovedBy::Human => Some((*by, target)),
         _ => None,
     })?;
     if revoked.is_some_and(|revoked| revoked > position) {
@@ -798,10 +739,10 @@ fn current_approval<'e>(
     approved_current.then_some((by, target))
 }
 
-/// Whether the todo's PRD approval invariant is satisfied under `approver`.
-/// Features and any todo carrying a `prd` artifact require an eligible
-/// approval bound to the current `prd` version.
-pub fn prd_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> bool {
+/// Whether the todo's PRD approval invariant is satisfied. Features and any
+/// todo carrying a `prd` artifact require a human approval bound to the
+/// current `prd` version.
+pub fn prd_approval_satisfied(evidence: &TodoEvidence) -> bool {
     let ledger = Ledger::new(evidence);
     let requires_prd =
         evidence.kind == TodoKind::Feature || ledger.current(artifact_names::PRD).is_some();
@@ -812,19 +753,14 @@ pub fn prd_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> bo
         return false;
     };
     let revoked = ledger.latest_invalidation(PreparationReview::PrdReview);
-    current_approval(
-        &ledger,
-        ApprovalGate::Prd,
-        approver,
-        artifact_names::PRD,
-        revoked,
-    )
-    .map(|(_, target)| target)
+    current_approval(&ledger, ApprovalGate::Prd, artifact_names::PRD, revoked)
+        .map(|(_, target)| target)
         == Some(digest)
 }
 
-/// Whether a task todo's task-plan approval invariant is satisfied under `approver`.
-pub fn task_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> bool {
+/// Whether a task todo's task-plan approval invariant is satisfied: a human
+/// approval bound to the current `task-plan` version.
+pub fn task_approval_satisfied(evidence: &TodoEvidence) -> bool {
     if evidence.kind != TodoKind::Task {
         return true;
     }
@@ -832,31 +768,64 @@ pub fn task_approval_satisfied(evidence: &TodoEvidence, approver: Approver) -> b
     let Some(digest) = ledger.current(artifact_names::TASK_PLAN) else {
         return false;
     };
-    current_approval(
-        &ledger,
-        ApprovalGate::Task,
-        approver,
-        artifact_names::TASK_PLAN,
-        None,
-    )
-    .map(|(_, target)| target)
+    current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None)
+        .map(|(_, target)| target)
         == Some(digest)
+}
+
+/// Pure derivation of the lifecycle phase (`prep` or `work`) a todo's current
+/// recorded evidence places it in (`workflow` domain, `work-dispatch`).
+pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
+    if evidence.kind == TodoKind::Task {
+        return if task_approval_satisfied(evidence) {
+            AutostartPhase::Work
+        } else {
+            AutostartPhase::Prep
+        };
+    }
+    if crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts)
+        || crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
+    {
+        return AutostartPhase::Work;
+    }
+    let ledger = Ledger::new(evidence);
+    let plan_approved = ledger
+        .latest_after(
+            ledger.latest_invalidation(PreparationReview::PlanReview),
+            |fact| match fact {
+                StampFact::PreparationVerdict {
+                    phase: PreparationReview::PlanReview,
+                    verdict,
+                    target,
+                    report,
+                } => Some((*verdict, target, report)),
+                _ => None,
+            },
+        )
+        .is_some_and(|(verdict, target, report)| {
+            verdict == ReviewVerdict::Approve
+                && ledger.current(artifact_names::IMPLEMENTATION_PLAN) == Some(target)
+                && ledger.current(artifact_names::PLAN_REVIEW_FINDINGS) == Some(report)
+        });
+    if plan_approved && prd_approval_satisfied(evidence) {
+        AutostartPhase::Work
+    } else {
+        AutostartPhase::Prep
+    }
 }
 
 /// Whether current evidence still needs a human's approval (for board
 /// `Needs you` reflection and suppressing premature runner re-dispatch).
-pub fn waiting_for_human_approval(evidence: &TodoEvidence, prd: Approver, task: Approver) -> bool {
+pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
     if evidence.status != TodoStatus::Active {
         return false;
     }
     let ledger = Ledger::new(evidence);
-    let needs = |gate, approver, artifact, revoked| {
-        approver == Approver::Human
-            && ledger.current(artifact).is_some_and(|digest| {
-                current_approval(&ledger, gate, approver, artifact, revoked)
-                    .map(|(_, target)| target)
-                    != Some(digest)
-            })
+    let needs = |gate, artifact, revoked| {
+        ledger.current(artifact).is_some_and(|digest| {
+            current_approval(&ledger, gate, artifact, revoked).map(|(_, target)| target)
+                != Some(digest)
+        })
     };
     let prd_review = ledger.latest_after(
         ledger.latest_invalidation(PreparationReview::PrdReview),
@@ -878,12 +847,11 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence, prd: Approver, task: 
     eligible_prd
         && needs(
             ApprovalGate::Prd,
-            prd,
             artifact_names::PRD,
             ledger.latest_invalidation(PreparationReview::PrdReview),
         )
         || (evidence.kind == TodoKind::Task
-            && needs(ApprovalGate::Task, task, artifact_names::TASK_PLAN, None))
+            && needs(ApprovalGate::Task, artifact_names::TASK_PLAN, None))
 }
 
 /// The current build verdict if any (ignoring superseded verdicts).
@@ -926,13 +894,13 @@ fn latest_disposition(
 /// disposition"): the latest verification disposition names `candidate`,
 /// binds the current `verification-findings` report and admits handoff,
 /// and a pass was recorded by a session independent of the claim holder,
-/// driver and writers (and of `caller`, when given). One predicate for
+/// driver and writers. One predicate for
 /// `--finalize-ready` and the ledger, so the ledger never advertises a
 /// readiness that refuses. The error names what is owed.
 pub(crate) fn handoff_disposition(
     evidence: &TodoEvidence,
     candidate: &CommitSha,
-    caller: Option<&SessionRef>,
+    commit_writers: &BTreeSet<String>,
 ) -> Result<(), String> {
     // Ledger reasons are joined with `; `, so none holds one.
     const OWED: &str = "a pass, tier_0_skip or hotfix_deferred is owed at this commit";
@@ -960,25 +928,10 @@ pub(crate) fn handoff_disposition(
             "latest verification disposition is {disposition} ({OWED})"
         ));
     }
-    if disposition == VerificationDisposition::Pass {
-        let bindings: Vec<(RoleName, AssignmentKind, Option<&SessionRef>)> = evidence
-            .bindings
-            .iter()
-            .map(|b| {
-                (
-                    b.role.clone(),
-                    b.attempt.assignment,
-                    Some(&b.binding.session),
-                )
-            })
-            .collect();
-        let claim = evidence.claim.as_ref().and_then(|c| c.session.as_ref());
-        if !is_independent_reviewer(claim, &bindings, &stamp.actor, caller) {
-            return Err(
-                "the verification pass was not recorded by an independent verifier (a new independent verifier attempt is owed)"
-                    .to_owned(),
-            );
-        }
+    if disposition == VerificationDisposition::Pass
+        && !is_independent_reviewer(evidence, &stamp.actor, commit_writers)
+    {
+        return Err("the verification pass requires an independent session".to_owned());
     }
     Ok(())
 }
@@ -1039,21 +992,16 @@ pub(crate) fn progress_fingerprint(evidence: &TodoEvidence, observed: &Observati
     let active_attempts = evidence
         .bindings
         .iter()
-        .filter(|b| {
-            matches!(
-                b.attempt.assignment,
-                AssignmentKind::Workspace | AssignmentKind::Child
-            ) && b.attempt.released_at.is_none()
-        })
+        .filter(|b| open_role_attempt(b))
         .map(|b| {
             format!(
                 "{}:{}:{}",
                 b.role,
                 b.attempt.number,
-                if b.attempt.no_start_reason.is_some() {
-                    "nostart"
-                } else {
+                if live_role_attempt(b) {
                     "live"
+                } else {
+                    "nostart"
                 }
             )
         })
@@ -1065,6 +1013,20 @@ pub(crate) fn progress_fingerprint(evidence: &TodoEvidence, observed: &Observati
         evidence.bindings.len(),
         u8::from(pushed)
     )
+}
+
+/// A role attempt open on the todo: an unreleased workspace or child
+/// attempt. A driver or task binding is not one.
+fn open_role_attempt(binding: &RoleBinding) -> bool {
+    matches!(
+        binding.attempt.assignment,
+        AssignmentKind::Workspace | AssignmentKind::Child
+    ) && binding.attempt.released_at.is_none()
+}
+
+/// An open role attempt that was not declared not started.
+pub(crate) fn live_role_attempt(binding: &RoleBinding) -> bool {
+    open_role_attempt(binding) && binding.attempt.no_start_reason.is_none()
 }
 
 /// Drift classification of one tracked artifact from current grounding and
@@ -1129,22 +1091,9 @@ fn drift_status(
 pub(crate) fn derive_ledger(
     evidence: &TodoEvidence,
     observed: &Observations,
-    approvers: Approvers,
     prerequisites: Vec<(TodoSlug, PrerequisiteStanding)>,
 ) -> TodoLedger {
     let ledger = Ledger::new(evidence);
-    let binding_tuples: Vec<(RoleName, AssignmentKind, Option<&SessionRef>)> = evidence
-        .bindings
-        .iter()
-        .map(|b| {
-            (
-                b.role.clone(),
-                b.attempt.assignment,
-                Some(&b.binding.session),
-            )
-        })
-        .collect();
-
     let branch = evidence
         .branch
         .clone()
@@ -1260,21 +1209,11 @@ pub(crate) fn derive_ledger(
             } else if head == Some(target) {
                 BuildReviewBinding::ExactTarget
             } else {
-                match observed.reviewed_change {
-                    Some(ChangeSinceReview::Unchanged) => BuildReviewBinding::ExactTarget,
-                    Some(
-                        ChangeSinceReview::CleanUpstreamMerges | ChangeSinceReview::TodoChanged,
-                    ) => BuildReviewBinding::TodoChanged,
-                    Some(ChangeSinceReview::Undetermined) => BuildReviewBinding::Undetermined,
-                    None => BuildReviewBinding::Unbound,
-                }
+                head.map_or(BuildReviewBinding::Unbound, |_| {
+                    BuildReviewBinding::TodoChanged
+                })
             };
-            let independent = is_independent_reviewer(
-                evidence.claim.as_ref().and_then(|c| c.session.as_ref()),
-                &binding_tuples,
-                &s.actor,
-                None,
-            );
+            let independent = is_independent_reviewer(evidence, &s.actor, &observed.commit_writers);
             Some(BuildReviewFact {
                 verdict: *verdict,
                 target_commit: target.clone(),
@@ -1329,39 +1268,11 @@ pub(crate) fn derive_ledger(
             role: s.role.clone(),
             follow_up,
             binding,
-            admits_handoff: observed_head
-                .is_some_and(|head| handoff_disposition(evidence, head, None).is_ok()),
+            admits_handoff: observed_head.is_some_and(|head| {
+                handoff_disposition(evidence, head, &observed.commit_writers).is_ok()
+            }),
         }
     });
-    let verifier_limit = observed_head.and_then(|head| {
-        evidence
-            .stamps
-            .iter()
-            .rev()
-            .find_map(|s| match &s.fact {
-                StampFact::VerificationDisposition {
-                    disposition,
-                    commit,
-                    ..
-                } if commit == head
-                    && s.role.as_ref().map(RoleName::as_str) == Some(super::VERIFIER_ROLE) =>
-                {
-                    Some(*disposition)
-                }
-                _ => None,
-            })
-            .filter(|d| {
-                matches!(
-                    d,
-                    VerificationDisposition::Fail | VerificationDisposition::Blocked
-                )
-            })
-            .map(|disposition| VerifierLimitFact {
-                disposition,
-                commit: head.clone(),
-            })
-    });
-
     // Gate 1: Interference lock
     let active_workspace_attempt = evidence
         .bindings
@@ -1385,13 +1296,7 @@ pub(crate) fn derive_ledger(
             let revoked = ledger.latest_invalidation(PreparationReview::PrdReview);
             match (
                 ledger.current(artifact_names::PRD),
-                current_approval(
-                    &ledger,
-                    ApprovalGate::Prd,
-                    approvers.prd,
-                    artifact_names::PRD,
-                    revoked,
-                ),
+                current_approval(&ledger, ApprovalGate::Prd, artifact_names::PRD, revoked),
             ) {
                 (Some(digest), Some((by, target))) if target == digest => {
                     ApprovalStatus::Approved {
@@ -1400,7 +1305,7 @@ pub(crate) fn derive_ledger(
                     }
                 }
                 (digest, _) => ApprovalStatus::Pending {
-                    approver: approver_word(approvers.prd).to_owned(),
+                    approver: "human".to_owned(),
                     target_digest: digest.cloned(),
                 },
             }
@@ -1412,20 +1317,14 @@ pub(crate) fn derive_ledger(
     } else {
         match (
             ledger.current(artifact_names::TASK_PLAN),
-            current_approval(
-                &ledger,
-                ApprovalGate::Task,
-                approvers.task,
-                artifact_names::TASK_PLAN,
-                None,
-            ),
+            current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None),
         ) {
             (Some(digest), Some((by, target))) if target == digest => ApprovalStatus::Approved {
                 by,
                 target_digest: target.clone(),
             },
             (digest, _) => ApprovalStatus::Pending {
-                approver: approver_word(approvers.task).to_owned(),
+                approver: "human".to_owned(),
                 target_digest: digest.cloned(),
             },
         }
@@ -1450,8 +1349,8 @@ pub(crate) fn derive_ledger(
             .as_ref()
             .and_then(|w| w.head.clone())
             .or_else(|| observed.branch_head.clone());
-        if !pushed {
-            reasons.push("branch head not pushed to origin".to_owned());
+        if !pushed || head != observed.branch_head {
+            reasons.push("workspace, local and published heads differ".to_owned());
         }
         match &build_review {
             Some(br)
@@ -1475,7 +1374,7 @@ pub(crate) fn derive_ledger(
             }
         }
         if let Some(head) = &head
-            && let Err(why) = handoff_disposition(evidence, head, None)
+            && let Err(why) = handoff_disposition(evidence, head, &observed.commit_writers)
         {
             reasons.push(why);
         }
@@ -1516,7 +1415,6 @@ pub(crate) fn derive_ledger(
         diagnosis_settled,
         deferrals_open,
         verification,
-        verifier_limit,
         finalize_ready_commit,
         prerequisites,
         prerequisites_satisfied,
@@ -1535,13 +1433,6 @@ fn actor_word(actor: &Actor) -> String {
         Actor::Session(id) => id.to_string(),
         Actor::GitHub { login } => format!("@{login}"),
         Actor::Person { name } => name.clone(),
-    }
-}
-
-fn approver_word(approver: Approver) -> &'static str {
-    match approver {
-        Approver::Human => "human",
-        Approver::Peer => "peer",
     }
 }
 
@@ -1630,7 +1521,7 @@ mod tests {
     ) {
         let sequence = evidence.stamps.len() as u64 + 100;
         evidence.stamps.push(StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::VerificationDisposition {
                 disposition,
                 commit: commit.clone(),
@@ -1652,7 +1543,7 @@ mod tests {
     fn a_disposition_admits_handoff_only_at_its_commit_and_report() {
         let head = sha('a');
         let mut evidence = verified("tier 0");
-        assert!(handoff_disposition(&evidence, &head, None).is_err());
+        assert!(handoff_disposition(&evidence, &head, &BTreeSet::new()).is_err());
         disposed(
             &mut evidence,
             "orchestrator",
@@ -1660,13 +1551,16 @@ mod tests {
             &head,
             "tier 0",
         );
-        assert_eq!(handoff_disposition(&evidence, &head, None), Ok(()));
+        assert_eq!(
+            handoff_disposition(&evidence, &head, &BTreeSet::new()),
+            Ok(())
+        );
         // A new candidate commit carries none until one is recorded for it.
-        assert!(handoff_disposition(&evidence, &sha('b'), None).is_err());
+        assert!(handoff_disposition(&evidence, &sha('b'), &BTreeSet::new()).is_err());
         // A rewritten report leaves the disposition as history.
         let mut rewritten = evidence.clone();
         rewritten.artifacts[0].versions[0].digest = digest("tier 0, revised");
-        assert!(handoff_disposition(&rewritten, &head, None).is_err());
+        assert!(handoff_disposition(&rewritten, &head, &BTreeSet::new()).is_err());
     }
 
     #[test]
@@ -1687,7 +1581,7 @@ mod tests {
             &head,
             "live run",
         );
-        assert!(handoff_disposition(&evidence, &head, None).is_err());
+        assert!(handoff_disposition(&evidence, &head, &BTreeSet::new()).is_err());
         disposed(
             &mut evidence,
             "verifier",
@@ -1695,7 +1589,10 @@ mod tests {
             &head,
             "live run",
         );
-        assert_eq!(handoff_disposition(&evidence, &head, None), Ok(()));
+        assert_eq!(
+            handoff_disposition(&evidence, &head, &BTreeSet::new()),
+            Ok(())
+        );
     }
 
     #[test]
@@ -1709,7 +1606,7 @@ mod tests {
             &head,
             "live run",
         );
-        assert!(handoff_disposition(&evidence, &head, None).is_err());
+        assert!(handoff_disposition(&evidence, &head, &BTreeSet::new()).is_err());
         let mut independent = verified("live run");
         disposed(
             &mut independent,
@@ -1718,8 +1615,18 @@ mod tests {
             &head,
             "live run",
         );
-        assert_eq!(handoff_disposition(&independent, &head, None), Ok(()));
-        assert!(handoff_disposition(&independent, &head, Some(&session("verifier"))).is_err());
+        assert_eq!(
+            handoff_disposition(&independent, &head, &BTreeSet::new()),
+            Ok(())
+        );
+        assert!(
+            handoff_disposition(
+                &independent,
+                &head,
+                &BTreeSet::from([session("verifier").to_string()])
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1732,7 +1639,7 @@ mod tests {
             .build();
         // Independent reviewer stamps approve on exact HEAD
         evidence.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildVerdict {
                 verdict: BuildVerdict::Approve,
                 target: head.clone(),
@@ -1755,14 +1662,9 @@ mod tests {
             worktree_path: Some(PathBuf::from("/tmp/wt")),
             branch_head: Some(head.clone()),
             remote_head: Some(head.clone()),
-            reviewed_change: Some(ChangeSinceReview::Unchanged),
             ..Default::default()
         };
-        let approvers = Approvers {
-            prd: Approver::Human,
-            task: Approver::Human,
-        };
-        let ledger = derive_ledger(&evidence, &observed, approvers, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert_eq!(ledger.gates.prd_approval, ApprovalStatus::NotRequired);
         // The handoff gate's second half: no disposition is current yet,
         // and that is the gate's one reason.
@@ -1788,7 +1690,7 @@ mod tests {
             &head,
             "tier 0",
         );
-        let ledger = derive_ledger(&evidence, &observed, approvers, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert_eq!(
             ledger.gates.integrate_review_gate,
             IntegrateGateStatus::Ready {
@@ -1803,7 +1705,7 @@ mod tests {
     }
 
     #[test]
-    fn self_approval_by_orchestrator_or_builder_fails_integrate_gate() {
+    fn self_approval_by_the_claim_holder_fails_integrate_gate() {
         let head = sha('b');
         let mut evidence = todo(TodoKind::Bug)
             .artifact(artifact_names::INPUT, "fix crash")
@@ -1811,7 +1713,7 @@ mod tests {
             .claimed()
             .build();
         evidence.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildVerdict {
                 verdict: BuildVerdict::Approve,
                 target: head.clone(),
@@ -1835,18 +1737,9 @@ mod tests {
             worktree_path: Some(PathBuf::from("/tmp/wt")),
             branch_head: Some(head.clone()),
             remote_head: Some(head),
-            reviewed_change: Some(ChangeSinceReview::Unchanged),
             ..Default::default()
         };
-        let ledger = derive_ledger(
-            &evidence,
-            &observed,
-            Approvers {
-                prd: Approver::Human,
-                task: Approver::Human,
-            },
-            Vec::new(),
-        );
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert!(matches!(
             ledger.gates.integrate_review_gate,
             IntegrateGateStatus::Blocked { .. }
@@ -1863,7 +1756,7 @@ mod tests {
             .claimed()
             .build();
         evidence.stamps.push(crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact: StampFact::BuildVerdict {
                 verdict: BuildVerdict::Approve,
                 target: head.clone(),
@@ -1886,18 +1779,9 @@ mod tests {
             worktree_path: Some(PathBuf::from("/tmp/wt")),
             branch_head: Some(head.clone()),
             remote_head: Some(head),
-            reviewed_change: Some(ChangeSinceReview::Unchanged),
             ..Default::default()
         };
-        let ledger = derive_ledger(
-            &evidence,
-            &observed,
-            Approvers {
-                prd: Approver::Human,
-                task: Approver::Human,
-            },
-            Vec::new(),
-        );
+        let ledger = derive_ledger(&evidence, &observed, Vec::new());
         assert!(matches!(
             ledger.gates.prd_approval,
             ApprovalStatus::Pending { .. }
@@ -1920,11 +1804,10 @@ mod tests {
             worktree_path: Some(PathBuf::from("/tmp/wt")),
             branch_head: Some(head.clone()),
             remote_head: Some(head.clone()),
-            reviewed_change: Some(ChangeSinceReview::Unchanged),
             ..Default::default()
         };
         let stamp = |fact: StampFact, seq: u64| crate::evidence::StampRecord {
-            source_comment: None,
+            source_comment_key: None,
             fact,
             at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
             actor: Actor::Session(session("lead")),
@@ -1970,5 +1853,181 @@ mod tests {
             .push(stamp(StampFact::BuildComplete { head: head.clone() }, 2));
         assert_eq!(current_finalize_ready(&rebuilt), None);
         assert!(!finalize_handoff_pending(&rebuilt, &observed));
+    }
+
+    fn phase_stamp(fact: StampFact, seq: u64) -> crate::evidence::StampRecord {
+        crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact,
+            at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+            actor: Actor::Session(session("lead")),
+            model: None,
+            eval_fingerprint: None,
+            role: Some(RoleName::parse("todo-orchestrator").unwrap()),
+            human_involved: None,
+            sequence: seq,
+            model_provenance: Default::default(),
+        }
+    }
+
+    #[test]
+    fn dispatch_phase_is_prep_for_new_repository_todo() {
+        let evidence = todo(TodoKind::Change).build();
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_is_prep_for_feature_with_approved_prd_but_no_plan_review() {
+        let mut evidence = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: digest("prd-v1"),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+            },
+            10,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_is_work_when_plan_review_approved_and_prd_satisfied() {
+        let mut evidence = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .artifact(artifact_names::PLAN_REVIEW_FINDINGS, "findings-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: digest("prd-v1"),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+            },
+            10,
+        ));
+        evidence.stamps.push(phase_stamp(
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                target: digest("plan-v1"),
+                report: digest("findings-v1"),
+            },
+            11,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+    }
+
+    #[test]
+    fn dispatch_phase_returns_to_prep_after_kickback_following_build_started() {
+        let mut evidence = todo(TodoKind::Change)
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .artifact(artifact_names::PLAN_REVIEW_FINDINGS, "findings-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                target: digest("plan-v1"),
+                report: digest("findings-v1"),
+            },
+            10,
+        ));
+        evidence.stamps.push(phase_stamp(
+            StampFact::BuildStarted {
+                base: sha('a'),
+                plan: digest("plan-v1"),
+            },
+            11,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+        evidence.stamps.push(phase_stamp(
+            StampFact::Kickback {
+                reason: "replan".into(),
+                input: digest("input"),
+                invalidated_plan: Some(digest("plan-v1")),
+                invalidated_reviews: crate::evidence::plan_review_only(),
+            },
+            12,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_invalidates_work_gate_release_on_substantive_drift() {
+        let mut evidence = todo(TodoKind::Change)
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .build();
+        evidence.stamps.push(phase_stamp(
+            StampFact::WorkGateHeld {
+                plan: Some(digest("plan-v1")),
+            },
+            10,
+        ));
+        evidence.stamps.push(phase_stamp(
+            StampFact::WorkGateReleased {
+                plan: Some(digest("plan-v1")),
+            },
+            11,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+        evidence.stamps.push(phase_stamp(
+            StampFact::DriftReviewed {
+                artifact: crate::evidence::ArtifactName::new(artifact_names::ARCHITECTURE),
+                class: DriftClass::Substantive,
+                reason: "changed".into(),
+                examined: digest("arch-v1"),
+                grounding: Default::default(),
+            },
+            12,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn dispatch_phase_is_work_for_fast_track_with_released_work_gate() {
+        let mut evidence = todo(TodoKind::Bug)
+            .artifact(artifact_names::INPUT, "fix-bug")
+            .build();
+        evidence
+            .stamps
+            .push(phase_stamp(StampFact::WorkGateHeld { plan: None }, 10));
+        evidence
+            .stamps
+            .push(phase_stamp(StampFact::WorkGateReleased { plan: None }, 11));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+    }
+
+    #[test]
+    fn dispatch_phase_splits_task_before_and_after_task_approval() {
+        let mut evidence = todo(TodoKind::Task)
+            .artifact(artifact_names::TASK_PLAN, "task-plan-v1")
+            .build();
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
+        evidence.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Task,
+                by: ApprovedBy::Human,
+                target: digest("task-plan-v1"),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+            },
+            10,
+        ));
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
     }
 }

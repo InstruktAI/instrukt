@@ -18,30 +18,24 @@ company context and implements the connector interface that context defines
 
 ### Declaration
 
-```yaml
-connectors:
-  slack:
-    app_token: ${SLACK_APP_TOKEN}
-    bot_token: ${SLACK_BOT_TOKEN}
-    context_messages: 30
-  ops:
-    kind: slack
-    role: company-agent
-    admit: admins_only
-    session_scope: company
-    reply_mode: explicit
-    app_token: ${OPS_SLACK_APP_TOKEN}
-    bot_token: ${OPS_SLACK_BOT_TOKEN}
-```
+A Slack connector is declared under `connectors.<name>` in a company home.
+The company context and this Slack connector publish the Slack kind's
+declaration data (`project/instrukt/spec/domain/company`),
+`project/instrukt/spec/feature/configuration/layered-configuration` validates
+the `connectors:` map and declares the common-field configuration schema, and
+`instrukt config schema --company <name> connectors.slack` prints the published
+declaration and setup (`project/instrukt/spec/feature/configuration/configuration-editing`).
+Multiple named Slack apps may be declared in one company home with `kind: slack`
+(omitted when `<name>` is `slack`).
 
 | Field | Contract |
 | --- | --- |
-| `connectors.<name>` | Company home only; `<name>` is a slug identifying the connector within the company home. Multiple named Slack apps may be declared in one company home by setting `kind: slack`. When `<name>` is `slack`, `kind` may be omitted. |
+| `connectors.<name>` | Company home only; `<name>` is a slug identifying the connector within the company home. |
 | `kind` | Optional registered connector kind (`slack`); defaults to `<name>` when omitted. |
-| `role`, `admit`, `session_scope`, `reply_mode` | Common connector settings owned by `project/instrukt/spec/feature/company/conversations`. |
+| `role`, `admit`, `session_scope` | Common connector settings whose behavioral semantics (including `admit` and `session_scope` defaults) are owned by `project/instrukt/spec/feature/company/conversations` and whose `connectors:` map validation and common-field schema (with `role` default) are declared in `project/instrukt/spec/feature/configuration/layered-configuration`. |
 | `app_token` | Reference to the Slack app's connection token in the home's secrets file. Required. |
 | `bot_token` | Reference to the Slack app's bot token in the home's secrets file, used to read a conversation and to post. Required. |
-| `context_messages` | The largest number of earlier messages that accompany an addressed message. A positive whole number; 30 when omitted. |
+| `context_messages` | Positive whole number capping how many earlier messages accompany an addressed message. |
 
 A literal token, a missing token, an unsupported `kind`, an invalid common
 setting and an unknown field are validation findings naming the company and the
@@ -121,6 +115,16 @@ the connector retries the check before connecting. Scope findings appear
 in operator status and send no message to members
 (`project/instrukt/spec/feature/configuration/company-homes`). A token Slack
 refuses later is retried and reported like a lost connection.
+Slack's answers are judged by the outside gate
+(`project/instrukt/design/architecture/outside-gate`). Beyond HTTP's own rules,
+the body code `ratelimited` limits the method that received it;
+`service_unavailable` makes Slack unavailable for every method the connector
+calls with the same token; `request_timeout`, `internal_error` and
+`fatal_error`, which say Slack could not complete that request, are waited out
+by that call alone; and a token Slack refuses is waited out for every method
+called with it. At admission a scope list Slack cannot provide and a missing scope are
+waited out as the scope check: the connector stays withheld with its finding
+and is checked again when the wait ends.
 
 The Slack app is subscribed to exactly two kinds of message: mentions of the
 agent and direct messages to it. Slack sends instrukt nothing else from the
@@ -159,7 +163,7 @@ user (`user_not_found`, `user_not_visible`), the sender is not one of the
 company's own. When Slack gives no answer about the sender, because the
 request fails, is limited or Slack refuses the app's own token, nothing is
 decided and the message waits; Slack is asked again until it answers
-(`project/instrukt/policy/checks-and-guards`: an outside failure is retried).
+(`project/instrukt/design/architecture/outside-gate`).
 
 | Slack's record | Required |
 | --- | --- |
@@ -184,32 +188,32 @@ alike.
 
 ### While the agent works
 
-From the admission of an addressed message until it is complete — its answer
-posted, or its turn completed with a bare `NOOP` or a successful blank reply —
-the connector shows Slack's status line for it, with the text the message's state gives
+From the admission of an addressed message until it is complete — its explicit
+reply posted, or its standard error reply posted after retries are exhausted on
+failure or after an idle-without-reply turn — the connector shows Slack's
+status line for it, with the text the message's state gives
 (`project/instrukt/spec/feature/company/conversations`):
 
 | The message's state | Text |
 | --- | --- |
 | its no-work interval is open, the relay-wide failure included (the interval the notice reads) | `is temporarily unavailable — your message is saved` |
-| its turn runs, or ended with its answer being posted, and the agent has written in that turn | the newest message the agent has written in that turn, as written |
+| its turn runs and the agent has published a curated update via `instrukt company status` | the latest curated status text recorded by `instrukt company status` |
 | otherwise, from its admission | `is working on your request` |
 
 Slack puts the app's name in front of it. Each status pass sets the text that
 matches the state as it then stands, so a change of state shows at the next
 pass. Where one status serves several unfinished messages, the unavailable text
-shows while every one of them has its interval open; otherwise the newest
-message the agent has written in its turn, or the working text before there is
-one.
+shows while every one of them has its interval open; otherwise the latest
+curated `instrukt company status` update, or the calm working text before there
+is one. Raw turn output is never relayed into the status line.
 
 | Where | The status sits on | It stays while |
 | --- | --- | --- |
 | A channel | the conversation's thread | any admitted message of that thread is unfinished |
 | A direct message | the addressed message itself | that one message is unfinished |
 
-A posted answer, a bare `NOOP`, or a successful blank reply completes the message.
-A failed turn awaiting redelivery or an answer awaiting posting leaves it
-unfinished.
+A posted explicit reply or standard error reply completes the message. A failed
+turn awaiting redelivery or an answer awaiting posting leaves it unfinished.
 
 Admitting a message wakes the connector's status pass, so the person normally
 sees at once that the request was taken on; that first setting can wait behind
@@ -218,43 +222,39 @@ basis; no timing of it is promised. Slack drops a status after two minutes and
 when the app posts, so
 while a status stays the connector sets it again about every half minute, and
 after a post of the app's own it can be missing until the next setting. When a
-status no longer stays the connector clears it once; where that does not
-happen, Slack drops it within two minutes. After a restart the connector sets
-the status again for every message still unfinished and clears nothing it set
-before. A status call falls under Slack's named wait like any other call and
-is skipped while the wait lasts; nothing skipped is made up for. Setting a
-status never delays a message, and a status Slack refuses or the connector
-skips does not fail the conversation.
+status no longer stays the connector clears it; where that does not happen,
+Slack drops it within two minutes. After a restart the connector sets the
+status again for every message still unfinished and clears nothing it set
+before. A status call the outside gate answers with a wait, a clear among
+them, is made at a later status pass once the wait is over; a status call
+that fails otherwise is not made up for. Setting a status never delays a
+message, and a status Slack refuses or the connector skips does not fail the
+conversation.
 
 ### What accompanies an addressed message
 
-The connector reads the earlier messages in the Slack thread, or in the
-channel when the addressed message starts a thread. The conversation keeps
-a durable record of which Slack messages, identified by timestamp, have
-reached the agent as their own turn or as accompanying context.
+On each delivery (first attempt or JetStream redelivery), the connector reads
+the earlier messages in the Slack thread, or in the channel when the addressed
+message starts a thread, up to `context_messages` most recent eligible messages
+before the addressed message (and after the prior addressed message in that
+thread where applicable), including the omission note when the range holds
+more. A message that was refused can still accompany an admitted message. No
+per-message context-read receipt table is kept in durable storage
+(`sdlc/policy/state-storage`). Slack context is read from newest towards
+oldest, stopping once the eligible selection and whether earlier messages were
+left out are known. An already-seen earlier message within `context_messages`
+can reappear in accompanying context across out-of-order arrivals, retries, or
+runner restarts.
 
-For each delivery, first attempt or retry, the accompanying context is
-the earlier messages in that range absent from the record. Messages still
-pending as their own turn are excluded so they can take that turn. A
-message that was refused can still accompany an admitted message if the
-agent has never received it. The record is updated in the same transaction
-as the delivery receipt and follows the retention in the state-database
-spec. An attempt with uncertain acceptance keeps its exact framed input
-until reconciled. Once the runtime confirms non-acceptance,
-the next attempt selects context again against the current record.
-
-An addressed message is accompanied by at most `context_messages` messages.
-When its range holds more, the most recent ones accompany it and the
-conversation context says that earlier messages were left out. Slack context is
-read from newest towards oldest, stopping once the eligible selection and
-whether earlier messages were left out are known. The read retains every page
-it already fetched for use if eligibility changes before delivery.
-
-Each accompanying message carries its speaker and time; the agent's own posts
-are marked as its own. A speaker is named as a sender is, and in every message
-the connector supplies, the addressed one included, a mention is written as
-`@` and that person's name; nothing else in a text changes. A name Slack
-cannot give at that moment is written as the Slack id and holds no message
+Each accompanying message carries its speaker, canonical email address
+(lowercased) when Slack's user record supplies one (`None` for the agent's own
+posts and entries without a provider email), and time; the agent's own posts
+are marked as its own. The connector caches each user's `(name, email)` from
+the existing `users.info` reads (`users:read` and `users:read.email`), requiring
+no additional scopes or API calls. A speaker is named as a sender is, and in
+every message the connector supplies, the addressed one included, a mention is
+written as `@` and that person's name; nothing else in a text changes. A name
+Slack cannot give at that moment is written as the Slack id and holds no message
 back. Slack's own notices in a conversation accompany no message and do not
 count toward `context_messages`. A notice is what Slack itself writes about a
 conversation, and Slack marks it with one of these subtypes: the `channel_`
@@ -314,30 +314,35 @@ while it was not connected:
   If Slack reports replies without a latest reply time, the connector reads
   those replies within the window. A connection still delivers live messages
   while read-back pages through Slack.
-- A thread Slack reports missing ends its listing. An unavailable channel
-  leaves a saved coverage gap and the scan continues with other channels.
-  Later scans retry that channel, even if Slack omits it from the listing.
-  Repeated unavailability extends a gap only when Slack enumerates the
-  channel for the new scan. A changed channel ID leaves the old ID to
-  expire under its saved window. The gap clears after a complete scan of
-  the channel. Operator status
-  names unresolved gaps and reports spans that age out of the 30-day
-  read-back horizon as possibly missed. Other errors retain the current
-  position for retry.
+- A thread Slack reports missing ends its listing. An unavailable channel or
+  other listing error is reported visibly to the operator and leaves the
+  connector's reconnect watermark unadvanced so a later reconnect scan retries
+  it (with no per-channel gap-repair tables, retired-gap ledgers, or mid-scan
+  page-cursor persistence).
 - A broadcast reply uses its own timestamp and its parent thread, wherever
-  Slack lists it. A limited request waits for Slack's retry time and resumes
-  at the same page after a restart. Operator status shows the wait.
-  If Slack has expired the cursor, only that listing starts over within the
-  saved scan window.
-- The window starts where the last completed read-back started, less a margin;
-  with none completed, at the earlier of the time the runner first saw the
-  connector declared and the answering bound back
-  (`project/instrukt/spec/feature/company/conversations`). Only a read-back that completes moves it;
-  a failed, partial or interrupted one reads the same window again.
+  Slack lists it. A request the outside gate answers with a wait — Slack's
+  retry time, or the pause after Slack could not be reached — waits until the
+  wait's moment; operator status shows the wait. If the runner restarts before
+  the scan completes, the next reconnect scan starts from the unadvanced
+  watermark.
+- The window starts at the connector's minimal saved reconnect watermark in the
+  primary state database, less its overlap margin; when no prior scan has
+  completed, the window starts one answering bound back
+  (`project/instrukt/spec/feature/company/conversations`), with no
+  pre-first-scan lookback beyond the answering bound if a connector's very
+  first scan does not complete within that window. Only a read-back that
+  completes advances the watermark; a failed, partial, or interrupted one leaves
+  the watermark unchanged.
 - Every message read goes through the rules of "What reaches the agent" and "Who
-  is answered". One already retained is skipped by its identity; an addressed one
-  written within the answering bound is admitted like a live one; an older one is
-  not admitted and is named to the operator
+  is answered". Addressed messages written within the answering bound are
+  published onto the runner's NATS JetStream conversation lane under
+  deterministic provider message identities so JetStream native deduplication
+  drops repeats across overlapping or restarted scans; an addressed message
+  older than the answering bound (discovered between a previously saved
+  watermark and the start of the answering bound) is not published for
+  answering and is named to the operator via anomaly notification without
+  maintaining a 30-day persistent missed-message ledger in
+  `instrukt events status`
   (`project/instrukt/spec/feature/company/conversations`).
 - Slack's retention, the app's access and Slack's rate limits are its only
   limits; in a large workspace it runs long, in the background.
@@ -349,10 +354,11 @@ When instrukt has something for one person alone, such as a sign-in link
 with `chat.postMessage` and the bot token to that person's Slack id, which
 Slack delivers in the person's direct messages with the agent. It is never
 posted in a channel or a thread, whichever conversation the person was in.
-Slack's `ratelimited`, a server error and a failed connection are retried;
-every other error Slack answers for that call fails the delivery, and the
-connector never posts the message anywhere else. Such a message is no answer:
-it starts no turn and is not delivered to the agent.
+A call the outside gate answers with a wait is retried: Slack's
+`ratelimited`, Slack unavailable, a failed request or connection, and a token
+Slack refuses. Every other error Slack answers for that call fails the
+delivery, and the connector never posts the message anywhere else. Such a
+message is no answer: it starts no turn and is not delivered to the agent.
 
 Each such message is posted with Slack message metadata whose `event_type` is
 `instrukt_private`, and the connector reads conversation history with that
@@ -363,6 +369,56 @@ of every range the connector reads, the first of a conversation, a later one
 and one read again after a restart, before what accompanies a message is
 captured and framed. The connector also keeps the channel and the time Slack
 gives each such message it posted.
+
+### Reachable targets and direct outreach
+
+The Slack connector implements the provider-neutral target listing and target
+resolution contract of `project/instrukt/spec/domain/company` exclusively under
+the existing bot scopes declared in `### The Slack app` — requiring no
+additional scope (`im:write` is not added) and no reinstall of existing Slack
+apps:
+
+- **Target listing (`list_targets`):**
+  - Lists reachable channels by paginating `users.conversations`
+    (`types=public_channel,private_channel`, `exclude_archived=true`,
+    `limit=200`, with a hard page bound) under `channels:read` and
+    `groups:read`, returning every non-archived channel the bot belongs to with
+    `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
+  - Lists full workspace members by paginating `users.list` (`limit=200`, with
+    a hard page bound) under `users:read` and `users:read.email`, filtering
+    every user object through the exact full-member admission predicate of
+    `### Who is answered` (excluding deactivated accounts, bots, Slackbot,
+    guests, and external workspace users) and normalizing each supplied email
+    address to lowercase.
+- **Target resolution (`resolve_target`):**
+  - **Email:** Normalizes to lowercase, calls `users.lookupByEmail` under
+    `users:read.email`, and verifies the returned user record through the
+    full-member admission predicate (`### Who is answered`). `users_not_found`,
+    deactivated users, bots, guests, and users outside the installed workspace
+    refuse as `TargetError::NotFound`. A verified full member resolves to their
+    Slack user ID as the opaque `conversation` target (`is_direct = true`).
+  - **Channel (`#channel`):** Paginates `users.conversations`
+    (`types=public_channel,private_channel`, `exclude_archived=true`) and
+    matches channel names case-insensitively, returning the channel ID
+    (`is_direct = false`) or refusing as `TargetError::NotFound` when the
+    channel does not exist, is archived, or the bot has not been invited to it.
+  - **Raw conversation identifier fallback:** Splits an optional
+    `<channel>/<thread_ts>` pair (validating `thread_ts` when present), checks
+    `conversations.info` under `channels:read`, `groups:read`, and `im:read`,
+    refuses archived or unjoined channels/groups (`is_member != true`), and for
+    direct-message channels (`is_im = true`) verifies `channel.user` through
+    `users.info` and the full-member admission predicate before admitting the
+    target.
+- **Ordinary DM and channel outreach posting:** Direct outreach posts through
+  the ordinary `### Posting` path (`chat.postMessage` with `markdown_text` and
+  no `instrukt_private` metadata) under the existing `chat:write` scope. When
+  the resolved `conversation` is a verified Slack user ID (from email
+  resolution), Slack routes `chat.postMessage(channel: <user_id>)` to that
+  member's 1:1 direct message channel natively without calling
+  `conversations.open`. Because no `instrukt_private` metadata is attached, the
+  outreach post remains visible as conversation context when a member addresses
+  the agent in that direct message or channel (`### What reaches the agent`).
+
 
 ## Use cases
 
@@ -393,8 +449,6 @@ Then the agent receives that message's text with the most recent messages writte
 Given people have been talking in a channel without the agent
 When someone tags the agent for the first time there
 Then the agent receives that message with the most recent messages before it
-When the first context read of a reply fails and its late root reaches the agent before the retry
-Then the retry includes intervening context and does not send the delivered root again
 ```
 
 ### UC-SL4: Talk to the agent directly without tagging it
@@ -460,20 +514,22 @@ remain opaque to runner. No new required scope is introduced.
 - The agent's earlier answers come back among the accompanying messages as
   Slack returns their text, which can differ from what the agent wrote.
 - Multiple named Slack apps may serve one company home when declared under distinct `connectors.<name>` entries with `kind: slack`.
-- Two people with the same name look alike to the agent.
+- Workspace members whose Slack records carry email addresses are distinguished
+  by canonical email in conversation envelopes; only entries whose provider
+  record carries no email address remain distinguished by display name or Slack
+  ID alone.
 - Slack does not promise the order in which it sends messages. A message that
-  reaches instrukt after a later-written one of its conversation keeps its own
-  turn: before the later one when that has not been delivered yet, after it
-  otherwise. What accompanies the later one was read when it arrived and is
-  not read again, so it can hold the earlier message, which the agent then
-  sees there and as its own turn.
-- An upgraded database can identify previously delivered addressed messages.
-  Accompanying messages delivered before their Slack timestamps were kept can
-  reappear in context. A Slack message can also reappear after its receipt's
-  retention window expires.
+  reaches instrukt after a later-written one of its conversation still gets its
+  own turn, and may also appear in the accompanying context fetched from Slack
+  for the later message.
+- Accompanying context is fetched from Slack up to `context_messages` with no
+  per-message receipt tracking; an earlier message within that window can
+  reappear in accompanying context across retries, out-of-order arrivals, or
+  runner restarts.
 
 ## See Also
 
+- [project/instrukt/adr/0001-slack-socket-mode-transport](../../../adr/0001-slack-socket-mode-transport.md)
 - [project/instrukt/spec/feature/company/conversations](conversations.md)
 - [project/instrukt/spec/feature/configuration/company-homes](../configuration/company-homes.md)
 - https://docs.slack.dev/apis/events-api/using-socket-mode/ — Slack's Socket Mode: the app opens the connection and acknowledges each envelope.
@@ -489,3 +545,5 @@ remain opaque to runner. No new required scope is introduced.
 - https://docs.slack.dev/reference/methods/conversations.replies/ — thread read-back with `include_all_metadata` and the applicable history scope.
 - https://docs.slack.dev/reference/methods/chat.postMessage/#post-to-a-direct-message-channel — a bot posts in its direct messages with a person by passing the person's user id as the channel, with `chat:write`.
 - https://docs.slack.dev/reference/methods/assistant.threads.setStatus/ — the status line: its text, its two-minute limit and its removal when the app replies.
+- https://docs.slack.dev/reference/methods/users.list/ — paginated workspace user listing with `users:read` and `users:read.email`.
+- https://docs.slack.dev/reference/methods/users.lookupByEmail/ — email-to-user lookup under `users:read.email` (`users_not_found` when absent or deactivated).

@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+expression: "String::from_utf8_lossy(&result.get_output().stderr)"
+---
+instrukt: company history cannot join the operator search bus; search locally or from its host

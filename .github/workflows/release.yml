@@ -1,3 +1,12 @@
+# A declared local variant of InstruktAI/workflows
+# (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions).
+# InstruktAI/workflows v1.3.1 has no multi-target Rust binary release builder
+# and no intelligence-operated-release. The way back: release-through-shared-
+# workflow (#268) adopts intelligence-operated-release for stable, and the
+# multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
+# when a second Rust binary repository needs it.
+#
+# Publishes the stable release of a pushed v<version> tag.
 name: release
 
 on:
@@ -20,33 +29,17 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  # The full macOS suite, which no pull request runs, on the tagged revision:
+  # a red run blocks this release (project/instrukt/policy/testing).
+  macos:
+    uses: ./.github/workflows/macos.yml
+
   build:
-    needs: [validate, checks]
-    name: build ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: build
-        run: cargo build --release --locked --bin instrukt --target ${{ matrix.target }}
-      - name: package
-        run: scripts/package-release.sh "$GITHUB_REF_NAME" ${{ matrix.target }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: instrukt-${{ matrix.target }}
-          path: instrukt-*.tar.gz
+    needs: [validate, checks, macos]
+    uses: ./.github/workflows/build-release.yml
+    with:
+      ref: ${{ github.ref }}
+      release_label: ${{ github.ref_name }}
 
   publish:
     needs: [validate, build]

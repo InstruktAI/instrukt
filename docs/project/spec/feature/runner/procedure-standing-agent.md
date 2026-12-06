@@ -29,8 +29,10 @@ or for an external fact the reacting computer
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). A project home uses that
 computer's registered project checkout; a company home uses that computer's
 `~/.instrukt/companies/<name>/`
-(`project/instrukt/spec/feature/configuration/company-homes`); platform uses its
-registered instrukt checkout. Platform and company-home enablement use the
+(`project/instrukt/spec/feature/configuration/company-homes`); platform uses the
+platform's machine-local execution home on that computer so platform standing
+agents activate and operate even when no local `instrukt` development checkout
+is registered there. Platform and company-home enablement use the
 machine's global events setting; the execution checkout's project override
 governs that project's events, rather than platform or company responsibilities.
 A general or domain procedure declaring company home has one responsibility per
@@ -387,6 +389,15 @@ Then its thread leaves the active list and stays findable and reachable
 And the next activation wakes that same thread without a new generation
 ```
 
+### UC-PSA31: Activate a platform standing agent without a local instrukt checkout
+
+```gherkin
+Given an operator's computer has no local instrukt development checkout registered and holds an enabled published platform standing procedure
+When a matching local platform event arrives on that computer
+Then the standing agent starts in the platform's machine-local execution home with its procedure assignment and receives the event
+And no unrelated project checkout or company home substitutes for it and the agent acquires no company context
+```
+
 ## Known caveats
 
 - Person homes and their execution are unavailable. Source UC-PSA8's company
@@ -404,6 +415,7 @@ And the next activation wakes that same thread without a new generation
 ## See Also
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runner/procedure-subscription-routing](procedure-subscription-routing.md)
 - [project/instrukt/spec/feature/runner/procedure-event-delivery](procedure-event-delivery.md)
 - [project/instrukt/spec/feature/runner/session-continuity](session-continuity.md)

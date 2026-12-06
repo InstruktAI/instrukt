@@ -34,8 +34,9 @@ runner owns dispatch, and the configured runtime owns conversations.
   owns what its approval gate requires.
 
 **Intent check**
-: The first non-author recipient's recorded check that an intent version
-  faithfully reflects its originating conversation.
+: An optional attributed stamp binding an `input` version digest to its
+  checking actor and a supplied conversation reference when present
+  (`project/instrukt/spec/feature/work/approvals`).
 
 **Verification disposition**
 : A stamp recording what is established about a candidate commit's live
@@ -71,8 +72,11 @@ runner owns dispatch, and the configured runtime owns conversations.
   the only copy of the todo. Nothing reflected is read back as work state.
 
 **People's control**
-: An approval, a change request or a hold a person exercises on a todo's
-  issue, entering the record as that person's attributed change, once.
+: A comment addressing the todo's orchestrator on a todo's reflected issue or
+  pull request (handed over once with bounded, HTML-stripped, safety-screened
+  thread context, from which the orchestrator records any owner-only approval
+  or change request) or an `on-hold` label action on its issue, each entering
+  the record as that person's attributed change, once.
 
 **Eval fingerprint**
 : The identity of the process-document set in force when evidence is stamped.
@@ -103,8 +107,7 @@ runner owns dispatch, and the configured runtime owns conversations.
 
 **Revision**
 : A later version of a commit's head verdict, recorded by the session that
-  recorded the current one in a turn that no review request for that commit
-  opened.
+  recorded the current one.
 
 **Handed-over approval**
 : A head verdict its reviewing session returned and did not record, entered by
@@ -136,21 +139,26 @@ runner owns dispatch, and the configured runtime owns conversations.
   boundaries.
 - **Published contracts:** the `instrukt todo` record and artifact surfaces,
   `instrukt todo update <slug> --unclaim` for releasing the execution claim,
-  `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo stamp <slug> --build-started`,
+  `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo reply <slug> --comment <comment-key>`
+  for author-App orchestrator replies on GitHub, `instrukt todo stamp <slug> --build-started`,
   `--finalize-ready`, verdict stamps, verification disposition stamps
-  (`--verification`) and `--prd-approved` / `--task-approved`
-  with `--by human|peer [--session <runtime:id>]`; evidence read capabilities for workflow, and
+  (`--verification`), `--prd-approved` / `--task-approved` with `--by human
+  [--session <runtime:id>]` (refused during GitHub-mention turns), and
+  `--prd-approved` / `--task-approved` / `--request-changes <prd|task>` with
+  `--github-comment <comment-key>`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
 - **Allowed dependencies:** configuration supplies project settings; publication supplies
-  published eval provenance; workflow and runner record evidence through
-  work’s mutation contract; the configured runtime supplies session and conversation references;
+  published eval provenance, and the projects a home publishes with their
+  checkout paths, which the evaluation report reads; workflow and runner record evidence through
+  work’s mutation contract; runtime supplies session references (`project/instrukt/spec/domain/runtime`);
   GitHub is the required surface reflection writes to and people's controls
   are read from, and holds no copy of the record; the project's git remote
   receives the published work branch; the runner supplies the event-log
-  append the finalize-ready stamp uses, and the fleet-attention contract its
-  status, hold and attempt changes call. Standing-agent event delivery
-  is optional and is not the work record.
+  append the finalize-ready stamp uses, the fleet-attention contract its
+  status, hold and attempt changes call, and the fleet query and fleet
+  membership record the evaluation report covers other computers through.
+  Standing-agent event delivery is optional and is not the work record.
 - **Implementation roots:** the `instrukt-todos` crate.
 
 The GitHub boundary also answers for adding a company
@@ -167,6 +175,27 @@ around them is repository's company home adoption. Configuration and
 repository reach them through interfaces core declares and the CLI wires, so
 core imports nothing of this crate.
 
+For a company's knowledge proposals the GitHub boundary also answers whether
+any pull request of the repository, open or closed, has a commit as its head,
+and opens a pull request for a branch into the canonical branch under the
+proposal pull-request credential, the identity the `company-agent` role
+selects (`project/instrukt/spec/feature/work/github-apps`, Company
+repositories).
+
+- **Idempotency:** it opens one only after answering that no open pull
+  request of that branch exists. A crash between the two leaves GitHub as the
+  record, and a repeated ask opens no second one.
+- **Content:** the title is fixed wording naming the branch. The body states
+  in fixed words that the change was asked of the company's agent, followed
+  by the commits' messages inside a fence longer than any run of backticks in
+  them, so nothing in them mentions anyone or renders as markup.
+- **Credential:** a readiness of its own for a company repository, apart
+  from automatic review's, verified by requesting exactly its permissions
+  (`project/instrukt/spec/feature/work/github-apps`, Company repositories).
+
+When to open one, under which role's identity, and whether a closed pull
+request rules a head out, are the runner's decisions.
+
 One-off work retains its reviewed-head report for the integrator; no direct-main notes mechanism exists.
 
 Work also owns review evidence for exact commits that no todo's record
@@ -175,10 +204,30 @@ which of them is current for a commit, their publication as the reviewer
 bot's pull-request review and review status, and their transfer to another
 computer. `instrukt review record`, `exempt`, `show`, `export` and `import`
 are their published contract
-(`project/instrukt/spec/feature/work/github-apps`). Which commits are owed a
-review and which review requests exist is the runner's decision, whether a
-candidate's content is covered is workflow's, and how a head is reviewed is its
-review procedure's.
+(`project/instrukt/spec/feature/work/github-apps`); the exemption an author
+chooses when committing reaches the same admission from `instrukt repo commit`,
+through the core-declared interface the CLI wires
+(`project/instrukt/spec/domain/repository`). Which pull-request heads are
+owed a review and which review requests exist is the runner's decision,
+whether a candidate's content is covered and what follows an uncovered commit
+is workflow's, and how a head is reviewed is its review procedure's.
+
+Work also answers whether a project's local work record claims a linked
+worktree path or a local branch name for any `active`, `iceboxed`, or
+`delivered` todo (`removed` todos are terminal and own neither; structural
+holders have no lifecycle and own neither), through the runner-declared
+`TodoWorkspaceOwnership` interface implemented by `instrukt-todos` and wired
+unconditionally by the CLI. Worktree
+matching inspects the project's matching `session_bindings.worktree` rows and
+compares canonicalized paths (canonicalizing the path, or its longest existing
+ancestor plus relative suffix when absent on disk, rather than relying on exact
+SQL string equality); branch matching checks `todos.branch` and
+`session_bindings.branch`. Both queries use the local state database's uniform
+lock-free, non-migrating read contract (`project/instrukt/spec/feature/work/state-database`:
+never taking `state/writer.lock`, never migrating on disk or in memory, never
+creating files on disk, refusing an older schema directing to `instrukt install`,
+and never calling GitHub; a computer with no local state database owns no
+worktree or branch).
 
 ## Canonical fields
 
@@ -308,7 +357,7 @@ record changes lead to are the runner's (`project/instrukt/spec/domain/runner`).
 - **Stamps** — `project/instrukt/spec/feature/work/stamps` — retain
   attributed evidence for approval, workflow and evaluation goals.
 - **Approvals** — `project/instrukt/spec/feature/work/approvals` —
-  authorize reviewed outcomes and hand off checked intent.
+  authorize reviewed outcomes and record optional attributed intent-check stamps.
 - **State database** — `project/instrukt/spec/feature/work/state-database`
   — read the local work record while instrukt writes and keep the last
   completed state through an interrupted write.
@@ -347,9 +396,23 @@ owning design snippet or decision record is declared.
   operational tables live in work's state database, under its writer lock and
   migrations; the runner owns their meaning and is their only writer. The
   runner's history store lies outside it, with its own file, lock and
-  migrations (`project/instrukt/spec/feature/runner/history`). History reaches
-  the state database only to move earlier history out of it, through work's
-  open, its migrations and its space reclamation.
+  migrations (`project/instrukt/spec/feature/runner/history`). History does
+  not reach the state database.
+- **Publication → work (evaluation report)** — customer-supplier. The
+  evaluation report reads the projects this home publishes and their checkout
+  paths from publication state, on the asking computer and on each answering
+  one.
+- **Runner → work (fleet evaluation)** — customer-supplier. The evaluation
+  report on the asking computer reads the fleet membership record and sends
+  its request to the computers it covers through the runner's fleet query,
+  receiving each answer or why there is none
+  (`project/instrukt/spec/domain/runner`).
+- **Work → runner (fleet evaluation)** — customer-supplier. Work answers an
+  evaluation request from this computer's own record and publication state
+  through the evaluation-answer interface the runner declares and the CLI
+  wires; the runner returns the answer unread. What an answer holds, which
+  computers a report covers and how answers pool are work's
+  (`project/instrukt/spec/feature/work/eval-report`).
 - **Work → docs** — customer-supplier. Work supplies pending todo-slug existence
   through the core-declared interface wired by the CLI.
 - **Work → repository** — customer-supplier. Work supplies todo existence
@@ -363,19 +426,23 @@ owning design snippet or decision record is declared.
   finding no longer covers, and publishes what is outstanding to the pull
   requests the runner observed.
 - **Runner → work (automatic review)** — customer-supplier. The runner supplies
-  a commit's review requests with their standing and pinned base, which input
-  opened the turn a session has in progress when it offers a revision, and a
-  named session's conversation; work consults them when it admits a head
-  verdict.
+  a commit's review requests with their standing and pinned base; work consults
+  them when it admits a head verdict.
 
 
 - **Work → runner (requested review)** — customer-supplier. Work answers
-  whether a commit's head verdict stands here, with the session that recorded
-  its current version, or was handed off, with the export that handed it off,
-  and which pinned base it admits the commit's verdict against; the runner
-  consults this when it admits a requested review
-  (`project/instrukt/spec/feature/runner/requested-review`). Work admits the
-  requested reviewer's verdict under its own rules.
+  whether a commit's head verdict stands here (with its current version number
+  and recording session) or was handed off, which pinned base it admits the
+  commit's verdict against, and which commit's standing verdict has a version
+  matching a prior report's digest (`commit_with_report`); the runner consults
+  this when `instrukt review start` admits and routes an ask
+  (`project/instrukt/spec/feature/runner/requested-review`). Work persists
+  verdicts in `state/instrukt.db` and appends `runner.review_recorded` to
+  `events` in the same transaction.
+- **Work → runner (knowledge proposals)** — customer-supplier. Through its
+  GitHub boundary work answers the readiness of the proposal pull-request
+  credential and whether any pull request has a commit as its head, and opens
+  a proposal's pull request under that credential; the runner decides when.
 
 
 - **Work → workflow (review coverage)** — customer-supplier. Work answers which
@@ -385,8 +452,10 @@ owning design snippet or decision record is declared.
   that answer alone, and reads a candidate's result from it together with the
   review status.
 
-- **Runner** — its runtime anti-corruption layer supplies session and conversation
-  references; work stores these without translating native runtime mechanics.
+- **Runtime → work** — customer-supplier. The runtime bounded context supplies
+  session references through its neutral adapter boundary
+  (`project/instrukt/spec/domain/runtime`); work stores these without
+  translating native runtime mechanics or reading a runtime database.
 - **GitHub** — anti-corruption-layer. Reflection translates work records one
   way into issues, labels, board items, native artifacts, the published work
   branch, its pull request and reviews; the boundary translates people's
@@ -403,12 +472,36 @@ owning design snippet or decision record is declared.
   (`project/instrukt/spec/feature/work/todos`), which work performs when the
   runner asks. Work owns the attempt lock and the release; the runner owns
   when it asks.
-- **Work → runner (thread retention)** — customer-supplier. Work answers which
-  native sessions it associates with a project's todos that have not reached a
-  terminal outcome, delivered or withdrawn: the sessions its session bindings
-  hold, whatever the state of each role attempt, and the session holding each
-  such todo's execution claim. It answers from its local record, with no
-  provider call and no write, whether or not the project's code is on GitHub;
-  a project with no local record has no such sessions. The runner keeps those
-  threads (`project/instrukt/spec/feature/runner/thread-retention`). Work owns
-  which outcomes are terminal; the runner owns what it keeps.
+- **Work → runner (thread retention)** — customer-supplier. Work publishes a
+  local read-only protected-session snapshot for non-terminal todos: every
+  recorded creator that is a native session, every role binding regardless of
+  attempt standing and every execution-claim session. Its terminal-status
+  decision remains work-owned. A missing local record answers empty; an
+  unreadable record answers failure. The snapshot uses neutral recorded IDs,
+  without rewriting creation provenance or interpreting human lineage. Runner
+  refreshes this answer for its retention decision through the interface it
+  declares and work implements; it reads no work table directly
+  (`project/instrukt/spec/feature/runner/thread-retention`,
+  `sdlc/policy/domain-ownership`).
+
+- **Work → runner (ad-hoc worktree submission and reclamation)** —
+  customer-supplier. Through the runner-declared `TodoWorkspaceOwnership`
+  interface wired unconditionally by the CLI, work answers read-only and
+  lock-free whether a worktree path or local branch name belongs to a project's
+  todo record under the ownership predicate defined in Ownership boundary
+  above. The runner consumes these answers to keep todo-owned workspaces and
+  branches out of `instrukt repo submit` and ad-hoc reclamation
+  (`project/instrukt/spec/feature/runner/worktree-submission`,
+  `project/instrukt/spec/feature/runner/worktree-reclamation`).
+
+- **Runner → work (GitHub mentions)** — customer-supplier. Runner supplies
+  `runner.autostart` and live-orchestrator standing for mention routing, the
+  published `RequestValidators` contract (`request_validators`, `mentions:%`
+  namespace isolated from CI polling) for GitHub-mention surface ETags and
+  lifecycle pruning, and lock-free `runtime_inputs` provenance and
+  handover-existence queries (`read_state_within` + `active_turn.input_id`,
+  `is_mention_handed_over`) for `instrukt todo stamp --github-comment`. Work
+  owns only the single compact `github_mention_cursors` table (per-surface
+  monotonic polling watermarks and per-thread context boundaries) in
+  `state/instrukt.db` and never writes runner-owned tables directly
+  (`project/instrukt/spec/domain/context-map`).

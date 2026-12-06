@@ -12,12 +12,13 @@ parameters:
 
 ## Required reads
 
+- [general/principle/agent-boundaries](../../../../../general/principle/agent-boundaries.md)
+- [sdlc/procedure/lifecycle/review](../review.md)
+- [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/principle/design-fundamentals](../../../principle/design-fundamentals.md)
-
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [sdlc/procedure/lifecycle/work/review-build](../work/review-build.md)
-- [sdlc/policy/command-contract-read](../../../policy/command-contract-read.md)
+- [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
 
 ## Goal
 
@@ -36,7 +37,7 @@ the target.
 
 ## Steps
 
-First read the sdlc principles that apply to this work, as `instrukt docs get --domain sdlc` lists them, with `instrukt docs get`.
+First read the sdlc principles that apply to this work, as listed in the `sdlc` domain rendering.
 
 ### 1. Read context
 
@@ -49,17 +50,18 @@ First read the sdlc principles that apply to this work, as `instrukt docs get --
   the work's external systems offer for it, read from their current
   documentation (`sdlc/procedure/lifecycle/prepare/architecture`, step 1a).
   This is the baseline step 3 judges the design against.
-- In the same pass, before any design material, classify each piece of
-  durable state the PRD's outcomes require under `sdlc/policy/state-storage`
-  and place it: nature, owner, loss cost, medium, write isolation, scope and
-  lifecycle. Step 2 compares the design against this classification.
+- In the same pass, before any design material, classify each piece of state
+  the PRD's outcomes touch under `sdlc/policy/state-storage` — first judging
+  whether it earns durable persistence at all or belongs strictly in memory,
+  logs, or live transport. Step 2 compares the design against this
+  classification.
 - `instrukt todo artifacts read {slug} architecture` — the delivery reasoning
   under review.
 - Discover the complete documentation change set directly from the worktree's
   diff under `docs/` against its merge base with canonical main (covering new
   pending snippets, companions, in-body pending markers, ADRs, frontmatter
-  edits, and `index.yaml`), then read each pending snippet in its pending view
-  via `instrukt docs get <id> --target {slug}` compared with its current
+  edits, and `index.yaml`), then read each pending snippet in its
+  `--target {slug}` pending view compared with its current
   contract — the design under review is the pending material, not the live text.
 - Relevant code paths cited by the artifact.
 - Walk the governing-contracts entry points yourself before you read the
@@ -129,10 +131,13 @@ These are Critical findings even when the code would sit in the correct
 architectural layer or match an adjacent implementation pattern.
 
 Reject durable state the design leaves unclassified, and storage that breaks
-`sdlc/policy/state-storage`. Durable state that has no persisted home, or lives
-inside a derived store, is Critical. Any other breach is Important: a medium
-that does not fit the state's shape, a write-isolation unit shared with a path
-people or agents wait on, or an undeclared scope, bound or transfer.
+`sdlc/policy/state-storage` or `sdlc/policy/substrate-anchoring`. Durable state
+with no persisted home, durable state inside a derived store, unwarranted
+persistence of transient, diagnostic, or IPC state (including durable request
+receipts or queues not required by approved intent), or an unwarranted local
+outbox, pre-effect intent store, shadow mirror, or additional database for an
+external handoff is Critical. Any other storage breach (mismatched medium or
+undeclared scope, bound, or transfer) is Important.
 
 Verify that documentation edits stay within `architecture`'s structural-design
 ownership (`sdlc/procedure/lifecycle/prepare/architecture`): consequential

@@ -9,6 +9,11 @@ use support::{Project, REPOSITORY};
 fn issue_maintenance_uses_the_project_app_and_never_a_process_token() {
     let project = Project::new();
     project.create("app-record", "bug", "Verify bot attribution.");
+    assert!(
+        project.github.requests().is_empty(),
+        "bugs report must not contact GitHub"
+    );
+    project.tick();
     assert_eq!(project.github.issues(REPOSITORY).len(), 1);
     let config = project
         .env
@@ -32,8 +37,22 @@ fn rejected_credential(method: &str, endpoint: &str, body: serde_json::Value) ->
         "bug",
         "Keep accepted work through credential failure.",
     );
+    project.tick();
     let comments = project.github.comments(REPOSITORY, 1);
     let artifacts = project.github.artifacts(REPOSITORY, 1);
+    let requests_before = project.github.requests().len();
+    let written = project.ok([
+        "artifacts",
+        "write",
+        "pending-app",
+        "log",
+        "accepted locally",
+    ]);
+    assert_eq!(
+        project.github.requests().len(),
+        requests_before,
+        "artifacts write must not contact GitHub"
+    );
     project.github.respond_once(
         method,
         endpoint,
@@ -43,16 +62,17 @@ fn rejected_credential(method: &str, endpoint: &str, body: serde_json::Value) ->
             body,
         },
     );
-    let written = project.ok([
-        "artifacts",
-        "write",
-        "pending-app",
-        "log",
-        "accepted locally",
-    ]);
+    project.tick();
+    let requests_after_tick = project.github.requests().len();
+    let shown = project.ok(["show", "pending-app"]);
+    assert_eq!(
+        project.github.requests().len(),
+        requests_after_tick,
+        "todo show must not contact GitHub"
+    );
     assert_eq!(project.github.comments(REPOSITORY, 1), comments);
     assert_eq!(project.github.artifacts(REPOSITORY, 1), artifacts);
-    support::redact(&written)
+    support::redact(&format!("{written}---\n{shown}"))
 }
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 #[test]
@@ -66,18 +86,7 @@ fn an_app_identity_mismatch_keeps_accepted_work_pending() {
         )
     );
 }
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
-#[test]
-fn an_installation_actor_mismatch_keeps_accepted_work_pending() {
-    insta::assert_snapshot!(
-        "rejected-installation-actor",
-        rejected_credential(
-            "POST",
-            "/graphql",
-            serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
-        )
-    );
-}
+
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 #[test]
 fn missing_permissions_keep_accepted_work_pending() {
@@ -90,6 +99,20 @@ fn missing_permissions_keep_accepted_work_pending() {
         )
     );
 }
+
+// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
+#[test]
+fn an_installation_actor_mismatch_keeps_accepted_work_pending() {
+    insta::assert_snapshot!(
+        "rejected-installation-actor",
+        rejected_credential(
+            "POST",
+            "/graphql",
+            serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
+        )
+    );
+}
+
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 #[test]
 fn an_expired_credential_keeps_accepted_work_pending() {
@@ -102,8 +125,6 @@ fn an_expired_credential_keeps_accepted_work_pending() {
         )
     );
 }
-
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
 fn a_configured_bot_role_commits_in_a_local_repository_without_installation_access() {
@@ -130,16 +151,10 @@ fn a_configured_bot_role_commits_in_a_local_repository_without_installation_acce
     // Local attribution has no repository-installation credential dependency.
     std::fs::remove_file(env.instrukt_home().join("secrets.env")).unwrap();
     repo.write("change.md", "Local work.\n");
+    repo.git(["add", "change.md"]);
     env.instrukt(repo.path())
         .env("T3CODE_THREAD_ID", "local-author")
-        .args([
-            "repo",
-            "commit",
-            "--message",
-            "record local work",
-            "--only",
-            "change.md",
-        ])
+        .args(["repo", "commit", "--message", "record local work"])
         .assert()
         .success();
     insta::assert_snapshot!(
@@ -157,8 +172,22 @@ fn one_multi_item_reflection_reuses_authenticated_actor_facts_and_operation_cred
     for item in 0..8 {
         project.create(&format!("record-{item}"), "bug", "Reflect shared work.");
     }
+    assert!(
+        project.github.requests().is_empty(),
+        "bugs report must not contact GitHub"
+    );
+    project.tick();
     project.github.clear_requests();
-    project.ok(["update", "record-0"]);
+    // Every card changes, so the pass writes the record and the board.
+    for item in 0..8 {
+        let slug = format!("record-{item}");
+        project.ok(["update", &slug, "--hold", "--reason", "waiting"]);
+    }
+    assert!(
+        project.github.requests().is_empty(),
+        "todo update must not contact GitHub"
+    );
+    project.tick();
     assert_eq!(
         project
             .github
@@ -196,6 +225,29 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
         .success();
 
     project.tick();
+    // Second tick observes the post-publish GitHub state and caches its ETags without reposting.
+    project.tick();
+    let before_unchanged = project.github.requests().len();
+    project.tick();
+    let unchanged_requests = &project.github.requests()[before_unchanged..];
+    assert!(
+        unchanged_requests
+            .iter()
+            .any(|req| req.method == "GET" && req.path.ends_with("/pulls") && req.status == 304),
+        "unchanged PR listing reuses ETag (304): {unchanged_requests:?}"
+    );
+    assert!(
+        unchanged_requests.iter().any(|req| req.method == "GET"
+            && req.path.ends_with(&format!("/commits/{head}/statuses"))
+            && req.status == 304),
+        "unchanged commit statuses read reuses ETag (304): {unchanged_requests:?}"
+    );
+    assert!(
+        unchanged_requests.iter().any(|req| req.method == "GET"
+            && req.path.ends_with(&format!("/pulls/{pull}/reviews"))
+            && req.status == 304),
+        "unchanged PR reviews read reuses ETag (304): {unchanged_requests:?}"
+    );
     let later = project.push("feature", "two.txt");
     project.tick();
 

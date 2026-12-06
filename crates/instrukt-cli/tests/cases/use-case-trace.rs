@@ -37,7 +37,10 @@ fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: demo\nmodules:\n  blueprint: true\n",
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules:\n  todos: true\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     )
     .write(
         SPEC_PATH,

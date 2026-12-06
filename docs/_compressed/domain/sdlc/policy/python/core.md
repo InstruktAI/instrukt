@@ -1,0 +1,28 @@
+---
+source_sha256: 9ad47e49714045166c79ee8a19c634a7c54746e44c61938df368f2b1db44254d
+model: gpt-6.2-sol
+---
+- MUST type everything, every function explicit parameter/return types; no untyped dicts or implicit `Any`; structured models (dataclass, TypedDict, Protocol) for non-trivial data.
+- MUST fixed related strings use `StrEnum`, not scattered module constants/namespacing class; reference members never inline literals; never add lint/guard policing literals -- lint-as-type-substitute, enum already makes bare literal type error (`code-quality-practices`, State and Data).
+- MUST shared runtime string (`sdlc/policy/code-quality-practices`, State and Data) be `StrEnum` member for closed vocabulary | named module-level value in owner imported by every other user; single-use string stays inline; test inputs/fixtures governed by testing policy.
+- MUST modern type syntax: `list[str]`, `dict[str, int]`, `str | None`.
+- NEVER mutate inputs in place unless interface explicitly requires; validate system boundaries, keep core pure/testable.
+- PREFER dataclasses/protocols; avoid mutable defaults.
+- MUST errors part of contract: raise with context | defined Result/Option.
+- MUST operation catch specific exceptions it can act on; supervision boundary contains every unit failure (`sdlc/policy/code-quality-practices`): catch `Exception`, log with `exc_info`, continue; leave `BaseException` uncaught so `asyncio.CancelledError`, `KeyboardInterrupt`, `SystemExit` propagate; every handler logs, re-raises | converts to defined result.
+- MUST async only when I/O requires, explicit sync/async boundaries; `asyncio.gather()` for concurrency, async context managers for resources.
+- PREFER dict dispatch over long if/elif chains, bounded by declared edges.
+- MUST dynamic dispatch keys from `StrEnum`, module-level literal mapping enum members to named functions (dispatch table, event route, hook registration, handler lookup); never runtime registration, decorator side effects, `getattr`, bare string keys -- statically traversable AST/import graph/blast radius.
+- MUST generators for streaming/large data; context managers for resources.
+- MUST avoid star imports and namespacing classes.
+- MUST package `__init__.py` hold at most docstring, no imports/re-exports/implementation/import-time side effects; consumers import symbols from owner module -- import cost and owner address explicit.
+- MUST runnable package entrypoint `__main__.py`, only deferred load there for help | re-exec into right interpreter before heavy imports, local import suppression names reason.
+- MUST compose imports by job, only own job needs; `-X importtime` shows unused job cost -> split owner along job; review enforces, never lint/guard pinning import closure -- no copying around performance gate (`sdlc/principle/design-fundamentals`).
+- MUST follow project formatter/linter exactly, imports module top level; local import requires explicit project-owned exception + same-line suppression stating reason.
+- MUST narrowest same-line `noqa`, name rule and why cannot apply; never broad file-level suppression.
+- MUST conform existing naming/patterns.
+- NEVER shell out (`subprocess.run`, `subprocess.Popen`, `subprocess.call`, `os.system`, `os.popen`) when native Python solution exists; `pathlib`/`shutil` for filesystem, project git helpers (e.g. `_run_git`, `_run_git_cmd`) for git; subprocess only absent Python API/project helper, every call comment justifies native infeasibility.
+- MUST third-party service via established Python client library in process; never CLI directly or as credential helper; missing library capability = finding, no shell bridge.
+- MUST uv-managed repos invoke Python project tools through `uv run <tool> ...`; Python tooling policy governs command boundaries.
+- scope = all repository Python incl. scripts/tooling; violations refactor before merge.
+- exceptions = none; required deviation document rationale and get explicit approval.

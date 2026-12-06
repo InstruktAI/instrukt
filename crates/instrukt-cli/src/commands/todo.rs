@@ -25,12 +25,13 @@ use instrukt_todos::evidence::{
     VerificationDisposition,
 };
 use instrukt_todos::work::{
-    CreateRequest, DiffLine, ListEntry, Outcome, ReflectionStatus, Selection, StampRequest,
-    TodoAddress, TodoView, UpdateRequest, Work, describe,
+    CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, Outcome,
+    ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
+    describe,
 };
 use jiff::{SignedDuration, Timestamp};
 
-use crate::commands::todo_flow;
+use crate::commands::{todo_flow, todo_reply};
 use crate::context::Ctx;
 
 /// The recovery window `remove` reports.
@@ -70,10 +71,12 @@ enum TodoCommand {
     /// dispatching session where the record holds them. The reply omits it
     /// otherwise.
     Attempt(AttemptArgs),
-    /// Bind a reserved assignment to its native shared child.
+    /// Bind a reserved assignment to a native session.
     Bind(BindArgs),
     /// Record an attributed fact bound to evidence.
     Stamp(StampArgs),
+    /// Reply on GitHub to a comment or review thread on this todo.
+    Reply(todo_reply::ReplyArgs),
     /// List, read, write and diff a todo's artifacts.
     Artifacts(ArtifactsArgs),
     #[command(flatten)]
@@ -82,43 +85,62 @@ enum TodoCommand {
 
 #[derive(Debug, clap::Args)]
 struct AttemptArgs {
+    /// The todo's slug.
     slug: TodoSlug,
+    /// The assignment's recorded role.
     #[arg(long)]
     role: RoleName,
+    /// The procedure snippet recorded with the reservation.
     #[arg(long)]
     procedure: Option<SnippetId>,
+    /// The procedure arguments recorded with the reservation.
     #[arg(long, allow_hyphen_values = true)]
     args: Option<String>,
+    /// The brief recorded with the reservation.
     #[arg(long)]
     brief: Option<String>,
+    /// The retained attempt number for a no-start or failure record.
     #[arg(long)]
     attempt: Option<u64>,
+    /// Record that the reservation did not start.
     #[arg(long, conflicts_with="failed", requires_all=["attempt", "reason"])]
     not_started: bool,
+    /// Record the stopped attempt's failure and release.
     #[arg(long, requires_all=["attempt", "reason", "evidence"])]
     failed: bool,
+    /// The reason recorded for a no-start or failure.
     #[arg(long)]
     reason: Option<String>,
+    /// Stopped session evidence as JSON, from a file or `-` for stdin.
     #[arg(long)]
     evidence: Option<String>,
+    /// Output the assignment or attempt as JSON.
     #[arg(long)]
     json: bool,
 }
 #[derive(Debug, clap::Args)]
 struct BindArgs {
+    /// The todo's slug.
     slug: TodoSlug,
+    /// The reservation's role.
     #[arg(long)]
     role: RoleName,
+    /// The reservation's attempt number.
     #[arg(long)]
     attempt: u64,
+    /// The native session bound to the reservation.
     #[arg(long)]
     session: SessionRef,
+    /// The worktree recorded in the workspace reservation.
     #[arg(long)]
     worktree: Option<PathBuf>,
+    /// The branch recorded in the workspace reservation.
     #[arg(long)]
     branch: Option<String>,
+    /// The base commit recorded in the workspace reservation.
     #[arg(long)]
     base: Option<CommitSha>,
+    /// Output the binding as JSON.
     #[arg(long)]
     json: bool,
 }
@@ -159,26 +181,19 @@ struct CreateArgs {
     /// feature, change, bug or task.
     #[arg(long)]
     kind: TodoKind,
-    /// Create it; without this flag the admission questions are printed and
-    /// nothing is created.
+    /// Write the todo record.
     #[arg(long)]
     approved: bool,
-    /// Park work whose outcome has not converged in the icebox, outside the
-    /// lifecycle. Never for a wait on another todo (`--after`) or for
-    /// converged work waiting on a merge or release (`--hold`).
+    /// Set the initial status to iceboxed.
     #[arg(long)]
     icebox: bool,
-    /// File converged work on hold for a concrete condition outside the
-    /// project's todos, such as a one-off branch merge, a binary rollout or
-    /// an external gate; needs `--reason`. The hold commits with the todo.
-    /// Never for a wait on another todo (`--after`).
+    /// Record a dispatch hold with the todo. Requires `--reason`.
     #[arg(long, requires = "reason", conflicts_with = "icebox")]
     hold: bool,
-    /// The condition the held work waits on.
+    /// The reason recorded for the dispatch hold.
     #[arg(long, requires = "hold")]
     reason: Option<String>,
-    /// Prerequisites, comma-separated slugs: the todos this one waits on. It
-    /// is ready once they deliver; never hold or icebox it for them.
+    /// Prerequisite todos, as comma-separated slugs.
     #[arg(long, value_name = "SLUGS")]
     after: Option<String>,
     /// The group parent.
@@ -304,20 +319,50 @@ struct StampArgs {
     /// stamps) to the current evidence.
     #[arg(long, value_name = "STAMP", conflicts_with = "by")]
     carry_from: Option<u64>,
-    /// Who approved.
-    #[arg(long, value_name = "human|peer")]
+    /// Who approved: a human, the only approver of either gate.
+    #[arg(long, value_name = "human")]
     by: Option<ByArg>,
     /// The session the approval was stated in (`<runtime>:<id>`).
     #[arg(long, value_name = "RUNTIME:ID")]
     session: Option<SessionRef>,
-    /// The current `input` version is checked against its conversation.
+    /// Record a GitHub owner's decision from a live-verified mention comment
+    /// (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`).
+    #[arg(
+        long,
+        value_name = "COMMENT_KEY",
+        conflicts_with_all = ["by", "session", "carry_from"]
+    )]
+    github_comment: Option<String>,
+    /// Record changes requested on a human approval gate (`prd` or `task`),
+    /// bound to `--github-comment <comment-key>`.
+    #[arg(
+        long,
+        value_name = "prd|task",
+        requires = "github_comment",
+        conflicts_with_all = ["prd_approved", "task_approved", "by", "session", "carry_from"]
+    )]
+    request_changes: Option<GateArg>,
+    /// Optional evidence digest (or prefix) currency guard for `--github-comment`.
+    #[arg(long, value_name = "DIGEST", requires = "github_comment")]
+    digest: Option<String>,
+    /// Optional SHA-256 digest (or prefix) returned by `todo stamp` when the
+    /// triggering or cited GitHub comment's current admitted text differs from
+    /// what was delivered in this turn, confirming fresh re-interpretation.
+    #[arg(long, value_name = "DIGEST", requires = "github_comment")]
+    comment_digest: Option<String>,
+    /// Bind the current `input` version digest as checked, with optional
+    /// `--conversation` for observed originating conversation provenance.
     #[arg(long)]
     intent_checked: bool,
-    /// Return the work to preparation, with `--reason`.
+    /// Explicitly observed originating conversation (`<runtime>:<id>`) for
+    /// `--intent-checked`.
+    #[arg(long, value_name = "RUNTIME:ID", requires = "intent_checked")]
+    conversation: Option<SessionRef>,
+    /// Record a kickback and invalidate the affected plan review.
     #[arg(long, requires = "reason")]
     kickback: bool,
-    /// The reason a kickback, unresolved diagnosis, failed outcome or peer
-    /// approval records.
+    /// The reason a kickback, unresolved diagnosis or failed outcome
+    /// records.
     #[arg(long)]
     reason: Option<String>,
     /// Architecture is skipped for this reason.
@@ -335,20 +380,20 @@ struct StampArgs {
     /// The build starts from the current plan.
     #[arg(long)]
     build_started: bool,
-    /// The build is complete at the work branch's head.
+    /// Record build completion at the current commit.
     #[arg(long)]
     build_complete: bool,
-    /// Setup or finalizer work is committed and ready for handoff.
+    /// Record completion and release the caller's bound attempt, if present.
     #[arg(long)]
     role_complete: bool,
     /// The current deferrals are processed.
     #[arg(long)]
     deferrals_processed: bool,
-    /// The work branch's head is handed to integration.
+    /// Record the exact head that passed the integration handoff checks.
     #[arg(long)]
     finalize_ready: bool,
-    /// A live verification disposition of the candidate at the clean head,
-    /// bound to the current `verification-findings` report.
+    /// Record a verification disposition for the current commit and
+    /// `verification-findings` digest.
     #[arg(long, value_name = "pass|fail|blocked|tier_0_skip|hotfix_deferred")]
     verification: Option<VerificationArg>,
     /// The tracked follow-up todo a hotfix deferral names.
@@ -360,8 +405,7 @@ struct StampArgs {
     /// A task execution's result.
     #[arg(long, value_name = "success|error")]
     task_outcome: Option<OutcomeArg>,
-    /// The scheduled occurrence a firing start or outcome concerns
-    /// (RFC 3339), as the run's opening message names it.
+    /// The scheduled occurrence associated with a firing start or outcome.
     #[arg(long, value_name = "RFC 3339")]
     occurrence: Option<jiff::Timestamp>,
 }
@@ -378,7 +422,7 @@ enum ArtifactsCommand {
     List { slug: TodoAddress },
     /// An artifact's current content.
     Read { slug: TodoAddress, name: String },
-    /// Append a version to an artifact.
+    /// Append a version to an artifact; a write that changes nothing records none.
     Write {
         slug: TodoSlug,
         name: String,
@@ -445,7 +489,13 @@ enum VerificationArg {
 #[value(rename_all = "snake_case")]
 enum ByArg {
     Human,
-    Peer,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum GateArg {
+    Prd,
+    Task,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -471,6 +521,11 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     if !enabled {
         bail!("the todos module is off; switch it on with `modules.todos: true` in instrukt.yaml");
     }
+    if let Some(finding) = config::validate_todos_screening(&ctx.home, root.as_deref())
+        .context("cannot validate screening configuration for todos")?
+    {
+        bail!("{}: {}", finding.key, finding.message);
+    }
     let command = match args.command {
         TodoCommand::Flow(command) => return todo_flow::run(command, ctx),
         command => command,
@@ -478,26 +533,40 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let Some(root) = root else {
         bail!("the work record belongs to a project; run this inside its git repository");
     };
+    let env = crate::wiring::environment(ctx)?;
+    let runtimes = crate::runtimes::registry();
     let work = Work::new(
         ctx.home.clone(),
-        crate::wiring::environment(ctx)?,
+        env.clone(),
         ctx.clock.shared(),
-    );
+        runtimes.clone(),
+    )
+    .with_github(ctx.github.clone());
     let project = work.project_at(&root)?;
     let session = Session {
         work: &work,
         project: &project,
         cwd: ctx.cwd.clone(),
     };
-    // A local read closes no work transaction, so no approval attention
-    // is owed after it, and it waits on no writer.
+    // Approval attention runs only after a committed local write.
     let writes = command.can_change_the_record();
     let result = session.dispatch(command, ctx);
     if writes
-        && let Err(error) =
-            instrukt_runner::deliver_approval_attention(&ctx.home, Some(&work), ctx.clock.now())
+        && result.is_ok()
+        && let Err(error) = instrukt_runner::deliver_approval_attention(
+            &ctx.home,
+            &env,
+            &runtimes,
+            Some(&work),
+            ctx.clock.now(),
+        )
     {
         tracing::warn!(event="approval_attention_pending",error=%error);
+    }
+    if writes {
+        // What the command recorded is announced at once, after the approval
+        // attempt released the dispatch lock the runner delivers under.
+        instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
     }
     result
 }
@@ -505,11 +574,10 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 impl TodoCommand {
     /// Whether the command can change the work record, and so be followed
     /// by approval attention: every command but the reads of the local
-    /// record alone. `show` refreshes from GitHub, where an approver's
-    /// command can be recorded.
+    /// record alone (`list`, `show`, and `artifacts list|read|diff`).
     fn can_change_the_record(&self) -> bool {
         match self {
-            TodoCommand::List(_) => false,
+            TodoCommand::List(_) | TodoCommand::Show(_) | TodoCommand::Reply(_) => false,
             TodoCommand::Artifacts(args) => match &args.command {
                 ArtifactsCommand::List { .. }
                 | ArtifactsCommand::Read { .. }
@@ -517,7 +585,6 @@ impl TodoCommand {
                 ArtifactsCommand::Write { .. } => true,
             },
             TodoCommand::Create(_)
-            | TodoCommand::Show(_)
             | TodoCommand::Update(_)
             | TodoCommand::Freeze(_)
             | TodoCommand::Unfreeze(_)
@@ -691,8 +758,7 @@ impl Session<'_> {
                             )?
                             .message
                         }
-                        None if args.role.as_str() == "setup" => brief,
-                        None => bail!("a non-setup reservation requires --procedure"),
+                        None => brief,
                     };
                     let configuration = config::Configuration::load_at(&ctx.home, &ctx.cwd)?;
                     let env = crate::wiring::environment(ctx)?;
@@ -734,6 +800,7 @@ impl Session<'_> {
                 Ok(ExitCode::SUCCESS)
             }
             TodoCommand::Stamp(args) => self.stamp(args, ctx),
+            TodoCommand::Reply(args) => todo_reply::run(work, project, args, ctx),
             TodoCommand::Artifacts(args) => self.artifacts(args.command, ctx),
             TodoCommand::Flow(command) => todo_flow::run(command, ctx),
         }
@@ -764,12 +831,13 @@ impl Session<'_> {
             hold: args.hold.then(|| args.reason.unwrap_or_default()),
         };
         if request.kind == TodoKind::Bug {
-            bail!(
-                "a bug is not created as ordinary work: report it through the bug front door, `instrukt bugs report '<description>'`, which puts the questions to face before anything is filed"
-            );
+            bail!("bug records are created by `instrukt bugs report '<description>'`");
         }
         if !args.approved {
-            ctx.out.text(&admission(&args.slug))?;
+            ctx.out.line(&format!(
+                "No todo created for `{}`. Pass --approved to write the record.",
+                args.slug
+            ))?;
             return Ok(ExitCode::SUCCESS);
         }
         let outcome = self.work.create(self.project, request)?;
@@ -837,6 +905,18 @@ impl Session<'_> {
     }
 
     fn stamp(&self, args: StampArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        if let Some(comment_key) = args.github_comment.as_deref() {
+            let gh_request = github_comment_stamp_request(&args, comment_key)?;
+            let outcome =
+                self.work
+                    .stamp_from_github_comment(self.project, &args.slug, &gh_request)?;
+            ctx.out.line(&format!(
+                "stamped {}: {}",
+                args.slug,
+                fact(&outcome.value.fact)
+            ))?;
+            return reflection(ctx, &outcome);
+        }
         let request = stamp_request(&args)?;
         let events = crate::wiring::event_log(ctx)?;
         let outcome = self.work.stamp(
@@ -902,6 +982,59 @@ impl Session<'_> {
     }
 }
 
+fn github_comment_stamp_request(
+    args: &StampArgs,
+    comment_key: &str,
+) -> anyhow::Result<GitHubCommentStampRequest> {
+    if args.verdict.is_some()
+        || args.phase.is_some()
+        || args.intent_checked
+        || args.kickback
+        || args.architecture_skipped.is_some()
+        || args.diagnosis_settled
+        || args.diagnosis_unresolved
+        || args.drift_reviewed.is_some()
+        || args.build_started
+        || args.build_complete
+        || args.role_complete
+        || args.deferrals_processed
+        || args.finalize_ready
+        || args.verification.is_some()
+        || args.task_firing_started
+        || args.task_outcome.is_some()
+        || args.reason.is_some()
+    {
+        bail!(
+            "`--github-comment` goes only with `--prd-approved`, `--task-approved`, or `--request-changes <prd|task>` (and optional `--digest`); GitHub approvals retain the owner's comment words from GitHub, not `--reason`"
+        );
+    }
+    let mut kinds = Vec::new();
+    if args.prd_approved {
+        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Prd));
+    }
+    if args.task_approved {
+        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Task));
+    }
+    if let Some(gate) = args.request_changes {
+        kinds.push(GitHubDecisionKind::RequestChanges(match gate {
+            GateArg::Prd => ApprovalGate::Prd,
+            GateArg::Task => ApprovalGate::Task,
+        }));
+    }
+    match kinds.len() {
+        1 => Ok(GitHubCommentStampRequest {
+            kind: kinds.remove(0),
+            comment_key: comment_key.to_owned(),
+            digest_prefix: args.digest.clone(),
+            comment_digest_prefix: args.comment_digest.clone(),
+        }),
+        0 => bail!(
+            "`--github-comment` requires `--prd-approved`, `--task-approved`, or `--request-changes <prd|task>`"
+        ),
+        _ => bail!("one stamp records one fact; name a single gate decision"),
+    }
+}
+
 fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
     let mut forms: Vec<StampRequest> = Vec::new();
     let reason = || args.reason.clone().unwrap_or_default();
@@ -919,16 +1052,13 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
             forms.push(StampRequest::CarriedApproval { gate, from });
             continue;
         }
-        let by = match args.by {
-            Some(ByArg::Human) => ApprovedBy::Human,
-            Some(ByArg::Peer) => ApprovedBy::Peer,
-            None => bail!(
-                "an approval names who approved with `--by human|peer`, or carries one with `--carry-from <stamp>`"
-            ),
+        let Some(ByArg::Human) = args.by else {
+            bail!(
+                "an approval names who approved with `--by human`, or carries one with `--carry-from <stamp>`"
+            );
         };
         forms.push(StampRequest::Approval {
             gate,
-            by,
             session: args.session.clone(),
             reasoning: args.reason.clone(),
         });
@@ -939,7 +1069,9 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
         bail!("`--by` and `--carry-from` go with `--prd-approved` or `--task-approved`");
     }
     if args.intent_checked {
-        forms.push(StampRequest::IntentChecked);
+        forms.push(StampRequest::IntentChecked {
+            conversation: args.conversation.clone(),
+        });
     }
     if args.kickback {
         forms.push(StampRequest::Kickback { reason: reason() });
@@ -1074,24 +1206,6 @@ fn tier(arg: TierArg) -> Tier {
     }
 }
 
-/// The admission questions `create` prints without `--approved`
-/// (`sdlc/policy/todo-creation-discipline`, "Decide before creating").
-fn admission(slug: &TodoSlug) -> String {
-    format!(
-        "Before filing `{slug}`, face these questions; then run the same command with --approved:
-- Is the work already covered? Read `instrukt todo list` and the `input` of each plausible match.
-- Does a small addition belong in an existing todo that has not started build?
-- Has the intended outcome converged, with every contract preparation consumes authored and reviewed? If not, file it with --icebox.
-- Does converged work wait on something? Place it by what it waits on:
-  - on other todos: --after <slugs>; it is ready once they deliver.
-  - on a concrete condition outside the project's todos (a one-off branch merge, a binary rollout, an external gate): --hold --reason <condition>.
-  Never use --hold or --icebox for a wait on another todo, nor --icebox for converged work waiting on a merge or release.
-- Is it documentation-only? That executes in context and needs no todo.
-- Does a defect claim name the contract it breaks and cite the occurrence?
-"
-    )
-}
-
 /// The reflection line every change prints.
 pub(crate) fn reflection<T>(ctx: &mut Ctx, outcome: &Outcome<T>) -> anyhow::Result<ExitCode> {
     for path in &outcome.docs_changed {
@@ -1173,12 +1287,6 @@ fn render_view(
         }
     }
     out.push(format!("reflection: {}", reflection_word(&view.reflection)));
-    if let instrukt_todos::work::GitHubRead::NotRead(reason) = &view.github {
-        out.push(format!(
-            "GitHub not read ({}): shown as this computer records it; what people did on the issue since its last read is applied by the next read",
-            describe(reason)
-        ));
-    }
     if let Some(issue) = view.issue {
         out.push(format!("issue: #{issue}"));
     }
@@ -1358,11 +1466,16 @@ fn render_view(
     }
     for stamp in &record.stamps {
         stamps.push(format!(
-            "  #{} {} {} — by {}{}{}{}",
+            "  #{} {} {} — by {}{}{}{}{}",
             stamp.sequence,
             time(stamp.at),
             fact(&stamp.fact),
             actor(&stamp.actor),
+            stamp
+                .source_comment_key
+                .as_ref()
+                .map(|k| format!(" ({k})"))
+                .unwrap_or_default(),
             stamp
                 .role
                 .as_ref()
@@ -1506,8 +1619,11 @@ fn fact(fact: &StampFact) -> String {
             target,
             carried_from,
             reasoning,
+            decision_words,
+            source_comment_url,
+            writers,
         } => format!(
-            "{} approved by {} — {target}{}{}",
+            "{} approved by {} — {target}{}{}{}{}{}",
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
@@ -1520,15 +1636,34 @@ fn fact(fact: &StampFact) -> String {
                 .as_ref()
                 .map(|c| format!(", carried from {c}"))
                 .unwrap_or_default(),
+            source_comment_url
+                .as_ref()
+                .map(|u| format!(", source {u}"))
+                .unwrap_or_default(),
+            writers
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| format!(", writers {}", w.join(", ")))
+                .unwrap_or_default(),
             reasoning
                 .as_ref()
                 .map(|r| format!(" — reason: {r}"))
+                .unwrap_or_default(),
+            decision_words
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| format!(" — words: {w}"))
                 .unwrap_or_default()
         ),
         StampFact::IntentChecked {
             input,
             conversation,
-        } => format!("intent checked — input {input} against conversation {conversation}"),
+        } => match conversation {
+            Some(conversation) => {
+                format!("intent checked — input {input} against conversation {conversation}")
+            }
+            None => format!("intent checked — input {input}"),
+        },
         StampFact::Kickback {
             reason,
             input,
@@ -1580,7 +1715,18 @@ fn fact(fact: &StampFact) -> String {
             role,
             attempt,
             ..
-        } => format!("role complete — {role}/{attempt} head {head}"),
+        } => {
+            let mut text = "role complete".to_owned();
+            if let (Some(role), Some(attempt)) = (role, attempt) {
+                use std::fmt::Write as _;
+                let _ = write!(text, " — {role}/{attempt}");
+            }
+            if let Some(head) = head {
+                use std::fmt::Write as _;
+                let _ = write!(text, " head {head}");
+            }
+            text
+        }
         StampFact::BuildComplete { head } => format!("build complete — head {head}"),
         StampFact::DeferralsProcessed { deferrals } => {
             format!("deferrals processed — deferrals {deferrals}")
@@ -1621,8 +1767,11 @@ fn fact(fact: &StampFact) -> String {
             gate,
             target,
             reason,
+            source_comment_url,
+            writers,
+            ..
         } => format!(
-            "changes requested on {}: {reason}{}",
+            "changes requested on {}: {reason}{}{}{}",
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
@@ -1630,8 +1779,25 @@ fn fact(fact: &StampFact) -> String {
             target
                 .as_ref()
                 .map(|t| format!(" — {t}"))
+                .unwrap_or_default(),
+            source_comment_url
+                .as_ref()
+                .map(|u| format!(", source {u}"))
+                .unwrap_or_default(),
+            writers
+                .as_ref()
+                .filter(|w| !w.is_empty())
+                .map(|w| format!(", writers {}", w.join(", ")))
                 .unwrap_or_default()
         ),
+        StampFact::WorkGateHeld { plan } => match plan {
+            Some(plan) => format!("work gate held — plan {plan}"),
+            None => "work gate held — fast track".to_owned(),
+        },
+        StampFact::WorkGateReleased { plan } => match plan {
+            Some(plan) => format!("work gate released — plan {plan}"),
+            None => "work gate released — fast track".to_owned(),
+        },
     }
 }
 

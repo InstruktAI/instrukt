@@ -1,11 +1,14 @@
 ---
-source_sha256: ae27e1289cf8d1aac66278350eab689990e6cda795523c9e4a2e7f774abeae6b
-model: claude-opus-5-5
+source_sha256: 679c0e3c0b5b24eec936b764e09c38369481e93d9b7f6d2d3b85b36313c65901
+model: gpt-6.2-astra
 ---
-- MUST trust agents; gate only harm restoring state cannot repair: interference (two agents, one object) | contract changed under executor -- rest is brief's direction.
-- NEVER meet irreversible mutation with permission rule; repair state layer (versioning, soft removal) -- gate makes it permanent.
-- MUST read object (holder, phase), NEVER caller rank -- rank drifts.
-- MUST name refusal's door (sanctioned path keeping invariant); on refusal stop, tell someone -- door is path, not decision.
-- focus = brief's operation set, cheap; integrity = interference/contract, on object, no human bypass; involvement record = audit only.
-- NEVER block live human direction via eligible authoring session with agent conflict rules -- process authority governs.
-- MUST widen object model when invariant inexpressible, NEVER add call site -- missing dimension.
+- trust = default for platform agents, not reward, NEVER withdraw merely because agent might err.
+- MUST gate only harm state restoration cannot repair: interference (two agents acting on same object -> formed reasoning irrecoverable) | contract violation (contract changes beneath executing party -> performed work irrecoverable).
+- MUST place all other direction in brief, NEVER gate judgment (`general/principle/intelligence-boundaries`).
+- CLI/ledger/store = neutral surfaces of fact; MUST record only observed provenance, never inferred/fabricated; help describes verbs and records; choreography, roles, turn-state in briefs/procedures, NEVER tool code/gates.
+- MUST engineer state reversibility: version durable records, soft removals; irreversible mutation = defect to repair, never permission rule; gate cannot compensate.
+- MUST read object ownership/phase not caller rank/role/job; missing object dimension -> widen model not add call site.
+- focus = operations declared alongside brief, cheap to change, violation refused call; integrity = object-enforced interference/contract violation, harm unrecoverable.
+- NEVER bypass integrity for human presence: no suspending active lock, overwriting another workspace, changing contract under running worker; involvement audit never authorization (`general/policy/human-involvement-recording`).
+- NEVER use autonomous-agent conflict rules (unsupervised session changing own judging process) to block live human direction routed through an eligible authoring session under its process authority contract (`general/policy/human-contract`, `sdlc/policy/process-change-authority`).
+- MUST refusal name sanctioned door satisfying invariant honestly (release claim | reopen contract phase), NEVER suspend invariant; on refusal stop and tell someone, read door; door sanctioned path not sanctioned decision, escalate when needed.

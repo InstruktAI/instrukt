@@ -167,27 +167,12 @@ fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS5
-#[test]
-fn native_discussion_directs_agents_to_the_membership_commands() {
-    let p = Tracked::new(false);
-    let out = p
-        .env
-        .run(p.repo.path(), ["config", "get", "runtime.discuss"])
-        .success();
-    insta::assert_snapshot!(
-        "native-discussion-instruction",
-        String::from_utf8_lossy(&out.get_output().stdout)
-    );
-    assert_eq!(p.rt.calls().len(), 0);
-}
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS6
 #[test]
 fn an_unset_runtime_is_the_compiled_one() {
     let p = Tracked::new(false);
     std::fs::write(
         p.env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\n",
+        "schema_version: 13\n",
     )
     .unwrap();
     p.env
@@ -858,7 +843,6 @@ fn planner_attempt_output(crew: &workflow::Crew, slug: &str) -> String {
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-// spec: project/instrukt/spec/feature/work/todos UC-TD7
 #[test]
 fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
     let crew = workflow::Crew::new();
@@ -871,23 +855,6 @@ fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
         .create(slug, "change", "Carry resolved native inputs.");
     insta::assert_snapshot!(
         "native-selection-facts",
-        planner_attempt_output(&crew, slug)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS26
-#[test]
-fn native_delegation_translates_antigravity_effort_to_thought_level() {
-    let crew = workflow::Crew::new();
-    let slug = "antigravity-effort";
-    common::agent_profiles(
-        &crew.project.env,
-        "default: {order: [antigravity], tier: standard}\nprofiles:\n  antigravity:\n    standard: [{model: gemini-3.8-flash-high, effort: xhigh}]\n",
-    );
-    crew.project
-        .create(slug, "change", "Translate Antigravity effort natively.");
-    insta::assert_snapshot!(
-        "antigravity-native-effort-option",
         planner_attempt_output(&crew, slug)
     );
 }
@@ -1086,48 +1053,6 @@ fn legacy_key_only_thread_is_reused_after_a_lost_start() {
     assert_eq!(sessions[0]["title"], key);
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS13
-#[test]
-fn a_titleless_persisted_request_retries_with_its_original_key_only_title() {
-    let p = Tracked::new(true);
-    change(&p, "old-start");
-    let fake = FakeT3::create(&p.env);
-    fake.flag("start-failure", true);
-    p.tick();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        p.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let encoded: String = db
-        .query_row("SELECT request FROM runtime_bindings", [], |r| r.get(0))
-        .unwrap();
-    let current: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-    let mut old: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/runtime-start-v14.json")).unwrap();
-    for (field, value) in old.as_object_mut().unwrap() {
-        *value = current[field].clone();
-    }
-    let key = old["key"].as_str().unwrap().to_owned();
-    db.execute("UPDATE runtime_bindings SET request=?1", [old.to_string()])
-        .unwrap();
-    db.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
-    crate::common::recreate_pre_v40_listing_copies(&db);
-    db.pragma_update(None, "user_version", 14).unwrap();
-    p.tick();
-    let normalized: String = db
-        .query_row("SELECT request FROM runtime_bindings", [], |r| r.get(0))
-        .unwrap();
-    let normalized: serde_json::Value = serde_json::from_str(&normalized).unwrap();
-    assert_eq!(normalized["title"], key);
-    fake.flag("start-failure", false);
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.title("s1"), key);
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count("s1"), 1);
-}
-
 fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, String) {
     let p = Tracked::new(true);
     change(&p, "native-parser");
@@ -1266,258 +1191,7 @@ fn an_older_public_placement_proof_is_normalized_before_binding() {
     assert_eq!(fake.message_count(&id), 1);
 }
 
-/// The binding of session `id` as the state database records it.
-fn previous_driver_binding(p: &Tracked, id: &str) -> serde_json::Value {
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        p.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let evidence: String = db
-        .query_row(
-            "SELECT evidence FROM session_bindings WHERE session=?1",
-            [format!("t3:{id}")],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let mut binding: serde_json::Value = serde_json::from_str(&evidence).unwrap();
-    let mut old: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/native-placement-v14.json")).unwrap();
-    for (field, value) in old.as_object_mut().unwrap() {
-        *value = binding["native_placement"][field].clone();
-    }
-    binding["native_placement"] = old;
-    binding
-}
-fn retain_previous_driver_input(p: &Tracked, id: &str) {
-    let old = previous_driver_binding(p, id);
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        p.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    db.execute(
-        "UPDATE session_bindings SET evidence=?1,display_title=NULL WHERE session=?2",
-        instrukt_core::state_db::rusqlite::params![old.to_string(), format!("t3:{id}")],
-    )
-    .unwrap();
-    db.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
-    crate::common::recreate_pre_v40_listing_copies(&db);
-    db.pragma_update(None, "user_version", 14).unwrap();
-}
-/// The readable title the binding of session `id` carries after
-/// conversion.
-fn retained_driver_title(p: &Tracked, id: &str) -> serde_json::Value {
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        p.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let evidence: String = db
-        .query_row(
-            "SELECT evidence FROM session_bindings WHERE session=?1",
-            [format!("t3:{id}")],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let evidence: serde_json::Value = serde_json::from_str(&evidence).unwrap();
-    evidence["native_placement"]["title"].clone()
-}
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-#[test]
-fn previous_readable_driver_resumes_after_its_local_conversion() {
-    let (p, fake, id, tree, title) = deliberate_preparation();
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", &id)
-        .args(["todo", "update", "native-parser", "--unclaim"])
-        .assert()
-        .success();
-    retain_previous_driver_input(&p, &id);
-    p.env
-        .run(p.repo.path(), ["sessions", "list", "--all", "--json"])
-        .success();
-    assert_eq!(retained_driver_title(&p, &id), title);
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count(&id), 2);
-    assert_eq!(fake.title(&id), title);
-}
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
-#[test]
-fn renamed_previous_readable_driver_recovers_its_original_phase_title() {
-    let (p, fake, id, tree, title) = deliberate_preparation();
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", &id)
-        .args([
-            "todo",
-            "update",
-            "native-parser",
-            "--slug",
-            "renamed-native-parser",
-            "--unclaim",
-        ])
-        .assert()
-        .success();
-    retain_previous_driver_input(&p, &id);
-    p.env
-        .run(p.repo.path(), ["sessions", "list", "--all", "--json"])
-        .success();
-    assert_eq!(retained_driver_title(&p, &id), title);
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count(&id), 2);
-    assert_eq!(fake.title(&id), title);
-}
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
-#[test]
-fn previous_driver_uses_retained_runtime_title_when_its_request_is_unknown() {
-    let (p, fake, id, tree, title) = deliberate_preparation();
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", &id)
-        .args(["todo", "update", "native-parser", "--unclaim"])
-        .assert()
-        .success();
-    p.tick();
-    fake.consume(&id);
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        p.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let (unknown, observed): (bool, String) = db
-        .query_row(
-            "SELECT request IS NULL,display_title FROM runtime_bindings WHERE session=?1",
-            [format!("t3:{id}")],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert!(unknown);
-    assert_eq!(observed, title);
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", &id)
-        .args([
-            "todo",
-            "update",
-            "native-parser",
-            "--slug",
-            "renamed-native-parser",
-            "--unclaim",
-        ])
-        .assert()
-        .success();
-    retain_previous_driver_input(&p, &id);
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count(&id), 3);
-    assert_eq!(fake.title(&id), title);
-}
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-#[test]
-fn previous_driver_conversion_preserves_native_identity_after_a_relabel() {
-    let (p, fake, id, tree, title) = deliberate_preparation();
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", &id)
-        .args(["todo", "update", "native-parser", "--unclaim"])
-        .assert()
-        .success();
-    retain_previous_driver_input(&p, &id);
-    let key = title.rsplit(" · ").next().unwrap();
-    let changed = format!("Unexpected label · {key}");
-    fake.change(&id, "title", changed.clone().into());
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count(&id), 2);
-    assert_eq!(fake.title(&id), changed);
-    fake.change(&id, "title", title.into());
-    p.tick();
-    assert_eq!(fake.message_count(&id), 2);
-}
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
-#[test]
-fn previous_whole_key_driver_still_resumes_after_a_rename() {
-    let (p, fake, id, tree, title) = deliberate_preparation();
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", &id)
-        .args([
-            "todo",
-            "update",
-            "native-parser",
-            "--slug",
-            "renamed-native-parser",
-            "--unclaim",
-        ])
-        .assert()
-        .success();
-    retain_previous_driver_input(&p, &id);
-    let key = title.rsplit(" · ").next().unwrap().to_owned();
-    fake.change(&id, "title", key.clone().into());
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count(&id), 2);
-    assert_eq!(fake.title(&id), key);
-}
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
-#[test]
-fn a_previous_bound_runtime_request_is_normalized_before_retained_pickup() {
-    let p = Tracked::new(true);
-    change(&p, "old-bound-runtime");
-    p.tick();
-    let fake = FakeT3::create(&p.env);
-    let tree = fake.worktree("s1");
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        p.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let encoded: String = db
-        .query_row(
-            "SELECT request FROM runtime_bindings WHERE session=?1",
-            [format!("t3:{}", fake.native_id("s1"))],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let current: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-    let mut old: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/runtime-start-v14.json")).unwrap();
-    for (field, value) in old.as_object_mut().unwrap() {
-        *value = current[field].clone();
-    }
-    let key = old["key"].as_str().unwrap().to_owned();
-    db.execute(
-        "UPDATE runtime_bindings SET request=?1 WHERE session=?2",
-        [old.to_string(), format!("t3:{}", fake.native_id("s1"))],
-    )
-    .unwrap();
-    db.execute_batch("CREATE TABLE runtime_starts (runtime TEXT NOT NULL,semantic_key TEXT NOT NULL,project TEXT,kind TEXT NOT NULL,subject TEXT NOT NULL,checkout TEXT NOT NULL,brief TEXT NOT NULL,request TEXT NOT NULL,begun_at TEXT NOT NULL,reported INTEGER NOT NULL,resolved_at TEXT,resolved_by TEXT,resolution TEXT,state TEXT NOT NULL,PRIMARY KEY(runtime,semantic_key)); ALTER TABLE runtime_bindings DROP COLUMN generation; ALTER TABLE runtime_bindings DROP COLUMN start_key; ALTER TABLE runtime_bindings DROP COLUMN replaced_session; ALTER TABLE runtime_bindings DROP COLUMN legacy_modes; ALTER TABLE connected_conversations DROP COLUMN display_title; DROP TABLE runtime_generations;").unwrap();
-    crate::common::recreate_pre_v40_listing_copies(&db);
-    db.pragma_update(None, "user_version", 14).unwrap();
-    fake.change("s1", "title", key.clone().into());
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", fake.native_id("s1"))
-        .args(["todo", "update", "old-bound-runtime", "--unclaim"])
-        .assert()
-        .success();
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count("s1"), 2);
-    assert_eq!(fake.title("s1"), key);
-    let normalized: String = db
-        .query_row(
-            "SELECT request FROM runtime_bindings WHERE session=?1",
-            [format!("t3:{}", fake.native_id("s1"))],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let normalized: serde_json::Value = serde_json::from_str(&normalized).unwrap();
-    assert_eq!(normalized["title"], key);
-}
-
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS28
+// spec: project/instrukt/spec/feature/runtime/t3 UC-SS28
 #[test]
 fn a_pickup_whose_launch_answers_before_its_worktree_is_prepared_is_accepted_in_that_worktree() {
     let p = Tracked::new(true);
@@ -1643,7 +1317,7 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     c.slack.direct("D30", "USTEVEN", "Who signs it off?");
     let successor = c.wait_for_new_session(&before);
     assert_eq!(c.runtime.project_id(&successor), own);
-    c.finish_turn(&successor, 0, "NOOP");
+    c.finish_turn(&successor, 0, "");
     wait("the work reaches the successor", || {
         c.runtime.message_count(&successor) == 2
     });
@@ -1651,6 +1325,7 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     c.finish_turn(&successor, 1, "Ada signs it off.");
     wait("the second answer", || {
         c.slack.posts_beginning("Ada signs it off.") == 1
+            && c.conversations().conversations.is_empty()
     });
     // A running bound thread in the ancestor project keeps the work pending
     // and receives none of it; the runner reports the thread and the

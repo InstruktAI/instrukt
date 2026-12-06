@@ -23,7 +23,7 @@
 //!   and its [`PositionSchema`] (`schema.yaml`), parsed with the keys
 //!   each position allows; the root rules and a position's schema
 //!   resolve to the [`EffectiveSchema`] each snippet is held to;
-//! - [`BaselineManifest`]s, [`ThirdPartyDoc`]s and whether a reference resolves
+//! - [`BaselineManifest`]s and whether a reference resolves
 //!   ([`Corpus::resolves`]).
 //!
 //! Rendering — the read pipeline's text steps, shared by `docs get` and by
@@ -75,7 +75,6 @@
 //! under the position's [`heading`] with every snippet's headings demoted
 //! ([`demote_headings`]).
 
-mod _company;
 mod _corpus;
 mod _directives;
 mod _finding;
@@ -83,6 +82,7 @@ mod _fold;
 mod _frontmatter;
 mod _identity;
 mod _index_check;
+pub(crate) use _index_check::{position_index_findings, position_index_findings_in_lens};
 mod _markers;
 mod _position;
 mod _refs;
@@ -90,6 +90,7 @@ mod _render;
 mod _retrieval;
 mod _schema;
 mod _selection;
+mod _standalone;
 pub(crate) use _selection::responsibilities;
 mod _text;
 mod _transfer;
@@ -97,13 +98,8 @@ mod _validate;
 
 use std::path::PathBuf;
 
-pub(crate) use _company::{
-    CompanyDocument, CompanyFrontmatter, CompanyPath, CompanyReference, CompanyText,
-    company_document, company_paths, company_references,
-};
 pub use _corpus::{
-    BaselineManifest, Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, ThirdPartyDoc,
-    Version, View,
+    BaselineManifest, Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, Version, View,
 };
 pub(crate) use _directives::unsupported_directives;
 pub use _finding::{Finding, FindingCode, Notice, NoticeCode};
@@ -120,7 +116,7 @@ pub use _position::{
 };
 pub use _refs::{RefTarget, Reference};
 pub(crate) use _render::render_unit_body;
-pub use _render::{ConfigRefusal, RenderContext, Rendered, Values, render};
+pub use _render::{ConfigRefusal, RenderContext, Rendered, Values, fenced, render};
 pub use _retrieval::{DomainRequest, GetRequest, IndexRequest, Reading, get, get_domain, index};
 pub use _schema::{
     EffectiveSchema, FolderSchema, Imposer, REQUIRED_READS, SEE_ALSO, SchemaSection, schema,
@@ -128,6 +124,10 @@ pub use _schema::{
 pub use _selection::{
     Entry, InFull, Listing, Named, Selection, closure_command, demote_headings,
     domain_reference_line, heading, reference_line,
+};
+pub use _standalone::{
+    CompanyBody, DomainBody, StandaloneBody, StandaloneDocument, StandalonePosition,
+    StandaloneRequest, StandaloneSelection, admit_standalone, resolve_skill_values,
 };
 pub use _text::Directive;
 pub use _transfer::{TransferOutcome, transfer_pending};
@@ -227,6 +227,8 @@ use crate::publication::PublicationStateError;
 /// these are.
 #[derive(Debug, thiserror::Error)]
 pub enum DocsError {
+    #[error(transparent)]
+    UnitResolution(Box<crate::publication::PublicationError>),
     #[error(transparent)]
     StateDb(#[from] crate::state_db::StateDbError),
     #[error(transparent)]

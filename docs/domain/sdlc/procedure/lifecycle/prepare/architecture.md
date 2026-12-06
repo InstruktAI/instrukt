@@ -12,11 +12,12 @@ parameters:
 
 ## Required reads
 
+- [general/principle/agent-boundaries](../../../../../general/principle/agent-boundaries.md)
 - [general/principle/intelligence-boundaries](../../../../../general/principle/intelligence-boundaries.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [sdlc/policy/command-contract-read](../../../policy/command-contract-read.md)
+- [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
 
 ## Goal
 
@@ -114,7 +115,7 @@ routing above). Record delivery reasoning and ephemeral tactic decisions in the
 
 ## Steps
 
-First read the sdlc principles that apply to this work, as `instrukt docs get --domain sdlc` lists them, with `instrukt docs get`.
+First read the sdlc principles that apply to this work, as listed in the `sdlc` domain rendering.
 
 ### 1. Load context
 
@@ -150,14 +151,16 @@ Read:
 Before choosing a mechanism, settle two things from the substrate, as
 `general/principle/grounding` directs:
 
-- **Each piece of state the design needs.** Name who decides it, how often it
-  changes, and where the platform already keeps facts of that kind — a
-  configuration fact, a domain store's record, a runtime coordination value —
-  and place it there. A fact decided by intent and changed by a deliberate act
-  is configuration, whatever component reads it. Durable state the design
+- **Each piece of state the design needs.** First determine whether it earns
+  durable persistence at all under `sdlc/policy/state-storage` — transient,
+  diagnostic, and inter-component IPC state stay ephemeral in memory, logs, or
+  live transport. For durable state, name who decides it, how often it changes,
+  and where the platform already keeps facts of that kind — a configuration
+  fact, a domain store's record, a runtime coordination value — and place it
+  there. A fact decided by intent and changed by a deliberate act is
+  configuration, whatever component reads it. Durable state the design
   introduces, relocates or changes is classified and placed under
-  `sdlc/policy/state-storage`: its nature, owner and loss cost, then the
-  medium, write isolation, scope and lifecycle that follow from them.
+  `sdlc/policy/state-storage`.
 - **Each external system the design depends on.** Inventory the primitives it
   offers for the problem: where state can live and who may change it, what
   guarantees its writes give, how it delivers events, and what identity and
@@ -166,6 +169,13 @@ Before choosing a mechanism, settle two things from the substrate, as
 Then name the existing in-system path that already does the nearest job and
 the external primitive each part of the design rests on. The design builds
 only what neither provides.
+
+Where the project's architecture design names a home for a cross-cutting
+concern — how something is delivered, retried, queued, scheduled or stored —
+that home is the existing path for it. The design uses it and names it under
+**Governing paradigms**. A concern that design marks as having no home is a
+separately-owned platform gap: return it, and build no mechanism for it inside
+this delivery.
 
 ### 2. Reason through the architecture
 
@@ -202,7 +212,7 @@ read it. Neither restates the other; live contracts are not decision journals:
 | ------- | ---------------- |
 
 | **Governing contracts** | The section `preparation-artifact-quality` requires: each contract the walk reaches that bears on the work, and how the design honours it or why it departs. |
-| **Governing paradigms** | For each concern the design touches, the paradigm that governs it, and where every operation callers see sits within it with what those callers wait for. A structural decision follows `preparation-artifact-quality` (Structural decisions carry architecture review). |
+| **Governing paradigms** | For each concern the design touches, the paradigm that governs it, the home the project's architecture design names for it where it names one, and where every operation callers see sits within it with what those callers wait for. A structural decision follows `preparation-artifact-quality` (Structural decisions carry architecture review). |
 | **Target preservation** | Which approved outcomes and constraints the architecture must preserve, and where implementation reality pressures them. |
 | **Current and intended state** | What exists now, what approved pending work credibly changes, and where those sources reinforce or conflict. |
 | **Brownfield reconciliation** | The services, modules, events, surfaces, and patterns touched; which are reused, adapted, replaced, or retired, with reasons tied to the target. |

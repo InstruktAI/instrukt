@@ -38,7 +38,11 @@ and readable at the level of behavior rather than implementation.
    stakeholder of the product achieves, stated in the stakeholder's own terms,
    that the product owner can accept or reject a release on. Subfunctions and
    internal mechanics are written as the spec's prose contract (rules,
-   invariants, refusal conditions, tables) and get no use case. A refusal, an
+   invariants, refusal conditions, tables) and get no use case. Both the prose
+   contract and the use cases contract software state and observable tool
+   behavior only (`general/principle/intelligence-boundaries`): agent-to-agent
+   coordination, role handoffs, and workflow choreography belong in
+   `docs/domain/sdlc/procedure/` procedures and briefs, never in a feature spec. A refusal, an
    ordinary outage, or a failure with a recorded occurrence or dangerous path
    (`sdlc/concept/defect-evidence`) that threatens a goal is an extension of that
    goal's use case. Crash and interleaving matrices are mechanism, never extensions;
@@ -69,10 +73,10 @@ shared owner. If no single owner can be named, stop authoring and resolve
 the boundary first. Ownership is decided per use case, not once per spec: a
 spec correctly placed under its context still admits no scenario whose
 predicate another context decides. Before authoring a scenario, read the spec
-of every context whose outcome its `Then` clauses assert —
+of every context whose outcome its `Then` clauses assert — find them with
 `instrukt docs index --areas spec` (the default view includes this project's
 specs; use `instrukt docs index --project <slug>` for a named project's), then
-`instrukt docs get <id>`, with `--target <slug>` when the owner is pending. A
+read each spec (using `--target <slug>` when the owner is pending). A
 feature spec carries no list of cross-context references: a claim about who
 decides what between two contexts belongs in the owning context's domain spec
 (`sdlc/spec/domain-spec`, Ownership boundary), and a dependency on another

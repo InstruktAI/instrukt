@@ -1,4 +1,5 @@
-//! Docs commands: `instrukt docs validate|schema|fold|index|get|render|plugin|units`.
+//! Docs commands: `instrukt docs validate|schema|fold|index|get|render|units|budget`, and
+//! the hidden CI plumbing `instrukt docs skills`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,7 +11,7 @@ use instrukt_core::docs::{
 use instrukt_core::git;
 use instrukt_core::ids::{ProjectSlug, TodoSlug};
 use instrukt_core::publication::{
-    self, CompanyName, PlannedFile, RepositoryView, UnitWork, UnitsOutcome, UnitsReport,
+    self, PlannedFile, RepositoryView, UnitWork, UnitsOutcome, UnitsReport,
 };
 
 use crate::context::Ctx;
@@ -67,49 +68,44 @@ enum DocsCommand {
     /// Render the repository's root `AGENTS.md` from its working tree.
     ///
     /// The root `AGENTS.md` is rendered from the repository's entry index —
-    /// `docs/project/index.yaml` in a project, `docs/index.yaml` in a company
-    /// home — and what the working tree holds, nothing else: no home,
+    /// `docs/project/index.yaml`, in a project and a company's repository
+    /// alike — and what the working tree holds, nothing else: no home,
     /// publication or configuration is read, so a fresh clone and the binary
     /// are enough. Writes the rendering when it differs, removes each
-    /// `AGENTS.md` instrukt rendered that is no longer rendered (any below
-    /// the root, and the root's where no entry index exists), and prints one
-    /// line per file changed, then each finding and each notice. A finding
-    /// leaves its file as it is and fails the run. Stages nothing.
+    /// `AGENTS.md` instrukt rendered that is no longer rendered — any below
+    /// the root, and the root's only where the project layer declares no
+    /// company repository and `docs/project/index.yaml` is absent, or where
+    /// there is no root `instrukt.yaml` and no `docs/index.yaml` — and prints
+    /// one line per file changed, then each finding and each notice. An
+    /// unreadable root `instrukt.yaml` is a finding that renders and removes
+    /// nothing. A finding leaves its file as it is and fails the run. Stages
+    /// nothing.
     ///
     /// With `--check`, writes nothing: prints the root file when it differs
     /// from its rendering or is missing, each rendering no longer rendered
-    /// and each finding, and exits non-zero when it prints any.
+    /// and each finding, and exits non-zero when it prints any. Skills and
+    /// their catalog are published by CI, never by this command.
     Render(RenderArgs),
-    /// Render the company's Claude plugin from the repository's working tree.
+    /// Render every skill of the repository from its working tree: CI
+    /// plumbing, hidden from help.
     ///
-    /// The company's skill `skills/<key>/` is rendered from the company
-    /// index `docs/index.yaml`, the documents it selects, the key and the
-    /// name given here and what the working tree holds, nothing else: no
-    /// home, publication or configuration is read, so a fresh clone and the
-    /// binary are enough. Writes each file of the skill whose content
-    /// differs, removes each file under `skills/<key>/` that the rendering
-    /// does not hold, sets the plugin's entry, which is its manifest, in
-    /// `.claude-plugin/marketplace.json`, creating the catalog where there
-    /// is none, then prints the plugin's version and one line per file
-    /// changed. The version is kept when the rendering equals what the
-    /// folder holds and its last number is raised otherwise. A finding
-    /// leaves every file as it is and fails the run. Stages nothing.
-    ///
-    /// With `--check`, writes nothing: prints each file that differs from
-    /// the rendering or is missing, each file a rendering would remove and
-    /// each finding, and exits non-zero when it prints any.
-    ///
-    /// With `--validate`, writes nothing and compares no file: prints each
-    /// finding and exits non-zero only when there is one, so a branch whose
-    /// plugin is behind its documents passes.
-    Plugin(PluginArgs),
+    /// Renders each skill-enabled domain position and, in a company's
+    /// repository, the company's skill into `skills/<name>/`, sets each
+    /// managed entry of `.claude-plugin/marketplace.json`, and removes the
+    /// folder and entry of a present domain whose index turns skill
+    /// publication off. Stages and commits nothing. With `--check`, writes
+    /// nothing and names each file a rendering would change; with
+    /// `--validate`, writes nothing, compares no file and reports each
+    /// finding.
+    #[command(hide = true)]
+    Skills(SkillsArgs),
     /// Report which compressed units of the repository need writing.
     ///
     /// Reads the working tree alone — no home, publication, configuration,
     /// database or network, so a fresh clone and the binary are enough — and
-    /// writes nothing. Names each source an entrypoint index inlines whose
+    /// writes nothing. Names each source in compression scope whose
     /// unit under `docs/_compressed/` is stale or missing, with the source's
-    /// canonical id or company document path, its file, where its unit
+    /// canonical id, its file, where its unit
     /// belongs and the `source_sha256` a renewed unit declares; each
     /// orphaned unit; and each finding that keeps a unit from standing in
     /// for its source.
@@ -127,6 +123,29 @@ enum DocsCommand {
     /// `finding` is one of `unreadable`, `link`, `reserved-folder`,
     /// `forbidden-directive`, `configured-values` and `references`.
     Units(UnitsArgs),
+    /// Measure capped runtime entrypoints from this checkout alone.
+    ///
+    /// Uses project defaults with no machine layer, runtime session, home or
+    /// network, and writes nothing. Reports byte sizes and declared caps;
+    /// structural or configuration findings suppress invalid measurements.
+    /// Exits non-zero for any finding or cap overrun, independently of units,
+    /// validation and rendering.
+    ///
+    /// With `--target <slug>`, the checkout is evaluated as that todo will
+    /// deliver it, its pending documentation in the checkout applied.
+    ///
+    /// With `--json`, prints the complete report.
+    Budget(BudgetArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct BudgetArgs {
+    /// Print the report as one JSON object.
+    #[arg(long)]
+    json: bool,
+    /// Evaluate the checkout as this todo will deliver it.
+    #[arg(long, value_name = "SLUG")]
+    target: Option<TodoSlug>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -140,15 +159,7 @@ struct UnitsArgs {
 }
 
 #[derive(Debug, clap::Args)]
-struct PluginArgs {
-    /// The company's key: the name of the plugin and of its skill, and the
-    /// skill's folder under `skills/`.
-    #[arg(long, value_name = "KEY")]
-    key: ProjectSlug,
-    /// The name people write the company by, as one line: the skill's title
-    /// and the plugin's author.
-    #[arg(long, value_name = "NAME")]
-    name: CompanyName,
+struct SkillsArgs {
     /// Write nothing; report each file a rendering would change and each
     /// finding.
     #[arg(long, conflicts_with = "validate")]
@@ -175,9 +186,6 @@ struct IndexArgs {
     /// design, spec, adr (comma-separated).
     #[arg(long, value_delimiter = ',', value_name = "TYPE", value_parser = taxonomy)]
     areas: Vec<Taxonomy>,
-    /// Add the third-party documentation section.
-    #[arg(long)]
-    third_party: bool,
     /// Only snippets this todo delivers or has pending changes for.
     #[arg(long, value_name = "SLUG")]
     target: Option<TodoSlug>,
@@ -191,8 +199,10 @@ struct GetArgs {
     /// Snippet ids, as `instrukt docs index` lists them.
     #[arg(required_unless_present = "domain", value_name = "ID")]
     ids: Vec<String>,
-    /// Read one delivered snippet with every transitive required read and
-    /// what the domains they name show in full, in one pass.
+    /// Read one delivered snippet with its transitive required reads and named
+    /// domains in one pass, substituting current compressed units and omitting
+    /// ambient `general` baseline reads for non-`general` roots (plain
+    /// `docs get <ID>` always renders full prose).
     #[arg(long, conflicts_with = "target")]
     closure: bool,
     /// Read the documentation as this todo will deliver it.
@@ -247,9 +257,65 @@ pub fn run(args: DocsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         DocsCommand::Index(args) => index(args, ctx),
         DocsCommand::Get(args) => get(args, ctx),
         DocsCommand::Render(args) => render(&args, ctx),
-        DocsCommand::Plugin(args) => plugin(&args, ctx),
+        DocsCommand::Skills(args) => skills(&args, ctx),
         DocsCommand::Units(args) => units(&args, ctx),
+        DocsCommand::Budget(args) => budget(&args, ctx),
     }
+}
+
+fn budget(args: &BudgetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let root = git::worktree_root(&ctx.cwd)?.unwrap_or_else(|| ctx.cwd.clone());
+    let report = publication::check_budget(&root, args.target.as_ref())?;
+    if args.json {
+        ctx.out.json(&serde_json::json!({
+            "passed": report.passed(),
+            "entrypoints": report.entrypoints.iter().map(|entry| serde_json::json!({
+                "runtime": entry.runtime,
+                "bytes": entry.bytes,
+                "cap": entry.cap,
+                "over_budget": entry.over_budget(),
+            })).collect::<Vec<_>>(),
+            "findings": report.findings.iter().map(|finding| serde_json::json!({
+                "runtime": finding.runtime,
+                "path": finding.path,
+                "finding": finding.kind.code(),
+                "detail": finding.kind.detail(),
+            })).collect::<Vec<_>>(),
+        }))?;
+    } else {
+        for entry in &report.entrypoints {
+            let status = if entry.over_budget() {
+                "over budget"
+            } else {
+                "fits"
+            };
+            ctx.out.line(&format!(
+                "{}: {} B / {} B ({status})",
+                entry.runtime, entry.bytes, entry.cap
+            ))?;
+        }
+        for finding in &report.findings {
+            let runtime = finding
+                .runtime
+                .as_ref()
+                .map(|runtime| format!("{runtime}: "))
+                .unwrap_or_default();
+            ctx.out.line(&format!(
+                "{runtime}{}: {}: {}",
+                finding.path,
+                finding.kind.code(),
+                finding.kind.detail()
+            ))?;
+        }
+        if report.entrypoints.is_empty() && report.findings.is_empty() {
+            ctx.out.line("No capped runtime entrypoints.")?;
+        }
+    }
+    Ok(if report.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// The exit status of an inspection that names work and no finding.
@@ -394,49 +460,55 @@ fn render(args: &RenderArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     })
 }
 
-/// Renders the company's plugin from the working tree, or with `--check`
-/// reports what that would change, or with `--validate` reports only what
-/// it finds.
-fn plugin(args: &PluginArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+/// Renders every skill of the repository from its working tree (the hidden
+/// CI plumbing `instrukt docs skills`), or with `--check` reports what that
+/// would change, or with `--validate` reports only what it finds. A failure
+/// part-way through writing reports each completed effect, then the failing
+/// path and cause, and fails.
+fn skills(args: &SkillsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    const COMMAND: &str = "instrukt docs skills";
     let root = git::worktree_root(&ctx.cwd)?.unwrap_or_else(|| ctx.cwd.clone());
-    if args.validate {
-        let findings = publication::validate_plugin(&root, &args.key, &args.name)?;
-        for finding in &findings {
-            ctx.out.line(&finding.to_string())?;
-        }
-        return Ok(if findings.is_empty() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
-    }
-    let plan = publication::plan_plugin(&root, &args.key, &args.name)?;
+    let plan = publication::plan_skills(&root)?;
     let mut failed = !plan.findings.is_empty();
     if args.check {
-        // What differs is named wherever it is known, findings or not: the
-        // plugin's files with its drift, the catalog with its entry.
-        let (writes, removals) = plan.drift.as_ref().map_or((&[][..], &[][..]), |drift| {
-            (drift.writes.as_slice(), drift.removals.as_slice())
-        });
-        let writes = writes.iter().chain(&plan.catalog);
-        for line in check_lines(writes, removals, "instrukt docs plugin") {
+        for skill in &plan.skills {
+            for line in check_lines(&skill.writes, &skill.removals, COMMAND) {
+                ctx.out.line(&line)?;
+                failed = true;
+            }
+        }
+        for cleanup in &plan.cleanups {
+            for line in check_lines([], &cleanup.removals, COMMAND) {
+                ctx.out.line(&line)?;
+                failed = true;
+            }
+        }
+        for line in check_lines(&plan.catalog, &[], COMMAND) {
             ctx.out.line(&line)?;
             failed = true;
         }
-    } else if let Some(drift) = plan.drift.as_ref().filter(|_| !failed) {
-        ctx.out.line(&format!(
-            "{}: version {}",
-            plan.folder.display(),
-            drift.version
-        ))?;
-        let removed: Vec<&Path> = drift.removals.iter().map(PathBuf::as_path).collect();
-        for path in publication::write_plugin(&root, &plan)? {
-            let what = if removed.contains(&path.as_path()) {
-                "removed"
-            } else {
-                "written"
+    } else if !args.validate && !failed {
+        for skill in &plan.skills {
+            ctx.out
+                .line(&format!("{}: version {}", skill.folder(), skill.version))?;
+        }
+        let (effects, failure) = match publication::write_skills(&root, &plan) {
+            Ok(effects) => (effects, None),
+            Err(failure) => (failure.completed.clone(), Some(failure)),
+        };
+        for effect in &effects {
+            let what = match effect {
+                publication::SkillEffect::Written(_) => "written",
+                publication::SkillEffect::Removed(_) => "removed",
             };
-            ctx.out.line(&format!("{}: {what}", path.display()))?;
+            ctx.out
+                .line(&format!("{}: {what}", effect.path().display()))?;
+        }
+        if let Some(failure) = failure {
+            return Ok(crate::output::could_not(&format!(
+                "{}; the files listed above were changed before it, and a rerun plans from what the tree now holds",
+                failure.error
+            )));
         }
     }
     for finding in &plan.findings {
@@ -444,12 +516,12 @@ fn plugin(args: &PluginArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     }
     Ok(if !failed {
         ExitCode::SUCCESS
-    } else if args.check {
+    } else if args.check || args.validate {
         ExitCode::FAILURE
     } else {
-        crate::output::could_not(
-            "the findings above left the plugin and its catalog as they were; fix them and run `instrukt docs plugin` again",
-        )
+        crate::output::could_not(&format!(
+            "the findings above left every skill and the catalog as they were; fix them and run `{COMMAND}` again"
+        ))
     })
 }
 
@@ -485,7 +557,6 @@ fn index(args: IndexArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         cwd: &ctx.cwd,
         domains: &args.domains,
         areas: &args.areas,
-        third_party: args.third_party,
         target: args.target.as_ref(),
         project: args.project.as_ref(),
     })?;
@@ -532,12 +603,25 @@ fn validate(args: ValidateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     if args.no_todo_lookup {
         wiring.todo_existence = None;
     }
-    let validation = docs::validate(&ValidationRequest {
+    let request = ValidationRequest {
         repo_root: &root,
         home: &ctx.home,
         paths: &paths,
         wiring: &wiring,
-    })?;
+    };
+    let mut validation = docs::validate(&request)?;
+    let inputs = publication::standalone_inputs(&root)?;
+    let values = instrukt_core::config::SkillValues::shipped()?;
+    let mut skill_findings = inputs.findings;
+    for body in &inputs.bodies {
+        if let Err(findings) = docs::admit_standalone(&docs::StandaloneRequest {
+            body,
+            values: &values,
+        }) {
+            skill_findings.extend(findings);
+        }
+    }
+    validation.include_findings(&request, skill_findings)?;
     let findings = &validation.findings;
     if args.json {
         // The findings are the JSON list; notices go to stderr, apart.

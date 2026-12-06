@@ -39,6 +39,23 @@ impl Project {
         }
     }
 
+    /// The built-in Updated field exists before custom fields are created.
+    pub(super) fn updated_field_id(&self) -> u64 {
+        field_database_id(&self.id)
+    }
+
+    fn field_details(&self) -> Vec<Value> {
+        let mut fields = self
+            .fields
+            .iter()
+            .map(ProjectField::json)
+            .collect::<Vec<_>>();
+        fields.push(
+            json!({"name":"Updated","dataType":"UPDATED","databaseId":self.updated_field_id()}),
+        );
+        fields
+    }
+
     /// Stores a new view as GitHub numbers it: one past the highest number
     /// the project's views hold. Returns the stored view.
     pub(super) fn add_view(
@@ -48,6 +65,7 @@ impl Project {
         layout: Value,
         filter: &str,
         vertical_group_by: Value,
+        sort_by: Value,
     ) -> Value {
         let number = self
             .views
@@ -56,7 +74,7 @@ impl Project {
             .max()
             .unwrap_or(0)
             + 1;
-        let view = json!({"id":id,"node_id":format!("PVTV_{id}"),"number":number,"name":name,"layout":layout,"filter":filter,"vertical_group_by":vertical_group_by});
+        let view = json!({"id":id,"node_id":format!("PVTV_{id}"),"number":number,"name":name,"layout":layout,"filter":filter,"vertical_group_by":vertical_group_by,"sort_by":sort_by});
         self.views.push(view.clone());
         view
     }
@@ -231,7 +249,14 @@ impl FakeGitHub {
                 field_database_id(&project.fields.iter().find(|f| f.name == *name).unwrap().id)
             })
             .collect::<Vec<_>>();
-        project.add_view(id, json!(name), json!(layout), filter, json!(fields));
+        project.add_view(
+            id,
+            json!(name),
+            json!(layout),
+            filter,
+            json!(fields),
+            json!([]),
+        );
     }
     pub fn edit_project_view(&self, owner: &str, number: u64, name: &str, patch: &Value) {
         let mut state = self.lock();
@@ -272,10 +297,7 @@ impl FakeGitHub {
             .iter()
             .find(|p| p.owner == owner && p.number == number)
             .unwrap()
-            .fields
-            .iter()
-            .map(ProjectField::json)
-            .collect()
+            .field_details()
     }
     pub fn drift_project_option(&self, owner: &str, number: u64, name: &str) {
         let mut state = self.lock();
@@ -329,6 +351,26 @@ impl FakeGitHub {
                 )
             })
             .collect()
+    }
+
+    /// Moves the card of issue node `content` to `option` of `field`, as a
+    /// person dragging it on the board does.
+    pub fn move_card(&self, owner: &str, number: u64, content: &str, field: &str, option: &str) {
+        let mut state = self.lock();
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.owner == owner && p.number == number)
+            .unwrap();
+        let field = project.fields.iter().find(|f| f.name == field).unwrap();
+        let option = field.options.iter().find(|o| o.name == option).unwrap();
+        let (field, option) = (field.id.clone(), option.id.clone());
+        let item = project
+            .items
+            .iter_mut()
+            .find(|i| i.content == content)
+            .unwrap();
+        item.values.insert(field, option);
     }
 
     /// A project's items: the issue node id each shows, and each set field
@@ -491,25 +533,6 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             json!({"data":{"repositoryOwner":{"projectV2":{"id":project.id,"views":{"nodes":nodes,"pageInfo":{"hasNextPage":more,"endCursor":(offset+100).to_string()}}}}}}),
         );
     }
-    if query.contains("createProjectV2View(") {
-        let id = state.next_id();
-        let Some(project) = state
-            .projects
-            .iter_mut()
-            .find(|p| p.id == vars["project"].as_str().unwrap())
-        else {
-            return graphql_error("no such project");
-        };
-        let layout = if vars["layout"] == "BOARD_LAYOUT" {
-            "board"
-        } else {
-            "table"
-        };
-        let view = project.add_view(id, vars["name"].clone(), json!(layout), "", json!([]));
-        return Reply::ok(
-            json!({"data":{"createProjectV2View":{"projectV2View":{"id":view["node_id"]}}}}),
-        );
-    }
     if query.contains("updateProjectV2View(") {
         let Some(view) = state
             .projects
@@ -557,9 +580,7 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .map(|p| {
-                json!({"id": p.id, "fields": {"nodes": p.fields.iter().map(ProjectField::json).collect::<Vec<_>>()}})
-            });
+            .map(|p| json!({"id": p.id, "fields": {"nodes": p.field_details()}}));
         return Reply::ok(json!({"data": {"repositoryOwner": {"projectV2": project}}}));
     }
     if query.contains("createProjectV2Field") {
@@ -689,7 +710,155 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             json!({"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": id}}}}),
         );
     }
+    if query.contains("userContentEdits") {
+        return user_content_edits_graphql(state, vars);
+    }
+    if query.contains("... on PullRequestReview") && query.contains("updatedAt") {
+        return pr_reviews_updated_at_graphql(state, vars);
+    }
     graphql_error("the fake GitHub does not serve this document")
+}
+
+fn pr_reviews_updated_at_graphql(state: &State, vars: &Value) -> Reply {
+    let ids = vars["ids"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut nodes = Vec::with_capacity(ids.len());
+    for id_val in ids {
+        let Some(node_id) = id_val.as_str() else {
+            nodes.push(Value::Null);
+            continue;
+        };
+        let mut resolved = Value::Null;
+        if let Some(id) = node_id
+            .strip_prefix("PRR_")
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            for repo in state.repos.values() {
+                if let Some(review) = repo.issues.values().find_map(|issue| {
+                    issue
+                        .pull
+                        .as_ref()?
+                        .reviews
+                        .iter()
+                        .find(|r| r["id"].as_u64() == Some(id))
+                }) {
+                    let updated_at = repo
+                        .review_updated_at
+                        .get(&id)
+                        .map(String::as_str)
+                        .or_else(|| review["submitted_at"].as_str())
+                        .unwrap_or_default();
+                    resolved = json!({
+                        "id": node_id,
+                        "updatedAt": updated_at,
+                    });
+                    break;
+                }
+            }
+        }
+        nodes.push(resolved);
+    }
+    Reply::ok(json!({"data": {"nodes": nodes}}))
+}
+
+fn user_content_edits_graphql(state: &State, vars: &Value) -> Reply {
+    let Some(node_id) = vars["id"].as_str() else {
+        return Reply::ok(json!({"data": {"node": Value::Null}}));
+    };
+    let mut found: Option<(String, Vec<Option<String>>, usize)> = None;
+    for repo in state.repos.values() {
+        let page_size = repo.comment_edits_page_size.unwrap_or(100).max(1);
+        let edits = repo.comment_edits.get(node_id).cloned().unwrap_or_default();
+        if let Some(id) = node_id
+            .strip_prefix("IC_")
+            .and_then(|s| s.parse::<u64>().ok())
+            && let Some(comment) = repo.comments.get(&id)
+        {
+            found = Some((comment.login.clone(), edits, page_size));
+            break;
+        }
+        if let Some(id) = node_id
+            .strip_prefix("PRRC_")
+            .and_then(|s| s.parse::<u64>().ok())
+            && let Some(comment) = repo.pull_comments.get(&id)
+        {
+            found = Some((comment.login.clone(), edits, page_size));
+            break;
+        }
+        if let Some(id) = node_id
+            .strip_prefix("PRR_")
+            .and_then(|s| s.parse::<u64>().ok())
+            && let Some(review) = repo.issues.values().find_map(|issue| {
+                issue
+                    .pull
+                    .as_ref()?
+                    .reviews
+                    .iter()
+                    .find(|r| r["id"].as_u64() == Some(id))
+            })
+            && let Some(login) = review["user"]["login"].as_str()
+        {
+            found = Some((login.to_owned(), edits, page_size));
+            break;
+        }
+    }
+    let Some((author_login, edits, page_size)) = found else {
+        return Reply::ok(json!({"data": {"node": Value::Null}}));
+    };
+    let gql_actor = |login: &str| {
+        let lower = login.to_ascii_lowercase();
+        let has_bot_suffix = lower.ends_with("[bot]");
+        let is_bot = state
+            .accounts
+            .get(login)
+            .is_some_and(|k| k.eq_ignore_ascii_case("Bot"))
+            || has_bot_suffix;
+        // Real GitHub GraphQL returns `Bot` actor logins without the `[bot]` suffix.
+        let gql_login = if is_bot && has_bot_suffix {
+            &login[..login.len() - "[bot]".len()]
+        } else {
+            login
+        };
+        json!({
+            "__typename": if is_bot { "Bot" } else { "User" },
+            "login": gql_login,
+        })
+    };
+    let offset = vars["cursor"]
+        .as_str()
+        .and_then(|c| c.parse::<usize>().ok())
+        .unwrap_or(0);
+    let slice: Vec<&Option<String>> = edits.iter().skip(offset).take(page_size).collect();
+    let next_offset = offset + slice.len();
+    let has_next = next_offset < edits.len();
+    let end_cursor = if slice.is_empty() {
+        Value::Null
+    } else {
+        Value::String(next_offset.to_string())
+    };
+    let nodes: Vec<Value> = slice
+        .into_iter()
+        .map(|editor| match editor {
+            Some(login) => json!({"editor": gql_actor(login)}),
+            None => json!({"editor": Value::Null}),
+        })
+        .collect();
+    Reply::ok(json!({
+        "data": {
+            "node": {
+                "author": gql_actor(&author_login),
+                "userContentEdits": {
+                    "pageInfo": {
+                        "hasNextPage": has_next,
+                        "endCursor": end_cursor,
+                    },
+                    "nodes": nodes,
+                }
+            }
+        }
+    }))
 }
 
 pub(super) fn field_database_id(id: &str) -> u64 {

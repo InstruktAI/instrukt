@@ -21,14 +21,19 @@ instruction, classify and govern each consequence separately.
 
 ### Process changes are authored where the human is
 
-A process change is authored by the session the human directs it with, in that
-session's worktree. The human-directed authoring session writes there; only the integrator merges the reviewed head to main. It is never handed to a dispatched worker, a peer, or another todo's
-preparation. That session designs the mechanism itself: it grounds the change in
-current contracts and verified substrate, records the material reason and
-before/after guarantee in the change description, authors the process contract
-before implementation, and carries it through the ordinary independent review
-lifecycle. Where the contract needs code, a todo whose stated purpose is that
-process change delivers it.
+A process change is authored by the session the human directs it with, placed
+under `general/policy/commits`: when `modules.todos` is `true` in an adopted
+project, the human-directed authoring session writes in its worktree and only
+the integrator merges the reviewed head to main; when `modules.todos` is `false`
+or outside an adopted project, no integrator merge is required while independent
+review and any separately required worktree isolation still apply. It is never
+handed to a dispatched worker, a peer, or another todo's preparation. That
+session designs the mechanism itself: it grounds the change in current contracts
+and verified substrate, records the material reason and before/after guarantee
+in the change description, authors the process contract before implementation,
+and carries it through the ordinary independent review lifecycle. Where the
+contract needs code in a project with `modules.todos: true`, a todo whose stated
+purpose is that process change delivers it.
 
 A delivery whose stated purpose is anything else carries no process change.
 Neither its pending contracts nor its code alter a lifecycle state machine, a
@@ -37,14 +42,15 @@ transport or integration delivery adapts to the existing process. A reviewer
 raises such an alteration as significant unrequested behavior, whatever its
 quality. When the human explicitly directs an ad-hoc process change inside an
 eligible authoring session — including an orchestrator supervising an unrelated
-delivery — that session may author it in a separate clean worktree and branch
-from the canonical branch, leaving any active delivery's worktree and branch
+delivery — that session authors it as ad hoc work in a one-off worktree
+(`general/policy/commits`), leaving any active delivery's worktree and branch
 untouched, declaring human presence at each commit under
 `general/policy/human-involvement-recording`, and submitting it to an
 independent commit reviewer. A delivery whose own stated purpose is a process
-change keeps authoring its pending contract on its assigned worktree, and a
-role whose grants forbid authoring refuses with the door to an eligible
-session.
+change has its pending contract written where `general/policy/commits` places
+it — ahead, by the human-directed session in that one-off worktree, or by its
+orchestrator and the workers it dispatches in its own worktree — and a role whose grants forbid authoring
+refuses with the door to an eligible session.
 
 The process artifact creates no human decision. Apply
 `general/policy/human-contract` to the underlying consequence. Only a material

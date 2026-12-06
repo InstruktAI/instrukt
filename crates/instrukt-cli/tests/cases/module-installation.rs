@@ -49,23 +49,26 @@ esac
         std::fs::write(&file, text).unwrap();
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    // The user's linger state: on unless a test switches it off.
-    let loginctl = dir.join("loginctl");
-    std::fs::write(
-        &loginctl,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = show-user ]; then if [ -f '{dir}/linger-off' ]; then echo no; else echo yes; fi; fi\n",
-            dir = dir.display()
-        ),
+    // The event transport's server, as installation finds it on `PATH`.
+    std::os::unix::fs::symlink(
+        common::tool_executable("nats-server"),
+        dir.join("nats-server"),
     )
     .unwrap();
+    // The user's linger state: on unless a test switches it off.
+    let loginctl = dir.join("loginctl");
+    std::fs::write(&loginctl, format!(
+        "#!/bin/sh\nif [ \"$1\" = show-user ]; then if [ -f '{dir}/linger-off' ]; then echo no; else echo yes; fi; fi\n",
+        dir = dir.display()
+    )).unwrap();
     std::fs::set_permissions(loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_uv(env);
 }
 fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
-    let modules = if modules.contains("history:") {
+    let modules = if modules.contains("todos:") {
         modules.to_owned()
     } else {
-        modules.replacen("{", "{history: false, ", 1)
+        modules.replacen("{", "{todos: false", 1)
     };
     let repo = documented::project(env, slug, &[]);
     documented::sync(env, &repo);
@@ -74,13 +77,17 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     crate::fixtures::t3::FakeT3::create(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: 1\nproject: {slug}\nmodules: {modules}\nrunner: {{runtime: t3}}\ngithub: {{repository: fixture/project}}\n"
+            "schema_version: {}\nproject: {slug}\nmodules: {modules}\ngithub: {{repository: fixture/project}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
     repo
@@ -112,11 +119,23 @@ fn json(env: &TestEnv, args: &[&str]) -> serde_json::Value {
 fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    env.run(env.home(), ["install", "--check"]).success();
-    let _core = project(&env, "core", "{todos: false, events: false}");
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nmodules: {todos: true, events: true}\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.run(env.home(), ["install", "--check"]).success();
+    let _core = project(&env, "core", "{todos: false}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -126,9 +145,41 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
 "no_demand"
 "#);
+
+    // Declaring project and company `webhooks:` on a plain non-runner CLI host
+    // (`runner.runtime` absent, `modules.history: false`) still incurs zero
+    // NATS, receiver, or scheduler demand.
+    let web = project(&env, "web", "{todos: false}");
+    web.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: web\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::create_dir_all(&company_dir).unwrap();
+    std::fs::write(
+        company_dir.join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\nwebhooks:\n  erp: {{secret: '${{COMPANY_HOOK}}'}}\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let installed = json(&env, &["install", "--json"]);
+    assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
+    assert_eq!(installed["resources"], serde_json::json!([]), "{installed}");
+    assert!(!env.path("runtime-bin/mutations").exists());
+    assert!(!env.instrukt_home().join("state/nats").exists());
+    let checked = json(&env, &["install", "--check", "--json"]);
+    assert_eq!(checked["findings"], serde_json::json!([]), "{checked}");
+    assert_eq!(checked["resources"], serde_json::json!([]), "{checked}");
+    insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
+"no_demand"
+"#);
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn todos_install_one_registration_check_read_only_and_repair_missing_definition() {
     let mut env = TestEnv::new();
@@ -155,7 +206,6 @@ fn todos_install_one_registration_check_read_only_and_repair_missing_definition(
         modified,
         std::fs::metadata(&file).unwrap().modified().unwrap()
     );
-    assert!(!env.instrukt_home().join("state/redis").exists());
     std::fs::remove_file(&file).unwrap();
     env.run(env.home(), ["install", "--check"]).failure();
     assert!(!file.exists());
@@ -173,7 +223,10 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
     env.run(env.home(), ["install"]).success();
     first.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: first\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: first\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     second.write("instrukt.yaml", "invalid: [");
@@ -181,7 +234,10 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
     assert!(env.path("runtime-bin/active").exists());
     second.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: second\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: second\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     std::fs::write(env.instrukt_home().join("state/retained"), "pending work").unwrap();
     env.run(env.home(), ["install"]).success();
@@ -199,7 +255,10 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     env.run(env.home(), ["install"]).success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 1\nticks: off\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.run(env.home(), ["install"]).success();
@@ -209,64 +268,138 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     assert!(!env.path("runtime-bin/active").exists());
 }
 
-fn event_config(env: &TestEnv, local: Option<&str>, cluster: &str, ingress: Option<&str>) {
-    let local = local
-        .map(|url| format!("  local: {{url: '{url}'}}\n"))
-        .unwrap_or_default();
-    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 7\nrunner: {{runtime: t3}}\nredis:\n  cluster: {{url: '{cluster}'}}\n{local}{}",ingress.unwrap_or(""))).unwrap();
+fn event_config(env: &TestEnv, ingress: Option<&str>) {
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{}{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            ingress.unwrap_or(""),
+            env.nats_declaration()
+        ),
+    )
+    .unwrap();
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
-fn events_reuse_operator_local_redis_prepare_readers_and_check_without_writes() {
+fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, None);
+    let _repo = project(&env, "events", "{todos: false}");
+    event_config(&env, None);
+    // A filter to another module prepares no event readers.
+    env.run(env.home(), ["install", "--module", "todos"])
+        .success();
+    assert_eq!(env.nats_readers(), (None, None));
+    // Ensure machine-id exists so reader inspection runs against the live,
+    // unprovisioned NATS server before `install` provisions streams/readers.
+    let machine_id_path = env.instrukt_home().join("state/machine-id");
+    if !machine_id_path.exists() {
+        std::fs::create_dir_all(machine_id_path.parent().unwrap()).unwrap();
+        std::fs::write(&machine_id_path, "0011223344556677\n").unwrap();
+    }
+    let machine_id = std::fs::read_to_string(&machine_id_path)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let redact_machine = |value: &serde_json::Value| -> serde_json::Value {
+        let text = masked(&env, &serde_json::to_string(value).unwrap())
+            .replace(&machine_id, "<MACHINE_ID>");
+        serde_json::from_str(&text).unwrap()
+    };
+    let unprovisioned = json(&env, &["events", "status", "--json"]);
+    insta::assert_json_snapshot!(
+        "events-status-transport-unprovisioned",
+        redact_machine(&unprovisioned["transport"])
+    );
+    insta::assert_json_snapshot!(
+        "events-status-findings-unprovisioned",
+        redact_machine(&unprovisioned["findings"])
+    );
+    insta::assert_json_snapshot!(
+        "events-status-infra-findings-unprovisioned",
+        redact_machine(&unprovisioned["infrastructure"]["findings"])
+    );
+    let check_unprovisioned = env
+        .run(
+            env.home(),
+            ["install", "--check", "--module", "events", "--json"],
+        )
+        .failure();
+    let check_unprovisioned_json: serde_json::Value =
+        serde_json::from_slice(&check_unprovisioned.get_output().stdout).unwrap();
+    assert_eq!(
+        check_unprovisioned_json["findings"],
+        unprovisioned["infrastructure"]["findings"]
+    );
     env.run(env.home(), ["install"]).success();
-    let before: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
+    let before = env.nats_readers();
+    assert!(before.0.is_some() && before.1.is_some(), "readers prepared");
     env.run(env.home(), ["install", "--check"]).success();
-    let after: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(before, after);
+    assert_eq!(before, env.nats_readers());
     let status = json(&env, &["events", "status", "--json"]);
     insta::assert_json_snapshot!(status["enabled_projects"], @r#"
 [
   "events"
 ]
 "#);
-    assert_eq!(status["transport"][0]["reachable"], true);
-    assert!(!env.instrukt_home().join("state/redis").exists());
+    insta::assert_json_snapshot!(
+        "events-status-transport-provisioned",
+        redact_machine(&status["transport"])
+    );
+    assert!(status["findings"].as_array().unwrap().is_empty());
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI6
 #[test]
 fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    let missing = env.path("missing.sock");
-    event_config(
-        &env,
-        Some(&format!("unix://{}", missing.display())),
-        &redis.url,
-        None,
-    );
+    let _repo = project(&env, "events", "{todos: false}");
+    // The local messaging endpoint is established, then its server goes down
+    // while the cluster endpoint keeps working.
+    let mut local = common::nats::NatsServer::new();
+    let cluster = common::nats::NatsServer::new();
+    let declaration = local.declaration(&env, Some(&cluster));
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.run(env.home(), ["install"]).success();
+    let machine_id = std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    local.stop();
     let config = std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap();
     env.run(env.home(), ["install"]).failure();
     assert_eq!(
         config,
         std::fs::read(env.instrukt_home().join("instrukt.yaml")).unwrap()
     );
-    assert!(!env.instrukt_home().join("state/redis").exists());
+    assert!(
+        cluster.messages("INSTRUKT_LOCAL").is_empty(),
+        "nothing local moves to the cluster endpoint"
+    );
+    let status = json(&env, &["events", "status", "--json"]);
+    let transport: serde_json::Value = serde_json::from_str(
+        &serde_json::to_string(&status["transport"])
+            .unwrap()
+            .replace(&machine_id, "<MACHINE_ID>"),
+    )
+    .unwrap();
+    insta::assert_json_snapshot!("events-status-transport-local-unreachable", transport);
+    // The stopped local endpoint produces one endpoint finding, not one per
+    // local consumer; the healthy cluster endpoint produces none.
+    assert_eq!(
+        status["findings"].as_array().unwrap().len(),
+        1,
+        "unreachable local endpoint finding must not duplicate per local consumer: {:?}",
+        status["findings"]
+    );
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI4
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI9
@@ -274,14 +407,11 @@ fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
 fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(&env, "events", "{events: true}");
-    repo.write("instrukt.yaml","schema_version: 1\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
+    let repo = project(&env, "events", "{todos: false}");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let health = ReceiverHealth::new(&env);
-    let redis = common::redis::RedisServer::new(&env);
     event_config(
         &env,
-        Some(&redis.url),
-        &redis.url,
         Some(&format!(
             "ingress: {{computer: '0000000000000000', port: {}}}\n",
             health.port
@@ -303,8 +433,6 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
     event_config(
         &env,
-        Some(&redis.url),
-        &redis.url,
         Some(&format!(
             "ingress: {{computer: '{}', port: {}}}\n",
             machine.trim(),
@@ -321,40 +449,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     env.run(env.home(), ["install"]).success();
     assert!(receiver.is_file());
     env.run(env.home(), ["install", "--check"]).success();
-    // On Linux the local Redis becomes instrukt's own private service.
-    let mut _private = None;
     if cfg!(target_os = "linux") {
-        event_config(
-            &env,
-            None,
-            &redis.url,
-            Some(&format!(
-                "ingress: {{computer: '{}', port: {}}}\n",
-                machine.trim(),
-                health.port
-            )),
-        );
-        env.run(env.home(), ["install"]).success();
-        _private = Some(PrivateRedis(
-            env.command(std::path::Path::new("redis-server"), env.home())
-                .arg(env.instrukt_home().join("state/redis/redis.conf"))
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap(),
-        ));
-        crate::common::wait_until(
-            "the private Redis checked",
-            std::time::Duration::from_secs(10),
-            || {
-                env.instrukt(env.home())
-                    .args(["install", "--check"])
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            },
-        );
         // The user's manager does not start at boot without a login: one
         // finding names every owned unit that needs it, and installation
         // leaves it as it is.
@@ -366,7 +461,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
         let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
         [
-          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the minute timer"
+          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the minute timer"
         ]
         "#);
         // Installation reports the same one finding, and leaves the
@@ -376,7 +471,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
             serde_json::from_slice(&install.get_output().stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
         [
-          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the private local Redis service, the minute timer"
+          "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the receiver's socket and service, the minute timer"
         ]
         "#);
         // Its one line points at the findings the JSON holds.
@@ -389,12 +484,9 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     }
 
     // A company home's source alone keeps the events dependencies and the
-    // receiver while the machine's events switch is on, its signing value
-    // resolving from the company's own file.
+    // receiver while runner events are active, its signing value resolving
+    // from the company's own file.
     let global = env.instrukt_home().join("instrukt.yaml");
-    let mut machine_settings = std::fs::read_to_string(&global).unwrap();
-    machine_settings.push_str("modules: {events: true}\n");
-    std::fs::write(&global, machine_settings).unwrap();
     env.run(env.home(), ["config", "init", "--company", "acme"])
         .success();
     env.instrukt(env.home())
@@ -425,7 +517,10 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     .success();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: false}\n",
+        &format!(
+            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     assert!(receiver.is_file());
@@ -452,15 +547,20 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     env.run(env.home(), ["install", "--check"]).success();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n",
+        &format!(
+            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
-    // Where this computer reacts itself, its events run on the compiled
-    // runtime, which an unset `runner.runtime` is.
+    // Where this computer reacts itself, `runner.runtime` is configured.
     std::fs::write(
         &global,
-        reacting.replace(", reactions: '1111111111111111'", ""),
+        format!(
+            "runner: {{runtime: t3}}\n{}",
+            reacting.replace(", reactions: '1111111111111111'", "")
+        ),
     )
     .unwrap();
     env.run(env.home(), ["install", "--check"]).success();
@@ -469,14 +569,16 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[test]
 fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
+    use instrukt_runner::events::EventEnvelope;
+    use instrukt_runner::transport::{EventScope, nats};
+
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, None);
+    let repo = project(&env, "events", "{todos: false}");
+    event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks:\n  service: {secret: '${SIGNING_KEY}'}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
         .write_stdin("diagnostic-test-key")
@@ -522,11 +624,40 @@ finally:
     if child is not None: stop(child)
     held.close()
 "#;
-    let before: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
+    // Give the installed durable a real checkpoint before the receiver runs.
+    let scope = EventScope::Cluster;
+    let cluster = nats_endpoints(&env).endpoint(scope).unwrap();
+    let durable = format!("procedure-activation-{}", machine.trim());
+    let publish_prior = |id: &str| {
+        let event = serde_json::json!({
+            "id": id, "type": "service.previous", "source": machine.trim(),
+            "subject": "project:events", "time": "2030-01-01T00:00:00Z",
+            "home": "project:events", "home_owner": "unresolved", "data": {}
+        });
+        cluster
+            .publish(
+                scope.subject(),
+                nats::message_id(id),
+                serde_json::to_vec(&event).unwrap(),
+            )
+            .unwrap()
+            .sequence
+    };
+    let checkpoint = publish_prior("acknowledged-event");
+    let [message]: [_; 1] = cluster
+        .fetch(scope.stream(), &durable, 1, None)
+        .unwrap()
+        .try_into()
         .unwrap();
+    nats::acknowledge(&message, async_nats::jetstream::AckKind::Ack).unwrap();
+    // A replacement starting at the newest event must also lose this unread one.
+    let waiting = publish_prior("waiting-event");
+    let reader = || env.nats_readers().1.expect("the cluster reader exists");
+    let before = reader();
+    assert!(checkpoint > 0);
+    assert_eq!(before.position, checkpoint);
+    assert_eq!(before.unread, 1);
+    let initial_events = env.nats_cluster_events();
     let output = env
         .command(std::path::Path::new("python3"), env.home())
         .arg("-c")
@@ -541,259 +672,17 @@ finally:
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let after: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
     // The receiver never drains or resets the installed reader's position.
-    let before = redis::from_redis_value::<redis::streams::StreamInfoGroupsReply>(before).unwrap();
-    let after = redis::from_redis_value::<redis::streams::StreamInfoGroupsReply>(after).unwrap();
-    assert_eq!(
-        before.groups[0].last_delivered_id,
-        after.groups[0].last_delivered_id
-    );
-    assert_eq!(
-        redis::cmd("XLEN")
-            .arg("instrukt:events")
-            .query::<u64>(&mut redis.connection())
-            .unwrap(),
-        1
-    );
-}
-
-struct PrivateRedis(std::process::Child);
-impl Drop for PrivateRedis {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-struct OwnedRedisFixture {
-    _server: PrivateRedis,
-    _cluster: common::redis::RedisServer,
-    env: TestEnv,
-    repo: Repo,
-    _short: tempfile::TempDir,
-    alias: std::path::PathBuf,
-    dir: std::path::PathBuf,
-    url: String,
-    connection: redis::Connection,
-}
-fn owned_redis_fixture() -> OwnedRedisFixture {
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let short = tempfile::Builder::new()
-        .prefix("ik-home-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let alias = short.path().join("h");
-    std::os::unix::fs::symlink(env.home(), &alias).unwrap();
-    env.set_env("INSTRUKT_HOME", alias.join(".instrukt").to_str().unwrap());
-    let repo = project(&env, "events", "{events: true}");
-    let cluster = common::redis::RedisServer::new(&env);
-    event_config(&env, None, &cluster.url, None);
-    // Fake manager records the registration; Redis itself is started below as
-    // a disposable test child from the definition installation produced.
-    env.run(env.home(), ["install"]).success();
-    let dir = env.instrukt_home().join("state/redis");
-    let mut server = PrivateRedis(
-        env.command(std::path::Path::new("redis-server"), env.home())
-            .arg(dir.join("redis.conf"))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let home = instrukt_core::home::Home::at_user_home(env.home().into());
-    let password =
-        instrukt_core::config::resolve_secret(&home, "${INSTRUKT_REDIS_PASSWORD}").unwrap();
-    let url = format!(
-        "unix://{}",
-        alias.join(".instrukt/state/redis/redis.sock").display()
-    );
-    let mut info = redis::IntoConnectionInfo::into_connection_info(url.as_str()).unwrap();
-    let auth = info
-        .redis_settings()
-        .clone()
-        .set_username("instrukt")
-        .set_password(&password);
-    info = info.set_redis_settings(auth);
-    let client = redis::Client::open(info).unwrap();
-    let mut connection = None;
-    crate::common::wait_until(
-        "owned Redis startup",
-        std::time::Duration::from_secs(5),
-        || {
-            if let Ok(mut c) = client.get_connection()
-                && redis::cmd("PING").query::<String>(&mut c).is_ok()
-            {
-                connection = Some(c);
-                return true;
-            }
-            assert!(server.0.try_wait().unwrap().is_none());
-            false
-        },
-    );
-    let connection = connection.unwrap();
-    env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
-    OwnedRedisFixture {
-        _server: server,
-        _cluster: cluster,
-        env,
-        repo,
-        _short: short,
-        alias,
-        dir,
-        url,
-        connection,
-    }
-}
-impl OwnedRedisFixture {
-    fn history_cluster(&self, url: &str) {
-        let file = self.env.instrukt_home().join("instrukt.yaml");
-        let mut settings: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        settings["redis"]["cluster"] = settings["redis"]["local"].clone();
-        settings["redis"]["cluster"]["url"] = url.into();
-        std::fs::write(file, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
-        self.repo.write(
-            "instrukt.yaml",
-            "schema_version: 6\nproject: events\nmodules: {events: false, history: true}\n",
-        );
-    }
-    /// The ACL an earlier release wrote, without history's permissions.
-    fn legacy_acl(&self) -> (std::path::PathBuf, String, String) {
-        let file = self.alias.join(".instrukt/state/redis/users.acl");
-        let current = std::fs::read_to_string(&file).unwrap();
-        let old = current
-            .replace(" +rpush +blpop +multi +exec", "")
-            .replace(" +select", "");
-        std::fs::write(&file, &old).unwrap();
-        (file, current, old)
-    }
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
-#[test]
-fn owned_redis_requires_secret_authentication_and_withdrawal_retains_its_data() {
-    let mut fixture = owned_redis_fixture();
-    let env = &fixture.env;
-    let repo = &fixture.repo;
-    let dir = &fixture.dir;
-    let url = &fixture.url;
-    let mut connection = &mut fixture.connection;
-    let mut anonymous = redis::Client::open(url.as_str())
+    let after = reader();
+    assert_eq!(after.position, checkpoint);
+    assert_eq!(after.unread, before.unread + 1);
+    assert_eq!(env.nats_cluster_events(), initial_events + 1);
+    let published = cluster
+        .message(scope.stream(), waiting + 1)
         .unwrap()
-        .get_connection()
         .unwrap();
-    assert!(redis::cmd("PING").query::<String>(&mut anonymous).is_err());
-    let socket = std::fs::metadata(dir.join("redis.sock")).unwrap();
-    assert_eq!(socket.permissions().mode() & 0o077, 0);
-    redis::cmd("SET")
-        .arg("instrukt:retained:test")
-        .arg("pending")
-        .query::<()>(&mut connection)
-        .unwrap();
-    repo.write(
-        "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: false}\n",
-    );
-    let definition = if cfg!(target_os = "macos") {
-        env.home()
-            .join("Library/LaunchAgents")
-            .join(env.service_name("ai.instrukt.redis.plist"))
-    } else {
-        env.home()
-            .join(".config/systemd/user")
-            .join(env.service_name("instrukt-redis.service"))
-    };
-    let files = [definition, dir.join("redis.conf"), dir.join("users.acl")];
-    let written = files
-        .iter()
-        .map(|file| std::fs::read(file).unwrap())
-        .collect::<Vec<_>>();
-    for suffix in ["", "?db=0", "?db=3"] {
-        repo.write("instrukt.yaml", &format!("schema_version: 6\nproject: events\nmodules: {{history: false, events: false}}\nredis: {{local: {{url: '{}{suffix}'}}}}\n", url));
-        env.run(env.home(), ["install"]).success();
-        let kept = files
-            .iter()
-            .map(|file| std::fs::read(file).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(kept, written);
-    }
-    repo.write(
-        "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: false}\n",
-    );
-    env.run(env.home(), ["install"]).success();
-    insta::assert_json_snapshot!(redis::cmd("GET")
-            .arg("instrukt:retained:test")
-            .query::<String>(&mut connection)
-            .unwrap(), @r#"
-"pending"
-"#);
-    assert!(dir.join("users.acl").is_file());
-    assert!(env.instrukt_home().join("secrets.env").is_file());
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI6
-#[test]
-fn unconfigured_local_fallback_is_verified_and_check_never_provisions() {
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
-    let cluster = common::redis::RedisServer::new(&env);
-    event_config(&env, None, &cluster.url, None);
-    let bin = env.path("fallback-bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    // Only these tools and the process-line fakes are visible to the CLI.
-    for tool in ["git", "id", "rm", "touch"] {
-        let resolved = env
-            .command(std::path::Path::new("/usr/bin/which"), env.home())
-            .arg(tool)
-            .output()
-            .unwrap();
-        assert!(
-            resolved.status.success(),
-            "required fixture tool {tool} is absent"
-        );
-        std::os::unix::fs::symlink(
-            String::from_utf8(resolved.stdout).unwrap().trim(),
-            bin.join(tool),
-        )
-        .unwrap();
-    }
-    env.set_env("PATH", bin.to_str().unwrap());
-    let brew = env.path("runtime-bin/brew");
-    std::fs::write(
-        &brew,
-        format!(
-            "#!/bin/sh\ntouch '{}/package-called'\nexit 1\n",
-            env.path("").display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for name in ["apt-get", "dpkg-deb"] {
-        let file = env.path(&format!("runtime-bin/{name}"));
-        std::fs::write(
-            &file,
-            format!(
-                "#!/bin/sh\ntouch '{}/package-called'\nexit 1\n",
-                env.path("").display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    env.run(env.home(), ["install", "--check"]).failure();
-    assert!(!env.path("package-called").exists());
-    env.run(env.home(), ["install"]).success();
-    assert!(env.path("package-called").exists());
-    let report = json(&env, &["install", "--check", "--json"]);
-    assert!(report["findings"].as_array().unwrap().is_empty());
-    assert!(!env.instrukt_home().join("state/redis").exists());
+    let event = EventEnvelope::decode(std::str::from_utf8(&published.payload).unwrap()).unwrap();
+    assert_eq!(event.data["value"], 1);
 }
 
 struct ReceiverHealth {
@@ -851,128 +740,13 @@ impl Drop for ReceiverHealth {
     }
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
-#[test]
-fn shared_local_cluster_identity_still_checks_local_socket_permissions() {
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, None);
-    env.run(env.home(), ["install"]).success();
-    let socket = std::path::Path::new(redis.url.strip_prefix("unix://").unwrap());
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o777)).unwrap();
-    env.run(env.home(), ["install", "--check"]).failure();
-    let status = json(&env, &["events", "status", "--json"]);
-    assert!(
-        !status["infrastructure"]["findings"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o700)).unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn redis_older_than_seven_is_an_unmet_prerequisite_without_mutating_transport() {
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let _repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, None);
-    env.run(env.home(), ["install"]).success();
-    let old = common::redis_proxy::DeliveryGate::reporting_version(&redis, "6.2.16");
-    event_config(&env, Some(&old.url), &old.url, None);
-    let before: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
-    let result = env
-        .run(env.home(), ["install", "--check", "--json"])
-        .failure();
-    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    insta::assert_json_snapshot!(report["findings"], @r#"
-    [
-      "Redis: Redis 7.0 or later is required (server reports 6.2.16); upgrade Redis before installation"
-    ]
-    "#);
-    let after: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert_eq!(before, after);
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("on")
-        .arg(">test-password")
-        .arg("~instrukt:*")
-        .arg("+@all")
-        .arg("-SET")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    for (name, value) in [
-        ("PROBE_USER", "probe-user"),
-        ("PROBE_PASSWORD", "test-password"),
-    ] {
-        env.instrukt(env.home())
-            .args(["secrets", "set", name])
-            .write_stdin(value)
-            .assert()
-            .success();
-    }
-    std::fs::write(env.instrukt_home().join("instrukt.yaml"),format!("schema_version: 7\nrunner: {{runtime: t3}}\nredis:\n  cluster: {{url: '{}', username: '${{PROBE_USER}}', password: '${{PROBE_PASSWORD}}'}}\n  local: {{url: '{}', username: '${{PROBE_USER}}', password: '${{PROBE_PASSWORD}}'}}\n",redis.url,redis.url)).unwrap();
-    env.run(env.home(), ["install", "--check"]).failure();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("+SET")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-    for denied in ["-EVALSHA", "-SCRIPT|LOAD"] {
-        redis::cmd("ACL")
-            .arg("SETUSER")
-            .arg("probe-user")
-            .arg("+@all")
-            .arg(denied)
-            .query::<()>(&mut redis.connection())
-            .unwrap();
-        env.run(env.home(), ["install", "--check"]).failure();
-    }
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("-@all")
-        .arg("+@all")
-        .arg("-XADD")
-        .arg("clearselectors")
-        .arg("(+XADD ~instrukt:diagnostic:*)")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).failure();
-    redis::cmd("ACL")
-        .arg("SETUSER")
-        .arg("probe-user")
-        .arg("+@all")
-        .arg("clearselectors")
-        .query::<()>(&mut redis.connection())
-        .unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-}
-
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[test]
 fn receiver_restart_preserves_registration_and_port_change_starts_replacement_first() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, None);
+    let repo = project(&env, "events", "{todos: false}");
+    event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
     env.instrukt(env.home())
@@ -980,12 +754,10 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml","schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let first = ReceiverHealth::new(&env);
     event_config(
         &env,
-        Some(&redis.url),
-        &redis.url,
         Some(&format!(
             "ingress: {{computer: '{}', port: {}}}\n",
             machine.trim(),
@@ -1055,34 +827,19 @@ fi
     );
     event_config(
         &env,
-        Some(&redis.url),
-        &redis.url,
         Some(&format!(
             "ingress: {{computer: '{}', port: {}}}\n",
             machine.trim(),
             next.port
         )),
     );
-    let groups: redis::Value = redis::cmd("XINFO")
-        .arg("GROUPS")
-        .arg("instrukt:events")
-        .query(&mut redis.connection())
-        .unwrap();
+    let readers = env.nats_readers();
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(
-        groups,
-        redis::cmd("XINFO")
-            .arg("GROUPS")
-            .arg("instrukt:events")
-            .query::<redis::Value>(&mut redis.connection())
-            .unwrap()
-    );
+    assert_eq!(readers, env.nats_readers());
     let broken = ReceiverHealth::with_response(&env, 503);
     event_config(
         &env,
-        Some(&redis.url),
-        &redis.url,
         Some(&format!(
             "ingress: {{computer: '{}', port: {}}}\n",
             machine.trim(),
@@ -1104,7 +861,10 @@ fi
     env.remove_env("REPLACEMENT_UNIT");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {history: false, events: false}\n",
+        &format!(
+            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     env.run(env.home(), ["install"]).success();
     assert!(!pending.exists());
@@ -1133,7 +893,7 @@ fi
         wrapper
             .replacen(
                 "operation=$1",
-                "operation=$1\nif [ \"$operation\" = show ]; then echo not-found; exit 0; fi",
+                "operation=$1\nif [ \"$operation\" = show ] && [ \"${3:-}\" = --property=LoadState ]; then echo not-found; exit 0; fi",
                 1,
             )
             .replace("loaded active running", "not-found active running"),
@@ -1171,7 +931,10 @@ fi
     assert!(registration.exists());
     std::fs::write(
         another.join("instrukt.yaml"),
-        "schema_version: 7\nmodules: {history: false}\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.set_env("INSTRUKT_HOME", another.to_str().unwrap());
@@ -1264,6 +1027,9 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     let calls = env.path("native-cron.calls");
     std::fs::write(&crontab, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{1}'\ncase $1 in -l) if [ -f '{0}' ]; then /bin/cat '{0}'; else echo 'no crontab for fixture' >&2; exit 1; fi;; -) /bin/cat > '{0}';; esac\n", table.display(), calls.display())).unwrap();
     std::fs::set_permissions(crontab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_uv(&env);
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     env.set_env("PATH", "");
     env.run(env.home(), ["install"]).success();
     let installed = std::fs::read_to_string(&table).unwrap();
@@ -1273,7 +1039,10 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     std::fs::write(&table, foreign.as_bytes()).unwrap();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: cron-work\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     // The marked line is this home's whatever it now says: it is withdrawn,
     // and every other line is kept.
@@ -1396,9 +1165,8 @@ impl Drop for CachedLaunchd {
 fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket_custody() {
     let mut env = TestEnv::new();
     let fixture = CachedLaunchd::new(&mut env);
-    let repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, None);
+    let repo = project(&env, "events", "{todos: false}");
+    event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
     env.instrukt(env.home())
@@ -1406,14 +1174,12 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
     event_config(
         &env,
-        Some(&redis.url),
-        &redis.url,
         Some(&format!(
             "ingress: {{computer: '{}', port: {port}}}\n",
             machine.trim()
@@ -1507,10 +1273,14 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     )
     .unwrap();
     std::fs::set_permissions(crontab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_uv(&env);
     env.set_env("PATH", "");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 7\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let github = env.with_fake_github();
@@ -1538,7 +1308,8 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
         common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
     env.run(repo.path(), ["install", "--check"]).success();
     assert_eq!(original.as_bytes(), std::fs::read(&path).unwrap());
-    assert!(inspection_only.changed().is_empty());
+    let changed = inspection_only.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // Installing finds the wake-up by its name, unchanged, and removes the
     // record its names replace.
     let table_before = std::fs::read(&table).unwrap();
@@ -1623,9 +1394,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     let mut env = TestEnv::new();
     let fixture = CachedLaunchd::new(&mut env);
     env.set_env("PATH", "/usr/bin:/bin");
-    let repo = project(&env, "events", "{events: true}");
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, Some(&redis.url), &redis.url, Some("ticks: off\n"));
+    let repo = project(&env, "events", "{todos: false}");
+    event_config(&env, Some("ticks: off\n"));
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
     env.instrukt(env.home())
@@ -1633,14 +1403,12 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: events\nmodules: {history: false, events: true}\nwebhooks: {service: {secret: '${SIGNING_KEY}'}}\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     drop(socket);
     event_config(
         &env,
-        Some(&redis.url),
-        &redis.url,
         Some(&format!(
             "ticks: off\ningress: {{computer: '{}', port: {port}}}\n",
             machine.trim()
@@ -1705,7 +1473,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     let before = fixture.request(&["inspect", unit]);
     let untouched = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check"]).failure();
-    assert!(untouched.changed().is_empty());
+    let changed = untouched.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     let copied = env.path("replacement-instrukt");
     std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &copied).unwrap();
     env.set_env("PATH", "/usr/bin:/bin:/effective-runtime");
@@ -1735,7 +1504,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     std::fs::rename(repo.path(), &moved).unwrap();
     let inspection_only = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(inspect().status.success());
-    assert!(inspection_only.changed().is_empty());
+    let changed = inspection_only.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     std::fs::rename(moved, repo.path()).unwrap();
     fixture.request(&["force-legacy", unit]);
     common::wait_until(
@@ -1748,7 +1518,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     );
     let unchanged = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(!inspect().status.success());
-    assert!(unchanged.changed().is_empty());
+    let changed = unchanged.changed();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // A misleading unsigned 401 is insufficient when the native override did not apply.
     fixture.request(&["ignore-debug", "on"]);
     assert!(!install().status.success());
@@ -1791,6 +1562,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
 
 fn github_installation() -> (TestEnv, Repo, common::github::FakeGitHub) {
     let env = TestEnv::new();
+    fake_uv(&env);
     let repo = project(&env, "github-ready", "{todos: true}");
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
@@ -1876,19 +1648,6 @@ fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
     env.set_env("GITHUB_TOKEN", "must-not-substitute");
     insta::assert_json_snapshot!(
         "github-readiness-missing-key",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_an_unverified_installation_actor() {
-    let (env, repo, github) = github_installation();
-    github.respond_once("POST", "/graphql", common::github::CannedResponse {
-        status: 200, headers: vec![], body: serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
-    });
-    insta::assert_json_snapshot!(
-        "github-readiness-wrong-actor",
         github_check(&env, &repo, false)
     );
 }
@@ -2037,84 +1796,241 @@ fn github_readiness_checks_older_issue_artifacts_after_a_full_page_of_pull_reque
     assert_eq!(github.artifacts("fixture/project", issue), artifacts);
 }
 
-fn history_cluster_fixture() -> (TestEnv, Repo, common::redis::RedisServer) {
+/// History alone, with the home's own NATS server declared: no event
+/// transport is asked of it.
+fn history_fixture() -> (TestEnv, Repo) {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let repo = project(
-        &env,
-        "history",
-        "{history: true, events: false, todos: false}",
-    );
+    let repo = project(&env, "history", "{todos: false}");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: history\nmodules: {events: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
-    let redis = common::redis::RedisServer::new(&env);
-    event_config(&env, None, &redis.url, None);
-    let file = env.instrukt_home().join("instrukt.yaml");
-    let original = std::fs::read_to_string(&file).unwrap();
     std::fs::write(
-        &file,
-        format!("{original}  local: {{url: 'unix:///missing/socket', password: '${{MISSING}}'}}\n"),
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            env.nats_declaration()
+        ),
     )
     .unwrap();
-    (env, repo, redis)
+    (env, repo)
+}
+/// The local NATS server as an installation report names it.
+fn nats_resource(report: &serde_json::Value) -> &serde_json::Value {
+    report["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|resource| resource["name"] == "nats")
+        .unwrap()
+}
+/// The event streams on `env`'s NATS server.
+fn event_streams(env: &TestEnv) -> Vec<Option<async_nats::jetstream::stream::Info>> {
+    use instrukt_runner::transport::EventScope;
+    let endpoint = nats_endpoints(env).endpoint(EventScope::Local).unwrap();
+    [EventScope::Local, EventScope::Cluster]
+        .into_iter()
+        .map(|scope| endpoint.stream_info(scope.stream()).unwrap())
+        .collect()
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 #[test]
-fn history_converges_cluster_without_event_resources_or_local_credentials() {
-    let (env, _repo, redis) = history_cluster_fixture();
-    let report = json(&env, &["install", "--json"]);
-    assert!(report["findings"].as_array().unwrap().is_empty());
-    assert_eq!(report["resources"].as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!(report["resources"][0]["projects"], @r#"
-    [
-      "history"
-    ]
-    "#);
-    assert!(!env.path("runtime-bin/mutations").exists());
-    assert!(!env.instrukt_home().join("state/redis").exists());
-    let keys: Vec<String> = redis::cmd("KEYS")
-        .arg("instrukt:*")
-        .query(&mut redis.connection())
-        .unwrap();
-    assert!(keys.is_empty());
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn history_inspection_checks_only_cluster_without_changing_files() {
-    let (env, repo, redis) = history_cluster_fixture();
+fn background_maintenance_installs_only_its_dependencies() {
+    use serde_json::{Value, json};
+    let names = |report: &Value| -> Vec<String> {
+        report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|resource| resource["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Event responses with no sources: both endpoints checked, readers
+    // prepared, the wake-up following tick policy, and no receiver.
+    let (env, _repo) = history_fixture();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            env.nats_declaration()
+        ),
+    )
+    .unwrap();
+    let events = json(&env, &["install", "--module", "events", "--json"]);
+    assert!(
+        events["findings"].as_array().unwrap().is_empty(),
+        "{events}"
+    );
+    assert!(names(&events).contains(&"wake-up".to_owned()));
+    assert!(!names(&events).contains(&"receiver".to_owned()));
+    assert!(event_streams(&env).iter().all(Option::is_some));
+
+    // Only history on an operator computer: its periodic wake-up and the local
+    // NATS server for merged search, with no event streams or consumers.
+    let (env, repo) = history_fixture();
+    let calls = env.path("t3-state/calls");
+    let before = std::fs::read(&calls).unwrap_or_default();
+    let history = json(&env, &["install", "--module", "history", "--json"]);
+    assert_eq!(history["findings"], json!([]));
+    let mut installed = names(&history);
+    installed.sort();
+    assert_eq!(installed, vec!["nats", "wake-up"]);
+    assert_eq!(
+        nats_resource(&history)["disposition"],
+        "externally_supplied"
+    );
+    assert_eq!(event_streams(&env), vec![None, None]);
+    assert_eq!(std::fs::read(&calls).unwrap_or_default(), before);
+    let tick = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.tick.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-tick.timer"))
+    };
+    assert!(tick.is_file());
+    if cfg!(target_os = "macos") {
+        let output = env
+            .command(&common::tool_executable("python3"), env.home())
+            .args([
+                "-c",
+                "import json,plistlib,sys;print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))",
+            ])
+            .arg(&tick)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let definition: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            definition["ProgramArguments"],
+            json!([
+                std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
+                    .canonicalize()
+                    .unwrap()
+                    .display()
+                    .to_string(),
+                "tick"
+            ])
+        );
+        assert_eq!(definition["StartInterval"], 60);
+        assert_eq!(
+            definition["EnvironmentVariables"]["INSTRUKT_HOME"],
+            env.instrukt_home().display().to_string()
+        );
+    } else {
+        insta::assert_snapshot!(
+            std::fs::read_to_string(&tick).unwrap(),
+            @r#"
+        [Unit]
+        Description=instrukt runner wake-up every minute
+
+        [Timer]
+        OnCalendar=*-*-* *:*:00
+        AccuracySec=1s
+
+        [Install]
+        WantedBy=timers.target
+        "#
+        );
+    }
+    // Its inspection checks the same infrastructure and changes nothing.
     let guard = common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
-    let result = env
+    let inspected = env
         .run(
             repo.path(),
             ["install", "--module", "history", "--check", "--json"],
         )
         .success();
-    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert!(report["findings"].as_array().unwrap().is_empty());
-    assert_eq!(report["resources"].as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!(report["resources"][0]["projects"], @r#"
-    [
-      "history"
-    ]
-    "#);
+    let inspected: Value = serde_json::from_slice(&inspected.get_output().stdout).unwrap();
+    assert_eq!(inspected["findings"], json!([]), "{inspected}");
     assert!(guard.changed().is_empty());
-    let keys: Vec<String> = redis::cmd("KEYS")
-        .arg("instrukt:*")
-        .query(&mut redis.connection())
+    assert_eq!(event_streams(&env), vec![None, None]);
+
+    // In a company environment history demands no NATS server and no
+    // fleet query on the cluster endpoint; only its wake-up.
+    let (env, _repo) = history_fixture();
+    std::fs::write(
+        env.home().join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let company = json(&env, &["install", "--json"]);
+    assert_eq!(company["findings"], json!([]), "{company}");
+    assert!(names(&company).contains(&"wake-up".to_owned()));
+    // The machine's declared server is reported as it is; history installs and
+    // changes nothing on it.
+    assert!(
+        company["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|resource| resource["name"] == "nats")
+            .all(|resource| resource["disposition"] == "externally_supplied")
+    );
+    let fleet = nats_endpoints(&env)
+        .endpoint(instrukt_runner::transport::EventScope::Cluster)
+        .unwrap()
+        .stream_info("INSTRUKT_FLEET")
         .unwrap();
-    assert!(keys.is_empty());
+    assert!(fleet.is_none());
+
+    // Retention adds no wake-up of its own: it runs where the runner already
+    // runs.
+    let (env, repo) = history_fixture();
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{purge_finished_after: 90d}}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let retention = json(&env, &["install", "--json"]);
+    assert_eq!(retention["findings"], json!([]), "{retention}");
+    assert!(!names(&retention).contains(&"wake-up".to_owned()));
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
 #[test]
 fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "work", "{todos: true}");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: work\nmodules: {todos: true}\ngithub: {repository: fixture/project}\n");
+    // Global leaves `modules.history` at its default (`true`) so full install
+    // demands NATS for history while `--module todos` stays scoped to todos.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: work\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
     env.run(env.home(), ["install", "--module", "todos"])
@@ -2128,131 +2044,9 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     assert_eq!(result["findings"].as_array().unwrap().len(), 1);
     insta::assert_json_snapshot!(result["findings"], @r#"
     [
-      "history Redis: `redis.cluster.url` required for enabled Redis transport"
+      "nats: `nats` not written yet; run `instrukt install`"
     ]
     "#);
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
-#[test]
-fn history_upgrades_legacy_owned_acl_through_a_qualified_socket_and_keeps_query_database() {
-    let mut f = owned_redis_fixture();
-    let url = format!("{}?db=3", f.url);
-    f.history_cluster(&url);
-    let (file, current, _) = f.legacy_acl();
-    f.env
-        .run(f.env.home(), ["install", "--module", "history"])
-        .success();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), current);
-    f.env
-        .run(
-            f.env.home(),
-            [
-                "history",
-                "search",
-                "test",
-                "--computer",
-                "bbbbbbbbbbbbbbbb",
-                "--timeout",
-                "1",
-                "--json",
-            ],
-        )
-        .failure();
-    let mut info = redis::IntoConnectionInfo::into_connection_info(url.as_str()).unwrap();
-    let password = instrukt_core::config::resolve_secret(
-        &instrukt_core::home::Home::at_user_home(f.env.home().into()),
-        "${INSTRUKT_REDIS_PASSWORD}",
-    )
-    .unwrap();
-    let auth = info
-        .redis_settings()
-        .clone()
-        .set_username("instrukt")
-        .set_password(&password);
-    info = info.set_redis_settings(auth);
-    let mut selected = redis::Client::open(info).unwrap().get_connection().unwrap();
-    assert!(
-        redis::cmd("EXISTS")
-            .arg("instrukt:history:requests:bbbbbbbbbbbbbbbb")
-            .query::<bool>(&mut selected)
-            .unwrap()
-    );
-    assert!(
-        !redis::cmd("EXISTS")
-            .arg("instrukt:history:requests:bbbbbbbbbbbbbbbb")
-            .query::<bool>(&mut f.connection)
-            .unwrap()
-    );
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
-#[test]
-fn history_repairs_owned_acl_through_a_canonical_parent_alias() {
-    let f = owned_redis_fixture();
-    let alias = f._short.path().join("other");
-    std::os::unix::fs::symlink(f.env.home(), &alias).unwrap();
-    let url = format!(
-        "unix://{}",
-        alias.join(".instrukt/state/redis/redis.sock").display()
-    );
-    f.history_cluster(&url);
-    let (file, current, _) = f.legacy_acl();
-    f.env
-        .run(f.env.home(), ["install", "--module", "history"])
-        .success();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), current);
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI7
-#[test]
-fn history_only_demand_keeps_a_shared_owned_redis_registered() {
-    let f = owned_redis_fixture();
-    f.history_cluster(&f.url);
-    f.env.run(f.env.home(), ["install"]).success();
-    f.env.run(f.repo.path(), ["install", "--check"]).success();
-    assert!(f.dir.join("redis.sock").exists());
-    assert!(f.dir.join("users.acl").exists());
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
-#[test]
-fn history_acl_upgrade_inspection_leaves_legacy_files_and_services_unchanged() {
-    let f = owned_redis_fixture();
-    f.history_cluster(&f.url);
-    let (file, _, old) = f.legacy_acl();
-    let calls = std::fs::read(f.env.path("runtime-bin/mutations")).unwrap();
-    f.env
-        .run(f.repo.path(), ["install", "--module", "history", "--check"])
-        .failure();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), old);
-    assert_eq!(
-        std::fs::read(f.env.path("runtime-bin/mutations")).unwrap(),
-        calls
-    );
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn events_filtered_install_does_not_repair_history_only_redis() {
-    let f = owned_redis_fixture();
-    f.history_cluster(&f.url);
-    let (file, _, old) = f.legacy_acl();
-    let calls = std::fs::read(f.env.path("runtime-bin/mutations")).unwrap();
-    f.env
-        .run(f.env.home(), ["install", "--module", "events"])
-        .success();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), old);
-    assert_eq!(
-        std::fs::read(f.env.path("runtime-bin/mutations")).unwrap(),
-        calls
-    );
-}
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI3
-#[test]
-fn events_filtered_inspection_does_not_check_history_only_redis() {
-    let f = owned_redis_fixture();
-    f.history_cluster(&f.url);
-    f.legacy_acl();
-    f.env
-        .run(f.repo.path(), ["install", "--module", "events", "--check"])
-        .success();
 }
 
 fn blueprint_machine() -> TestEnv {
@@ -2282,6 +2076,7 @@ fn fake_uv(env: &TestEnv) {
     let script = format!(
         r#"#!/bin/sh
 set -eu
+PATH="/bin:/usr/bin:$PATH"
 [ "$1" = tool ] && [ "$2" = install ] && [ "$3" = 'graphifyy=={pin}' ]
 [ "$UV_TOOL_DIR" = '{root}/tools/uv' ]
 [ "$UV_TOOL_BIN_DIR" = '{root}/tools/bin' ]
@@ -2304,20 +2099,30 @@ chmod +x "$UV_TOOL_BIN_DIR/graphify"
 #[test]
 fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     let env = blueprint_machine();
-    let _repo = project(&env, "blueprint", "{blueprint: true}");
+    let _repo = project(&env, "blueprint", "{todos: true}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     fake_uv(&env);
     let before = common::Snapshot::over(vec![], vec![env.home().into()]);
-    env.run(env.home(), ["install", "--check", "--module", "blueprint"])
+    env.run(env.home(), ["install", "--check", "--module", "todos"])
         .failure();
     assert!(before.changed().is_empty(), "{:?}", before.changed());
-    env.run(env.home(), ["install", "--module", "blueprint"])
+    env.run(env.home(), ["install", "--module", "todos"])
         .success();
     let binary = env.instrukt_home().join("tools/bin/graphify");
     assert!(binary.is_file());
     let installed = std::fs::read(&binary).unwrap();
     // A matching install needs no package operation (nor a working uv).
     std::fs::write(env.path("runtime-bin/uv"), "#!/bin/sh\nexit 23\n").unwrap();
-    env.run(env.home(), ["install", "--module", "blueprint"])
+    env.run(env.home(), ["install", "--module", "todos"])
         .success();
     env.run(env.home(), ["install", "--check"]).success();
     assert!(!env.path("runtime-bin/calls").exists());
@@ -2340,7 +2145,17 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
 #[test]
 fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
     let env = blueprint_machine();
-    let repo = project(&env, "blueprint", "{blueprint: true}");
+    let repo = project(&env, "blueprint", "{todos: true}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     env.run(env.home(), ["install"]).failure();
     assert!(!env.instrukt_home().join("tools/bin/graphify").exists());
     fake_uv(&env);
@@ -2352,7 +2167,10 @@ fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
     let bytes = std::fs::read(&binary).unwrap();
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: blueprint\nmodules: {history: false, blueprint: false}\n",
+        &format!(
+            "schema_version: {}\nproject: blueprint\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
     env.run(env.home(), ["install"]).success();
@@ -2427,9 +2245,12 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     // earlier release registered under the default name.
     let second = c.env.path("second-home");
     std::fs::create_dir_all(&second).unwrap();
-    std::fs::copy(
-        c.env.instrukt_home().join("instrukt.yaml"),
+    std::fs::write(
         second.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let root = second.display().to_string();
@@ -2462,7 +2283,7 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     // incomplete: the earlier unit naming it is not withdrawn.
     let broken = second.join("companies/broken");
     std::fs::create_dir_all(&broken).unwrap();
-    std::fs::write(broken.join("instrukt.yaml"), "invalid: [").unwrap();
+    std::fs::write(broken.join("company.yaml"), "invalid: [").unwrap();
     c.env.run(c.env.home(), ["install"]).failure();
     assert!(legacy.exists());
     std::fs::remove_dir_all(&broken).unwrap();
@@ -2506,30 +2327,20 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     );
     assert_eq!(runner_definition(&c.env), definition);
 
-    // The private Redis's password is gone from `secrets.env`: installing
-    // generates one, writes Redis's configuration and ACL from it and restarts
-    // it, and what Redis keeps stays readable with the new password.
+    // The default home: under the default runner name, a unit an earlier
+    // release wrote for another home. This home demands no runner, and its
+    // install leaves that unit as it is.
     let mut env = TestEnv::new();
-    let short = tempfile::Builder::new()
-        .prefix("ik-home-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let alias = short.path().join("h");
-    std::os::unix::fs::symlink(env.home(), &alias).unwrap();
-    env.set_env("INSTRUKT_HOME", alias.join(".instrukt").to_str().unwrap());
-    let redis_manager = ServiceManager::new(&mut env);
+    env.set_env(
+        "INSTRUKT_HOME",
+        env.home().join(".instrukt").to_str().unwrap(),
+    );
+    let default_manager = ServiceManager::new(&mut env);
     if !macos {
-        redis_manager.linger(true);
+        default_manager.linger(true);
     }
-    let _repo = project(&env, "events", "{events: true}");
-    let cluster = common::redis::RedisServer::new(&env);
-    event_config(&env, None, &cluster.url, None);
-    let global = env.instrukt_home().join("instrukt.yaml");
-    let settings = std::fs::read_to_string(&global).unwrap();
-    std::fs::write(&global, format!("{settings}ticks: off\n")).unwrap();
-    // Under the default runner name, a unit an earlier release wrote for
-    // another home: this default home demands no runner, and its install
-    // leaves that unit as it is.
+    let _repo = project(&env, "events", "{todos: false}");
+    event_config(&env, Some("ticks: off\n"));
     let elsewhere = env.path("elsewhere/.instrukt").display().to_string();
     let foreign = if macos {
         env.home()
@@ -2549,115 +2360,6 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     std::fs::write(&foreign, &foreign_text).unwrap();
     env.run(env.home(), ["install"]).success();
     assert_eq!(std::fs::read_to_string(&foreign).unwrap(), foreign_text);
-    let home = instrukt_core::home::Home::at_user_home(env.home().into());
-    let url = format!(
-        "unix://{}",
-        alias.join(".instrukt/state/redis/redis.sock").display()
-    );
-    let connect = |password: &str| {
-        let mut info = redis::IntoConnectionInfo::into_connection_info(url.as_str()).unwrap();
-        let auth = info
-            .redis_settings()
-            .clone()
-            .set_username("instrukt")
-            .set_password(password);
-        info = info.set_redis_settings(auth);
-        redis::Client::open(info).unwrap().get_connection()
-    };
-    let before =
-        instrukt_core::config::resolve_secret(&home, "${INSTRUKT_REDIS_PASSWORD}").unwrap();
-    redis::cmd("SET")
-        .arg("instrukt:retained:test")
-        .arg("kept")
-        .query::<()>(&mut connect(&before).unwrap())
-        .unwrap();
-    let secrets = env.instrukt_home().join("secrets.env");
-    let kept = std::fs::read_to_string(&secrets)
-        .unwrap()
-        .lines()
-        .filter(|line| !line.starts_with("INSTRUKT_REDIS_PASSWORD="))
-        .map(|line| format!("{line}\n"))
-        .collect::<String>();
-    std::fs::write(&secrets, kept).unwrap();
-    // The Redis it restarts is still loading its data when it first
-    // answers: installation waits until it has loaded, then succeeds. The
-    // Redis executable is now one that answers as a loading Redis does for as
-    // long as the test says.
-    let loading = env.path("rl");
-    std::fs::create_dir_all(&loading).unwrap();
-    let real = common::tool_executable("redis-server");
-    // An outgoing proxy may still be alive when the next Redis binds. Give
-    // each generation its own backend socket so the outgoing proxy cannot
-    // accept a new Redis connection and then drop it when its parent dies.
-    let server = env.path("runtime-bin/redis-server");
-    std::fs::write(
-        &server,
-        format!(
-            "#!/bin/sh\ncase \"$1\" in *.conf) ;; *) exec '{real}' \"$@\" ;; esac\ninner='{rl}/i-'$$.sock\n'{python}' '{stand_in}' \"$1\" \"$inner\" '{rl}' &\nexec '{real}' \"$1\" --unixsocket \"$inner\"\n",
-            real = real.display(),
-            rl = loading.display(),
-            python = common::tool_executable("python3").display(),
-            stand_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/support/loading-redis.py")
-                .display(),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(loading.join("loading"), "").unwrap();
-    let mut install = env
-        .instrukt_process(env.home())
-        .arg("install")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    wait("the restarted Redis answering as it loads", || {
-        loading.join("asked").exists()
-    });
-    std::fs::remove_file(loading.join("loading")).unwrap();
-    assert!(install.wait().unwrap().success());
-    let after = instrukt_core::config::resolve_secret(&home, "${INSTRUKT_REDIS_PASSWORD}").unwrap();
-    assert_ne!(after, before);
-    let value: String = redis::cmd("GET")
-        .arg("instrukt:retained:test")
-        .query(&mut connect(&after).unwrap())
-        .unwrap();
-    assert_eq!(value, "kept");
-    assert!(connect(&before).is_err());
-
-    // The private Redis named only as history's cluster endpoint, its
-    // password gone again: installing history generates one before the
-    // endpoint's references are resolved, and the data stays readable.
-    std::fs::write(
-        &global,
-        format!(
-            "schema_version: 7\nrunner: {{runtime: t3}}\nticks: off\nredis:\n  cluster: {{url: '{url}', username: '${{INSTRUKT_REDIS_USERNAME}}', password: '${{INSTRUKT_REDIS_PASSWORD}}'}}\n"
-        ),
-    )
-    .unwrap();
-    _repo.write(
-        "instrukt.yaml",
-        "schema_version: 6\nproject: events\nmodules: {events: false, history: true}\n",
-    );
-    let kept = std::fs::read_to_string(&secrets)
-        .unwrap()
-        .lines()
-        .filter(|line| !line.starts_with("INSTRUKT_REDIS_PASSWORD="))
-        .map(|line| format!("{line}\n"))
-        .collect::<String>();
-    std::fs::write(&secrets, kept).unwrap();
-    env.run(env.home(), ["install", "--module", "history"])
-        .success();
-    let history =
-        instrukt_core::config::resolve_secret(&home, "${INSTRUKT_REDIS_PASSWORD}").unwrap();
-    assert_ne!(history, after);
-    let value: String = redis::cmd("GET")
-        .arg("instrukt:retained:test")
-        .query(&mut connect(&history).unwrap())
-        .unwrap();
-    assert_eq!(value, "kept");
-    assert_eq!(std::fs::read_to_string(&foreign).unwrap(), foreign_text);
 
     // The other home's runner stays registered under the default name with
     // its definition file gone: the environment the manager keeps for it
@@ -2673,22 +2375,22 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     };
     std::fs::write(&foreign, &job).unwrap();
     let unit = if macos {
-        redis_manager.request(&["load", "-w", foreign.to_str().unwrap()]);
+        default_manager.request(&["load", "-w", foreign.to_str().unwrap()]);
         "ai.instrukt.runner"
     } else {
-        redis_manager.request(&["daemon-reload"]);
-        redis_manager.request(&["enable", "--now", "instrukt-runner.service"]);
+        default_manager.request(&["daemon-reload"]);
+        default_manager.request(&["enable", "--now", "instrukt-runner.service"]);
         "instrukt-runner.service"
     };
-    let running = redis_manager.request(&["inspect", unit])["pid"].as_u64();
+    let running = default_manager.request(&["inspect", unit])["pid"].as_u64();
     assert!(running.is_some());
     std::fs::remove_file(&foreign).unwrap();
     env.run(env.home(), ["install"]).success();
     if macos {
-        assert_eq!(redis_manager.request(&["list", unit])["ok"], true);
+        assert_eq!(default_manager.request(&["list", unit])["ok"], true);
     }
     assert_eq!(
-        redis_manager.request(&["inspect", unit])["pid"].as_u64(),
+        default_manager.request(&["inspect", unit])["pid"].as_u64(),
         running
     );
 }
@@ -2698,9 +2400,16 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
 fn installation_reports_event_responses_without_the_event_transport() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    // The project's layer arrives with event responses on; the machine names
-    // no event transport.
-    let _repo = project(&env, "events", "{events: true}");
+    // The machine configures `runner.runtime` without declaring `nats:`.
+    let _repo = project(&env, "events", "{todos: false}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     let checked = env
         .run(env.home(), ["install", "--check", "--json"])
         .failure();
@@ -2723,7 +2432,9 @@ fn installation_reports_event_responses_without_the_event_transport() {
     insta::assert_json_snapshot!(findings, @r#"
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
-      "[base]/events/instrukt.yaml `modules.events`: event responses need the event transport, and `redis.cluster.url` is not set; set it in the global layer first (`instrukt config patch --global`)"
+      "nats: `nats` not written yet; run `instrukt install`",
+      "runtime project [base]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
+      "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
     ]
     "#);
 }
@@ -2822,6 +2533,14 @@ impl ServiceManager {
     fn pid(&self) -> Option<u64> {
         self.request(&["inspect", self.unit.as_str()])["pid"].as_u64()
     }
+    /// What the home held each time the manager started the service's
+    /// process: its state database's and global layer's schema versions.
+    fn launches(&self) -> Vec<serde_json::Value> {
+        self.request(&["inspect", self.unit.as_str()])["launches"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
     /// How many times the manager has started the service's process.
     fn starts(&self) -> u64 {
         self.request(&["inspect", self.unit.as_str()])["starts"]
@@ -2884,6 +2603,668 @@ impl Drop for ServiceManager {
     }
 }
 
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI17
+#[test]
+fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runner() {
+    use crate::fixtures::conversing::{Company, wait};
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    use instrukt_core::state_db::rusqlite::Connection;
+    let mut c = Company::new("");
+    let manager = ServiceManager::new(&mut c.env);
+    if cfg!(target_os = "linux") {
+        manager.linger(true);
+    }
+    let home = c.env.home().to_path_buf();
+    c.env.run(&home, ["install"]).success();
+    wait("the service's connector connection", || {
+        c.slack.connections() == 1
+    });
+
+    // An earlier release left the home behind: its registered service is
+    // stopped, and its stores and machine configuration are that release's.
+    manager.hold();
+    let state = c.env.instrukt_home().join("state");
+    for base in [
+        "instrukt",
+        "history",
+        "history-requests",
+        "thread-retention",
+    ] {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(state.join(format!("{base}.db{suffix}")));
+        }
+    }
+    let seed = |name: &str, sql: &str| {
+        let path = state.join(name);
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        path
+    };
+    let db_file = seed(
+        "instrukt.db",
+        &format!(
+            "{}\n\
+             INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at, group_id, selected_content, waiting, accepted_at, evidence_source, evidence_at, entered_run, watch_run)\n\
+             VALUES ('t3', 'mi17-mixed', 'in-mi17-ask', 'asap', 'legacy ask', 'entered', 'review_ask', '2026-12-01T09:00:00Z', 'in-mi17-ask', 'mixed batch body', 0, '2026-12-01T09:00:05Z', 't3 adapter acceptance', '2026-12-01T09:00:05Z', 'run-mi17', 0),\n\
+                    ('t3', 'mi17-mixed', 'in-mi17-event', 'asap', 'surviving event', 'entered', 'event', '2026-12-01T09:00:01Z', 'in-mi17-ask', NULL, 0, NULL, NULL, NULL, NULL, 0);\n\
+             PRAGMA user_version = 45;",
+            include_str!("../../../instrukt-core/src/state_db/schema-v45.sql")
+        ),
+    );
+    let history_file = seed(
+        "history.db",
+        include_str!("../fixtures/history-before-dialogue-selection.sql"),
+    );
+    let seeded_receipt = "00000000000000000000000000000001";
+    let requests_file = seed(
+        "history-requests.db",
+        &format!(
+            "CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE);INSERT INTO requests VALUES('{seeded_receipt}','t3:former-source');PRAGMA user_version=1;"
+        ),
+    );
+    let requests_lock = state.join("history-requests.lock");
+    std::fs::write(&requests_lock, b"").unwrap();
+    let retention_file = seed(
+        "thread-retention.db",
+        "CREATE TABLE last_pass(id INTEGER PRIMARY KEY CHECK(id=1),report TEXT NOT NULL);PRAGMA user_version=1;",
+    );
+    let legacy_review_db = seed(
+        "review.db",
+        "PRAGMA user_version = 2;
+         CREATE TABLE settlements (id INTEGER PRIMARY KEY, project TEXT NOT NULL, head TEXT NOT NULL, standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL);
+         CREATE TABLE versions (settlement INTEGER NOT NULL, number INTEGER NOT NULL, verdict TEXT NOT NULL, name TEXT NOT NULL, report TEXT NOT NULL, reviewer TEXT NOT NULL, entered_by TEXT, base TEXT NOT NULL, base_on_canonical INTEGER NOT NULL, request INTEGER, unattributed TEXT NOT NULL, moment TEXT NOT NULL, recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL, PRIMARY KEY (settlement, number));
+         CREATE TABLE exemptions (project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL, declared_by TEXT, names_session INTEGER NOT NULL, recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+         CREATE TABLE imported_approvals (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, imported_at TEXT NOT NULL, PRIMARY KEY (project, candidate));
+         INSERT INTO settlements VALUES (7, 'demo', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'stands', NULL, '2026-12-01T10:00:00Z');
+         INSERT INTO versions VALUES (7, 1, 'approve', 'sha256:mi17', '# OK', 't3:rev-1', NULL, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, NULL, '[]', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', 'm1');
+         INSERT INTO exemptions VALUES ('demo', 'cccccccccccccccccccccccccccccccccccccccc', 'typo fix', 't3:auth-1', 1, '2026-12-01T10:00:00Z', 'm1');
+         INSERT INTO imported_approvals VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z');",
+    );
+    let legacy_pub_db = seed(
+        "review-publication.db",
+        "PRAGMA user_version = 1;
+         CREATE TABLE derived (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, recorded_at TEXT NOT NULL, withdrawn_at TEXT, uncovered TEXT, imported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project, candidate));
+         INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', NULL, NULL, 1);",
+    );
+    let legacy_obs_db = seed(
+        "review-observation.db",
+        "CREATE TABLE pages(project TEXT, page INTEGER);PRAGMA user_version=1;",
+    );
+    let legacy_req_db = seed(
+        "requested-review.db",
+        "CREATE TABLE asks(id INTEGER PRIMARY KEY);PRAGMA user_version=1;",
+    );
+    for lock in [
+        "review.lock",
+        "review-publication.lock",
+        "review-observation.lock",
+        "requested-review.lock",
+    ] {
+        std::fs::write(state.join(lock), b"").unwrap();
+    }
+    // Legacy retired company-replies outbox files from an earlier release.
+    let retired_regular = [
+        state.join("company-replies.db"),
+        state.join("company-replies.db-wal"),
+        state.join("company-replies.db-shm"),
+        state.join("company-replies.lock"),
+    ];
+    for file in &retired_regular {
+        std::fs::write(file, b"legacy-outbox").unwrap();
+    }
+    let retention_lock = state.join("thread-retention.lock");
+    std::fs::write(&retention_lock, b"").unwrap();
+    let acme_dot = c.env.instrukt_home().join("companies/acme/.instrukt");
+    std::fs::create_dir_all(&acme_dot).unwrap();
+    let proposals_file = acme_dot.join("knowledge-proposals.db");
+    let proposals_lock = acme_dot.join("knowledge-proposals.lock");
+    let admin_sha = "a".repeat(40);
+    let unest_sha = "b".repeat(40);
+    Connection::open(&proposals_file)
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TABLE proposals (\
+             company TEXT NOT NULL, commit_sha TEXT NOT NULL, branch TEXT, connector TEXT, \
+             conversation TEXT, session TEXT NOT NULL, speaker_identity TEXT, speaker_name TEXT, \
+             is_direct INTEGER, recorded_at TEXT NOT NULL, \
+             admitted INTEGER NOT NULL CHECK (admitted IN (0, 1)), cause TEXT, \
+             CHECK ((admitted = 1 AND cause IS NULL) OR (admitted = 0 AND cause IS NOT NULL)), \
+             PRIMARY KEY (company, commit_sha));\
+             INSERT INTO proposals VALUES ('acme','{admin_sha}','knowledge/pricing','slack','D1','t3:s1','U1','Ada',1,'2026-12-01T00:00:00Z',1,NULL);\
+             INSERT INTO proposals VALUES ('acme','{unest_sha}','knowledge/draft',NULL,NULL,'t3:s2',NULL,NULL,NULL,'2026-12-01T00:01:00Z',0,'runtime timeout');\
+             PRAGMA user_version = 1;"
+        ))
+        .unwrap();
+    std::fs::write(&proposals_lock, b"").unwrap();
+    let global = c.env.instrukt_home().join("instrukt.yaml");
+    let nats_decl = c.nats.as_ref().unwrap().declaration(&c.env, None);
+    let older_global = format!(
+        "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {{history: true}}\n{nats_decl}"
+    );
+    std::fs::write(&global, &older_global).unwrap();
+    let state_version = |path: &std::path::Path| -> u32 {
+        Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    };
+    let backups = c.env.instrukt_home().join("backups");
+    let shown = |text: &[u8]| {
+        String::from_utf8_lossy(text)
+            .replace(global.to_str().unwrap(), "[GLOBAL]")
+            .replace(db_file.to_str().unwrap(), "[DB]")
+            .replace(history_file.to_str().unwrap(), "[HISTORY]")
+            .replace(requests_file.to_str().unwrap(), "[REQUESTS]")
+            .replace(retention_file.to_str().unwrap(), "[RETENTION]")
+            .replace(proposals_file.to_str().unwrap(), "[PROPOSALS]")
+            .replace(backups.to_str().unwrap(), "[BACKUPS]")
+            .replace(c.env.instrukt_home().to_str().unwrap(), "[HOME]")
+    };
+
+    // Checking reports every pending migration and retired/legacy store and
+    // changes nothing on disk.
+    let check = c.env.run(&home, ["install", "--check", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
+    insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
+[
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 13; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 51; run `instrukt install` to back it up and migrate it",
+  "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
+  "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "the legacy pull-request observation store ([HOME]/state/review-observation.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "the legacy requested-review store ([HOME]/state/requested-review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+  "legacy review artifact ([HOME]/state/review.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
+  "legacy review artifact ([HOME]/state/review-publication.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
+  "legacy review artifact ([HOME]/state/review-observation.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
+  "legacy review artifact ([HOME]/state/requested-review.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
+  "the history extraction-request store ([REQUESTS]): retired satellite store left behind by an earlier release; run `instrukt install` to back it up and remove it",
+  "the thread-retention store ([RETENTION]): retired satellite store left behind by an earlier release; run `instrukt install` to back it up and remove it",
+  "company acme knowledge-proposal store ([PROPOSALS]): legacy SQLite store must be migrated to per-commit JSON files; run `instrukt install` to back it up and migrate it",
+  "runner service: no live service process; run instrukt install"
+]
+"#);
+    for legacy in [
+        &legacy_review_db,
+        &legacy_pub_db,
+        &legacy_obs_db,
+        &legacy_req_db,
+    ] {
+        assert!(
+            legacy.is_file(),
+            "--check must leave {} untouched",
+            legacy.display()
+        );
+    }
+    let versions =
+        |paths: &[&std::path::Path]| paths.iter().map(|p| state_version(p)).collect::<Vec<_>>();
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
+    assert_eq!(
+        versions(&[
+            &db_file,
+            &history_file,
+            &requests_file,
+            &retention_file,
+            &proposals_file
+        ]),
+        vec![45, 2, 1, 1, 1]
+    );
+    assert!(!backups.exists());
+    for file in &retired_regular {
+        assert!(
+            file.exists(),
+            "install --check must not delete retired file {}",
+            file.display()
+        );
+    }
+
+    // Before `instrukt install`, history commands refuse directing to
+    // `instrukt install` without writing sidecars.
+    insta::allow_duplicates! {
+        for args in [
+            vec!["history", "search", "Humangoldtoken"],
+            vec!["history", "show", "t3:former-source", "coached-alias"],
+            vec!["history", "extract"],
+        ] {
+            let refused = c.env.run(&home, args).failure();
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 13; migrate it with `instrukt install`");
+        }
+    }
+    assert!(
+        [
+            "history.db-wal",
+            "history.db-shm",
+            "history-requests.db-wal",
+            "history-requests.db-shm"
+        ]
+        .iter()
+        .all(|s| !state.join(s).exists())
+    );
+
+    // A backup that cannot be written migrates nothing.
+    std::fs::write(&backups, b"occupied").unwrap();
+    let refused = c
+        .env
+        .run(&home, ["install", "--module", "conversations"])
+        .failure();
+    insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: live-home upgrade failed: refusing pre-migration backup at [BACKUPS]: path exists and is not a directory");
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
+    assert_eq!(
+        versions(&[
+            &db_file,
+            &history_file,
+            &requests_file,
+            &retention_file,
+            &proposals_file
+        ]),
+        vec![45, 2, 1, 1, 1]
+    );
+    std::fs::remove_file(&backups).unwrap();
+
+    // Installing one module backs the home up as found, migrates every pending
+    // store and legacy proposal DB, removes retired satellite files, migrates
+    // global config (surfacing retention_notice), and only then starts the
+    // runner service onto it.
+    let before = manager.launches().len();
+    let installed = c
+        .env
+        .run(&home, ["install", "--module", "conversations", "--json"])
+        .success();
+    let install_report: serde_json::Value =
+        serde_json::from_slice(&installed.get_output().stdout).unwrap();
+    let filter_shown = |val: &serde_json::Value, needle: &str| -> Vec<String> {
+        val.as_array()
+            .unwrap()
+            .iter()
+            .map(|n| shown(n.as_str().unwrap().as_bytes()))
+            .filter(|n| n.contains(needle))
+            .collect()
+    };
+    insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
+    [
+      "migrated [GLOBAL] from schema_version 9 to 13; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+    ]
+    "#);
+    insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
+    [
+      "migrated the state database ([DB]) from schema version 45 to 51",
+      "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
+    ]
+    "#);
+    let taken: Vec<_> = std::fs::read_dir(&backups)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(taken.len(), 1);
+    let backup = &taken[0];
+    assert_eq!(
+        std::fs::read_to_string(backup.join("instrukt.yaml")).unwrap(),
+        older_global
+    );
+    let saved_dbs = [
+        backup.join("state/instrukt.db"),
+        backup.join("state/history.db"),
+        backup.join("state/history-requests.db"),
+        backup.join("state/thread-retention.db"),
+        backup.join("companies/acme/.instrukt/knowledge-proposals.db"),
+        backup.join("state/review.db"),
+        backup.join("state/review-publication.db"),
+        backup.join("state/review-observation.db"),
+        backup.join("state/requested-review.db"),
+    ];
+    for file in &saved_dbs {
+        instrukt_core::state_db::quick_check(file).unwrap();
+    }
+    assert_eq!(
+        versions(&[
+            &saved_dbs[0],
+            &saved_dbs[1],
+            &saved_dbs[2],
+            &saved_dbs[3],
+            &saved_dbs[4]
+        ]),
+        vec![45, 2, 1, 1, 1]
+    );
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(backup), 0o700);
+    for file in std::iter::once(backup.join("instrukt.yaml")).chain(saved_dbs.iter().cloned()) {
+        assert_eq!(mode(&file), 0o600);
+    }
+    for retired in [
+        "review.db",
+        "review-publication.db",
+        "review-observation.db",
+        "requested-review.db",
+        "review.lock",
+        "review-publication.lock",
+        "review-observation.lock",
+        "requested-review.lock",
+    ] {
+        assert!(
+            !state.join(retired).exists(),
+            "retired review file {retired} must be unlinked after consolidation"
+        );
+    }
+    {
+        #[derive(Debug, PartialEq, Eq)]
+        struct MigratedVerdict {
+            project: String,
+            commit_id: String,
+            standing: String,
+            number: i64,
+            verdict: String,
+            name: String,
+            report: String,
+            reviewer: String,
+            base: String,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        struct MigratedExemption {
+            project: String,
+            commit_id: String,
+            basis: String,
+            declared_by: Option<String>,
+            names_session: i64,
+            recorded_at: String,
+            recorded_on: String,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        struct MigratedDerived {
+            project: String,
+            candidate: String,
+            canonical: String,
+            coverage: String,
+            name: String,
+            moment: String,
+            recorded_at: String,
+            withdrawn_at: Option<String>,
+            uncovered: Option<String>,
+            imported: i64,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        struct LeaderEvidence {
+            selected_content: Option<String>,
+            accepted_at: Option<String>,
+            evidence_source: Option<String>,
+            evidence_at: Option<String>,
+            entered_run: Option<String>,
+        }
+
+        let migrated_db = Connection::open(&db_file).unwrap();
+        let backup_state_db = Connection::open(backup.join("state/instrukt.db")).unwrap();
+        let backup_review_db = Connection::open(backup.join("state/review.db")).unwrap();
+        let backup_pub_db = Connection::open(backup.join("state/review-publication.db")).unwrap();
+
+        let read_verdict = |conn: &Connection, sql: &str| -> MigratedVerdict {
+            conn.query_row(sql, [], |r| {
+                Ok(MigratedVerdict {
+                    project: r.get(0)?,
+                    commit_id: r.get(1)?,
+                    standing: r.get(2)?,
+                    number: r.get(3)?,
+                    verdict: r.get(4)?,
+                    name: r.get(5)?,
+                    report: r.get(6)?,
+                    reviewer: r.get(7)?,
+                    base: r.get(8)?,
+                })
+            })
+            .unwrap()
+        };
+        let pre_verdict = read_verdict(
+            &backup_review_db,
+            "SELECT s.project, s.head, s.standing, v.number, v.verdict, v.name, v.report, v.reviewer, v.base
+             FROM versions v JOIN settlements s ON s.id = v.settlement",
+        );
+        let post_verdict = read_verdict(
+            &migrated_db,
+            "SELECT s.project, s.commit_id, s.standing, v.number, v.verdict, v.name, v.report, v.reviewer, v.base
+             FROM review_versions v JOIN review_settlements s ON s.id = v.settlement_id",
+        );
+        assert_eq!(post_verdict, pre_verdict);
+        assert_eq!(
+            post_verdict.verdict,
+            instrukt_todos::work::review::Verdict::Approve.as_str()
+        );
+
+        let read_exemption = |conn: &Connection, table: &str| -> MigratedExemption {
+            conn.query_row(
+                &format!(
+                    "SELECT project, commit_id, basis, declared_by, names_session, recorded_at, recorded_on FROM {table}"
+                ),
+                [],
+                |r| {
+                    Ok(MigratedExemption {
+                        project: r.get(0)?,
+                        commit_id: r.get(1)?,
+                        basis: r.get(2)?,
+                        declared_by: r.get(3)?,
+                        names_session: r.get(4)?,
+                        recorded_at: r.get(5)?,
+                        recorded_on: r.get(6)?,
+                    })
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read_exemption(&migrated_db, "review_exemptions"),
+            read_exemption(&backup_review_db, "exemptions")
+        );
+
+        let read_derived = |conn: &Connection, table: &str| -> MigratedDerived {
+            conn.query_row(
+                &format!(
+                    "SELECT project, candidate, canonical, coverage, name, moment, recorded_at, withdrawn_at, uncovered, imported FROM {table}"
+                ),
+                [],
+                |r| {
+                    Ok(MigratedDerived {
+                        project: r.get(0)?,
+                        candidate: r.get(1)?,
+                        canonical: r.get(2)?,
+                        coverage: r.get(3)?,
+                        name: r.get(4)?,
+                        moment: r.get(5)?,
+                        recorded_at: r.get(6)?,
+                        withdrawn_at: r.get(7)?,
+                        uncovered: r.get(8)?,
+                        imported: r.get(9)?,
+                    })
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read_derived(&migrated_db, "review_derived_approvals"),
+            read_derived(&backup_pub_db, "derived")
+        );
+
+        let retired_inputs: u64 = migrated_db
+            .query_row(
+                "SELECT count(*) FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_inputs, 0);
+
+        let pre_leader: LeaderEvidence = backup_state_db
+            .query_row(
+                "SELECT selected_content, accepted_at, evidence_source, evidence_at, entered_run
+                 FROM runtime_inputs
+                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND kind = 'review_ask' AND group_id = input_id",
+                [],
+                |r| {
+                    Ok(LeaderEvidence {
+                        selected_content: r.get(0)?,
+                        accepted_at: r.get(1)?,
+                        evidence_source: r.get(2)?,
+                        evidence_at: r.get(3)?,
+                        entered_run: r.get(4)?,
+                    })
+                },
+            )
+            .unwrap();
+        let survivor_id: String = backup_state_db
+            .query_row(
+                "SELECT input_id FROM runtime_inputs
+                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND kind = 'event'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let (post_group_id, post_evidence): (Option<String>, LeaderEvidence) = migrated_db
+            .query_row(
+                "SELECT group_id, selected_content, accepted_at, evidence_source, evidence_at, entered_run
+                 FROM runtime_inputs
+                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND input_id = ?1",
+                [&survivor_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        LeaderEvidence {
+                            selected_content: r.get(1)?,
+                            accepted_at: r.get(2)?,
+                            evidence_source: r.get(3)?,
+                            evidence_at: r.get(4)?,
+                            entered_run: r.get(5)?,
+                        },
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(post_group_id.as_deref(), Some(survivor_id.as_str()));
+        assert_eq!(post_evidence, pre_leader);
+    }
+    let current = instrukt_core::state_db::schema_version();
+    assert_eq!(versions(&[&db_file, &history_file]), vec![current, 5]);
+    // Retired satellite DBs and locks are removed after backup and migration.
+    for retired in [
+        &requests_file,
+        &requests_lock,
+        &retention_file,
+        &retention_lock,
+        &proposals_file,
+        &proposals_lock,
+    ] {
+        assert!(
+            !retired.exists(),
+            "expected retired {} removed",
+            retired.display()
+        );
+    }
+    // Every pending company proposal row migrated losslessly into 0600 JSON files.
+    let proposals_dir = acme_dot.join("proposals");
+    assert_eq!(mode(&proposals_dir), 0o700);
+    let admin_json_path = proposals_dir.join(format!("{admin_sha}.json"));
+    let unest_json_path = proposals_dir.join(format!("{unest_sha}.json"));
+    assert_eq!(mode(&admin_json_path), 0o600);
+    assert_eq!(mode(&unest_json_path), 0o600);
+    #[derive(serde::Deserialize)]
+    struct MigratedProposal {
+        company: instrukt_core::ids::ProjectSlug,
+        commit_sha: instrukt_core::ids::CommitSha,
+        asked: MigratedAsked,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum MigratedAsked {
+        Administrator { name: String, is_direct: bool },
+        Unestablished { cause: String },
+    }
+    let admin_entry: MigratedProposal =
+        serde_json::from_slice(&std::fs::read(&admin_json_path).unwrap()).unwrap();
+    let unest_entry: MigratedProposal =
+        serde_json::from_slice(&std::fs::read(&unest_json_path).unwrap()).unwrap();
+    assert_eq!(admin_entry.company, unest_entry.company);
+    assert_eq!(
+        admin_entry.commit_sha,
+        instrukt_core::ids::CommitSha::parse(&admin_sha).unwrap()
+    );
+    assert!(matches!(
+        admin_entry.asked,
+        MigratedAsked::Administrator {
+            ref name,
+            is_direct: true
+        } if !name.is_empty()
+    ));
+    assert_eq!(
+        unest_entry.commit_sha,
+        instrukt_core::ids::CommitSha::parse(&unest_sha).unwrap()
+    );
+    assert!(matches!(
+        unest_entry.asked,
+        MigratedAsked::Unestablished { ref cause } if !cause.is_empty()
+    ));
+    let migrated_global: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    assert_eq!(
+        migrated_global["schema_version"].as_u64(),
+        Some(GLOBAL_SCHEMA_VERSION)
+    );
+    assert!(
+        migrated_global["runner"]
+            .get("archive_finished_after")
+            .is_none()
+    );
+    assert_eq!(
+        migrated_global["runner"]["purge_finished_after"].as_str(),
+        Some("off")
+    );
+    wait("the restarted service's connection", || {
+        c.slack.connections() == 2
+    });
+    // Every start since the install began found the home migrated.
+    let launched = manager.launches()[before..].to_vec();
+    let migrated = serde_json::json!({"state": current, "global_layer": GLOBAL_SCHEMA_VERSION});
+    assert!(!launched.is_empty());
+    assert_eq!(launched, vec![migrated; launched.len()]);
+    for file in &retired_regular {
+        assert!(
+            !file.exists(),
+            "install must remove retired regular file {}",
+            file.display()
+        );
+    }
+    assert!(db_file.exists());
+    // Converge remaining full-scope resources (NATS for runner.runtime) so the
+    // home is completely current before testing retired file cleanup.
+    c.env.run(&home, ["install"]).success();
+
+    // On an already-current home, legacy company-replies files leave status
+    // commands and `install --check` clean, while `install` removes regular
+    // retired files and refuses to unlink symlinks.
+    let outside_target = c.env.path("retired-symlink-target.txt");
+    std::fs::write(&outside_target, b"keep-target").unwrap();
+    let legacy_db = state.join("company-replies.db");
+    let legacy_lock = state.join("company-replies.lock");
+    let legacy_symlink = state.join("company-replies.db-journal");
+    std::fs::write(&legacy_db, b"legacy-outbox").unwrap();
+    std::fs::write(&legacy_lock, b"").unwrap();
+    std::os::unix::fs::symlink(&outside_target, &legacy_symlink).unwrap();
+
+    c.env.run(&home, ["status"]).success();
+    c.env.run(&home, ["events", "status"]).success();
+    c.env.run(&home, ["install", "--check"]).success();
+    assert!(legacy_db.exists());
+    assert!(legacy_lock.exists());
+    assert!(std::fs::symlink_metadata(&legacy_symlink).is_ok());
+
+    c.env.run(&home, ["install"]).success();
+    assert!(!legacy_db.exists());
+    assert!(!legacy_lock.exists());
+    assert!(db_file.exists());
+    assert!(
+        std::fs::symlink_metadata(&legacy_symlink)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep-target");
+    std::fs::remove_file(&legacy_symlink).unwrap();
+}
+
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI13
 #[test]
 fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
@@ -2913,11 +3294,38 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     assert!(!instrukt(&c, &["install", "--check"]).status.success());
     assert_eq!(state(&c), ServiceState::Unmet);
     // Installing starts the runner as a service: it connects the company's
-    // connector without anyone starting it.
+    // connector without anyone starting it, converges INSTRUKT_CONVERSATIONS
+    // and its durable consumer, and cleans up any regular retired
+    // `state/connector-read-back.sqlite` file.
+    let legacy_rb = c
+        .env
+        .instrukt_home()
+        .join("state/connector-read-back.sqlite");
+    std::fs::create_dir_all(legacy_rb.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_rb, b"retired read-back").unwrap();
     let first = instrukt(&c, &["install", "--json"]);
     wait("the service's connector connection", || {
         c.slack.connections() == 1
     });
+    assert!(
+        !legacy_rb.exists(),
+        "install must remove retired regular state/connector-read-back.sqlite"
+    );
+    let machine_id = std::fs::read_to_string(c.env.instrukt_home().join("state/machine-id"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(
+        c.nats
+            .as_ref()
+            .unwrap()
+            .reader(
+                instrukt_runner::transport::CONVERSATIONS_STREAM,
+                &format!("company-conversations-{machine_id}")
+            )
+            .is_some(),
+        "install must converge company-conversations durable consumer on INSTRUKT_CONVERSATIONS"
+    );
     if cfg!(target_os = "linux") {
         // The user's manager does not start at boot without a login: that
         // prerequisite is reported, and installation leaves it as it is.
@@ -2925,7 +3333,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         let report: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
         insta::assert_json_snapshot!(report["findings"], @r#"
 [
-  "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the runner service"
+  "user service manager: the user's systemd manager does not start at boot without a login, so instrukt's owned units wait for one; enable it with `loginctl enable-linger`; it is needed by the runner service, the minute timer"
 ]
 "#);
         assert!(!instrukt(&c, &["install", "--check"]).status.success());
@@ -3072,7 +3480,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     // unresolved; the readable company's service still runs.
     let broken = c.env.instrukt_home().join("companies/broken");
     std::fs::create_dir_all(&broken).unwrap();
-    std::fs::write(broken.join("instrukt.yaml"), "invalid: [").unwrap();
+    std::fs::write(broken.join("company.yaml"), "invalid: [").unwrap();
     assert!(!instrukt(&c, &["install"]).status.success());
     assert_eq!(state(&c), ServiceState::Running);
     // Removing the company's last declared connector ends the known demand,
@@ -3108,5 +3516,410 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
             &bare.env,
             &String::from_utf8_lossy(&unmet.get_output().stdout)
         )
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI16
+#[test]
+fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    let write_backup_cfg = |time: &str, with_secrets: bool| {
+        let yaml = [
+            format!(
+                "schema_version: {}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+            // The backup timer alone: history's periodic maintenance and its
+            // messaging stay out of this machine's demand.
+            "modules: {history: false}".to_owned(),
+            "backup:".to_owned(),
+            "  endpoint: https://s3.example.test".to_owned(),
+            "  region: auto".to_owned(),
+            "  bucket: bkt".to_owned(),
+            "  access_key_id: ${BK_KEY}".to_owned(),
+            "  secret_access_key: ${BK_SECRET}".to_owned(),
+            format!("  age_recipient: {recipient}"),
+            format!("  time: '{time}'"),
+            String::new(),
+        ]
+        .join("\n");
+        std::fs::write(&global_path, yaml).unwrap();
+        let secrets = env.instrukt_home().join("secrets.env");
+        if with_secrets {
+            std::fs::write(&secrets, "BK_KEY=ak\nBK_SECRET=sk\n").unwrap();
+            std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        } else if secrets.exists() {
+            std::fs::remove_file(&secrets).unwrap();
+        }
+    };
+
+    write_backup_cfg("04:15", true);
+    let installed = json(&env, &["install", "--json"]);
+    let backup_res = installed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "backup timer")
+        .expect("backup timer resource present");
+    assert_eq!(backup_res["disposition"], "installed", "{installed}");
+    let paths: Vec<String> = backup_res["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    assert!(!paths.is_empty());
+    let joined_contents: String = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined_contents.contains("backup"));
+    assert!(joined_contents.contains("run"));
+    assert!(joined_contents.contains("15"));
+
+    let checked = json(&env, &["install", "--check", "--json"]);
+    let checked_res = checked["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "backup timer")
+        .unwrap();
+    assert_eq!(checked_res["disposition"], "reused", "{checked}");
+
+    write_backup_cfg("05:45", true);
+    env.run(env.home(), ["install", "--check"]).failure();
+    let repaired = json(&env, &["install", "--json"]);
+    let rep_res = repaired["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "backup timer")
+        .unwrap();
+    assert_eq!(rep_res["disposition"], "repaired", "{repaired}");
+    let repaired_contents: String = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(repaired_contents.contains("45"));
+
+    write_backup_cfg("05:45", false);
+    let withheld_out = env.run(env.home(), ["install", "--json"]).failure();
+    let withheld: serde_json::Value =
+        serde_json::from_slice(&withheld_out.get_output().stdout).unwrap();
+    let wh_res = withheld["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "backup timer")
+        .unwrap();
+    assert_eq!(wh_res["disposition"], "unmet", "{withheld}");
+    for p in &paths {
+        assert!(
+            std::path::Path::new(p).exists(),
+            "withheld config must not withdraw existing timer file {p}"
+        );
+    }
+
+    std::fs::write(
+        &global_path,
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.run(env.home(), ["install", "--module", "todos"])
+        .success();
+    for p in &paths {
+        assert!(
+            std::path::Path::new(p).exists(),
+            "filtered --module install must leave backup timer untouched: {p}"
+        );
+    }
+    let withdrawn = json(&env, &["install", "--json"]);
+    let wd_res = withdrawn["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "backup timer")
+        .unwrap();
+    assert_eq!(wd_res["disposition"], "withdrawn", "{withdrawn}");
+    for p in &paths {
+        assert!(
+            !std::path::Path::new(p).exists(),
+            "unfiltered install should have withdrawn {p}"
+        );
+    }
+}
+
+// Smoke/wiring: a module that needs messaging has installation write the
+// `nats` entry and register one owned local NATS server; installation
+// succeeds once the server its configuration starts answers this computer's
+// key under this home's name, and not while another server answers at that
+// address; ending the demand withdraws the unit while its store stays, and a
+// home restored from backup, which keeps the global layer but not
+// `state/nats/`, gets its owned server back.
+#[test]
+fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let history_project = format!(
+        "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+        instrukt_core::config::PROJECT_SCHEMA_VERSION
+    );
+    let repo = project(&env, "history", "{todos: false}");
+    repo.write("instrukt.yaml", &history_project);
+    let global = env.instrukt_home().join("instrukt.yaml");
+    // Global leaves `modules.history` on (default `true`) with no `runner.runtime`.
+    std::fs::write(
+        &global,
+        format!(
+            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    // The fake service manager starts nothing: the server does not answer.
+    env.run(env.home(), ["install"]).failure();
+    let settings: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    assert_eq!(settings["nats"]["local"]["owned"], true);
+    let port = instrukt_core::config::nats_loopback_port(
+        settings["nats"]["local"]["url"].as_str().unwrap(),
+    )
+    .unwrap();
+    let written = std::fs::read_to_string(&global).unwrap();
+    let dir = env.instrukt_home().join("state/nats");
+    let conf = std::fs::read_to_string(dir.join("nats.conf")).unwrap();
+    let other = env.path("other-nats.conf");
+    let (_, rest) = conf.split_once('\n').unwrap();
+    std::fs::write(&other, format!("server_name: \"someone-else\"\n{rest}")).unwrap();
+    let foreign = common::nats::NatsServer::from_config(&other, port);
+    let refused = env.run(env.home(), ["install", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&refused.get_output().stdout).unwrap();
+    assert!(
+        report["findings"][0]
+            .as_str()
+            .unwrap()
+            .contains("another NATS server answers"),
+        "{report}"
+    );
+    drop(foreign);
+    let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
+    env.run(env.home(), ["install"]).success();
+    env.run(env.home(), ["install", "--check"]).success();
+    let definition = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.nats.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-nats.service"))
+    };
+    assert!(definition.is_file());
+    // With `nats` written, the minute wake-up alone keeps the server: its
+    // runner stays in the computer fleet, which the server serves.
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
+    let with_github = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!("{with_github}\nmodules: {{history: false}}\n"),
+    )
+    .unwrap();
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    env.run(env.home(), ["install"]).success();
+    env.run(env.home(), ["install", "--check"]).success();
+    assert!(definition.is_file());
+    drop(server);
+    repo.write("instrukt.yaml", &history_project);
+    env.run(env.home(), ["install"]).success();
+    assert!(!definition.exists());
+    assert!(dir.join("js").is_dir());
+    // A restore returns the global layer as installation wrote it, without
+    // `state/nats/` or the unit.
+    repo.write("instrukt.yaml", &history_project);
+    std::fs::write(&global, &written).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    env.run(env.home(), ["install"]).failure();
+    assert!(definition.is_file());
+    assert!(dir.join("nats.conf").is_file());
+}
+
+// Smoke/wiring: a declaration naming a local NATS server installation did
+// not place reuses it unchanged where a module needs messaging: no
+// configuration or unit is placed, the server is reported operator-owned,
+// and inspection fails once it stops answering.
+#[test]
+fn operator_supplied_nats_is_reused_unchanged() {
+    let (mut env, mut server) = nats_home(None);
+    manager(&mut env);
+    let global = env.instrukt_home().join("instrukt.yaml");
+    let declared = std::fs::read_to_string(&global).unwrap();
+    let repo = project(&env, "history", "{todos: false}");
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    std::fs::write(&global, declared).unwrap();
+    let installed = json(&env, &["install", "--json"]);
+    let nats = installed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "nats")
+        .unwrap();
+    assert_eq!(nats["disposition"], "externally_supplied", "{installed}");
+    assert!(!env.instrukt_home().join("state/nats").exists());
+    let definition = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.nats.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-nats.service"))
+    };
+    assert!(!definition.exists());
+    server.stop();
+    env.run(env.home(), ["install", "--check"]).failure();
+}
+
+/// A home whose global layer declares its own local NATS server and, when
+/// given, `cluster` as its cluster endpoint; the server lives as long as the
+/// returned pair.
+fn nats_home(cluster: Option<&common::nats::NatsServer>) -> (TestEnv, common::nats::NatsServer) {
+    let env = TestEnv::new();
+    let local = common::nats::NatsServer::new();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            local.declaration(&env, cluster)
+        ),
+    )
+    .unwrap();
+    (env, local)
+}
+
+/// The messaging endpoints of `env`'s home as it declares them.
+fn nats_endpoints(env: &TestEnv) -> instrukt_runner::transport::NatsEndpoints {
+    let settings = instrukt_core::config::Configuration::load_global(
+        &instrukt_core::home::Home::at_user_home(env.home().into()),
+    )
+    .unwrap()
+    .nats()
+    .unwrap();
+    instrukt_runner::transport::NatsEndpoints::new(settings)
+}
+
+fn nats_stream(name: &str) -> async_nats::jetstream::stream::Config {
+    async_nats::jetstream::stream::Config {
+        name: name.into(),
+        subjects: vec![name.to_lowercase()],
+        ..Default::default()
+    }
+}
+
+// Smoke/wiring: two homes whose cluster endpoint names one shared server
+// reach each other's streams through it while their local servers stay
+// apart.
+#[test]
+fn homes_naming_one_cluster_server_share_its_streams() {
+    use instrukt_runner::transport::{EventScope, nats};
+    let shared = common::nats::NatsServer::new();
+    let (one, _one_local) = nats_home(Some(&shared));
+    let (other, _other_local) = nats_home(Some(&shared));
+    let cluster = nats_endpoints(&one).endpoint(EventScope::Cluster).unwrap();
+    cluster.ensure_stream(nats_stream("SHARED")).unwrap();
+    cluster
+        .publish("shared", nats::message_id("fact"), b"fact".to_vec())
+        .unwrap();
+    let other = nats_endpoints(&other);
+    let seen = other
+        .endpoint(EventScope::Cluster)
+        .unwrap()
+        .stream_info("SHARED")
+        .unwrap();
+    assert_eq!(seen.unwrap().state.messages, 1);
+    let local = other.endpoint(EventScope::Local).unwrap();
+    assert!(local.stream_info("SHARED").unwrap().is_none());
+}
+
+// Smoke/wiring: a home that names no cluster endpoint reaches its local
+// server as the cluster endpoint.
+#[test]
+fn a_home_naming_no_cluster_endpoint_reaches_its_local_server_as_cluster() {
+    use instrukt_runner::transport::EventScope;
+    let (lone, _lone_local) = nats_home(None);
+    let lone = nats_endpoints(&lone);
+    let local = lone.endpoint(EventScope::Local).unwrap();
+    local.ensure_stream(nats_stream("LONE")).unwrap();
+    let cluster = lone.endpoint(EventScope::Cluster).unwrap();
+    assert!(cluster.stream_info("LONE").unwrap().is_some());
+}
+
+// Smoke/wiring: each endpoint is reached on its own, so the cluster endpoint
+// serves while the home's local server is down.
+#[test]
+fn the_cluster_endpoint_serves_while_the_local_server_is_down() {
+    use instrukt_runner::transport::EventScope;
+    let shared = common::nats::NatsServer::new();
+    let (home, local) = nats_home(Some(&shared));
+    drop(local);
+    let endpoints = nats_endpoints(&home);
+    assert!(
+        endpoints
+            .endpoint(EventScope::Local)
+            .err()
+            .is_some_and(|error| error.is_unreachable())
+    );
+    let cluster = endpoints.endpoint(EventScope::Cluster).unwrap();
+    cluster.ensure_stream(nats_stream("REACHED")).unwrap();
+}
+
+// Smoke/wiring: provisioning a consumer that exists with other settings
+// brings it to the settings asked for, keeping its position.
+#[test]
+fn provisioning_an_existing_consumer_applies_changed_settings() {
+    use async_nats::jetstream::consumer;
+    use instrukt_runner::transport::{EventScope, nats};
+    use std::time::Duration;
+    let (home, _local) = nats_home(None);
+    let local = nats_endpoints(&home).endpoint(EventScope::Local).unwrap();
+    local.ensure_stream(nats_stream("WORK")).unwrap();
+    local
+        .publish("work", nats::message_id("first"), b"first".to_vec())
+        .unwrap();
+    let config = |wait: u64| consumer::pull::Config {
+        durable_name: Some("reader".into()),
+        ack_wait: Duration::from_secs(wait),
+        ..Default::default()
+    };
+    local.ensure_consumer("WORK", config(30)).unwrap();
+    let taken = local.fetch("WORK", "reader", 1, None).unwrap();
+    nats::acknowledge(&taken[0], async_nats::jetstream::AckKind::Ack).unwrap();
+    let changed = local.ensure_consumer("WORK", config(45)).unwrap();
+    assert_eq!(
+        (changed.config.ack_wait, changed.ack_floor.stream_sequence),
+        (Duration::from_secs(45), 1)
     );
 }

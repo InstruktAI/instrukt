@@ -12,7 +12,7 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::Configuration;
 use instrukt_core::git;
 use instrukt_core::ids::CommitSha;
-use instrukt_runner::requested_review::{self, Reached};
+use instrukt_runner::requested_review;
 use instrukt_todos::work::review::{self, ReviewProject, Verdict};
 
 use crate::context::Ctx;
@@ -26,11 +26,13 @@ pub struct ReviewArgs {
 #[derive(Debug, clap::Subcommand)]
 enum ReviewCommand {
     /// Ask for the independent review of an exact committed worktree head
-    /// by its coordinates alone; instrukt renders the reviewer's assignment
-    /// and starts or sends to the head's reviewer itself.
+    /// by its coordinates alone; instrukt renders the reviewer's assignment,
+    /// starts or wakes the reviewer itself, and returns recorded verdicts to
+    /// the asking session.
     Start(StartArgs),
     /// Record the calling session's verdict of the commits after the base
-    /// up to the head, with the complete report.
+    /// up to the head, with the complete report, and queue verdict notices
+    /// for sessions that asked for a requested review of the head.
     Record(RecordArgs),
     /// Record that a commit the canonical branch does not contain owes no
     /// independent review, with its basis.
@@ -121,10 +123,6 @@ struct RecordArgs {
     /// The complete review report: a file, or `-` for standard input.
     #[arg(long)]
     report: PathBuf,
-    /// Enter the approval this named session reached and returned without
-    /// recording it, as its standing result.
-    #[arg(long)]
-    reviewer: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -223,17 +221,24 @@ fn start(args: StartArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         sources: args.sources,
     })?;
     let verdicts = crate::wiring::head_verdicts(ctx);
+    let asker = caller(ctx, &config)?;
+    let now = ctx.clock.now();
     let project = instrukt_runner::interfaces::ProjectRef {
         slug: project.slug,
         root: project.root,
     };
+    let env = crate::wiring::environment(ctx)?;
+    let runtimes = crate::runtimes::registry();
     let reply = requested_review::ask(
         &requested_review::AskContext {
             home: &ctx.home,
             config: &config,
+            env: &env,
+            runtimes: &runtimes,
             project: &project,
             verdicts: verdicts.as_ref(),
-            now: ctx.clock.now(),
+            asker,
+            now,
         },
         coordinates,
     )?;
@@ -241,25 +246,32 @@ fn start(args: StartArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ctx.out.json(&reply)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let reached = match (reply.reached, reply.repeated) {
-        (_, true) => "already reached by this same outstanding ask",
-        (Reached::Started, false) => "started by this ask",
-        (Reached::Sent, false) => "sent this ask",
+    let state_note = if reply.repeated {
+        "already requested (duplicate event)"
+    } else {
+        "queued for standing commit-reviewer"
     };
     ctx.out.line(&format!(
         "requested {} of {} from pinned base {}",
         reply.kind, reply.head, reply.base
     ))?;
     ctx.out.line(&format!(
-        "reviewer: session {}, {reached}, start key {}",
-        reply.reviewer, reply.start_key
+        "event: {} ({state_note}, subject {})",
+        reply.event_id, reply.subject
     ))?;
     ctx.out
         .line(&format!("report: {}", reply.report.display()))?;
-    ctx.out.line(&format!(
-        "outcome: in the report, and in `{}` once the reviewer records its verdict",
-        reply.show
-    ))?;
+    let outcome = match &reply.asker {
+        Some(asker) => format!(
+            "outcome: in the report, in `{}` once the reviewer records its verdict, and delivered to session {asker}",
+            reply.show
+        ),
+        None => format!(
+            "outcome: in the report, and in `{}` once the reviewer records its verdict (no calling session resolved for delivery)",
+            reply.show
+        ),
+    };
+    ctx.out.line(&outcome)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -275,23 +287,25 @@ fn record(args: RecordArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         std::fs::read_to_string(&args.report)
             .with_context(|| format!("cannot read the report {}", args.report.display()))?
     };
-    let reviewer = args
-        .reviewer
-        .as_deref()
-        .map(instrukt_core::ids::SessionRef::parse)
-        .transpose()
-        .map_err(|error| anyhow::anyhow!("--reviewer: {error}"))?;
     let request = review::RecordRequest {
         head: args.head,
         base: args.base,
         verdict: args.verdict,
         report,
         caller: caller(ctx, &config)?,
-        reviewer,
     };
     let clock = ctx.clock.clone();
     let env = crate::wiring::environment(ctx)?;
-    let recorded = review::record(&ctx.home, &env, &project, &request, &|| clock.now())?;
+    let event_log = crate::wiring::event_log(ctx)?;
+    let recorded = review::record(
+        &ctx.home,
+        &env,
+        &project,
+        &request,
+        event_log.as_deref(),
+        &|| clock.now(),
+    )?;
+    instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
     ctx.out.line(&format!(
         "recorded {} version {}: {} {} {}",
         recorded.head,
@@ -324,11 +338,7 @@ fn show(args: &ShowArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let commit = CommitSha::parse(&args.sha)
         .map_err(|_| anyhow::anyhow!("`{}` is not a full commit id", args.sha))?;
     let evidence = review::evidence(&ctx.home, &project.slug, &commit)?;
-    if evidence.settlements.is_empty()
-        && evidence.exemption.is_none()
-        && evidence.derived.is_none()
-        && evidence.recognised.is_none()
-        && evidence.deliveries.is_empty()
+    if evidence.settlements.is_empty() && evidence.exemption.is_none() && evidence.derived.is_none()
     {
         ctx.out.line(&format!(
             "{commit}: this computer holds no review evidence of it"
@@ -425,42 +435,6 @@ fn show(args: &ShowArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 .unwrap_or_default()
         ))?;
         ctx.out.text(&indent(&derived.coverage))?;
-    }
-    if let Some(recognised) = &evidence.recognised {
-        ctx.out.line(&format!(
-            "recognised as already published: {} {} moment {} (recognised {}{})",
-            recognised.published.verdict.as_str(),
-            recognised.published.name,
-            recognised.published.moment,
-            recognised.recognised_at,
-            if recognised.body.is_some() {
-                ""
-            } else {
-                "; no review carrying it was read, so none is deliverable from this computer"
-            }
-        ))?;
-    }
-    for delivery in &evidence.deliveries {
-        let destination = match &delivery.destination {
-            review::Destination::Status => "review status".to_owned(),
-            review::Destination::Pull(number) => format!("review on pull request #{number}"),
-        };
-        ctx.out.line(&format!(
-            "publication: {destination} of {} {}: {}{}{}",
-            delivery.name,
-            delivery.moment,
-            delivery.state.as_str(),
-            delivery
-                .link
-                .as_ref()
-                .map(|link| format!(" ({link})"))
-                .unwrap_or_default(),
-            delivery
-                .cause
-                .as_ref()
-                .map(|cause| format!(": {cause}"))
-                .unwrap_or_default()
-        ))?;
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -16,11 +16,10 @@ use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 
 /// The schema files instrukt generates.
-const SCHEMAS: [&str; 6] = [
+const SCHEMAS: [&str; 5] = [
     "general-index.schema.json",
     "domain-index.schema.json",
     "project-index.schema.json",
-    "company-index.schema.json",
     "snippet-schema.schema.json",
     "instrukt.schema.json",
 ];
@@ -150,7 +149,23 @@ fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
 #[test]
 fn the_modeline_changes_nothing_validation_reads_and_survives_a_configuration_write() {
     let env = TestEnv::new();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     let repo = authored(&env, "demo");
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/demo.git",
+    ]);
+    repo.git(["config", "branch.main.remote", "origin"]);
     env.run(repo.path(), ["init"]).success();
 
     env.run(repo.path(), ["config", "validate"]).success();

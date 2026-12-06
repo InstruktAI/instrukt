@@ -58,15 +58,24 @@ pub enum FindingKind {
     ReferenceCycle,
     /// `modules.todos` is on for a project whose code is not on GitHub.
     TodosNeedGitHub,
-    /// `modules.events` is on while the event transport has no
-    /// `redis.cluster.url`.
+    /// `modules.todos` is on while global `llm.screening` is absent, invalid,
+    /// or missing its API key secret.
+    TodosNeedScreening,
+    /// Event responses are active while the machine declares no `nats`, the
+    /// event transport.
     EventsNeedTransport,
+    /// A company home declares `connectors` while the machine declares no
+    /// `nats`, the local conversation transport.
+    ConnectorsNeedTransport,
     /// A company home's local-only material that its repository tracks or
     /// does not ignore.
     LeavesTheComputer,
     /// `review.automatic` is on and something automatic review needs is
     /// missing.
     AutomaticReviewNotReady,
+    /// A company repository whose project layer declares no company
+    /// identity (`project: company-<key>` and `company_name`).
+    NoCompanyIdentity,
 }
 
 impl FindingKind {
@@ -84,9 +93,12 @@ impl FindingKind {
             Self::UnresolvedReference => "unresolved_reference",
             Self::ReferenceCycle => "reference_cycle",
             Self::TodosNeedGitHub => "todos_need_github",
+            Self::TodosNeedScreening => "todos_need_screening",
             Self::EventsNeedTransport => "events_need_transport",
+            Self::ConnectorsNeedTransport => "connectors_need_transport",
             Self::LeavesTheComputer => "leaves_the_computer",
             Self::AutomaticReviewNotReady => "automatic_review_not_ready",
+            Self::NoCompanyIdentity => "no_company_identity",
         }
     }
 }
@@ -142,18 +154,26 @@ pub enum ConfigError {
         current: u64,
         door: String,
     },
+    #[error(
+        "{path} has schema_version {found}, older than the {baseline} this instrukt can bring forward"
+    )]
+    UnsupportedSchema {
+        path: PathBuf,
+        found: u64,
+        baseline: u64,
+    },
     #[error("{path}: schema_version is missing or not a positive integer")]
     UnknownSchema { path: PathBuf },
     #[error("{path} does not exist; create it with `{door}`")]
     NoLayer { path: PathBuf, door: String },
     #[error(
-        "{company} and {legacy} both hold a company's settings; keep the one that holds them and remove the other, then run instrukt again"
-    )]
-    BothCompanyDocuments { company: PathBuf, legacy: PathBuf },
-    #[error(
         "{path} is a symbolic link, and a company home's ignore lines are never read or written through one; replace it in the company's repository with the file itself, then run the command again"
     )]
     LinkedIgnoreFile { path: PathBuf },
+    #[error(
+        "{path} is a symbolic link, and a company home's settings document is never read through one; replace it with the regular file itself, then run the command again"
+    )]
+    LinkedCompanyDocument { path: PathBuf },
     #[error("cannot create the company home {path}: {source}")]
     CreateHome {
         path: PathBuf,
@@ -232,6 +252,16 @@ impl ConfigError {
                 path,
                 format!(
                     "its schema_version {found} is newer than this instrukt supports ({current})"
+                ),
+            )),
+            Self::UnsupportedSchema {
+                path,
+                found,
+                baseline,
+            } => Some((
+                path,
+                format!(
+                    "its schema_version {found} is older than this instrukt can bring forward ({baseline})"
                 ),
             )),
             Self::UnknownSchema { path } => Some((

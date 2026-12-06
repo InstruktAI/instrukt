@@ -26,6 +26,9 @@ description: A source file above the line threshold that a change grows is a que
   remains one cohesive concern is such a reason, and review challenges it only
   by disproving it. Ad-hoc work records its candidate in the commit message. A
   signal the review leaves unanswered is a gap in that lane.
+- **Removal answers first.** A signal is answered first by removing the lines
+  in the file that no criterion, caller or published contract needs; a
+  deepening or a deferral answers only what remains.
 - **A move answers only as a deepening.** Moving lines into another file
   answers a signal only when the new module has its own reason to change and
   hides more than its interface shows.

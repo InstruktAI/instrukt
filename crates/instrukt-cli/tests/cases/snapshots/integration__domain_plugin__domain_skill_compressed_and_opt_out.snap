@@ -1,0 +1,131 @@
+---
+source: crates/instrukt-cli/tests/cases/domain-plugin.rs
+assertion_line: 339
+expression: "format!(\"COMPRESSED\\n{compressed_skill}\\nREFERENCE\\n{orders_ref}\\nMALFORMED\\n{malformed_out}\\nPROSE\\n{prose_skill}\")"
+---
+COMPRESSED
+---
+name: shop
+description: How the shop takes and fulfils orders.
+---
+
+# shop
+
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
+
+- `shop/policy/orders`: `references/policy/orders.md`
+- `shop/policy/shipping`: `SKILL.md`
+
+Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
+
+# shop/policy/orders
+
+Full prose: `references/policy/orders.md`
+
+- MUST validate every order -- prevents losses
+
+# Shipping — Policy
+
+## Rules
+
+Text.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+REFERENCE
+# Orders — Policy
+
+## Rules
+
+Text.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+MALFORMED
+docs/_compressed/domain/shop/policy/shipping.md: cannot be read as a unit: it opens with no frontmatter
+instrukt: the findings above left every skill and the catalog as they were; fix them and run `instrukt docs skills` again
+
+PROSE
+---
+name: shop
+description: How the shop takes and fulfils orders.
+---
+
+# shop
+
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
+
+- `shop/policy/orders`: `SKILL.md`
+- `shop/policy/shipping`: `SKILL.md`
+
+# Orders — Policy
+
+## Rules
+
+Text.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+# Shipping — Policy
+
+## Rules
+
+Text.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.

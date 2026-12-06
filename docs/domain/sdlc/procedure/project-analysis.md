@@ -26,8 +26,10 @@ reflect concrete findings from the analyzed repository, not generic templates.
 
 - The project has source files (not an empty repository).
 - The project is adopted with `instrukt init`, so its `instrukt.yaml` (with the `project` slug), `docs/project` and hook sections exist.
-- The required reads above provide the snippet-authoring discipline (`doc-snippet-authoring`, which transitively
-  pulls in the value contract, schema, and referencing rules), and the
+- The required reads above provide the snippet-authoring discipline (`general/procedure/doc-snippet-authoring`,
+  which transitively pulls in the value contract, documentation discipline, agent-facing text, and referencing rules;
+  read `general/spec/snippet-authoring-schema` and `general/procedure/index-curation` on demand when authoring
+  `docs/project/index.yaml` or specialized frontmatter, and run `instrukt docs schema` for folder sections), and the
   agent-artifact governance (for the agent bootstrap decision in Step 15).
 - The session runs inside the project root with full filesystem read access.
 
@@ -172,6 +174,13 @@ Catalog what documentation already exists:
 - Architecture decision records (ADRs).
 - Inline documentation density and style.
 - Existing `docs/` directory content or documentation in other locations and formats.
+- Legacy pending documentation markers: when `modules.todos` is enabled
+  (including by default on an adopted project repository) and
+  `instrukt docs validate` reports unknown pending slugs carried over from a
+  legacy TeleClaude workspace (`pending-slug-unknown`), assess each slug against
+  its real remaining need before either migrating it into an `instrukt` todo or
+  removing the stale pending markers/companions — never blindly carry dead
+  legacy slugs forward.
 
 ### 11. Sampling Strategy for Large Codebases
 
@@ -261,17 +270,22 @@ case; do not improvise.
 **Case 1 — `.instrukt/adopted/AGENTS.md` exists (preserved by `instrukt init`).**
 Review `.instrukt/adopted/AGENTS.md` with the human: place the repository's
 purpose in a project snippet named first in `expanded` of
-`docs/project/index.yaml`, migrate every durable instruction
-into its appropriate snippet under `docs/project/` with its entry in
-`docs/project/index.yaml` (`expanded` for always-loaded baseline rules, `listed`
-for progressive retrieval), and remove `.instrukt/adopted/AGENTS.md` once
-nothing in it remains unplaced. On commit, instrukt overwrites the root
-`AGENTS.md` with the generated rendering.
+`docs/project/index.yaml`, migrate every durable instruction into its
+appropriate snippet under `docs/project/`, and select in
+`docs/project/index.yaml` only the ambient set (`expanded` for rules every
+session in the repository acts on; `listed` only for project extension-point
+fills and rare ambient pointers every session needs before a task names them —
+leaving reference specs, feature specs, designs, and ADRs out of `index.yaml`
+for on-demand retrieval via `instrukt docs index`). Remove
+`.instrukt/adopted/AGENTS.md` once nothing in it remains unplaced. On commit,
+instrukt overwrites the root `AGENTS.md` with the generated rendering.
 
 **Case 2 — `docs/project/index.yaml` already selects snippets, no `.instrukt/adopted/AGENTS.md`.**
 Respect the selection and the project's purpose snippet. Place project
-knowledge in snippets under `docs/project/` and select them through
-`docs/project/index.yaml`.
+knowledge in snippets under `docs/project/`; add an entry to
+`docs/project/index.yaml` only when it earns ambient placement (`expanded`
+baseline or `listed` extension-point fill / ambient pointer), leaving
+reference snippets to `instrukt docs index`.
 
 **Case 3 — Substantive standalone runtime-specific instruction file, no `.instrukt/adopted/AGENTS.md`.**
 Respect by default. Do not auto-migrate or delete a standalone runtime-specific
@@ -280,15 +294,20 @@ explicit human-driven decision.
 
 **Case 4 (greenfield) — an index that selects nothing and no prior instruction files.**
 Write the project's purpose as a project snippet, name it first in `expanded`,
-and select the other project snippets through `docs/project/index.yaml` so the
-commit renders `AGENTS.md`.
+and select in `docs/project/index.yaml` only the ambient set (`expanded`
+baseline rules and earned `listed` extension-point fills / ambient pointers)
+so the commit renders a lean `AGENTS.md` while reference snippets stay
+discoverable through `instrukt docs index`.
 
 **Case 5 — a former master exists: an `AGENTS.master.md` kept at the repository's root or in a subfolder as the source of the `AGENTS.md` beside it.**
 No entrypoint is rendered from it, so what it holds reaches no agent through
 the project's rendering. Move its `## Purpose` into the project's purpose
-snippet and anything else it holds into snippets the index selects, then
-delete the file. A document under `docs/` that the index selects stays where
-it is, whatever its name.
+snippet (named first in `expanded`) and move anything else it holds into
+appropriate snippets under `docs/project/`, selecting in
+`docs/project/index.yaml` only the ambient set (`expanded` baseline rules and
+earned `listed` extension-point fills / ambient pointers) while leaving
+reference snippets to `instrukt docs index`, then delete the file. A document
+under `docs/` that the index selects stays where it is, whatever its name.
 
 **Anomaly — both `.instrukt/adopted/AGENTS.md` (or a hand-authored `AGENTS.md`) and a substantive runtime-specific instruction file exist.**
 When the configured runtime loads both into the same session, two authored

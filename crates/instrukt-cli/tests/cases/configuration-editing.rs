@@ -12,7 +12,7 @@ use std::path::Path;
 
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
-use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SHIPPED_AGENTS};
 use serde_yaml_ng::Value;
 
 /// Emitted text with the test's temporary directory shown as `[TMP]`.
@@ -103,11 +103,11 @@ fn a_patch_from_the_current_revision_changes_only_what_it_names() {
     let third = revision(&env, repo.path());
     env.instrukt(repo.path())
         .args(["config", "patch", "--revision", &third])
-        .write_stdin("approvals:\n  prd: peer\n")
+        .write_stdin("github:\n  approvers: [maintainer]\n")
         .assert()
         .success();
-    let approvals: Value = serde_yaml_ng::from_str("{prd: peer}").unwrap();
-    assert_eq!(layer(&repo)["approvals"], approvals);
+    let approvers: Value = serde_yaml_ng::from_str("[maintainer]").unwrap();
+    assert_eq!(layer(&repo)["github"]["approvers"], approvers);
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
@@ -142,7 +142,10 @@ fn of_two_patches_from_one_revision_exactly_one_lands() {
                             "--revision",
                             read,
                             "--yaml",
-                            &format!("approvals:\n  {}: peer\n", ["prd", "task"][i]),
+                            [
+                                "github:\n  approvers: [maintainer]\n",
+                                "github:\n  repository: acme/demo\n",
+                            ][i],
                         ])
                         .output()
                         .expect("instrukt runs")
@@ -154,8 +157,8 @@ fn of_two_patches_from_one_revision_exactly_one_lands() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert_eq!(outcomes.iter().filter(|ok| **ok).count(), 1, "{outcomes:?}");
-    let approvals = layer(&repo)["approvals"].as_mapping().map(|m| m.len());
-    assert_eq!(approvals, Some(1), "only the winning patch is stored");
+    let github = layer(&repo)["github"].as_mapping().map(|m| m.len());
+    assert_eq!(github, Some(1), "only the winning patch is stored");
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
@@ -182,7 +185,7 @@ fn a_patch_leaving_the_configuration_invalid_is_refused_naming_what_is_wrong() {
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
 #[test]
-fn a_machine_without_configuration_is_initialized_without_a_project_identity() {
+fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_respected() {
     let env = TestEnv::new();
     let outside = env.path("");
     let before = env
@@ -213,13 +216,34 @@ fn a_machine_without_configuration_is_initialized_without_a_project_identity() {
     );
     env.run(&outside, ["config", "validate", "--global"])
         .success();
-}
+    // Configure global `llm.screening` so default-on `modules.todos` validates cleanly for the adopted project below.
+    let global_rev = stdout(
+        &env.run(&outside, ["config", "get", "--global", "--revision"])
+            .success(),
+    );
+    env.run(
+        &outside,
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            global_rev.trim(),
+            "--yaml",
+            "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+        ],
+    )
+    .success();
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn a_project_without_configuration_is_named_after_its_folder() {
-    let env = TestEnv::new();
+    // A project is named after its folder.
     let repo = env.git_repo("My Project_v2");
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/my-project-v2.git",
+    ]);
+    repo.git(["config", "branch.main.remote", "origin"]);
     let before = env
         .run(
             repo.path(),
@@ -234,24 +258,38 @@ fn a_project_without_configuration_is_named_after_its_folder() {
         )
         .failure();
     insta::assert_snapshot!("project-patch-before-init", stderr(&env, &before));
-
     env.run(repo.path(), ["config", "init"]).success();
     assert_eq!(
         repo.read("instrukt.yaml"),
         format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: my-project-v2\n")
     );
     env.run(repo.path(), ["config", "validate"]).success();
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn a_linked_worktree_is_named_after_the_primary_worktree() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("primary-checkout");
-    repo.write("README.md", "x\n");
-    repo.commit("feat: start");
+    // Existing configuration at the current schema is kept as it was.
+    let current = format!(
+        "# my notes\nschema_version: {PROJECT_SCHEMA_VERSION}\nproject: chosen\nboard: acme/7\n"
+    );
+    repo.write("instrukt.yaml", &current);
+    env.run(repo.path(), ["config", "init"]).success();
+    assert_eq!(repo.read("instrukt.yaml"), current);
+
+    // Configuration of a newer schema is refused and left alone.
+    let newer = format!(
+        "schema_version: {}\nproject: newer\n",
+        PROJECT_SCHEMA_VERSION + 1
+    );
+    let newer_repo = env.git_repo("newer");
+    newer_repo.write("instrukt.yaml", &newer);
+    let refused = env.run(newer_repo.path(), ["config", "init"]).failure();
+    insta::assert_snapshot!("newer-schema", stderr(&env, &refused));
+    assert_eq!(newer_repo.read("instrukt.yaml"), newer);
+
+    // A linked worktree is named after the primary worktree.
+    let primary = env.git_repo("primary-checkout");
+    primary.write("README.md", "x\n");
+    primary.commit("feat: start");
     let linked = env.path("linked-elsewhere");
-    repo.git([
+    primary.git([
         "worktree",
         "add",
         "--quiet",
@@ -264,44 +302,12 @@ fn a_linked_worktree_is_named_after_the_primary_worktree() {
         std::fs::read_to_string(linked.join("instrukt.yaml")).unwrap(),
         format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: primary-checkout\n")
     );
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn an_empty_project_identity_is_refused() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("___");
-    let refused = env.run(repo.path(), ["config", "init"]).failure();
+    // A folder that normalizes to no identity is refused.
+    let unnamed = env.git_repo("___");
+    let refused = env.run(unnamed.path(), ["config", "init"]).failure();
     insta::assert_snapshot!("empty-slug", stderr(&env, &refused));
-    assert!(!repo.path().join("instrukt.yaml").exists());
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn existing_configuration_at_the_current_schema_is_kept() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("demo");
-    let layer = format!(
-        "# my notes\nschema_version: {PROJECT_SCHEMA_VERSION}\nproject: chosen\nboard: acme/7\n"
-    );
-    repo.write("instrukt.yaml", &layer);
-    env.run(repo.path(), ["config", "init"]).success();
-    assert_eq!(repo.read("instrukt.yaml"), layer);
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn existing_configuration_of_a_newer_schema_is_refused() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("newer");
-    let layer = format!(
-        "schema_version: {}\nproject: newer\n",
-        PROJECT_SCHEMA_VERSION + 1
-    );
-    repo.write("instrukt.yaml", &layer);
-    let refused = env.run(repo.path(), ["config", "init"]).failure();
-    insta::assert_snapshot!("newer-schema", stderr(&env, &refused));
-    assert_eq!(repo.read("instrukt.yaml"), layer);
+    assert!(!unnamed.path().join("instrukt.yaml").exists());
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
@@ -330,66 +336,6 @@ fn a_patched_on_or_off_setting_is_written_as_a_string_every_yaml_reader_keeps() 
     .success();
     let written = std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
     insta::assert_snapshot!("patched-global-layer", written);
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE5
-#[test]
-fn switching_on_event_responses_asks_for_the_event_transport_first() {
-    let env = TestEnv::new();
-    let outside = env.path("");
-    env.run(&outside, ["config", "init", "--global"]).success();
-    let repo = initialized(&env, "demo");
-    let read = revision(&env, repo.path());
-    let content = repo.read("instrukt.yaml");
-
-    let refused = patch(&env, &repo, &read, "modules: {events: true}").failure();
-    insta::assert_snapshot!("events-without-transport", stderr(&env, &refused));
-    assert_eq!(repo.read("instrukt.yaml"), content);
-
-    let out = env
-        .run(&outside, ["config", "get", "--global", "--revision"])
-        .success();
-    let global = String::from_utf8(out.get_output().stdout.clone()).unwrap();
-    env.run(
-        &outside,
-        [
-            "config",
-            "patch",
-            "--global",
-            "--revision",
-            global.trim(),
-            "--yaml",
-            "redis: {cluster: {url: 'redis://127.0.0.1:6379'}}",
-        ],
-    )
-    .success();
-    patch(&env, &repo, &read, "modules: {events: true}").success();
-    assert_eq!(layer(&repo)["modules"]["events"], Value::from(true));
-    // With event responses on, the transport cannot be taken from under them.
-    let global_patch = |yaml: &str| {
-        let out = env
-            .run(&outside, ["config", "get", "--global", "--revision"])
-            .success();
-        let revision = String::from_utf8(out.get_output().stdout.clone()).unwrap();
-        env.run(
-            &outside,
-            [
-                "config",
-                "patch",
-                "--global",
-                "--revision",
-                revision.trim(),
-                "--yaml",
-                yaml,
-            ],
-        )
-    };
-    global_patch("modules: {events: true}").success();
-    let machine = env.instrukt_home().join("instrukt.yaml");
-    let before = std::fs::read_to_string(&machine).unwrap();
-    let refused = global_patch("redis: null").failure();
-    insta::assert_snapshot!("transport-removed-under-events", stderr(&env, &refused));
-    assert_eq!(std::fs::read_to_string(&machine).unwrap(), before);
 }
 
 fn stdout(assert: &Assert) -> String {
@@ -543,4 +489,92 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
     // A key a company home cannot declare names the keys it can declare there.
     let unknown = schema(&["board"]).failure();
     insta::assert_snapshot!("company-schema-undeclarable-key", stderr(&env, &unknown));
+}
+
+// Smoke/wiring: `config get|patch --agents` reaches the real CLI in a bound
+// agent session without pre-patch entry convergence or caller-load migration.
+#[test]
+fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
+    let yaml = |text: &str| serde_yaml_ng::from_str::<Value>(text).unwrap();
+    let handler = crate::fixtures::handler::Handler::activate(None, |_| {});
+    let mut full = yaml(SHIPPED_AGENTS);
+    full["schema_version"] = Value::from(4_u64);
+    let (other_role, reversed_order) = full["roles"]
+        .as_mapping()
+        .unwrap()
+        .iter()
+        .find_map(|(name, entry)| {
+            let role = name.as_str()?;
+            if matches!(role, "builder" | "plan-reviewer") {
+                return None;
+            }
+            let order = entry.get("order")?.as_sequence()?;
+            if order.len() < 2 {
+                return None;
+            }
+            let mut reversed = order.clone();
+            reversed.reverse();
+            Some((role.to_owned(), reversed))
+        })
+        .expect("shipped agents defines a multi-profile role besides builder and plan-reviewer");
+    full["roles"][other_role.as_str()]["order"] = Value::Sequence(reversed_order.clone());
+    let agents_path = handler.computer.env.instrukt_home().join("agents.yaml");
+    std::fs::write(&agents_path, serde_yaml_ng::to_string(&full).unwrap()).unwrap();
+
+    let agents_rev = stdout(
+        &handler
+            .call(&["config", "get", "--agents", "--revision"])
+            .assert()
+            .success(),
+    );
+    let plan_reviewer_before = stdout(
+        &handler
+            .call(&["config", "get", "--agents", "roles.plan-reviewer", "--json"])
+            .assert()
+            .success(),
+    );
+    let patched = handler
+        .call(&[
+            "config",
+            "patch",
+            "--agents",
+            "--revision",
+            agents_rev.trim(),
+            "--yaml",
+            "roles: {builder: {order: [antigravity]}}\nprofiles: {codex: {standard: [{model: 'gpt-{project}', effort: high}]}}\n",
+        ])
+        .assert()
+        .success();
+    assert!(
+        patched.get_output().stdout.is_empty(),
+        "an agents patch prints nothing"
+    );
+
+    let mut expected_stored = yaml(
+        "schema_version: 4\nroles: {builder: {order: [antigravity]}}\nprofiles: {codex: {standard: [{model: 'gpt-{project}', effort: high}]}}\n",
+    );
+    expected_stored["roles"][other_role.as_str()] = yaml("{}");
+    expected_stored["roles"][other_role.as_str()]["order"] = Value::Sequence(reversed_order);
+    assert_eq!(
+        yaml(&std::fs::read_to_string(&agents_path).unwrap()),
+        expected_stored
+    );
+    assert_eq!(
+        stdout(
+            &handler
+                .call(&["config", "get", "--agents", "roles.plan-reviewer", "--json"])
+                .assert()
+                .success(),
+        ),
+        plan_reviewer_before
+    );
+    insta::assert_snapshot!(
+        stdout(
+            &handler
+                .call(&["config", "get", "--agents", "profiles.codex.standard.0.model"])
+                .assert()
+                .success(),
+        ),
+        @"gpt-{project}\n"
+    );
 }

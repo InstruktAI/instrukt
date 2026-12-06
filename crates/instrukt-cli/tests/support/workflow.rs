@@ -21,7 +21,7 @@ use crate::fixtures::work::{Project, REPOSITORY, stdout};
 
 /// The flavor's procedures: path below `procedure/`, and the role each
 /// declares.
-const PROCEDURES: [(&str, &str); 14] = [
+const PROCEDURES: [(&str, &str); 13] = [
     ("todo-lead", "todo-lead"),
     ("review-commits", "commit-reviewer"),
     ("intake", "intaker"),
@@ -29,7 +29,6 @@ const PROCEDURES: [(&str, &str); 14] = [
     ("plan", "planner"),
     ("review-plan", "plan-reviewer"),
     ("build", "builder"),
-    ("fix", "fixer"),
     ("review-build", "build-reviewer"),
     ("verify", "verifier"),
     ("deferrals", "deferrer"),
@@ -50,7 +49,6 @@ roles:
   - planner
   - plan-reviewer
   - builder
-  - fixer
   - build-reviewer
   - verifier
   - deferrer
@@ -81,7 +79,9 @@ impl Flavor {
         let repo = env.git_repo("flows");
         repo.write(
             "instrukt.yaml",
-            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: flows\n"),
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: flows\nmodules:\n  todos: false\n"
+            ),
         )
         .write("docs/domain/crew/workflow/workflow.yaml", WORKFLOW);
         for (name, role) in PROCEDURES {
@@ -116,7 +116,7 @@ impl Crew {
         let mut project = Project::new();
         let runtime = FakeRuntime::new(&project.env, "agent", false);
         let global = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off'}}\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off'}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
             project.github.url()
         );
         std::fs::write(project.env.instrukt_home().join("instrukt.yaml"), global).unwrap();

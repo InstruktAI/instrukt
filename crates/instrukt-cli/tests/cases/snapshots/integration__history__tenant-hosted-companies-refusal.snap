@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/history.rs
+expression: "String::from_utf8_lossy(&result.get_output().stderr)"
+---
+instrukt: hosted company history can be searched only from the operator environment
