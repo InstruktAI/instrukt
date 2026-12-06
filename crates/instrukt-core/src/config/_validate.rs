@@ -1316,13 +1316,15 @@ connectors:
 
         // `config validate --company` reports missing global `nats` with `instrukt install` door.
         let findings = validate(&home, &layer).unwrap();
-        assert!(
-            findings.iter().any(|f| {
-                f.kind == FindingKind::ConnectorsNeedTransport
-                    && f.key == "connectors"
-                    && f.message.contains("instrukt install")
-            }),
-            "expected ConnectorsNeedTransport finding, got: {findings:?}"
+        let transport_finding = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::ConnectorsNeedTransport && f.key == "connectors")
+            .unwrap_or_else(|| {
+                panic!("expected ConnectorsNeedTransport finding, got: {findings:?}")
+            });
+        assert_eq!(
+            transport_finding.message,
+            "company `acme` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
         );
 
         // Once global `nats` is declared, the transport finding clears.
