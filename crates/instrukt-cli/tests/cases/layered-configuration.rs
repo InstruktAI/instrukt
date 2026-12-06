@@ -1361,4 +1361,74 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         "retire-current-project-validate",
         stdout(&env, &proj_validated)
     );
+
+    // 4. Atomic configuration writes (`instrukt config patch`) refuse retired and
+    // wrong-layer module keys on current-schema layers, leaving each file byte-identical.
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    write_global(&env, "schema_version: 13\n");
+    let global_before = std::fs::read(&global_path).unwrap();
+    let global_rev = Revision::of(&global_before).to_string();
+    let mut global_patch_errors = Vec::new();
+    for patch_yaml in [
+        "modules:\n  events: true\n",
+        "modules:\n  blueprint: true\n",
+        "modules:\n  todos: true\n",
+    ] {
+        let refused = env
+            .run(
+                env.home(),
+                [
+                    "config",
+                    "patch",
+                    "--global",
+                    "--revision",
+                    &global_rev,
+                    "--yaml",
+                    patch_yaml,
+                ],
+            )
+            .failure();
+        assert_eq!(std::fs::read(&global_path).unwrap(), global_before);
+        global_patch_errors.push(stderr(&env, &refused));
+    }
+    insta::assert_snapshot!(
+        "retire-refused-global-patches",
+        global_patch_errors.join("---\n")
+    );
+
+    let clean_proj = project(
+        &env,
+        "clean-proj",
+        "schema_version: 8\nproject: clean-proj\nmodules:\n  todos: false\n",
+    );
+    let proj_path = clean_proj.path().join("instrukt.yaml");
+    let proj_before = std::fs::read(&proj_path).unwrap();
+    let proj_rev = Revision::of(&proj_before).to_string();
+    let mut proj_patch_errors = Vec::new();
+    for patch_yaml in [
+        "modules:\n  events: true\n",
+        "modules:\n  blueprint: true\n",
+        "modules:\n  history: false\n",
+        "requires:\n  - events\n  - blueprint\n",
+    ] {
+        let refused = env
+            .run(
+                clean_proj.path(),
+                [
+                    "config",
+                    "patch",
+                    "--revision",
+                    &proj_rev,
+                    "--yaml",
+                    patch_yaml,
+                ],
+            )
+            .failure();
+        assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
+        proj_patch_errors.push(stderr(&env, &refused));
+    }
+    insta::assert_snapshot!(
+        "retire-refused-project-patches",
+        proj_patch_errors.join("---\n")
+    );
 }

@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: "global_patch_errors.join(\"---\\n\")"
+---
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: modules.events: unknown key
+---
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: modules.blueprint: unknown key
+---
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: modules.todos: not permitted in the global layer (project layer only)

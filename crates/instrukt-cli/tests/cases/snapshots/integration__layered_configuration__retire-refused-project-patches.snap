@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: "proj_patch_errors.join(\"---\\n\")"
+---
+instrukt: refused; nothing was written: [TMP]/clean-proj/instrukt.yaml: modules.events: unknown key
+---
+instrukt: refused; nothing was written: [TMP]/clean-proj/instrukt.yaml: modules.blueprint: unknown key
+---
+instrukt: refused; nothing was written: [TMP]/clean-proj/instrukt.yaml: modules.history: not permitted in the project layer (global layer only)
+---
+instrukt: refused; nothing was written: [TMP]/clean-proj/instrukt.yaml: requires.0: expected one of todos, history; [TMP]/clean-proj/instrukt.yaml: requires.1: expected one of todos, history
