@@ -1432,7 +1432,7 @@ runner: {{purge_finished_after: {window}}}
         let compiled = ecma_pattern(pattern);
         let cases = [
             ("nats://cluster.example.test:4222", true),
-            ("tls://nats.srv.instrukt.ai:443", true),
+            ("tls://nats.example.test:443", true),
             ("nats://127.0.0.1:1", true),
             ("tls://192.0.2.10:65535", true),
             ("tls://[::1]:443", true),
