@@ -28,6 +28,16 @@ pub struct ConfigArgs {
     command: ConfigCommand,
 }
 
+impl ConfigArgs {
+    /// The company named by `--company` when validating a company home.
+    pub fn validated_company(&self) -> Option<&ProjectSlug> {
+        match &self.command {
+            ConfigCommand::Validate(args) => args.company.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, clap::Subcommand)]
 enum ConfigCommand {
     /// Print the value at a dotted path, or the whole configuration,
