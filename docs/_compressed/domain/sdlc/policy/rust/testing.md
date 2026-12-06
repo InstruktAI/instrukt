@@ -1,11 +1,11 @@
 ---
-source_sha256: 36844d975aaec578375c59474c9b20c6a693198e4d227a938e50baa0855cc2c3
-model: gpt-6.2-sol
+source_sha256: 96a8dcdbf69abab95e6e146e0e65ef185eea1e4542e2c6756dc64584d4bdda3b
+model: gpt-6.2-astra
 ---
-- Rust colocated unit tests = exception to generic no-agent-unit-test rule, not spec-bound -- compiler, types and ownership verify unit correctness; pure-function tests idiomatic and cheap.
-- MUST bind spec behavior in integration tests at `crates/<crate>/tests/<slug>.rs` mirroring `docs/project/spec/feature/<domain>/<slug>.md` (domain resolves to crate); each test carries `// spec: <spec_id> <UC-id>` naming scenario realized; review checks bindings; generic functional, smoke, integration levels apply.
+- MUST put fast value decisions and deterministic in-memory interactions in owning module's `#[cfg(test)] mod tests`; assert results/effects relied on by caller, unbound.
+- MUST put focused integration in `crates/<owner>/tests/` through existing public interface and real collaborators; socket/store/subprocess checks separate from fast module tests. Cargo target defines compilation/visibility; claim determines acceptance vs internal.
+- MUST mirror acceptance feature slug in target owning real caller surface (normally `crates/<owner>/tests/<slug>.rs`); project policy locates binary tests; `// spec: <spec_id> <UC-id>` only for complete specified situation; review binding across targets.
 
-## Dependency injection
 - 1. MUST inject services' dependencies in `new()` only; NEVER globals, `lazy_static` or `OnceCell` service singletons.
 - 2. MUST wire explicitly in each binary's `main`; Container refactor only when >=2 binaries share identical wiring for >=5 services -- avoid premature indirection.
 - 3. MUST construct services directly in tests with only needed dependencies, NEVER production Container.
@@ -24,7 +24,7 @@ model: gpt-6.2-sol
 - 12. MUST use `sqlx::test` for all DB-touching tests -- transaction-per-test rollback; no per-test testcontainers.
 - 13. MUST set `DATABASE_URL`; CI Postgres service, local Postgres via `docker-compose`; missing variable for DB tests -> loud failure, never skip.
 ## CLI
-- 14. MUST run real built binary (`env!("CARGO_BIN_EXE_<name>")`) as subprocess per test with temporary directory via narrowest tool-specific write-location variables (own home variable first, `sdlc/policy/testing` rule 17), NEVER `HOME`; real repositories via `git`; no filesystem/git mocks.
+- 14. MUST when outcome requires command run real built binary (`env!("CARGO_BIN_EXE_<name>")`) as subprocess per test with temporary directory via narrowest tool-specific write-location variables (own home variable first, `sdlc/policy/testing` rule 17), NEVER `HOME`; real repositories via `git`; no filesystem/git mocks.
 - 15. MUST shared temporary-location helper cause binary to refuse own writes outside fence before landing and fail attempting test; never monitor developer real home (other programs' writes cannot fail test); fence not sandbox, child programs and fixtures stay within temporary tool locations by construction.
 ## Test data
 - 16. MUST use builders with sensible defaults and fluent overrides.
@@ -34,8 +34,8 @@ model: gpt-6.2-sol
 - 19. MAY use `mockall` only at effect boundary where handwritten double impractical; NEVER assert call sequences; module-depth governs seams.
 - 20. NEVER unnecessary mocks; call pure functions directly, not mock caller dependencies -- mocks dilute behavior.
 ## Behavior
-- 21. MUST call public functions and assert observable outputs; NEVER poke internal state, call `pub(crate)` helpers for visibility or assert noncontract fields.
-- 22. NEVER widen visibility for testing (`pub(crate) fn _internal_helper()`); extract pure module-scope public API | test through using public API.
+- 21. MUST assert observable caller result/effect; MAY enter module's own existing private decision/interaction; integration through existing public API; helper invocation/internal state arrangement insufficient.
+- 22. NEVER widen visibility for tests; use owner module or existing public surface, widening test boundary when needed.
 - 23. NEVER test native shape/wiring for coverage (struct fields, enum variants, builder defaults, trait-object wiring, DI/container registration); assert accepted/rejected external input, public API output, persisted/wire behavior or enabled runtime behavior.
 - 24. MUST name tests for behavior not implementation (`intake_advances_to_drafting_on_input_received`, not `test_match_returns_drafting`).
 ## Async

@@ -1,6 +1,6 @@
 ---
-source_sha256: 094e28bddd6928519dc5df58e1726d552302ab93447cbe457639114fbfdd7b55
-model: gpt-6.2-sol
+source_sha256: 4364f380917c95504668a403b5992a25e047f2fee41a08813e54b7807fbabdbd
+model: gpt-6.2-astra
 ---
 - MUST verify ALL gates before calling ANY work complete; done = production-ready, not merely code written.
 
@@ -16,9 +16,9 @@ model: gpt-6.2-sol
 ## Testing
 - MUST pass pre-commit hooks; browser frontend/web UI changes pass live browser verification (`sdlc/policy/live-verification`) | applicable build/CI browser smoke for `HOTFIX_DEFERRED` or ad-hoc commits.
 - MUST apply following test checks unless explicit project opt-out per `sdlc/policy/testing`; frozen corpus still runs under project's ruling.
-- MUST pass all tests, bind every in-scope added/changed scenario (functional or smoke), no stale bindings; delete retired scenario tests, no orphan or duplicate bindings (reviewer checked; MAY run `instrukt specs coverage` on demand).
+- MUST pass all tests, one complete acceptance binding per in-scope added/changed scenario, no stale bindings; delete retired scenario tests, no orphan or duplicate bindings (reviewer checked; MAY run `instrukt specs coverage` on demand).
 - NEVER weaken/delete spec-bound assertions; bug fix binds regression scenario reproducing defect at real boundary.
-- MUST use deterministic tests, descriptive behavioral names, behavior rather than implementation; NEVER primary assertions of logger calls/levels, config/model/native shapes, private helpers, constructor/DI wiring or mock-call echoes.
+- MUST use deterministic tests, descriptive behavioral names, behavior rather than implementation; NEVER primary assertions of logger calls/levels, config/model/native shapes, private-helper calls, constructor/DI wiring or mock-call echoes.
 
 ## Lint and types
 - MUST have no lint/type errors or unused imports/variables, imports at module top level, complete type annotations.

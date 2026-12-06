@@ -92,7 +92,7 @@ evidence-only rejection pass included.
      not writable from a work-phase session.
    - Keep the flow commit-based inside the current worktree.
    - When a test or check disagrees with the current code, do the intent-resolution work before fixing either side. Ascertain what is leading for the active objective, then fix the stale side of the mismatch.
-   - When adding or updating tests, assert behavioral contracts at public boundaries. Do not satisfy a task with logger assertions, log-level checks, config/model shape checks, private-helper tests, constructor/DI wiring captures, or mock-call echoes. If the plan asks for those, reinterpret it to the nearest behavior; if no behavior exists yet, surface the plan defect instead of inventing fake coverage.
+   - When adding or updating tests, choose the owner and observable test boundary under `sdlc/policy/testing` and the language and project policies. Do not satisfy a task with logger assertions, log-level checks, config/model shape checks, assertions about calls to private helpers, constructor/DI wiring captures, or mock-call echoes. If the plan asks for those, reinterpret it to the nearest behavior; if no behavior exists yet, surface the plan defect instead of inventing fake coverage.
 
    ### Snapshot acceptance
 

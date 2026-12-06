@@ -1,6 +1,6 @@
 ---
-source_sha256: ff2ea1ccbe625990155ea89b9773411ca6711af65203872a7f7d79e5ff88d865
-model: gpt-6.2-sol
+source_sha256: d624ecbc64c2804ac12fb5550ac5720ba649b49ad7b82a0365aac99ced3bcb0d
+model: gpt-6.2-astra
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
 
@@ -99,7 +99,7 @@ model: gpt-6.2-sol
 
 ### 3. Draft plan
 
-- MUST apply plan quality policy, ordered task list: What = concrete file/function/component change; Owner = bounded context owning rule + layer, cross-context name published command/query/event/type and owner-local tasks; Why = approach rationale guards shortcuts; Test binding unless opted out under `sdlc/policy/testing` = scenario test add/update per project contract, no logger/config/native-shape/private-helper/wiring assertion substitutes; Referenced files = exact expected create/modify paths.
+- MUST apply plan quality policy, ordered task list: What = concrete file/function/component change; Owner = bounded context owning rule + layer, cross-context name published command/query/event/type and owner-local tasks; Why = approach rationale guards shortcuts; Test evidence under `sdlc/policy/testing` = binding for delivered scenario | admitted internal test + owner or reason for no additional test; project opt-out applies, no logger/config/native-shape/private-helper/wiring assertion substitutes; Referenced files = exact expected create/modify paths.
 - MUST exactly one machine-readable ` ```referenced-paths ` fenced block in plan body, all expected create/modify paths one per line; anticipates, not builder allowlist; sole code-drift surface fact provider reads, prose paths not drift contract (`sdlc/policy/preparation-artifact-quality`).
 - MUST structural ratchet (`sdlc/policy/definition-of-done`) on step 2c change path: preparatory deepening meeting all five (behavior-preserving, owner-local, contract-preserving, one coherent reviewable commit, within cost cap) -> own task before behavioral task, anchored to deepened module (`sdlc/policy/substrate-anchoring`, `sdlc/principle/module-depth`); otherwise record candidate/reason for deferral processing; debt path with neither incomplete.
 - MUST verify tasks vs step 1 domain specs; nonexistent API/wrong schema field/path defective; rule in caller/adapter/runner/scheduler/shared utility/current file without established context ownership defective even correct layer.
@@ -114,7 +114,7 @@ model: gpt-6.2-sol
 - MUST every task trace to mechanism removal except permitted structural deepening; strike guards for undiagnosed causes (extra validation, defensive defaults/fallbacks), adjacent refactors, new capability or scenarios beyond single regression; same-prepare authored snippet/scenario grants no scope; diagnosis and input symptom sole bug scope authorities (`sdlc/policy/definition-of-done-lanes`).
 - MUST state post-fix operation observable outcome/effects under diagnosed triggers; unsupported by settled diagnosis -> return gap to diagnosis not narrower outcome; unresolved reported concern recorded undelivered, follow-up name no discharge.
 - MAY structural ratchet direct-path deepening only all five conditions (`sdlc/policy/definition-of-done`); other structural work out of scope, deferral with reason.
-- regression scenario = ONLY bug scenario authoring: no matching owning feature-spec scenario -> exactly one pending `Given / When / Then` encoding reported symptom, nothing adjacent/speculative; bindable exists -> bind no authoring; contract-defining declaration with no bindable scenario (`sdlc/policy/testing`) -> no test/scenario.
+- regression scenario = ONLY bug scenario authoring: no matching owning feature-spec scenario -> exactly one pending `Given / When / Then` encoding reported symptom, nothing adjacent/speculative; matching failing situation and outcomes -> use existing single binding; happy path cannot bind different failure; contract-defining declaration with no bindable scenario (`sdlc/policy/testing`) -> no test/scenario.
 - bug doc reflection = none except single regression; restoring documented contract -> `doc_impact_none: fix restores documented contract` step 4b, no new contract text; only diagnosed wrong documented contract permits other snippet change bounded to correction.
 - MUST real occurrence (`sdlc/concept/defect-evidence`) name expected Escape Ratchet disposition (`sdlc/policy/live-verification`): `regression-graduated` regression under single-regression exception; `trigger-added` Layer 2 | `substrate-upgraded` Layer 1/stack for restoration fix -> tracked follow-up cited in `escape-assessment` preserving `doc_impact_none`; `todo-orchestrator` persists assessment before finalization.
 - MUST ambiguous/stale symptom resolve via diagnosis; only intended-behavior ambiguity held as one human question (`general/policy/human-contract`), never infer (Recovery 1 inference not bug).

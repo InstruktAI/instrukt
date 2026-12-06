@@ -530,8 +530,7 @@ Plans anticipate what delivery review will check. The PRD owns observable
 outcomes; architecture owns the technical reconciliation needed to preserve
 them; the plan names the task that delivers each outcome and architectural
 constraint. A plan task without a concrete deliverable is incomplete. Unless the project opts out under
-`sdlc/policy/testing`, the plan names the scenario-bound test the task binds
-under that project's testing contract. Preparation prescribes no log records or
+`sdlc/policy/testing`, a task delivering a scenario names its binding. For an internal change, the plan identifies the admitted owner-level evidence or explains why no additional test is warranted. Preparation prescribes no log records or
 runtime evidence for a delivery. The PRD remains mechanism-free and carries no
 DoD-implications block.
 

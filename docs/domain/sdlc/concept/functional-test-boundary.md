@@ -50,6 +50,8 @@ A leading-underscore symbol can still be the real surface: a CLI handler named
 end-to-end while faking only the subprocess it shells out to is functional. Judge
 the surface and the fakes, never the name.
 
+An unbound internal interaction test, where the language and project permit one, exercises a narrower claim. The production components on both sides of that interaction run for real. A double outside it can supply an input or receive an effect. If a double supplies the very result the test claims the collaboration produces, the interaction is untested. Only a test of the complete scenario at its real caller surface earns its binding.
+
 **Enforcement is judgment, not automation.** Whether a test is functional is a
 structural judgment about how it is wired. It is not a property a type can make
 unrepresentable, and not one a scanner can decide without being gamed — the same
