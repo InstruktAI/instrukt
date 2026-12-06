@@ -82,21 +82,17 @@ impl Demand {
         let history = !self.history_search.is_empty();
         let events = !self.events.is_empty()
             || !self.sign_in.is_empty()
-            || (global.module_enabled(Module::Events)? && global.ingress_url()?.is_some());
+            || (global.events_active(request.home)? && global.ingress_url()?.is_some());
         let written = global.nats_declaration()?.is_some();
         let dispatching = !self.todos.is_empty() || !self.events.is_empty();
         let wake_up = written && dispatching && global.ticks_enabled()?;
         let service = written && !self.conversations.is_empty();
-        Ok(if request.conversations {
-            service
-        } else {
-            match request.module {
-                None => history || events || wake_up || service,
-                Some(Module::History) => history,
-                Some(Module::Events) => events,
-                Some(Module::Todos) => wake_up,
-                Some(Module::Blueprint) => false,
-            }
+        Ok(match request.scope {
+            super::InstallScope::All => history || events || wake_up || service,
+            super::InstallScope::History => history,
+            super::InstallScope::Events => events,
+            super::InstallScope::Todos => wake_up,
+            super::InstallScope::Conversations => service,
         })
     }
 
@@ -141,8 +137,10 @@ pub(super) fn read(
         }
     };
     let operator = scope == Some(crate::interfaces::HistoryScope::Operator);
+    let global = Configuration::load_global(home)?;
+    let events = global.events_active(home)?;
     let records = PublishedRecord::load_all(home)?;
-    if records.is_empty() && Configuration::load_global(home)?.module_enabled(Module::History)? {
+    if records.is_empty() && global.module_enabled(Module::History)? {
         let label = match &scope {
             Some(crate::interfaces::HistoryScope::Company(company)) => format!("company:{company}"),
             _ => "machine".into(),
@@ -176,11 +174,10 @@ pub(super) fn read(
                 config.project()?.as_ref() == Some(&record.project),
                 "registered project identity differs from checkout"
             );
-            if config.module_enabled(Module::Blueprint)? {
+            let todos = config.module_enabled(Module::Todos)?;
+            if todos {
                 demand.blueprint.push(record.project.to_string());
             }
-            let todos = config.module_enabled(Module::Todos)?;
-            let events = config.module_enabled(Module::Events)?;
             if config.module_enabled(Module::History)? {
                 demand.history.push(record.project.to_string());
             }
@@ -228,10 +225,6 @@ pub(super) fn read(
                     .push(runtime_project(RuntimeProjectModule::Events));
             }
             let sources = config.webhooks()?;
-            anyhow::ensure!(
-                events || sources.is_empty(),
-                "webhook sources with events off; explicitly enable events or remove sources"
-            );
 
             let features = if todos {
                 vec![Feature::TodoDispatch, Feature::RecurringTasks]
@@ -246,7 +239,7 @@ pub(super) fn read(
             if home.opening() != instrukt_core::home::Opening::Diagnostic {
                 config.record_project(&record.project, repository.as_deref())?;
             }
-            if !sources.is_empty() {
+            if events && !sources.is_empty() {
                 demand.sources.push(SourceDemand {
                     kind: "project",
                     slug: record.project.clone(),
@@ -269,14 +262,14 @@ pub(super) fn read(
     Ok(demand)
 }
 
-/// Global `modules.events` establishes platform-level `events` demand even with
-/// zero adopted projects or company homes enabling `events`, and demands
-/// `Feature::StandingAgents` plus the machine-local `~/.instrukt/platform/`
-/// runtime project unless this computer only receives external facts
-/// (`global.receives_only(home)`).
+/// Active event responses (`runner.runtime` configured or receive-only
+/// ingress) establish platform-level `events` demand even with zero adopted
+/// projects or company homes, and demand `Feature::StandingAgents` plus the
+/// machine-local `~/.instrukt/platform/` runtime project unless this computer
+/// only receives external facts (`global.receives_only(home)`).
 fn platform(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::Result<()> {
     let global = Configuration::load_global(home)?;
-    if !global.module_enabled(Module::Events)? {
+    if !global.events_active(home)? {
         return Ok(());
     }
     if demand.events.is_empty() {
@@ -298,17 +291,18 @@ fn platform(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::Re
     Ok(())
 }
 
-/// Company homes follow the machine's global switches: a nonempty valid
-/// source map demands events infrastructure and the receiver while events is
-/// on, and a declared connector demands the runner service. A connector, or
-/// events on where this computer activates standing procedures, demands the
-/// home's runtime project, with or without sources. A company folder
-/// whose document cannot be read or is invalid makes demand incomplete, so
-/// shared resources are never withdrawn on its account; where no readable
-/// home declares a connector, it keeps the runner service unmet, since it may
-/// declare one.
+/// Company homes follow the machine's global runner/ingress configuration: a
+/// nonempty valid source map demands events infrastructure and the receiver
+/// while `events_active` is true (never on a plain non-runner CLI host), and a
+/// declared connector demands the runner service. A connector, or active
+/// events where this computer runs standing procedures, demands the home's
+/// runtime project, with or without sources. A company folder whose document
+/// cannot be read or is invalid makes demand incomplete, so shared resources
+/// are never withdrawn on its account; where no readable home declares a
+/// connector, it keeps the runner service unmet, since it may declare one.
 fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::Result<()> {
     let global = Configuration::load_global(home)?;
+    let events = global.events_active(home)?;
     for (name, config) in instrukt_core::config::company_homes(home)? {
         let label = format!("company:{name}");
         let mut blocker = None;
@@ -347,7 +341,10 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
                     .runtime_projects
                     .push(runtime_project(RuntimeProjectModule::Conversations));
             }
-            if global.module_enabled(Module::Events)? && !global.receives_only(home) {
+            if !events {
+                return Ok(());
+            }
+            if !global.receives_only(home) {
                 let features = [Feature::StandingAgents];
                 if let Some(unavailable) = global.unavailable(&features)? {
                     anyhow::bail!("{}", unavailable.describe(&features));
@@ -359,16 +356,6 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
             let sources = config.webhooks()?;
             if sources.is_empty() {
                 return Ok(());
-            }
-            anyhow::ensure!(
-                global.module_enabled(Module::Events)?,
-                "webhook sources with the machine's events off; explicitly enable events or remove sources"
-            );
-            let features = [Feature::StandingAgents];
-            if !global.receives_only(home)
-                && let Some(unavailable) = global.unavailable(&features)?
-            {
-                anyhow::bail!("{}", unavailable.describe(&features));
             }
             demand.events.push(label.clone());
             demand.sources.push(SourceDemand {
@@ -436,7 +423,7 @@ mod tests {
     #[test]
     fn checkout_free_global_events_demands_platform_events_and_runtime_project() {
         let (_dir, home) = setup_home(&format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false, events: true}}\nrunner: {{runtime: t3}}\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\nrunner: {{runtime: t3}}\n"
         ));
         let mut report = Report::default();
         let demand = read(&home, home.root(), &mut report, None).unwrap();
@@ -456,7 +443,7 @@ mod tests {
         let self_id = "0123456789abcdef";
         let other_id = "fedcba9876543210";
         let (_dir, home) = setup_home(&format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false, events: true}}\nrunner: {{runtime: t3}}\ningress: {{computer: '{self_id}', reactions: '{other_id}', port: 8787}}\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ningress: {{computer: '{self_id}', reactions: '{other_id}', port: 8787}}\n"
         ));
         std::fs::create_dir_all(home.state_dir()).unwrap();
         std::fs::write(home.machine_id_file(), format!("{self_id}\n")).unwrap();
@@ -470,13 +457,68 @@ mod tests {
     #[test]
     fn core_only_machine_retains_no_demand() {
         let (_dir, home) = setup_home(&format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false, todos: false, events: false}}\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
         ));
         let mut report = Report::default();
         let demand = read(&home, home.root(), &mut report, None).unwrap();
         assert!(report.findings.is_empty(), "{:?}", report.findings);
         assert!(demand.projects().is_empty());
         assert!(demand.events.is_empty());
+        assert!(demand.runtime_projects.is_empty());
+    }
+
+    #[test]
+    fn non_runner_cli_host_with_webhooks_demands_no_events_or_sources() {
+        use instrukt_core::config::{COMPANY_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+        let (dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
+        ));
+        // Adopted project declaring webhooks and modules.todos: false.
+        let repo = dir.path().join("docs-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join("instrukt.yaml"),
+            format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: docs-repo\nmodules: {{todos: false}}\nwebhooks:\n  github:\n    secret: '${{HOOK_SECRET}}'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        let record = PublishedRecord {
+            project: instrukt_core::ids::ProjectSlug::parse("docs-repo").unwrap(),
+            checkout: repo.clone(),
+            commit: instrukt_core::ids::CommitSha::parse(
+                "0123456789abcdef0123456789abcdef01234567",
+            )
+            .unwrap(),
+            remote: None,
+        };
+        std::fs::write(
+            home.publication_state_dir().join("docs-repo.yaml"),
+            serde_yaml_ng::to_string(&record).unwrap(),
+        )
+        .unwrap();
+        // Record retained desired project config (read() in Diagnostic mode loads it).
+        let cfg = Configuration::load(&home, Some(&repo)).unwrap();
+        cfg.record_project(&record.project, None).unwrap();
+        // Company home declaring webhooks.
+        let company = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        std::fs::write(
+            company_dir.join(instrukt_core::config::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nwebhooks:\n  erp:\n    secret: '${{ERP_SECRET}}'\n"
+            ),
+        )
+        .unwrap();
+        let mut report = Report::default();
+        let demand = read(&home, &repo, &mut report, None).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert!(demand.events.is_empty());
+        assert!(demand.sources.is_empty());
+        assert!(demand.blueprint.is_empty());
+        assert!(demand.todos.is_empty());
         assert!(demand.runtime_projects.is_empty());
     }
 }

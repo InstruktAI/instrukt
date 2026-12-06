@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    Configuration, Module, SecretSource, WebhookProtocol, company_homes, webhook_domain,
+    Configuration, SecretSource, WebhookProtocol, company_homes, webhook_domain,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -62,9 +62,13 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
     } = request;
     let inspection = home.clone();
     let computer = machine_id(home)?;
-    let ingress = Configuration::load_global(&inspection)?.ingress()?;
+    let global = Configuration::load_global(&inspection)?;
+    let ingress = global.ingress()?;
     if ingress.computer != computer {
         return Err(WebhookError::Placement);
+    }
+    if !global.events_active(&inspection)? {
+        return Err(WebhookError::NoSources);
     }
     let mut demand = false;
     let mut invalid = None;
@@ -73,12 +77,6 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             let config = Configuration::load(&inspection, Some(&record.checkout))
                 .map_err(|_| "cannot read webhook configuration".to_owned())?;
             let sources = config.webhooks().map_err(|error| error.to_string())?;
-            if !config
-                .module_enabled(Module::Events)
-                .map_err(|_| "cannot read modules.events".to_owned())?
-            {
-                return Ok(false);
-            }
             for source in sources.values() {
                 source
                     .resolve(home, &SecretSource::Machine)
@@ -97,32 +95,28 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             }
         }
     }
-    // A company home's sources add demand only while the machine's events
-    // switch is on.
-    if Configuration::load_global(&inspection)?.module_enabled(Module::Events)? {
-        if ingress.url.is_some() {
-            demand = true;
-        }
-        for (name, config) in company_homes(&inspection)? {
-            let declaration = (|| -> Result<bool, String> {
-                let config = config.map_err(|error| error.to_string())?;
-                let sources = config.webhooks().map_err(|error| error.to_string())?;
-                for source in sources.values() {
-                    source
-                        .resolve(home, &SecretSource::Company(name.clone()))
-                        .map_err(|error| error.to_string())?;
-                }
-                Ok(!sources.is_empty())
-            })();
-            match declaration {
-                Ok(enabled) => demand |= enabled,
-                Err(detail) => {
-                    tracing::warn!(event = "webhook_declaration_unreadable", company = %name, error = %detail);
-                    invalid = Some(WebhookError::Declaration {
-                        home: format!("company {name}"),
-                        detail,
-                    });
-                }
+    if ingress.url.is_some() {
+        demand = true;
+    }
+    for (name, config) in company_homes(&inspection)? {
+        let declaration = (|| -> Result<bool, String> {
+            let config = config.map_err(|error| error.to_string())?;
+            let sources = config.webhooks().map_err(|error| error.to_string())?;
+            for source in sources.values() {
+                source
+                    .resolve(home, &SecretSource::Company(name.clone()))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(!sources.is_empty())
+        })();
+        match declaration {
+            Ok(enabled) => demand |= enabled,
+            Err(detail) => {
+                tracing::warn!(event = "webhook_declaration_unreadable", company = %name, error = %detail);
+                invalid = Some(WebhookError::Declaration {
+                    home: format!("company {name}"),
+                    detail,
+                });
             }
         }
     }
@@ -630,9 +624,14 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
     let Some(source) = sources.get(&domain) else {
         return (404, "endpoint absent\n".into());
     };
-    match declaring.transport.module_enabled(Module::Events) {
+    match declaring.transport.events_active(home) {
         Ok(true) => {}
-        Ok(false) => return (404, "source requires modules.events enabled\n".into()),
+        Ok(false) => {
+            return (
+                404,
+                "source requires `runner.runtime` or receive-only ingress\n".into(),
+            );
+        }
         Err(_) => return fail_config(),
     }
     if request.method() != &Method::Post {

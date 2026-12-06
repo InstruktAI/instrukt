@@ -18,7 +18,7 @@ pub use _event_status::events_status;
 pub use _upgrade::{BackupStep, MigrationError, UnsafePath, Upgraded};
 use instrukt_blueprint::{Graphify, GraphifyState, graphify_version};
 use instrukt_core::{
-    config::{Configuration, Env, Module},
+    config::{Configuration, Env},
     fsx::LockGuard,
     home::Home,
 };
@@ -209,6 +209,23 @@ impl Report {
         });
     }
 }
+/// Which slice of demanded infrastructure `instrukt install` converges or
+/// inspects (`project/instrukt/spec/feature/runner/module-installation`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstallScope {
+    /// Converge every demanded resource and withdraw obsolete owned units.
+    #[default]
+    All,
+    /// Limit convergence to todos (including implicit blueprint `graphifyy`).
+    Todos,
+    /// Limit convergence to event transport, readers, and receiver.
+    Events,
+    /// Limit convergence to history wake-up and merged-search messaging.
+    History,
+    /// Limit convergence to conversations' dependencies: the runner service.
+    Conversations,
+}
+
 #[derive(Clone)]
 pub struct Request<'a> {
     pub home: &'a Home,
@@ -218,9 +235,7 @@ pub struct Request<'a> {
     pub scheduler: Scheduler,
     pub wake: WakeUp<'a>,
     pub check: bool,
-    pub module: Option<Module>,
-    /// Limit convergence to conversations' dependencies: the runner service.
-    pub conversations: bool,
+    pub scope: InstallScope,
     pub github: &'a dyn crate::interfaces::GitHubReadiness,
     pub now: jiff::Timestamp,
     /// The company hosted here, whose conversations section the report
@@ -273,10 +288,7 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     }
     let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
         .map_err(|e| InstallationError::Demand(e.to_string()))?;
-    if request.check
-        && !request.conversations
-        && (request.module.is_none() || request.module == Some(Module::Todos))
-    {
+    if request.check && matches!(request.scope, InstallScope::All | InstallScope::Todos) {
         for work in &demand.work {
             if let Err(error) =
                 request
@@ -300,16 +312,8 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     if request.check {
         _upgrade::findings(request, &mut report)?;
     }
-    if (request.module.is_none() && !request.conversations)
-        || request.module == Some(Module::Blueprint)
-    {
+    if matches!(request.scope, InstallScope::All | InstallScope::Todos) {
         graphify(request, &demand.blueprint, &mut report);
-    }
-    if request.module == Some(Module::Blueprint) {
-        if request.migrated && _services::registered(request, ResourceKind::Runner) {
-            runner_service(request, &demand, &mut report);
-        }
-        return Ok(report);
     }
     if !request.check {
         // An earlier release's record of what installation wrote: the names
@@ -322,37 +326,39 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             Err(error) => report.finding("installation record", error),
         }
     }
-    if request.module.is_none()
+    if request.scope == InstallScope::All
         && let Err(error) = _services::withdraw_legacy(request, demand.complete, &mut report)
     {
         report.finding("earlier registrations", error);
     }
     // Before admission is judged: installation may write the `nats` entry
     // that event responses need.
-    if !request.conversations {
+    if request.scope != InstallScope::Conversations {
         _nats::converge(request, &demand, &mut report);
     }
-    if request.module.is_none() && !request.conversations {
+    if request.scope == InstallScope::All {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
     }
-    if request.module.is_none()
-        || (request.migrated && _services::registered(request, ResourceKind::Runner))
+    if matches!(
+        request.scope,
+        InstallScope::All | InstallScope::Conversations
+    ) || (request.migrated && _services::registered(request, ResourceKind::Runner))
     {
         runner_service(request, &demand, &mut report);
     }
     runtime_projects(request, &demand, &mut report);
-    if request.conversations {
+    if request.scope == InstallScope::Conversations {
         fleet_permissions(request, &demand, &mut report);
         boot_prerequisite(request, &demand, &mut report);
         return Ok(report);
     }
-    if request.module.is_none()
-        || (request.module == Some(Module::History)
+    if request.scope == InstallScope::All
+        || (request.scope == InstallScope::History
             && (!demand.history.is_empty() || demand.projects().is_empty()))
-        || (request.module == Some(Module::Events)
+        || (request.scope == InstallScope::Events
             && (!demand.events.is_empty() || demand.projects().is_empty()))
-        || (request.module == Some(Module::Todos)
+        || (request.scope == InstallScope::Todos
             && (!demand.todos.is_empty() || demand.projects().is_empty()))
     {
         let required = !demand.projects().is_empty() && global.ticks_enabled()?;
@@ -378,13 +384,13 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             );
         }
     }
-    if !matches!(request.module, Some(Module::Todos | Module::History))
+    if !matches!(request.scope, InstallScope::Todos | InstallScope::History)
         && let Err(error) = receiver(request, &demand, &mut report)
     {
         report.finding("receiver", error);
     }
     fleet_permissions(request, &demand, &mut report);
-    if request.module.is_none()
+    if request.scope == InstallScope::All
         && let Err(error) = _services::report_unknown(request, &mut report)
     {
         report.finding("registrations", error);
@@ -401,16 +407,12 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
 fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report) {
     use crate::runtime::ExecutionRootMode;
     use _demand::RuntimeProjectModule;
-    let selected = |module: RuntimeProjectModule| {
-        if request.conversations {
-            return module == RuntimeProjectModule::Conversations;
-        }
-        match request.module {
-            None => true,
-            Some(Module::Todos) => module == RuntimeProjectModule::Todos,
-            Some(Module::Events) => module == RuntimeProjectModule::Events,
-            Some(_) => false,
-        }
+    let selected = |module: RuntimeProjectModule| match request.scope {
+        InstallScope::All => true,
+        InstallScope::Todos => module == RuntimeProjectModule::Todos,
+        InstallScope::Events => module == RuntimeProjectModule::Events,
+        InstallScope::Conversations => module == RuntimeProjectModule::Conversations,
+        InstallScope::History => false,
     };
     // One row per canonical root, naming every home that demands it.
     let mut roots: Vec<(PathBuf, PathBuf, Vec<String>)> = Vec::new();
@@ -511,14 +513,15 @@ fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report)
 }
 
 /// The admission findings that withhold a responsibility on this computer
-/// though the rest of the layer is admitted: event responses switched on
-/// without the event transport they are carried on (`modules.events`),
-/// automatic review switched on without what it needs (`review.automatic`),
-/// a declaration of regenerable output that is not admitted (which withholds
+/// though the rest of the layer is admitted: automatic review switched on
+/// without what it needs (`review.automatic`), `TodosNeedScreening`, a
+/// declaration of regenerable output that is not admitted (which withholds
 /// worktree reclamation for its project), and thread retention or global home
-/// backup withholding (`backup` is reported directly by [`_backup::converge`]). On
-/// a check, the two identities' readiness is asked for every project admitted
-/// for automatic review.
+/// backup withholding (`backup` is reported directly by [`_backup::converge`]).
+/// `EventsNeedTransport` is excluded here so `install --check` does not
+/// duplicate `_nats::converge` (while `events status --json` continues
+/// reporting `admission.findings`). On a check, the two identities' readiness
+/// is asked for every project admitted for automatic review.
 fn admission_findings(request: &Request<'_>, report: &mut Report) {
     use instrukt_core::config::FindingKind;
     let Ok(candidate) = instrukt_core::config::Admitted::load(request.home) else {
@@ -541,9 +544,7 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
         let label = format!("{} `{}`", finding.document.display(), finding.key);
         if matches!(
             finding.kind,
-            FindingKind::EventsNeedTransport
-                | FindingKind::AutomaticReviewNotReady
-                | FindingKind::TodosNeedScreening
+            FindingKind::AutomaticReviewNotReady | FindingKind::TodosNeedScreening
         ) {
             report.finding(label, &finding.message);
         } else if instrukt_core::config::withholds_thread_retention(finding) {
@@ -858,7 +859,7 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         ingress_port = Some(ingress.port);
     }
     if ingress_port.is_none()
-        && global.module_enabled(Module::Events)?
+        && global.events_active(request.home)?
         && global.ingress_url()?.is_some()
         && let Ok(ingress) = global.ingress()
     {
@@ -931,11 +932,11 @@ fn ticks_status_with_demand(
     let enabled = !demand.projects().is_empty();
     let policy = Configuration::load_global(request.home)?.ticks_enabled()?;
     let tick = _services::tick(request);
-    let mut inspection = Request {
+    let inspection = Request {
         check: true,
+        scope: InstallScope::All,
         ..request.clone()
     };
-    inspection.module = None;
     if enabled && policy {
         _services::reconcile(
             &inspection,

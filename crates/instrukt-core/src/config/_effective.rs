@@ -480,6 +480,22 @@ impl Configuration {
         resolve_runtime(self.str_at(&["runner", "runtime"])?)
     }
 
+    /// Whether the global layer explicitly configures `runner.runtime`.
+    ///
+    /// Distinct from [`Self::runner_runtime`], which falls back to the sole
+    /// compiled runtime (`t3`) for CLI caller lookups even on plain non-runner
+    /// CLI machines.
+    pub fn runner_runtime_configured(&self) -> Result<bool, ConfigError> {
+        Ok(self.str_at(&["runner", "runtime"])?.is_some())
+    }
+
+    /// Whether event transport and standing procedure activation are active on
+    /// this machine: whenever `runner.runtime` is explicitly configured in the
+    /// global layer, or this machine is a dedicated receive-only ingress host.
+    pub fn events_active(&self, home: &Home) -> Result<bool, ConfigError> {
+        Ok(self.runner_runtime_configured()? || self.receives_only(home))
+    }
+
     pub fn caller(&self, env: &Env) -> Result<Option<crate::ids::SessionRef>, ConfigError> {
         Ok(self.runner_runtime()?.caller(env))
     }
@@ -497,9 +513,9 @@ impl Configuration {
         Ok(_features::availability(self.runner_runtime()?, features))
     }
 
-    /// Whether `module` is switched on (`history` defaults on everywhere; `todos`
-    /// defaults on when a project layer participates and off outside one; other
-    /// modules default off).
+    /// Whether `module` is switched on (`history` is global-only and defaults
+    /// on; `todos` is project-only, defaulting on when a project layer
+    /// participates and off outside one).
     pub fn module_enabled(&self, module: Module) -> Result<bool, ConfigError> {
         Ok(self
             .bool_at(&["modules", module.key()])?
@@ -816,14 +832,6 @@ pub(crate) fn effective_value(
             })?;
         overlay(&mut value, &shipped);
     }
-    if project.is_some()
-        && let Some(modules) = value.get_mut("modules").and_then(Value::as_mapping_mut)
-    {
-        modules.insert(
-            Value::String(Module::Todos.key().to_owned()),
-            Value::Bool(true),
-        );
-    }
     if let Some(global) = global {
         overlay(&mut value, &_schema::permitted(global, LayerKind::Global));
     }
@@ -871,7 +879,7 @@ mod tests {
         .unwrap()
     }
 
-    const GLOBAL: &str = "schema_version: 1\nmodules: {todos: true, blueprint: true}\n\
+    const GLOBAL: &str = "schema_version: 13\nmodules: {history: false}\n\
         runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\
@@ -879,12 +887,12 @@ mod tests {
 
     #[test]
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
-        let project = "schema_version: 1\nproject: demo\nmodules: {todos: false}\n\
+        let project = "schema_version: 8\nproject: demo\nmodules: {todos: false, history: true}\n\
             runner: {autostart: {work: {bug: false}}, runtime: a}\nruntimes: []\nticks: 'off'\n\
             agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
-        assert!(cfg.module_enabled(Module::Blueprint).unwrap());
+        assert!(!cfg.module_enabled(Module::History).unwrap());
         let autostart = cfg.runner_autostart().unwrap();
         assert!(autostart.allows(super::super::AutostartPhase::Work, "change"));
         assert!(!autostart.allows(super::super::AutostartPhase::Work, "bug"));
@@ -973,56 +981,89 @@ mod tests {
     }
 
     #[test]
-    fn todos_defaults_on_for_an_adopted_project_while_events_stays_off() {
+    fn todos_defaults_on_for_an_adopted_project_and_history_defaults_on_globally() {
         let cfg = config(
-            "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\n"),
+            &format!("schema_version: {}\n", super::super::GLOBAL_SCHEMA_VERSION),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(cfg.module_enabled(Module::Todos).unwrap());
-        assert!(!cfg.module_enabled(Module::Events).unwrap());
         assert!(cfg.module_enabled(Module::History).unwrap());
     }
 
     #[test]
     fn todos_defaults_off_without_a_project_layer() {
-        let cfg = config("schema_version: 10\n", None);
-        assert!(!cfg.module_enabled(Module::Todos).unwrap());
-    }
-
-    #[test]
-    fn explicit_global_todos_false_overrides_the_adopted_project_default() {
         let cfg = config(
-            "schema_version: 10\nmodules: {todos: false}\n",
-            Some("schema_version: 6\nproject: demo\n"),
+            &format!("schema_version: {}\n", super::super::GLOBAL_SCHEMA_VERSION),
+            None,
         );
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
     }
 
     #[test]
-    fn explicit_project_todos_true_overrides_global_todos_false() {
+    fn global_todos_is_ignored_and_adopted_project_defaults_on() {
         let cfg = config(
-            "schema_version: 10\nmodules: {todos: false}\n",
-            Some("schema_version: 6\nproject: demo\nmodules: {todos: true}\n"),
+            &format!(
+                "schema_version: {}\nmodules: {{todos: false}}\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(cfg.module_enabled(Module::Todos).unwrap());
     }
 
     #[test]
+    fn project_history_is_ignored_and_global_history_stands() {
+        let cfg = config(
+            &format!(
+                "schema_version: {}\nmodules: {{history: true}}\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\nmodules: {{history: false}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            )),
+        );
+        assert!(cfg.module_enabled(Module::History).unwrap());
+    }
+
+    #[test]
     fn explicit_project_todos_false_opts_out_of_the_adopted_project_default() {
         let cfg = config(
-            "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+            &format!("schema_version: {}\n", super::super::GLOBAL_SCHEMA_VERSION),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
     }
 
     #[test]
-    fn explicit_project_todos_false_overrides_global_todos_true() {
-        let cfg = config(
-            "schema_version: 10\nmodules: {todos: true}\n",
-            Some("schema_version: 6\nproject: demo\nmodules: {todos: false}\n"),
+    fn runner_runtime_configured_and_events_active_distinguish_fallback_runtime() {
+        let home = Home::at_user_home("/unused".into());
+        let plain = config(
+            &format!("schema_version: {}\n", super::super::GLOBAL_SCHEMA_VERSION),
+            None,
         );
-        assert!(!cfg.module_enabled(Module::Todos).unwrap());
+        assert_eq!(plain.runner_runtime().unwrap().name(), "t3");
+        assert!(!plain.runner_runtime_configured().unwrap());
+        assert!(!plain.events_active(&home).unwrap());
+
+        let configured = config(
+            &format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+            None,
+        );
+        assert!(configured.runner_runtime_configured().unwrap());
+        assert!(configured.events_active(&home).unwrap());
     }
 
     #[test]
