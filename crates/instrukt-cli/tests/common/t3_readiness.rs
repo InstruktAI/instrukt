@@ -834,6 +834,19 @@ pub fn release_read(env: &TestEnv, n: usize) {
     std::fs::write(env.path(&format!("t3-readiness/release-read-{n}")), "").unwrap();
 }
 
+/// Whether the operator's status command reports the readiness worker failing.
+pub fn failing(env: &TestEnv) -> bool {
+    let output = env
+        .run(env.home(), ["events", "status", "--json"])
+        .success();
+    let status: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    status["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["worker"] == "readiness")
+}
+
 /// The session each snapshot read used, in order; `refused` for a read
 /// whose token was not live.
 pub fn reads(env: &TestEnv) -> Vec<String> {

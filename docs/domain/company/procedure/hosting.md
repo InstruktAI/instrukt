@@ -8,11 +8,11 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/onboarding](../../policy/onboarding.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 
 ## Goal
 
-Stand up one isolated Linux guest for a single company on a host box — carrying standard Linux, systemd, native Docker, `instrukt`, local NATS, the selected agent runtime, and private remote access — with verified filesystem and network isolation, ready for company onboarding (`general/procedure/company/onboarding/overview`). Every host box follows the same `Host Box -> 1 Linux guest per company` model so a company runs identically on an operator's workstation, a company owner's machine, or a cloud host.
+Stand up one isolated Linux guest for a single company on a host box — carrying standard Linux, systemd, native Docker, `instrukt`, local NATS, the selected agent runtime, and private remote access — with verified filesystem and network isolation, ready for company onboarding (`company/procedure/onboarding/overview`). Every host box follows the same `Host Box -> 1 Linux guest per company` model so a company runs identically on an operator's workstation, a company owner's machine, or a cloud host.
 
 ## Preconditions
 
@@ -54,7 +54,7 @@ Stand up one isolated Linux guest for a single company on a host box — carryin
 
 6. **Verify readiness and hand off to company onboarding.**
    - Confirm inside the guest that `instrukt status` reports configured global settings with no findings, `instrukt install` check passes, and the operator reaches the guest from their runtime UI.
-   - Read `general/procedure/company/onboarding/overview` and execute it inside the guest to attach the company repository, knowledge, messaging connectors, and services.
+   - Read `company/procedure/onboarding/overview` and execute it inside the guest to attach the company repository, knowledge, messaging connectors, and services.
 
 ## Outputs
 

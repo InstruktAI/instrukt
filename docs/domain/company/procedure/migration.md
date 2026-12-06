@@ -8,7 +8,7 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/onboarding](../../policy/onboarding.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -17,13 +17,13 @@ Move one hosted company cleanly from a source host box to a destination host box
 ## Preconditions
 
 - Operator access is available on both the source and destination host boxes, and the source company guest is running (or its storage is readable).
-- The destination host box satisfies `general/procedure/company/hosting` (including verified filesystem and egress isolation).
+- The destination host box satisfies `company/procedure/hosting` (including verified filesystem and egress isolation).
 - Every secret, backup credential, and age private identity moves only through owner-only storage or private secret entry (`general/policy/onboarding`) — never through chat or committed files.
 
 ## Steps
 
 1. **Choose the transfer mode and prepare the destination without starting services.**
-   - **State-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus backends):** Provision a fresh Linux guest for `<key>` on the destination host box following `general/procedure/company/hosting` (Steps 1–3, including isolation proof, plus installing Docker, `instrukt`, the runtime, and agent CLIs from Step 4). Do **not** run `instrukt install` with company connectors or start the runner/runtime yet.
+   - **State-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus backends):** Provision a fresh Linux guest for `<key>` on the destination host box following `company/procedure/hosting` (Steps 1–3, including isolation proof, plus installing Docker, `instrukt`, the runtime, and agent CLIs from Step 4). Do **not** run `instrukt install` with company connectors or start the runner/runtime yet.
    - **Same-architecture, same-backend image clone (optional shortcut):** Permitted only when both host boxes share the same CPU architecture and guest backend (such as Apple Silicon Lima -> Apple Silicon Lima, or matching-arch Incus -> Incus). Do **not** export or import the image until Step 2 quiesces and disables the source guest, and keep imported guest services stopped until Step 5 verifies the source remains durably inactive.
 
 2. **Quiesce and disable the source guest (mandatory single cut point for both modes).**
@@ -33,7 +33,7 @@ Move one hosted company cleanly from a source host box to a destination host box
 
 3. **Finalize git work and capture the quiesced source state (from the single cut point).**
    - **Final git check (both modes):** With the source guest stopped from making new writes, inspect `~/.instrukt/companies/<key>/` and every repository under `projects/`. Commit and push any wanted work (or confirm with the company owner what uncommitted work may be discarded), and record all repository remote URLs and HEAD commits.
-   - **Same-backend clone mode:** Export the quiesced guest image from the stopped source host box, import it onto the destination host box while keeping its runner and runtime services stopped/disabled (verify isolation rules on the destination host box per `general/procedure/company/hosting` Step 3), then proceed to Step 5.
+   - **Same-backend clone mode:** Export the quiesced guest image from the stopped source host box, import it onto the destination host box while keeping its runner and runtime services stopped/disabled (verify isolation rules on the destination host box per `company/procedure/hosting` Step 3), then proceed to Step 5.
    - **State-bundle mode — choose the `~/.instrukt/` transfer route that matches source configuration:**
      - *Route A (offsite encrypted backup configured):* Record the source guest's `~/.instrukt/state/machine-id`, run `instrukt backup run` against the quiesced home, and record the published validated generation key printed by the command.
      - *Route B (no offsite backup configured):* Verify SQLite integrity (`PRAGMA integrity_check`) on every `*.db` and `*.sqlite` store under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`, and stage an encrypted direct transfer (such as `scp`/`rsync` over the private overlay network) of the irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, and company home local files `company.yaml`, `secrets.env`, `.instrukt/`), omitting regenerable caches and published docs.
@@ -65,6 +65,6 @@ Move one hosted company cleanly from a source host box to a destination host box
 
 - **Destination fails restore, validation, or admission before serving live traffic:** Leave the destination stopped and disabled. Re-enable and start the untouched source guest to roll back with zero data loss, then diagnose the destination prerequisite.
 - **Issue discovered after the destination has served live traffic:** Rollback to the stopped source guest is **no longer lossless** because the source lacks turns acknowledged on the destination; repair forward on the destination guest instead of restarting the stale source.
-- **Restored provider login rejected after move:** Re-sign that provider CLI in once inside the destination guest using the company's account (`general/procedure/company/hosting`, Step 4) without touching other restored state.
+- **Restored provider login rejected after move:** Re-sign that provider CLI in once inside the destination guest using the company's account (`company/procedure/hosting`, Step 4) without touching other restored state.
 - **Cross-architecture binary or cache mismatch in copied directories:** Remove only regenerable caches/binaries and reinstall tools for the destination architecture; never delete restored SQLite databases, `secrets.env`, or login tokens.
 - **Accidental dual-active connectors:** Stop and disable the source guest's runner immediately, verify `instrukt events status` on the destination guest alone, and clarify any duplicate message in the company channel.

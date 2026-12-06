@@ -360,9 +360,13 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::NatsUrl => {
             json!({ "type": "string", "pattern": "^nats://127\\.0\\.0\\.1:[1-9][0-9]*$" })
         }
-        Shape::NatsClusterUrl => {
-            json!({ "type": "string", "pattern": "^nats://[^/@:]+:[1-9][0-9]*$" })
-        }
+        Shape::NatsClusterUrl => described(
+            json!({
+                "type": "string",
+                "pattern": super::super::_nats::NATS_CLUSTER_URL_PATTERN,
+            }),
+            "The shared cluster NATS server address: plain `nats://<host>:<port>` or explicit TLS-first `tls://<host>:<port>` (with certificate and hostname verification and no downgrade), without credentials, path, query, or fragment.",
+        ),
         Shape::SchemaVersion => described(
             json!({ "type": "integer", "minimum": layer.baseline_schema_version() }),
             "The schema version this document is written in; `instrukt config init` writes \

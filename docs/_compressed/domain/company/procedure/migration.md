@@ -1,18 +1,18 @@
 ---
-source_sha256: f90b477cc43fc48274aa02fb285e3d432797d8e1dd1d555e8e2bfdf75d563d6c
+source_sha256: a3df5f8b6c8699953de647bad5bd16765353dfde2a5e194201e03cea147a4547
 model: gemini-4-neon
 ---
-- Required reads = [general/policy/onboarding](../../policy/onboarding.md).
+- Required reads = [general/policy/onboarding](../../../general/policy/onboarding.md).
 - goal = move one hosted company cleanly between host boxes across one single quiesced cutover boundary preserving acknowledged `instrukt` state, conversations, runtime threads, provider logins, and git work with zero dual-active connector overlap.
-- preconditions = operator access on source and destination host boxes; source guest running | storage readable; destination host box satisfies `general/procedure/company/hosting` (incl. verified filesystem and egress isolation); secrets/backup credentials/age private identity move only via owner-only storage | private secret entry (`general/policy/onboarding`), NEVER chat or committed files.
+- preconditions = operator access on source and destination host boxes; source guest running | storage readable; destination host box satisfies `company/procedure/hosting` (incl. verified filesystem and egress isolation); secrets/backup credentials/age private identity move only via owner-only storage | private secret entry (`general/policy/onboarding`), NEVER chat or committed files.
 ## Steps
 1. MUST choose transfer mode and prepare destination without starting services:
-- state-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus) -> provision fresh guest for `<key>` on destination per `general/procedure/company/hosting` (Steps 1-3 incl. isolation proof + Docker, `instrukt`, runtime, agent CLIs from Step 4); NEVER run `instrukt install` with company connectors or start runner/runtime yet.
+- state-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus) -> provision fresh guest for `<key>` on destination per `company/procedure/hosting` (Steps 1-3 incl. isolation proof + Docker, `instrukt`, runtime, agent CLIs from Step 4); NEVER run `instrukt install` with company connectors or start runner/runtime yet.
 - same-arch, same-backend image clone (optional shortcut ONLY on matching CPU arch + guest backend) -> NEVER export/import image until Step 2 quiesces/disables source; keep imported guest services stopped until Step 5 verifies source remains durably inactive.
 2. MUST quiesce and disable source guest (mandatory single cut point for BOTH modes): do quick warm check of destination prerequisites and backup/age material; stop AND disable both source guest `instrukt` runner (incl. OS boot/wake-up registrations so reboots/ticks cannot restart it) and its agent runtime service cleanly; wait for in-flight turns to drain/stop; verify zero `instrukt` runner, connector, or agent runtime processes running (`general/principle/grounding`); keep source stopped/disabled as pre-cutover rollback, do not delete yet.
 3. MUST finalize git work and capture quiesced source state from single cut point:
 - final git check (both modes) -> inspect `~/.instrukt/companies/<key>/` and all `projects/` repos, commit/push wanted work | confirm discard with owner, record all remote URLs and HEAD commits.
-- same-backend clone mode -> export quiesced image from stopped source, import on destination keeping runner/runtime stopped/disabled (verify destination isolation per `general/procedure/company/hosting` Step 3), then Step 5.
+- same-backend clone mode -> export quiesced image from stopped source, import on destination keeping runner/runtime stopped/disabled (verify destination isolation per `company/procedure/hosting` Step 3), then Step 5.
 - state-bundle mode (`~/.instrukt/` route matching source config):
   - Route A (offsite encrypted backup configured) -> record `~/.instrukt/state/machine-id`, run `instrukt backup run` against quiesced home, record published validated generation key.
   - Route B (no offsite backup configured) -> verify `PRAGMA integrity_check` on every `*.db` and `*.sqlite` under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`; stage encrypted direct transfer (e.g. `scp`/`rsync` over private overlay) of irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, company home local files `company.yaml`, `secrets.env`, `.instrukt/`), omitting regenerable caches and published docs.
@@ -29,6 +29,6 @@ model: gemini-4-neon
 ## Recovery
 - destination fails restore/validation/admission before serving live traffic -> keep destination stopped/disabled, re-enable and start untouched source guest for zero-loss rollback.
 - issue discovered after destination served live traffic -> rollback to stopped source is NOT lossless (lacks destination turns); repair forward on destination instead of restarting stale source.
-- restored provider login rejected -> re-sign CLI once inside destination (`general/procedure/company/hosting` Step 4) leaving other state intact.
+- restored provider login rejected -> re-sign CLI once inside destination (`company/procedure/hosting` Step 4) leaving other state intact.
 - cross-arch binary/cache mismatch -> remove only regenerable caches/binaries and reinstall for destination arch; NEVER delete restored SQLite DBs, `secrets.env`, or login tokens.
 - accidental dual-active connectors -> stop and disable source runner immediately, verify `instrukt events status` on destination alone, clarify duplicate channel messages.

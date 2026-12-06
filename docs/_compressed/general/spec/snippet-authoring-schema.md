@@ -1,6 +1,6 @@
 ---
 source_sha256: 942ff85fac98bbafd47705578608944b0562164e26a5fa4f9184732defa2ff3d
-model: antigravity
+model: gpt-6.2-astra
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
 ## Positions and identity
@@ -58,7 +58,9 @@ model: antigravity
 - `## See Also` optional soft id references same link form, never closure; code ref repository-relative path.
 - `<!-- @config: <path> -->` = in-process configured value on read; global files resolve at publication against publishing project's effective config, `runtime.*` finding there; committed `AGENTS.md` admits none, full-rendered directive finding, carrying snippet listed instead; `@exec` and `@include` findings never executed/expanded; shared text own snippet named required read.
 - MUST every CLI command in inline code span | fenced code block; permitted content per `general/policy/snippet-value-contract`.
-- MUST procedure `Discipline` section once agent command delegates to it; behavioral anchor at act/drift point, desired reality (`general/policy/agent-facing-text`), specific not generic, specificity not length.
+- MAY omit a procedure's `Discipline` section unless an agent command explicitly delegates to that procedure's discipline.
+- MUST include `Discipline` once an agent command explicitly delegates to that procedure's discipline.
+- `Discipline` = behavioral anchor at act/drift point, desired reality (`general/policy/agent-facing-text`), specific not generic, specificity not length.
 - `Known caveats` = current deliberate limits, unsupported/non-recoverable behavior, shipped capability without consumer until code/config changes; future intent todo, delivery behavior pending material; design failure in `Failure modes`.
 - MUST subordinate `### Examples` and `### Pre-completion checklist` under `## Steps`, `### Report format` under `## Outputs`; examples representative/nonexhaustive never allowlist; mandatory/prohibited commands in numbered step/policy.
 - PREFER Mermaid in design where helpful: flowcharts data flow, sequence diagrams interactions, class diagrams structural relationships.

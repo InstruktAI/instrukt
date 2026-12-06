@@ -73,6 +73,59 @@ impl NatsServer {
         spawn(vec!["-c".into(), config.display().to_string()], port)
     }
 
+    /// A server with JetStream on and explicit per-computer NKey authorization
+    /// admitting only `public_keys`. The generated `nats.conf` and JetStream
+    /// store live in a temporary directory owned until `Drop`.
+    pub fn with_authorized_keys(public_keys: &[&str]) -> Self {
+        let store = tempfile::Builder::new()
+            .prefix("instrukt-nats-auth-")
+            .tempdir()
+            .unwrap();
+        let js_dir = store
+            .path()
+            .join("js")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let users = public_keys
+            .iter()
+            .map(|key| format!("    {{ nkey: \"{key}\" }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for _ in 0..10 {
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let conf_path = store.path().join("nats.conf");
+            std::fs::write(
+                &conf_path,
+                format!(
+                    "listen: \"127.0.0.1:{port}\"\njetstream {{\n  store_dir: \"{js_dir}\"\n}}\nauthorization {{\n  users: [\n{users}\n  ]\n}}\n"
+                ),
+            )
+            .unwrap();
+            let args = vec!["-c".into(), conf_path.display().to_string()];
+            if let Some(child) = start(&args, port) {
+                return NatsServer {
+                    url: format!("nats://127.0.0.1:{port}"),
+                    child,
+                    args,
+                    port,
+                    _store: Some(store),
+                };
+            }
+        }
+        panic!("disposable authorized NATS found no free port in ten tries");
+    }
+
+    /// The loopback TCP port this server listens on.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// The global layer's `nats` declaration naming this server as `env`'s
     /// local endpoint and `cluster`, when given, as its cluster endpoint:
     /// homes share one cluster server by naming the same one. A fresh key
@@ -226,12 +279,185 @@ impl NatsServer {
 /// A blocking client of the server at `url`, through the runner's own
 /// bridge; these servers admit any key.
 pub fn client(url: &str) -> instrukt_runner::transport::NatsClient {
+    client_with_seed(url, &nkeys::KeyPair::new_user().seed().unwrap())
+}
+
+/// A blocking client of the plain local server at `url`, authenticated with
+/// `seed`, through the runner's own bridge.
+pub fn client_with_seed(url: &str, seed: &str) -> instrukt_runner::transport::NatsClient {
     instrukt_runner::transport::NatsClient::connect_local(&instrukt_core::config::NatsSettings {
         local: url.to_owned(),
         cluster: None,
-        seed: nkeys::KeyPair::new_user().seed().unwrap(),
+        seed: seed.to_owned(),
     })
     .unwrap()
+}
+
+/// Ephemeral test PKI for TLS-terminating TCP proxy fixtures: one trusted CA
+/// written to a temporary PEM file for child `SSL_CERT_FILE`, plus an
+/// unrelated untrusted CA for negative verification tests.
+pub struct TlsTestPki {
+    trusted_ca: rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
+    untrusted_ca: rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
+    ca_file: std::path::PathBuf,
+    _dir: TempDir,
+}
+
+impl TlsTestPki {
+    pub fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("instrukt-tls-pki-")
+            .tempdir()
+            .unwrap();
+        let trusted_ca = generate_ca("instrukt-test-trusted-ca");
+        let untrusted_ca = generate_ca("instrukt-test-untrusted-ca");
+        let ca_file = dir.path().join("trusted-ca.pem");
+        std::fs::write(&ca_file, trusted_ca.pem()).unwrap();
+        Self {
+            trusted_ca,
+            untrusted_ca,
+            ca_file,
+            _dir: dir,
+        }
+    }
+
+    /// Path to the trusted CA PEM file for `SSL_CERT_FILE`.
+    pub fn ca_cert_path(&self) -> &Path {
+        &self.ca_file
+    }
+
+    /// Starts a TLS-terminating proxy forwarding to `backend_port` with a leaf
+    /// certificate for `dns_name` signed by this fixture's trusted CA.
+    pub fn trusted_proxy(&self, backend_port: u16, dns_name: &str) -> TlsTerminatingProxy {
+        let (chain, key) = issue_leaf(&self.trusted_ca, dns_name);
+        TlsTerminatingProxy::start(backend_port, chain, key)
+    }
+
+    /// Starts a TLS-terminating proxy forwarding to `backend_port` with a leaf
+    /// certificate for `dns_name` signed by an unrelated untrusted CA.
+    pub fn untrusted_proxy(&self, backend_port: u16, dns_name: &str) -> TlsTerminatingProxy {
+        let (chain, key) = issue_leaf(&self.untrusted_ca, dns_name);
+        TlsTerminatingProxy::start(backend_port, chain, key)
+    }
+}
+
+fn generate_ca(common_name: &str) -> rcgen::CertifiedIssuer<'static, rcgen::KeyPair> {
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, common_name);
+    let key = rcgen::KeyPair::generate().unwrap();
+    rcgen::CertifiedIssuer::self_signed(params, key).unwrap()
+}
+
+fn issue_leaf(
+    issuer: &rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
+    dns_name: &str,
+) -> (
+    Vec<rustls::pki_types::CertificateDer<'static>>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+) {
+    let mut params = rcgen::CertificateParams::new(vec![dns_name.to_owned()]).unwrap();
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, issuer).unwrap();
+    let chain = vec![cert.der().clone(), issuer.der().clone()];
+    let private_key = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
+    (chain, private_key)
+}
+
+/// Real TLS-terminating TCP proxy forwarding decrypted streams to a backend
+/// plain NATS server on loopback. Stops its listener and runtime on `Drop`.
+pub struct TlsTerminatingProxy {
+    pub port: u16,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TlsTerminatingProxy {
+    fn start(
+        backend_port: u16,
+        cert_chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> Self {
+        instrukt_outside::http::ensure_crypto_provider();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(cert_chain, key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u16>(1);
+        let thread = std::thread::Builder::new()
+            .name("test-tls-proxy".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async move {
+                    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                        .await
+                        .unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    let _ = ready_tx.send(port);
+                    loop {
+                        tokio::select! {
+                            _ = &mut shutdown_rx => break,
+                            accepted = listener.accept() => {
+                                let Ok((stream, _)) = accepted else { break };
+                                let acceptor = acceptor.clone();
+                                tokio::spawn(async move {
+                                    let Ok(mut tls_stream) = acceptor.accept(stream).await else {
+                                        return;
+                                    };
+                                    let Ok(mut backend) =
+                                        tokio::net::TcpStream::connect(("127.0.0.1", backend_port))
+                                            .await
+                                    else {
+                                        return;
+                                    };
+                                    let _ = tokio::io::copy_bidirectional(
+                                        &mut tls_stream,
+                                        &mut backend,
+                                    )
+                                    .await;
+                                });
+                            }
+                        }
+                    }
+                });
+                runtime.shutdown_timeout(Duration::from_millis(200));
+            })
+            .unwrap();
+        let port = ready_rx.recv().unwrap();
+        Self {
+            port,
+            shutdown: Some(shutdown_tx),
+            thread: Some(thread),
+        }
+    }
+
+    /// Explicit TLS-first URL targeting this proxy via `localhost`.
+    pub fn tls_url(&self) -> String {
+        format!("tls://localhost:{}", self.port)
+    }
+}
+
+impl Drop for TlsTerminatingProxy {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Drop for NatsServer {

@@ -629,7 +629,7 @@ fn company_agent() -> TestEnv {
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-        tx.execute("INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('assistance','general/procedure/company-assistance','platform',1,'assistance',?1,?2,'{}','t3:company')", instrukt_core::state_db::rusqlite::params![env.home().to_string_lossy(),r#"{"role":"company-agent"}"#]).unwrap();
+        tx.execute("INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('assistance','company/procedure/assistance','platform',1,'assistance',?1,?2,'{}','t3:company')", instrukt_core::state_db::rusqlite::params![env.home().to_string_lossy(),r#"{"role":"company-agent"}"#]).unwrap();
         Ok(())
     }).unwrap();
     drop(db);
