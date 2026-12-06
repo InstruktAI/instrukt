@@ -1,7 +1,7 @@
 //! Real, disposable NATS server on a free loopback port, killed when dropped.
 
-use std::io::Read;
-use std::net::TcpStream;
+use std::io::{ErrorKind, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -377,8 +377,7 @@ enum ForwardMode {
     Plaintext,
 }
 
-fn localhost_ips() -> Vec<std::net::IpAddr> {
-    use std::net::ToSocketAddrs;
+fn localhost_ips() -> Vec<IpAddr> {
     let mut unique = Vec::new();
     for addr in ("localhost", 0).to_socket_addrs().unwrap() {
         let ip = addr.ip();
@@ -391,8 +390,7 @@ fn localhost_ips() -> Vec<std::net::IpAddr> {
 
 /// Every loopback socket address that `localhost` resolves to on this host,
 /// plus IPv4 and IPv6 loopback whenever the host can bind them.
-pub fn localhost_probe_addrs(port: u16) -> Vec<std::net::SocketAddr> {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+pub fn localhost_probe_addrs(port: u16) -> Vec<SocketAddr> {
     let mut ips = localhost_ips();
     let ipv4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
     if !ips.contains(&ipv4) {
@@ -408,9 +406,6 @@ pub fn localhost_probe_addrs(port: u16) -> Vec<std::net::SocketAddr> {
 }
 
 async fn bind_localhost_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
-    use std::io::ErrorKind;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
     let ipv4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
     let mut required = vec![ipv4];
