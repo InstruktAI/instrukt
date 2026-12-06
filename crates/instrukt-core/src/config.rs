@@ -100,7 +100,8 @@ pub use _mcp::{
 };
 pub use _module::Module;
 pub use _nats::{
-    NATS_KEY, NATS_LOOPBACK_PREFIX, NatsDeclaration, NatsSettings, nats_loopback_port,
+    NATS_KEY, NATS_LOOPBACK_PREFIX, NatsClusterEndpoint, NatsDeclaration, NatsSettings,
+    NatsTransport, nats_loopback_port, parse_nats_cluster_url,
 };
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;

@@ -311,7 +311,7 @@ layer or company home never decides or overrides a machine's release channel
 | `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
 | `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
-| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a runner-enabled host or module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
+| `nats` (optional `local.url`, a plain `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, either a plain `nats://<host>:<port>` address or an explicit TLS-first `tls://<host>:<port>` address with no embedded credentials, path, query, or fragment naming the cluster endpoint, the local endpoint when left out; `tls://` uses the existing key under the current global `schema_version` with no migration required for plain or single-computer layers) | global only; written by installation wherever a runner-enabled host or module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) and event transport (`project/instrukt/spec/feature/runner/event-transport`) |
 | `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
@@ -376,6 +376,17 @@ that still declares `redis` has an unknown-key finding at `redis`. Approvers
 are not configured: a project layer that still declares `approvals` has an
 unknown-key finding at `approvals`. Credentials remain references and expanded
 values are masked in reads and findings.
+
+The global messaging declaration also admits an explicit TLS-first cluster
+endpoint for connecting to a remote cluster server behind TLS termination,
+while continuing to accept existing plain cluster declarations and
+single-computer declarations with no cluster endpoint. The local server
+remains loopback-only and plain, and messaging settings remain global-only.
+A malformed, credential-bearing, or unsupported cluster endpoint declaration,
+or any messaging declaration in a project layer or company home, is a
+validation finding that `config validate` reports and `config patch` refuses
+without disclosing secret values (`sdlc/principle/design-fundamentals`, Fail
+Fast).
 
 While `runner.runtime` is configured (or the computer is a receive-only ingress)
 and the machine layer has no `nats` declaration yet, `config validate` and
@@ -907,6 +918,16 @@ But when a current-schema global or project configuration declares modules.event
 Then configuration validation reports an unknown key and configuration writes refuse it
 And when a current-schema global configuration declares modules.todos or a current-schema project configuration declares modules.history
 Then configuration validation reports not permitted in layer and configuration writes refuse it
+```
+
+### UC-CL17: Declare an explicit TLS-first remote cluster messaging endpoint globally
+
+```gherkin
+Given an operator configures a computer's global messaging settings for a remote cluster server behind TLS termination
+When the operator declares an explicit TLS-first cluster endpoint and validates or writes the global configuration
+Then configuration accepts the declaration while continuing to accept existing plain cluster declarations and single-computer setups without a cluster endpoint
+But when a project layer or company home declares messaging settings, or the global cluster endpoint declaration is malformed, carries embedded credentials, or requests an unsupported transport
+Then validation reports the offending setting and configuration writes refuse it
 ```
 
 ## Known caveats
