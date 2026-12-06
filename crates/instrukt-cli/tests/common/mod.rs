@@ -41,6 +41,7 @@
 mod polling;
 pub use polling::{wait_until, wait_until_with_interval};
 
+pub mod clock;
 pub mod github;
 pub mod nats;
 pub mod nats_proxy;
