@@ -316,7 +316,7 @@ pub(crate) const ACTIONS: [(&str, &str); 16] = [
     ),
     (
         "schedule_check",
-        "Set, update or clear this agent's one scheduled reply check through the runtime's scheduler, at the interval the agent supplies.",
+        "Set, update or clear this agent's one scheduled reply check through the runtime's scheduler, at the deadline or interval the agent supplies.",
     ),
     (
         "look_around",

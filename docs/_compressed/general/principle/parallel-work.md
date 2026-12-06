@@ -1,6 +1,6 @@
 ---
-source_sha256: f03a5c9fb34509469f49128ca1cda14f6b1ecb3413b34acf5a4bd40e874f3c02
-model: gpt-6.2-sol
+source_sha256: b8ab21fa3c0bdc5cd77c3f2634dc3a5c023a545eee46d5cc8cc8dc55608e10fa
+model: gemini-4-neon
 ---
 - MUST run tasks in parallel when splittable without shared state or ordering constraints; coordinate with clear briefs, explicit outputs and reconciliation -- reduce latency and improve coverage without duplication, conflicts or gaps.
 - MUST identify independent sub-tasks early; dispatch to sub-agents or sub-tasks with precise brief, expected outputs and success criteria.
@@ -17,4 +17,4 @@ model: gpt-6.2-sol
 - MUST timebox and scope parallel work -- coverage vs resource cost.
 - MUST allow workers freedom to execute within brief and output format -- autonomy vs alignment.
 - MUST mitigate communication loss with precise briefs and concise result summaries.
-- availability vs wake cost = every background check wake costs turn and model quota; awaited work's expected pace sets frequency.
+- availability vs wake cost = background dispatch keeps dispatcher available while native completion wakes on normal finishes, and every scheduled wake costs turn and model quota; reply check catches missed wakes or stalls past expected completion, not polling active progress.
