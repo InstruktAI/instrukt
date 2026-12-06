@@ -5,7 +5,11 @@
 //! the review procedure's session starts on the fake runtime.
 #![allow(clippy::unwrap_used, reason = "test: a failed step fails the test")]
 
-use crate::fixtures::reviewed::{REPOSITORY, Reviewed};
+use crate::common::TestEnv;
+use crate::common::github::{FakeGitHub, PullSeed};
+use crate::fixtures::documented::{project as docs_project, snippet, sync};
+use crate::fixtures::reviewed::{REPOSITORY, REVIEWER_APP, Reviewed};
+use crate::fixtures::runtime::{FakeRuntime, global_layer_with};
 
 // spec: project/instrukt/spec/feature/runner/pull-request-review UC-RV1
 #[test]
@@ -141,12 +145,6 @@ fn outside_contributions_and_dependency_updates_start_no_review() {
 // spec: project/instrukt/spec/feature/runner/pull-request-review UC-RV4
 #[test]
 fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrator() {
-    use crate::common::TestEnv;
-    use crate::common::github::{FakeGitHub, PullSeed};
-    use crate::fixtures::documented::{project as docs_project, snippet, sync};
-    use crate::fixtures::reviewed::REVIEWER_APP;
-    use crate::fixtures::runtime::{FakeRuntime, global_layer_with};
-
     const COMPANY_REPO: &str = "acme/company";
 
     let mut env = TestEnv::new();
