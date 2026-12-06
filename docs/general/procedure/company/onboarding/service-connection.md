@@ -33,11 +33,20 @@ This procedure serves two callers without duplicating playbooks:
 Where the service lets a person sign in themselves (interactive OAuth), collect
 no login of theirs.
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 Which services the company works with, and what for, is company knowledge and
 goes into the company's documents in its home. A server's address, how a login
 is obtained and any login value are this computer's configuration and go into
 the home's settings document and secrets file, never into the company's
 repository.
+<!-- change:company-yaml-committed-capabilities -->
+Which services the company works with, and what for, is company knowledge and
+goes into the company's documents in its home. A server's declaration (address,
+description, login mode, and `${NAME}` references only) lives in the company's
+committed `company.yaml` (from which `AGENTS.md` and `SKILL.md` project the
+Connected Services section); raw secret values stay exclusively in the
+gitignored, owner-only `secrets.env` on this computer.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ## Preconditions
 
@@ -177,6 +186,7 @@ repository.
      `speaker_login: sign-in` server) and proves the address and the admin's own access — never a
      company login.
 
+<!-- planned-change:company-yaml-committed-capabilities -->
    Call a declaration connected only on a returned catalog or proven tool call
    (`general/policy/grounding`).
 10. **Report.** Give each service with its outcome: connected, with the
@@ -194,6 +204,35 @@ repository.
 - A declaration in the home's settings document for each connectable service,
   and the values it references in the home's secrets file.
 - The report of step 10.
+<!-- change:company-yaml-committed-capabilities -->
+   Call a declaration connected only on a returned catalog or proven tool call
+   (`general/policy/grounding`).
+10. **Commit and push `company.yaml` to `main`.** `instrukt config patch
+    --company <name>` writes YAML only and runs no git commands. Once
+    validation (Step 8) and proof (Step 9) succeed — for both the platform
+    operator and a company agent answering a verified company-admin direct
+    message — stage and commit `company.yaml` (allowing `pre-commit` to render
+    and stage `AGENTS.md`) and push `main` via normal `git` without
+    force-pushing, so the serving checkout returns to clean immediately for
+    canonical-branch sync and CI updates `SKILL.md` on push. If `git push`
+    fails because `main` advanced concurrently, sync and retry cleanly.
+11. **Report.** Give each service with its outcome: connected, with the
+    server's name and the number of tools listed; declared and awaiting a
+    person's first request (or awaiting one-time vendor admin trust), with how that person's login is obtained; declared and
+    unproven, with the failure as given; or not connectable, with why. In a
+    company-admin DM, keep the reply in the company's words and never disclose
+    host internals or secrets.
+
+## Outputs
+
+- The company's documents in a separate worktree, with a commit naming the
+  services the company works with and what for, ready for pull request, review,
+  and integration.
+- A committed declaration in `company.yaml` (with `pre-commit`-rendered
+  `AGENTS.md`) pushed to `main` for each connectable service, and any secret
+  values it references stored locally in the gitignored `secrets.env`.
+- The report of step 11.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ## Recovery
 

@@ -36,11 +36,22 @@ admin direct message), `instrukt docs render` (including `--check`) to
 validate and render company knowledge changes in your authoring worktree,
 `instrukt mcp` (including `--obo <email>` during an administrator turn, and
 `discover`, `check-ingress`, and `clients` during an admin direct message),
+<!-- planned-change:company-yaml-committed-capabilities -->
 `instrukt config schema|get|patch|validate --company <own>` strictly for `mcp`
 during an admin direct message, `git` to author and push a change to documents
 under `docs/` in a separate worktree of the company repository (leaving the
 serving home checkout untouched and retaining the authoring worktree until the
 change is integrated or closed), and `instrukt bugs report` with the reads its
+<!-- change:company-yaml-committed-capabilities -->
+`instrukt config schema|get|patch|validate --company <own>` strictly for `mcp`
+during an admin direct message, `git` to author and push a change to documents
+under `docs/` in a separate worktree of the company repository (retaining the
+authoring worktree until the change is integrated or closed) and — solely
+after patching, validating, and proving a company `mcp` declaration during an
+admin direct message — to commit `company.yaml` (with `pre-commit`-rendered
+`AGENTS.md`) and push `main` so the serving home checkout returns to clean,
+and `instrukt bugs report` with the reads its
+<!-- /planned-change:company-yaml-committed-capabilities -->
 questions name, to report a defect of instrukt itself
 (`general/procedure/bug-reporting`).
 
@@ -123,10 +134,19 @@ questions name, to report a defect of instrukt itself
    git worktree on a new branch from the company repository's default branch so
    the serving home checkout stays on its reviewed revision
    (`general/policy/commits`). Update the relevant documents under `docs/`
+<!-- planned-change:company-yaml-committed-capabilities -->
    following `general/policy/snippet-value-contract` (present-tense current
    truth without historical narration). Change nothing else there: the
    settings, the secrets and anything the repository ignores are not the
    company's documents. Run `instrukt docs render` in the authoring worktree to
+<!-- change:company-yaml-committed-capabilities -->
+   following `general/policy/snippet-value-contract` (present-tense current
+   truth without historical narration). Change nothing else there:
+   `company.yaml`, `secrets.env`, and anything the repository ignores are not
+   changed in a knowledge pull request (`company.yaml` service updates follow
+   Step 2's direct-message path). Run `instrukt docs render` in the authoring
+   worktree to
+<!-- /planned-change:company-yaml-committed-capabilities -->
    validate references and regenerate `AGENTS.md`, stage the updated document
    and rendered `AGENTS.md`, commit the change with a message saying what
    changed and at whose request, and verify the committed worktree with
