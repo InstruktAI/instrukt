@@ -5,6 +5,7 @@ description: Rendered agent instructions — a repository's rendered `AGENTS.md`
 
 ## What it is
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 Agents receive instrukt's instructions through files their programs already
 load. A repository carries at most one rendered instruction file, the
 `AGENTS.md` at its root: instrukt renders it at each commit from what the
@@ -29,6 +30,32 @@ renders is its own: it opens with the generated line, is written whole each
 time, whatever it held, and no record is kept of what was written. There is no
 master file and there are no addenda: each rendering has one source, an
 `index.yaml`.
+<!-- change:company-yaml-committed-capabilities -->
+Agents receive instrukt's instructions through files their programs already
+load. A repository carries at most one rendered instruction file, the
+`AGENTS.md` at its root: instrukt renders it at each commit from what the
+commit holds and stages it into it, so every checkout carries it — on a
+computer without instrukt, in a linked worktree, and in a cloud agent's clone.
+A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`;
+a company home's `AGENTS.md` renders its company-owned ordinary project
+selection together with its computed Company Capabilities projection under
+Company home entrypoint, without company-base. No instruction file below a
+repository's root is rendered.
+A company's repository also carries its CI-published skill, which is no
+instruction file: it is installed from the repository's plugin catalog
+(`project/instrukt/spec/feature/publication/company-plugin`).
+The project that owns `docs/general/` also renders a user-scope global file
+for each agent runtime the user has configured, found by asking the selected
+runtime: the always-on `general` content where a native loader is
+established, one line per on-demand domain with the command that loads it,
+and that runtime's own `agents` snippets. It sets the one settings key that
+makes a runtime load `AGENTS.md` files. Every instruction file instrukt
+renders is its own: it opens with the generated line, is written whole each
+time, whatever it held, and no record is kept of what was written. There is no
+master file and there are no addenda: a project rendering reads its
+`index.yaml`, and a company home's rendering pairs its `index.yaml` with its
+committed `company.yaml` capability projection.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 
 ## Canonical fields
@@ -246,30 +273,13 @@ none of those callers renders skills or the catalog. The runner starts from
 the committed entrypoint without rendering it.
 
 <!-- planned:company-yaml-committed-capabilities -->
-When the company repository holds a committed `company.yaml`, the local
-company entrypoint also renders a computed Company Capabilities section
-strictly as a projection of that committed `company.yaml`:
-
-- **Live agents and channels** (from `connectors`): `handle`, `kind`,
-  `purpose` / role, and `admit` (`members` vs `admins_only`). Token
-  placeholders and transport/session settings (`session_scope`,
-  `context_messages`, and secret references) are excluded.
-- **Connected services** (from `mcp`): service name and endpoint / purpose.
-  OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
-  and `${VAR}` secret references are excluded.
-- **Company people** (from `members`): display `name` (or member key when
-  omitted) and `email`. Per-member `credentials` `${VAR}` mappings are
-  excluded.
-
-Companion skills and ephemeral live runtime status (online/offline state,
-OAuth token state) never appear in this section. Empty capability groups are
-omitted, and the section is omitted when `company.yaml` is absent or declares
-none of the three groups. Reading committed `company.yaml` uses only the
-repository tree being rendered — never local machine configuration or
-`secrets.env` — preserving deterministic byte-identical output across
-computers. A
-malformed, schema-invalid, or symlinked `company.yaml` is a rendering finding
-that leaves the existing root `AGENTS.md` untouched.
+The local company entrypoint also renders the computed Company Capabilities
+projection owned by `project/instrukt/spec/feature/publication/company-plugin`
+(Company Capabilities projection) from the repository's committed
+`company.yaml`. Reading committed `company.yaml` uses only the repository tree
+being rendered — never local machine configuration or `secrets.env` —
+preserving deterministic byte-identical output across computers. A finding on
+committed `company.yaml` leaves the existing root `AGENTS.md` untouched.
 <!-- /planned:company-yaml-committed-capabilities -->
 
 Unit decisions belong to

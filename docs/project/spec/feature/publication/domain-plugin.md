@@ -53,11 +53,10 @@ that renders them. Neither an ambient published home, a mutable source checkout
 nor references select another version or add a third layer.
 
 <!-- planned:company-yaml-committed-capabilities -->
-When the company repository holds a committed `company.yaml`, company skill
-assembly also projects the Company Capabilities section owned by
-`project/instrukt/spec/feature/publication/company-plugin` directly from that
-committed document without creating a third documentation layer or reading
-local machine configuration.
+Company skill assembly projects the Company Capabilities section owned by
+`project/instrukt/spec/feature/publication/company-plugin` directly from the
+repository's committed `company.yaml` without creating a third documentation
+layer or reading local machine configuration.
 <!-- /planned:company-yaml-committed-capabilities -->
 
 Company-base is included only in the CI-delivered company skill. It is not
