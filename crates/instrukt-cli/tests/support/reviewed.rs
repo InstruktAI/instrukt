@@ -44,14 +44,14 @@ impl Reviewed {
         let github = FakeGitHub::start();
         github.add_repo(REPOSITORY);
         let rt = FakeRuntime::new(&env, "rt", false);
-        global_layer_with(&env, "events: true, todos: false", &[&rt], "ticks: off\n");
+        global_layer_with(&env, "", &[&rt], "ticks: off\n");
         github.configure(&env);
         env.set_env("GITHUB_TOKEN", "test-token");
         let repo = env.git_repo("demo");
         repo.write(
             "instrukt.yaml",
             &format!(
-                "schema_version: {}\nproject: demo\nmodules: {{events: true, todos: false}}\ngithub: {{repository: {REPOSITORY}}}\n",
+                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\ngithub: {{repository: {REPOSITORY}}}\n",
                 instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         );

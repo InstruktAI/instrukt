@@ -44,23 +44,24 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | Module | Contexts | Availability and dependencies |
 | --- | --- | --- |
 | core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
-| blueprint | blueprint | Switchable; uses core repository information and a graph engine |
-| todos | work, workflow, runner, runtime | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
-| history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, with no events dependency |
-| events | runner's event sources and standing-agent dispatch; runtime | Independently switchable; runtime adapter required; shares the single runner process |
+| blueprint | blueprint | Implicit whenever project-only `modules.todos` is active (no separate `modules.blueprint` toggle); uses core repository information and a graph engine |
+| todos | work, workflow, runner, runtime | Project-only switchable work record and workflow (`modules.todos`, default on for adopted repos; implicitly enables blueprint); GitHub and runtime adapter required; runner autostart or manual concerns todos only |
+| history | runner's extraction, retained conversations and merged search; runtime cold text source | Global-only (`modules.history`, default on); local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, without requiring `runner.runtime` |
+| events | runner's event sources, NATS spine, and standing-agent dispatch; runtime | Always active whenever `runner.runtime` is configured (and intake/publication on a receive-only ingress); no module switch; shares the single runner process |
 | conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
 | screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
 
 Distribution is in no module: it is release tooling and the skill beside
 the binary, reaching it only through its command surface.
 
-Events are a module switch within the runner's semantic boundary, not a
-separate bounded context. The runner's work follows the enabled modules; events
-do not require todo autostart. A flavor declares its module requirements
-through `requires`. Eval has no module or switch: stamps carry model, version
-and eval fingerprint; reporting uses `instrukt eval report` and the flavor's
-report procedure. There is reportable work only where work passes through the
-record.
+Events are part of the runner's semantic boundary, not a separate bounded
+context or switchable module: whenever `runner.runtime` is configured on a
+computer, event transport and standing procedure activation run automatically
+independently of `modules.todos` and todo autostart. A flavor declares its
+switchable module requirements through `requires`. Eval has no module or
+switch: stamps carry model, version and eval fingerprint; reporting uses
+`instrukt eval report` and the flavor's report procedure. There is reportable
+work only where work passes through the record.
 
 A report covering other computers reaches them through the runner's fleet query
 over the cluster connection each computer already has, whether or not history
@@ -97,9 +98,9 @@ not permission for an upstream module to depend on its consumer.
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
 | configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
-| configuration → repository | Customer / Supplier | Project slug, runtime choice, role/App references and non-bot author settings |
+| configuration → repository | Customer / Supplier | Project slug, runtime choice, project-only `modules.todos` switch, role/App references and non-bot author settings |
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
-| configuration → blueprint | Customer / Supplier | Module switch and engine selection |
+| configuration → blueprint | Customer / Supplier | Project-only `modules.todos` enablement (implicit blueprint activation) and `blueprint.engine` selection |
 | configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
 | configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
 | company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
@@ -109,9 +110,9 @@ not permission for an upstream module to depend on its consumer.
 | runtime → company | Customer / Supplier | Live `read_state` with structured active/recent turn correlation and neutral opening-input data for fail-closed active-speaker resolution and live turn tracking, plus idempotent start and send primitives |
 | runtime → work | Customer / Supplier | Runtime session references stored on todos and review evidence without translating native runtime mechanics |
 | runtime → workflow | Customer / Supplier | Runtime capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/feature/runtime/adapter`) |
-| runner → company | Customer / Supplier | Keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
-| company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner, implemented by company and wired by the CLI; a connector's direct message to one person, which MCP sign-in sends its links through |
-| work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the conversation tables |
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Thin connector hosting (publishing raw addressed provider messages to `INSTRUKT_CONVERSATIONS` and running watermark-based reconnect scans), keyed conversation message handler supplied to runner's shared consumer runtime in `instrukt run`, conversation assignment lookup, upgrade-boundary watermark seeding, and a connector's direct message to one person for MCP sign-in — declared by runner, implemented by company and wired by the CLI |
+| work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the minimal restart-surviving conversation tables (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) |
 | work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
 | work GitHub boundary → runner, repository | Customer / Supplier | Installation credential and verified bot-actor interfaces, composed by CLI wiring without reversing crate dependencies |
 | docs → publication | Customer / Supplier | Snippet identity, validation, `index.yaml` and `schema.yaml` model, and reference model |
@@ -330,8 +331,8 @@ event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator
 interprets their results. Core does not require blueprint or todos: trace joins
 belong to blueprint. Core declares the todo-existence, flavor-role lookup and
-hook-generation interfaces; the CLI wires work and workflow when todos is
-enabled, and blueprint when blueprint is enabled.
+hook-generation interfaces; the CLI wires work, workflow, and blueprint when
+project-only `modules.todos` is enabled.
 
 GitHub mention routing and safety-screened thread context add these crossings;
 their contracts are `project/instrukt/spec/feature/work/github-record`,
@@ -418,7 +419,7 @@ or event.
 
 - `project/instrukt/design/architecture/overview` — module crates, home layout, publication and retrieval flows, push-triggered graphs and CI-gated integration; no consumer daemon beside the runner.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
-- `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, relay, background pollers) share cooldowns, wait, and report outages once per episode.
+- `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, keyed conversation consumer, background pollers) share cooldowns, wait, and report outages once per episode.
 - `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
@@ -444,7 +445,7 @@ This map records the relationships across all bounded contexts.
 
 ## Known caveats
 
-- One build run covers every module in order — core, blueprint, todos, events, history — each with its own acceptance.
-- Enabled events use tick-read sources and opt-in signed webhook ingress
+- One build run covers every module in order — core, todos (with implicit blueprint), and history — alongside runner-spine events, each with its own acceptance.
+- Runner-enabled events use tick-read sources and opt-in signed webhook ingress
   under the runner event contracts. Reactions activate agents, never script-run
   event actions or event-bound maintenance.

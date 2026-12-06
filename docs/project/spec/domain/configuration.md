@@ -124,7 +124,11 @@ be absent outside that runtime and does not change runtime selection.
   a company home's `connectors:` map and its validation against the connector
   declarations the binary carries, which the CLI installs once when it starts,
   before any configuration is read (a document read without them finds no
-  connector kind supported); layer rules; validation of a layer
+  connector kind supported), together with the local connector prerequisites
+  (including the global `nats` declaration required at validation and runner
+  admission while permitting `instrukt config patch --company` to declare a
+  connector before `instrukt install` writes `nats`); layer rules; validation
+  of a layer
   document (including cross-setting `modules.todos` validation requiring valid
   global `llm.screening` and resolved optional `api_key` secret); schema
   versions and migration; the effective configuration;
@@ -230,6 +234,27 @@ be absent outside that runtime and does not change runtime selection.
   recognition without importing `runner` or any concrete runtime adapter crate.
 - **Implementation roots** — the configuration module of the `instrukt-core`
   crate; its module layout is set by the architecture design.
+
+Global messaging endpoint configuration extends this boundary
+(`project/instrukt/spec/feature/configuration/layered-configuration`):
+
+- **Owns** — global-only placement and value validation for `nats`: strictly
+  plain loopback `nats://127.0.0.1:<port>` for `nats.local.url`, `${NAME}`
+  secret-reference grammar and redaction for `nats.seed`, and explicit
+  cluster-endpoint grammar for `nats.cluster.url` admitting plain
+  `nats://<host>:<port>` and explicit TLS-first `tls://<host>:<port>` (with no
+  embedded credentials, path, query, or fragment), plus the matching JSON Schema
+  pattern and typed plain-versus-TLS-first transport classification published
+  to runner consumers. Declaring `tls://` on `nats.cluster.url` uses the
+  existing key under the current global `schema_version`, requiring no
+  migration for plain cluster or single-computer machine layers
+  (`sdlc/policy/backward-compatibility-hygiene`). Validation findings name the
+  offending key and expected form without echoing credential-bearing or secret
+  values (`sdlc/policy/security-awareness`).
+- **Does not own** — TLS handshaking, system root certificate loading,
+  certificate/hostname verification, NKey authentication, or cluster
+  reachability checks (all owned by `runner`,
+  `project/instrukt/spec/domain/runner`).
 
 Adding a company extends this boundary
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation):
@@ -516,15 +541,15 @@ state supply no identity.
   only beside `company_repository: true`. A company repository whose
   `project` does not have the form `company-<key>` with a key of a company
   key's grammar, or whose layer holds no valid `company_name`, has no company
-  identity. That is a finding naming the key and its repair, an `instrukt
-  config patch` of the project layer. It is a finding against the project's
-  `modules.events`: `instrukt config validate` reports it, a patch that would
-  leave it is refused, and a layer that arrives with it withholds the home's
-  event responses, as a project layer's finding against a module withholds
-  that module's work (`project/instrukt/spec/feature/runner/work-dispatch`,
-  Admitted configuration). The identity is read from the committed document,
-  so a clone and a candidate read what the home reads, and it is the only
-  source of the key and the name a company plugin rendering takes
+  identity. That is a `NoCompanyIdentity` finding naming the missing or invalid
+  identity key (`project` or `company_name`) and its repair, an `instrukt
+  config patch` of the project layer: `instrukt config validate` reports it, a
+  patch that would leave it is refused, and a layer that arrives with it
+  withholds only that home's event responses without withholding its other
+  capabilities (`project/instrukt/spec/feature/runner/work-dispatch`, Admitted
+  configuration). The identity is read from the committed document, so a clone
+  and a candidate read what the home reads, and it is the only source of the
+  key and the name a company plugin rendering takes
   (`project/instrukt/spec/domain/publication`).
 
 ### Prepared company overview source
@@ -611,8 +636,9 @@ This context emits no events.
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug
   identifying the inventory and bindings.
-- **Blueprint** — customer / supplier: configuration supplies its module
-  switch and engine selection.
+- **Blueprint** — customer / supplier: configuration supplies project-only
+  `modules.todos` (which implicitly governs blueprint) and `blueprint.engine`
+  selection.
 - **Work, workflow, runner** — customer / supplier: configuration supplies
   board, approval gates, runtime choice and runner settings, and to runner the
   company homes with their settings and resolved secrets.

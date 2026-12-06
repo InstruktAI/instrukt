@@ -51,7 +51,7 @@ Existing tests in a project that keeps a frozen corpus still run under that
 project's ruling.
 
 - [ ] All tests pass
-- [ ] Every in-scope added or changed scenario is bound (functional or smoke); no binding is stale
+- [ ] Every in-scope added or changed scenario has one complete acceptance binding; no binding is stale
 - [ ] Removed scenarios' tests are deleted; no orphan bindings remain
 - [ ] No spec-bound assertion was weakened or deleted
 - [ ] Bug fixes bind a regression scenario reproducing the defect at a real boundary
@@ -59,7 +59,7 @@ project's ruling.
 - [ ] Tests are deterministic (no flaky tests)
 - [ ] Test names are descriptive behavioral specifications
 - [ ] Tests verify behavior, not implementation
-- [ ] Tests do not assert logger calls/log levels, config/model/native shapes, private helpers, constructor/DI wiring, or mock-call echoes as primary evidence
+- [ ] Tests do not assert logger calls/log levels, config/model/native shapes, calls to private helpers, constructor/DI wiring, or mock-call echoes as primary evidence
 
 ### 4. Linting & Type Checking
 

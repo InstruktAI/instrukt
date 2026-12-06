@@ -1,5 +1,5 @@
 //! Blueprint's implementation (`instrukt_blueprint`). Returns `None` while
-//! `modules.blueprint` is off.
+//! `modules.todos` (which implicitly enables blueprint) is off.
 
 use std::sync::Arc;
 
@@ -16,8 +16,8 @@ use crate::context::Ctx;
 /// executable.
 pub(super) fn graph_generation(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn GraphGeneration>>> {
     let root = git::worktree_root(&ctx.cwd)?;
-    if !config::module_enabled(&ctx.home, root.as_deref(), Module::Blueprint)
-        .context("cannot read the blueprint module switch")?
+    if !config::module_enabled(&ctx.home, root.as_deref(), Module::Todos)
+        .context("cannot read the todos module switch")?
     {
         return Ok(None);
     }

@@ -1,6 +1,6 @@
 ---
-source_sha256: 948ed1da47fd35f8671f564add06e82a4c9d282640540d2c882aebe8222710b3
-model: gpt-6.2-sol
+source_sha256: 35b5c657421a6a90013b7c9a4cf83ce8184e1e008ef6465a6a9fc21db0e5c16d
+model: gpt-6.2-astra
 ---
 - builder = deliver approved intent via `implementation-plan` tasks | fast track directly from `input` and `diagnosis`; review-ready changes; candidate verification belongs to integration.
 - preconditions = readable `input` all kinds; features approved `prd` derives requirements; settled bug `diagnosis` sharpens symptom never replaces intent; when planning dispatched `instrukt todo artifacts read {slug} implementation-plan` readable; fast track bounded bugs/small localized changes no plan required; scope implementable in one build phase.
@@ -17,7 +17,7 @@ model: gpt-6.2-sol
 - 5. MUST execute sequentially; before editing resolve todo root `git rev-parse --show-toplevel`; resolve each target from root+repo-relative path, use relative where supported else construct absolute from fresh root; never reuse paths from project/other worktrees; after every edit verify target `git -C <worktree-root> diff -- <relative-path>`.
 - MUST follow step 4 build mode; one commit per task = completion record; plan prepare-owned, not writable by work phase; keep commit-based flow in current worktree.
 - MUST resolve intent before fixing test/check vs code disagreement; identify leading side for objective, fix stale side.
-- MUST assert behavior at public boundaries, never logger assertions, log-level checks, config/model shape, private helpers, constructor/DI wiring captures or mock-call echoes; reinterpret such plan tasks to nearest behavior, if none surface plan defect not fake coverage.
+- MUST select owner and observable test boundary per `sdlc/policy/testing`, language and project, never logger assertions, log-level checks, config/model shape, private-helper calls, constructor/DI wiring captures or mock-call echoes; reinterpret such plan tasks to nearest behavior, if none surface plan defect not fake coverage.
 - MUST read every project verification snapshot diff; if matches stated intent use documented project snapshot-update option and commit snapshots with task; read project test docs, no instrukt update flag; if mismatch fix code not snapshot (`sdlc/procedure/snapshot-testing`).
 - 6. MUST build tasks only, handle exactly reachable conditions of changed behavior (`sdlc/concept/defect-evidence`), show what reaches each; when party without asset reach can drive input, implement all controls required by `sdlc/policy/security-awareness` incl. defense in depth.
 - MUST record outside-task matters in `deferrals` per `sdlc/procedure/lifecycle/work/deferrals` and continue: out-of-scope task as deferred task; outside observation as observation (what, where, how noticed).

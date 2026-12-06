@@ -20,9 +20,9 @@ fn fresh_status_is_complete_and_writes_nothing() {
     insta::assert_json_snapshot!(report["repository"]["adoption"], @r#"
 "not_adopted"
 "#);
-    for module in ["todos", "events", "blueprint"] {
-        assert_eq!(report["modules"][module]["enabled"], false);
-    }
+    assert_eq!(report["modules"]["todos"]["enabled"], false);
+    assert!(report["modules"].get("events").is_none());
+    assert!(report["modules"].get("blueprint").is_none());
     assert_eq!(report["instrukt"]["version"], env!("CARGO_PKG_VERSION"));
     assert!(!env.instrukt_home().exists());
     assert!(!env.home().join(".local").exists());
@@ -55,7 +55,10 @@ fn status_uses_compiled_capabilities_and_recognizes_native_caller_without_runtim
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -163,7 +166,10 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     first.write("instrukt.yaml","schema_version: 6\nproject: first\nmodules: {todos: true}\ngithub: {repository: example/project}\n");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let report = status(&env, first.path());
@@ -204,7 +210,7 @@ fn an_older_machine_configuration_is_refused_by_initialization_and_left_as_found
     let refused = env
         .run(env.home(), ["config", "init", "--global"])
         .failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 12; migrate it with `instrukt install`");
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 13; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }
 
@@ -279,7 +285,10 @@ fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_f
     drop(StateDb::open(&home).unwrap());
     std::fs::write(
         home.global_config(),
-        "schema_version: 12\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
@@ -308,7 +317,10 @@ fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {
     documented::sync(&env, &foreign);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 12\nmodules: {todos: true}\nrunner: {runtime: t3}\n",
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     let first = status(&env, env.home());

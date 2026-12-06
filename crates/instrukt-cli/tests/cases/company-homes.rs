@@ -58,7 +58,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{events: true}}\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -634,6 +634,15 @@ fn another_computer_gets_an_existing_companys_home() {
 fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
     let env = TestEnv::new();
     let here = env.path("");
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     crate::fixtures::conversing::publish_company_procedure(&env);
     company(&env, "acme", None);
     secret(&env, "acme", "SLACK_APP_TOKEN", "xapp-test");

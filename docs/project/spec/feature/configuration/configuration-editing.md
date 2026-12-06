@@ -144,8 +144,8 @@ verb.
 ### Webhook and transport edits
 
 The same revision-checked patch validates raw source references before
-interpolation and checks the full effective event switch. Invalid source shapes,
-domain keys, verification schemes, conflicting name sources, layer placement or a source with events off refuse atomically.
+interpolation. Invalid source shapes,
+domain keys, verification schemes, conflicting name sources, or wrong layer placement refuse atomically.
 Ingress requires its signing references to have nonblank values in the protected
 secrets file of the declaring home: the machine's owner-only
 `~/.instrukt/secrets.env` for a project source, the company home's own file for
@@ -178,7 +178,7 @@ positions. Failed setup reports unmet prerequisites separately from the committe
 configuration; it never quietly changes the module switch or reports installation
 success. Ordinary config reads, patch and publication install no resources.
 
-A disable patch removes any conflicting webhook declarations atomically. It stops
+A disable patch stops
 new module admissions; the agent's subsequent installation convergence withdraws
 only unneeded instrukt-owned units. Other projects' dependencies, all durable
 state and foreign services remain. A13's configuration skill selects participating
@@ -277,16 +277,6 @@ And for a service it sees the fields of a server declaration, for a person's sig
 And what it sees is exactly what validation of that document admits
 But when it asks for a key a company home cannot declare
 Then it is told which keys it can declare there
-```
-
-### UC-CE5: Switching on event responses asks for the event transport first
-
-```gherkin
-Given a developer's machine has no event transport configured
-When their agent switches on event responses
-Then the change is refused, nothing is written, and the agent is told which setting is missing
-But when the machine names its event transport
-Then switching on event responses is accepted
 ```
 
 ### UC-CE3: Know whether a module's infrastructure is ready

@@ -457,8 +457,7 @@ policy. Structure the plan as an ordered task list. Each task must include:
 - **Why**: the rationale for the approach. This prevents the builder from taking shortcuts.
   If the plan says "use adapter pattern" but doesn't say why, the builder may inline the
   logic instead. The "why" is the guard against drift.
-- **Test binding** (unless the project opts out under `sdlc/policy/testing`): the scenario-bound test
-  the task will add or update under the project's testing contract. Do not
+- **Test evidence** under `sdlc/policy/testing`: name the binding for a scenario the task delivers. For an internal change, name the admitted test and its owner, or why the change warrants no additional test. Apply the project's test-authorship ruling. Do not
   prescribe logger/config/native-shape/private-helper/wiring assertions as
   substitutes for behavior.
 
@@ -549,8 +548,7 @@ deferral with its reason; it never rides the fix.
 **Regression scenario — the only scenario authoring a bug plan owns.** When the
 reported symptom has no matching scenario in the owning feature spec, author
 exactly one pending scenario encoding the reported symptom as
-`Given / When / Then` — nothing adjacent, nothing speculative. When a bindable
-scenario already exists, the plan binds it and authors nothing. When the fix is
+`Given / When / Then` — nothing adjacent, nothing speculative. When a scenario already describes that failing situation and its outcomes, use its single binding. A happy-path scenario for the same feature cannot supply a binding for a different failure. When the fix is
 a contract-defining declaration with no bindable scenario
 (`sdlc/policy/testing`), there is correctly no test and no
 scenario.
@@ -590,8 +588,8 @@ omitted — silence is not coverage.
 - Deliverable-producing lanes (tests, security, docs, config, browser/UI, ADR)
   are ticked by naming the task and the artifact it produces (the doc lane via
   step 4b).
-- The tests line names the governing project testing contract and, where tests
-  are opted into, the tasks that bind scenario-derived tests.
+- The tests line names the governing project testing contract and refers to
+  the test evidence identified for the relevant tasks above.
 - Lanes that produce no artifact — `code` Duplication, `paradigm` Component
   reuse, and `simplify` — are ticked against the plan's own `referenced-paths`:
   confirm no task re-derives, mirrors, or re-implements logic an existing cited

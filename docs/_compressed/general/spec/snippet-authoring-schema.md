@@ -1,6 +1,6 @@
 ---
-source_sha256: 7e4740874fafe8378971f4d4950cae30d4453992e70aac1cb09ce5537178a452
-model: gemini-4-neon
+source_sha256: 942ff85fac98bbafd47705578608944b0562164e26a5fa4f9184732defa2ff3d
+model: gpt-6.2-astra
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
 ## Positions and identity
@@ -30,12 +30,12 @@ model: gemini-4-neon
 - `description` = short purpose summary, only universally required authored field.
 - `visibility` = public | internal (default), index metadata only, no behavior/classification/filter, every reader reads full.
 - `eval` = optional bool; `true` evaluated doctrine; eval fingerprint every stamp covers raw committed published `docs/general/` and `docs/domain/*/` with `eval: true`, always-on global doctrine and its compressed units.
-- `activation_trigger` = procedure-only nonempty activation description; list id/description/trigger with `instrukt docs get <id> --closure` on line or heading: general section all global files, domain `instrukt docs get --domain <x>`, project root `AGENTS.md`; eligibility per `general/procedure/doc-snippet-authoring`; reject non-procedure.
+- `activation_trigger` = procedure-only nonempty activation description; list id/description/trigger with `instrukt docs get <id> --closure` on line or heading: general section all global files, domain `instrukt docs get --domain <x>`, project root `AGENTS.md`; eligibility per `general/procedure/index-curation`; reject non-procedure.
 - `subscriptions` = procedure-only nonempty event type patterns activating via runner's frontmatter resolution; exact name | whole-segment prefix followed by `.*` | `*`; reject others; never both subscriptions and activation_trigger -- startup responsibility; supporting knowledge neither; subscribed never listed triggered; reject non-procedure/both.
 - `role` = procedure-only launch root role (dispatcher/subscription); required on workflow-dispatched procedures; subscribed omission -> effective `event-handler`; unknown mapping uses `default` retaining explicit name; single key in `~/.instrukt/agents.yaml` for class, scoped capability bundles, model, optional GitHub App identity.
 - MUST interpret entry declarations only as launch root, never on reading dependencies/hats/supporting knowledge; workflow role-list membership checked only workflow-dispatched procedures; subscribed role independent of todos; reject role on non-procedure.
 - launch-root frontmatter = `role` and `subscriptions` (dispatched/connected/subscribed sessions, `role` unique across corpus); `activation_trigger` = on-demand awareness cue pulled into existing session, no `role` unless also dispatched/connected as launch root; any of the three marks entry procedure; none -> supporting knowledge | sub-procedure inside headed group; entry heads group whose `overview` it is; variant requiring shared `overview` heads nothing.
-- validation = all procedures in project + published docs incl pending; reject duplicate `role` values and entry's Required reads naming root-frontmatter-free procedure within its headed group; findings name involved procedures -- cross-delivery composition (`general/procedure/doc-snippet-authoring`, `general/principle/priming`).
+- validation = all procedures in project + published docs incl pending; reject duplicate `role` values and entry's Required reads naming root-frontmatter-free procedure within its headed group; findings name involved procedures -- cross-delivery composition (`general/procedure/procedure-composition`, `general/principle/priming`).
 - `parameters` = procedure-only ordered launch args beside `role`; each `name`, optional boolean `required` default `false`; at most one last `rest: true` takes untokenized remainder verbatim.
 - launch = whitespace tokenize one token per positional in order; absent required -> refuse before session; absent optional absent; surplus without rest -> refuse; no parameters -> refuse any args; declarations supply no defaults/invented values (`sdlc/principle/design-fundamentals`, Fail Fast).
 - loader maps bound name/value in preamble; `$ARGUMENTS` raw text wherever body refers; entry type context never parameter; reject duplicate names, nonfinal rest, keys other than `name`, `required`, `rest`, or field without explicit role | subscriptions effective `event-handler`.
@@ -58,7 +58,9 @@ model: gemini-4-neon
 - `## See Also` optional soft id references same link form, never closure; code ref repository-relative path.
 - `<!-- @config: <path> -->` = in-process configured value on read; global files resolve at publication against publishing project's effective config, `runtime.*` finding there; committed `AGENTS.md` admits none, full-rendered directive finding, carrying snippet listed instead; `@exec` and `@include` findings never executed/expanded; shared text own snippet named required read.
 - MUST every CLI command in inline code span | fenced code block; permitted content per `general/policy/snippet-value-contract`.
-- MUST procedure `Discipline` section once agent command delegates to it; behavioral anchor at act/drift point, desired reality (`general/policy/agent-facing-text`), specific not generic, specificity not length.
+- MAY omit a procedure's `Discipline` section unless an agent command explicitly delegates to that procedure's discipline.
+- MUST include `Discipline` once an agent command explicitly delegates to that procedure's discipline.
+- `Discipline` = behavioral anchor at act/drift point, desired reality (`general/policy/agent-facing-text`), specific not generic, specificity not length.
 - `Known caveats` = current deliberate limits, unsupported/non-recoverable behavior, shipped capability without consumer until code/config changes; future intent todo, delivery behavior pending material; design failure in `Failure modes`.
 - MUST subordinate `### Examples` and `### Pre-completion checklist` under `## Steps`, `### Report format` under `## Outputs`; examples representative/nonexhaustive never allowlist; mandatory/prohibited commands in numbered step/policy.
 - PREFER Mermaid in design where helpful: flowcharts data flow, sequence diagrams interactions, class diagrams structural relationships.

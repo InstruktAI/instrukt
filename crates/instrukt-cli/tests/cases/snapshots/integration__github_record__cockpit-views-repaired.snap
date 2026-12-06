@@ -9,18 +9,26 @@ expression: expected
     "filter": "",
     "columns": [
       "Record status"
+    ],
+    "sort_by": [
+      [
+        "Updated",
+        "desc"
+      ]
     ]
   },
   {
     "name": "My view",
     "layout": "table",
     "filter": "label:mine",
-    "columns": []
+    "columns": [],
+    "sort_by": []
   },
   {
     "name": "Needs you",
     "layout": "table",
     "filter": "needs-you:Yes",
-    "columns": []
+    "columns": [],
+    "sort_by": []
   }
 ]

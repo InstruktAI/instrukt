@@ -50,16 +50,20 @@ of the runner reads those files on its own
 (`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked
 where they enter; nothing running handles a missing one).
 
-Company connections and the conversation relay follow the admitted generation
-as it changes. Adding a connector starts it, changing its settings or tokens
-renews its connection, and withdrawing it ends that connection. The
-connector checks its provider permissions before taking member questions.
+Company connections and the keyed conversation consumer follow the admitted
+generation as it changes. Adding a connector starts it, changing its settings or
+tokens renews its connection, and withdrawing it ends that connection. The
+connector checks its provider permissions before taking member questions, and
+withholds connectors whose local prerequisites (including global `nats`) are
+unmet under `project/instrukt/spec/feature/configuration/company-homes`.
 
 
-**Parts that depend on a service outside instrukt.** The conversation relay (on
-the selected runtime adapter), the connectors (on the provider), the event readers (on
-the messaging endpoints) and history's extraction (on the selected runtime's non-live cold text source) and query responder (on the cluster
-NATS endpoint) each retry inside themselves until their service returns, and report their
+**Parts that depend on a service outside instrukt.** The keyed conversation
+consumer (on the local NATS endpoint and the selected runtime adapter), the
+connectors (on the provider and the local NATS endpoint), the event readers (on
+the messaging endpoints) and history's extraction (on the selected runtime's
+non-live cold text source) and query responder (on the cluster NATS endpoint)
+each retry inside themselves until their service returns, and report their
 state in `instrukt events status`; a part never ends the runner because its
 service is away. A wake that cannot take the runtime-dispatch lock within its wait
 is skipped and the next wake tries again; `instrukt events status` shows the last
@@ -79,14 +83,12 @@ are retried while code defects are fixed in code).
 | --- | --- |
 | `core` | Always available; documentation, configuration and publication do not require background work. |
 | `todos` enabled | Start eligible todo orchestrators through the compiled adapter; they delegate workers natively. |
-| `events` enabled | Resolve event subscriptions and start or wake standing agents independently of todo pickup mode. |
+| `events` (`runner.runtime` configured) | Always active on runner-enabled hosts; resolve event subscriptions and start or wake standing agents independently of todo pickup mode and `modules.todos`. |
 | `blueprint` enabled | Its pushed-revision generation follows its own hook contract; enabling it does not create another runner. |
 
 One runner lock per machine, `~/.instrukt/state/runner.lock`, serializes
 invocations. A tick exits at once while `instrukt run` holds the lock. Publication state supplies each project's
-checkout path beside its published commit; the runner considers projects
-whose effective configuration (project over global) enables `todos` or
-`events`, without a separate registry. A project whose code is not on GitHub
+checkout path beside its published commit; on a runner-enabled host (`runner.runtime` configured), the runner considers every adopted project (including `modules.todos: false` repositories), and on a machine without `runner.runtime` it considers only projects whose effective configuration enables `todos`, without a separate registry. A project whose code is not on GitHub
 gets no todo pickup: todos need the project's code on GitHub
 (`project/instrukt/spec/feature/work/github-record`).
 Pickup considers the todos of this computer's work record. Before starting a
@@ -152,7 +154,7 @@ runner admission predicate or todo hold.
 `runner.autostart` controls todos only, using the explicit `{enabled, prep, work}`
 mapping owned by `project/instrukt/spec/feature/configuration/layered-configuration`,
 set globally and overridable in a project. These settings do not enable or disable
-standing-agent event activation (`modules.events`) or automatic pull-request
+standing-agent event activation or automatic pull-request
 review (`review.automatic`).
 
 `runner.autostart.enabled: false` stops all automatic todo pickup across both
@@ -256,22 +258,24 @@ the runner dispatches that todo no further, and a reservation it already made
 resolves to that retained conversation.
 
 A command of a switched-off module refuses and names the door: `todo` names
-`modules.todos`; `sessions` refuses only when both `modules.todos` and
-`modules.events` are off, and then names both; with either on, it serves that
-module's work. Conversation demand, a company home's declared connector
-(`project/instrukt/spec/feature/company/conversations`), admits `sessions` as
-well, to list the sessions conversations start and resolve their starts, and
-its refusal then names that declaration too; it does not admit `tick`. `tick`
-also serves history maintenance and configured retention: it refuses only when
-todos, events and history are off and `runner.purge_finished_after` is not
-configured, and then names the three switches and that setting. `run` serves
-those modules, configured retention and conversations: it refuses only when
-todos, events and history are off, retention is not configured and there is no
-conversation demand, and then names the three switches, the retention setting
-and the connector declaration. `install` and `ticks status` always work;
-`eval report` needs no switch and reports only the records it can access: this
-computer's and those of the computers that answer it
-(`project/instrukt/spec/feature/work/eval-report`).
+`modules.todos`; `sessions` refuses only when `runner.runtime` is not
+configured, project-only `modules.todos` is off (locally and across published
+projects), and no company home declares a connector, naming `runner.runtime`,
+`modules.todos`, and a company connector. Conversation demand, a company home's
+declared connector (`project/instrukt/spec/feature/company/conversations`),
+admits `sessions` as well, to list the sessions conversations start and resolve
+their starts; it does not admit `tick`. `tick` also serves history maintenance
+and configured retention: it refuses only when `runner.runtime` is not
+configured, todos and history are off, and `runner.purge_finished_after` is not
+configured, naming `runner.runtime`, `modules.todos`, `modules.history`, and
+that setting. `run` serves runner events, those modules, configured retention
+and conversations: it refuses only when `runner.runtime` is not configured,
+todos and history are off, retention is not configured and there is no
+conversation demand, naming `runner.runtime`, `modules.todos`,
+`modules.history`, the retention setting and the connector declaration.
+`install` and `ticks status` always work; `eval report` needs no switch and
+reports only the records it can access: this computer's and those of the
+computers that answer it (`project/instrukt/spec/feature/work/eval-report`).
 
 ## Use cases
 
@@ -293,20 +297,20 @@ Scenario Outline: Choose how development work is picked up
 ### UC-RD2: A developer is told how to enable the runner
 
 ```gherkin
-Given a developer has work tracking, event responses and history switched off and no company has declared a connector
+Given a developer has no runner.runtime configured, work tracking and history switched off, and no company has declared a connector
 When they ask the runner to run, to wake up, or to start a session
 Then the command refuses and names what would enable it
 But when a company declares a connector
-Then the runner runs with work tracking and event responses off
+Then the runner runs with work tracking and runner.runtime unconfigured
 ```
 
 ### UC-RD3: A developer's todos are picked up while their project's event responses are not admitted
 
 ```gherkin
-Given a developer has switched on automatic pickup and event responses for their project on a computer without the event transport
+Given a developer has configured runner.runtime and switched on automatic pickup for their project on a computer where the event transport has not yet been installed
 When their project has a todo ready for pickup
 Then the todo is picked up
-And the developer sees in status that the project's event responses are not admitted, with the setting they need
+And the developer sees in status that the project's event responses are not admitted, with the installation door they need
 ```
 
 

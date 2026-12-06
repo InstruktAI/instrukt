@@ -21,7 +21,7 @@ Or tell any coding agent **"install instrukt"**. It runs those two commands, the
   ```sh
   curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
   ```
-- Prebuilt for `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
+- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 and ARM64). Linux binaries statically link musl.
 - `instrukt -h` lists every command. `instrukt status` shows what instrukt sees on this machine and in this repository.
 
 [![Rust 2024 · MSRV 1.94.1](https://img.shields.io/badge/rust-2024%20%7C%20MSRV%201.94.1-orange.svg)](Cargo.toml)
@@ -47,12 +47,12 @@ The whole design fits in one line: **mechanisms in Rust, doctrine in git, adapte
 You do not adopt all of instrukt at once. Start by running `instrukt init` in one repository to turn messy prompts into versioned, on-demand docs. When you want more, enable each capability in turn:
 
 - **Docs on demand** — structured documentation, a generated `AGENTS.md`, trigger-based retrieval, schema validation, and reusable doctrine repositories you adopt with git.
-- **Shared agent setup, history and blast radius** — connect [T3](https://github.com/pingdotgg/t3code) so every coding agent shares one synced global doctrine and searchable conversation history, and add `blueprint` so agents map real code dependencies before editing.
-- **Autonomous software delivery** — turn on `todos` for tracked work, prose-routed orchestration, digest-bound independent review, and CI-gated merges to `main` (launched on demand or automatically with `runner.autostart`).
-- **Event-driven standing procedures** — turn on `events` so signed external webhooks and real-world triggers (ERPNext, billing, Sentry, CRMs, or custom systems) wake continuing standing agents that run your git-tracked procedures.
+- **Shared agent setup, history and blast radius** — connect [T3](https://github.com/pingdotgg/t3code) so every coding agent shares one synced global doctrine and searchable conversation history, with automatic blueprint dependency graphs on projects where `todos` is active.
+- **Autonomous software delivery** — enabled by default on adopted projects (`modules.todos`, opt out per project with `modules.todos: false`) for tracked work, prose-routed orchestration, digest-bound independent review, and CI-gated merges to `main` (launched on demand or automatically with `runner.autostart`).
+- **Event-driven standing procedures** — configure `runner.runtime` so event delivery is active automatically, letting signed external webhooks and real-world triggers (ERPNext, billing, Sentry, CRMs, or custom systems) wake continuing standing agents that run your git-tracked procedures.
 - **Business in a box** — create a company folder to give a small or medium business its own AI workspace in Slack, wired to its ERP and tools with per-user sign-in and strict per-company isolation.
 
-You do not have to edit configuration files by hand. Tell your agent "turn on blueprint" or "set up a company", and the cockpit skill patches the settings, converges the setup with `instrukt install`, and verifies it with `instrukt install --check`.
+You do not have to edit configuration files by hand. Tell your agent "configure the runner runtime" or "set up a company", and the cockpit skill patches the settings, converges the setup with `instrukt install`, and verifies it with `instrukt install --check`.
 
 ---
 
@@ -129,7 +129,7 @@ $ instrukt sync    # publishes its committed docs/domain/erpnext/ to ~/.instrukt
 
 From that moment every project and every company on your machine can retrieve `erpnext/…`. The domain appears in each agent's instruction file as one line plus its triggered procedures, and `git pull` on `main` republishes updates automatically. Each domain has one owner per machine: a second repository claiming `erpnext` is refused, and the error names the current owner.
 
-This repository publishes our own doctrine: `general` (working principles for agents) and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/Morriz/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
+This repository publishes our own doctrine: `general` (working principles for agents) and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/InstruktAI/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
 
 ---
 
@@ -154,7 +154,7 @@ for human dialogue. [Thread retention](docs/project/spec/feature/runner/thread-r
 owns its eligibility and protection rules; [the upgrade guide](UPGRADING.md)
 explains conversion, preservation and compatibility requirements.
 
-Turn on `blueprint` and instrukt maintains a structural graph of your codebase as `main` advances:
+Whenever `modules.todos` is active on an adopted project, instrukt maintains a structural blueprint graph of your codebase as `main` advances:
 
 ```console
 $ instrukt blueprint affected src/parser.rs
@@ -189,7 +189,7 @@ You can let it run hands-off or step in at any point:
 
 Git and software delivery do not need inbound events — periodic runner ticks already handle git refs, todos, and GitHub CI polling cleanly.
 
-The **`events`** module unlocks a completely different capability: **standing agents that wake up in real time when the outside world pushes a signal** — business events from your ERP, a failed payment in your billing system, a Sentry production alert, a CRM update, or any external tool that sends a signed webhook.
+Once `runner.runtime` is configured, instrukt automatically activates **standing agents that wake up in real time when the outside world pushes a signal** — business events from your ERP, a failed payment in your billing system, a Sentry production alert, a CRM update, or any external tool that sends a signed webhook.
 
 Instead of building a separate webhook service or wiring brittle Zapier/n8n workflows, you declare the inbound sources in your company's `company.yaml` or your project's `instrukt.yaml` (behind your own HTTPS edge terminating TLS in front of the local receiver):
 

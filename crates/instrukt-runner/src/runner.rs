@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    AdmissionError, Admitted, ConfigError, Configuration, Current, Env, Module, Offer,
+    AdmissionError, Admitted, ConfigError, Configuration, Current, Env, Offer,
 };
 use instrukt_core::fsx::FsError;
 use instrukt_core::github;
@@ -392,21 +392,16 @@ pub fn run(
     let mut handover_pending = false;
     let mut history = crate::history::Readers::default();
     let mut evaluation = crate::computer_fleet::EvaluationHost::default();
-    // The relay serves connected company conversations while a company
-    // declares a connector; the connections take the intake. Unexpected task
-    // exits wake this supervision loop at once.
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
-    if let Some(company) = &cx.wiring.company
-        && let Err(error) = company.maintain_read_back(cx.home, clock())
-    {
-        tracing::warn!(event = "read_back_maintenance_failed", %error);
-    }
-    // The company is hosted when the admitted generation declares a
-    // connector: its connections start first, building each connector kind
-    // once; a setting a kind refuses stops the runner here. The relay then
-    // serves its company conversations.
     let company = cx.wiring.company.as_ref();
-    let (arrive, arrivals) = tokio::sync::mpsc::channel::<()>(1);
+    let initial = current.get();
+    if let Some(company) = company
+        && let Err(error) = company.maintain_conversations(cx.home, &initial, clock())
+    {
+        tracing::warn!(event = "conversation_maintenance_failed", %error);
+    }
+    let publisher: Arc<dyn crate::interfaces::ConversationPublisher> =
+        Arc::new(consumers::LiveConversationPublisher::new(current.clone()));
     let mut connections = match company {
         Some(company) => Some(
             company
@@ -415,51 +410,18 @@ pub fn run(
                     current: &current,
                     env: cx.env,
                     clock: Arc::clone(&clock),
-                    wake: arrive,
+                    publisher,
                     supervise: supervise.clone(),
                 })
                 .map_err(|e| RunnerError::Conversations(e.0))?,
         ),
         None => None,
     };
+    let mut conv_consumer = consumers::ConversationConsumerHost::default();
+    if company.is_some() {
+        conv_consumer.reconcile(cx, &state, &current, &initial, &clock);
+    }
     let rt = instrukt_outside::runtime::runtime().map_err(RunnerError::AsyncRuntime)?;
-    let destinations = company.map(|company| crate::relay::Destinations {
-        company: Arc::clone(company),
-        arrivals: Arc::new(tokio::sync::Mutex::new(arrivals)),
-    });
-    // The relay retries T3 inside its own async task; it is started again here
-    // only when its task ended.
-    let supervise_relay = |relay: &mut Option<crate::relay::Worker>| {
-        let Some(destinations) = destinations.clone() else {
-            return;
-        };
-        if let Some(current) = relay.as_ref() {
-            if current.is_running() {
-                return;
-            }
-            tracing::warn!(
-                event = "conversation_relay_restarting",
-                "the conversation relay ended unexpectedly; starting it again"
-            );
-            *relay = None;
-        }
-        match crate::relay::Worker::start(
-            cx.home,
-            cx.env,
-            current.clone(),
-            cx.wiring.runtimes.clone(),
-            destinations.clone(),
-        ) {
-            Ok(worker) => *relay = Some(worker),
-            Err(error) => {
-                let cause = format!("conversation relay could not start: {error}");
-                tracing::error!(event = "conversation_source_failed", error = %cause);
-                destinations.company.relay_state(cx.home, Some(&cause));
-            }
-        }
-    };
-    let mut relay = None;
-    supervise_relay(&mut relay);
     // Worktree reclamation: what the wakes reported, and the thread its
     // deferred work runs on, started again for each wake once it ended.
     let mut reclaimed = crate::reclamation::Reported::default();
@@ -479,7 +441,6 @@ pub fn run(
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
         let woke_at = clock();
-        supervise_relay(&mut relay);
         // Every wake admits the files again; an invalid change leaves the
         // current generation in force and is reported.
         match Admitted::load(cx.home) {
@@ -521,6 +482,12 @@ pub fn run(
             .global()
             .get(Some(instrukt_core::config::NATS_KEY), cx.env)
             .ok();
+        if let Some(company) = company {
+            if let Err(error) = company.maintain_conversations(cx.home, &admitted, woke_at) {
+                tracing::warn!(event = "conversation_maintenance_failed", %error);
+            }
+            conv_consumer.reconcile(cx, &state, &current, &admitted, &clock);
+        }
         if platform.is_some() && (handover_pending || platform_transport != transport_settings) {
             handover_pending = true;
             if readers
@@ -550,7 +517,7 @@ pub fn run(
         history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
         evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         let considered = considered(&admitted);
-        let events_enabled = admitted.module_anywhere(Module::Events).unwrap_or(false);
+        let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
             match event_platform(cx, &state, &admitted) {
                 Ok(Some(prepared)) => match prepared.runtime.start(Arc::clone(&clock)) {
@@ -642,7 +609,6 @@ pub fn run(
             Wake,
             Deliver,
             Supervise,
-            RetryRelay,
             ClockCheck,
             SelfUpdateRestart,
         }
@@ -657,16 +623,9 @@ pub fn run(
         while clock().duration_since(woke_at) < interval_on_clock
             && tokio::time::Instant::now() < deadline
         {
-            let retry_relay = company.is_some() && relay.is_none();
             let event = rt.block_on(async {
                 tokio::select! {
                     () = tokio::time::sleep_until(deadline) => WaitEvent::Wake,
-                    () = async {
-                        match relay.as_mut() {
-                            Some(worker) => worker.exited().await,
-                            None => std::future::pending().await,
-                        }
-                    }, if relay.is_some() => WaitEvent::RetryRelay,
                     Some(()) = supervision.recv() => WaitEvent::Supervise,
                     Some(()) = self_update_restart_rx.recv() => WaitEvent::SelfUpdateRestart,
                     woken = async {
@@ -683,9 +642,6 @@ pub fn run(
                     },
                     () = tokio::time::sleep(Duration::from_secs(1)), if file_clock => {
                         WaitEvent::ClockCheck
-                    }
-                    () = tokio::time::sleep(Duration::from_secs(1)), if retry_relay => {
-                        WaitEvent::RetryRelay
                     }
                 }
             });
@@ -705,12 +661,10 @@ pub fn run(
                     Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
                 },
                 WaitEvent::Supervise => {
-                    supervise_relay(&mut relay);
                     if let Some(connections) = &mut connections {
                         connections.check();
                     }
                 }
-                WaitEvent::RetryRelay => supervise_relay(&mut relay),
                 WaitEvent::ClockCheck => {}
                 WaitEvent::SelfUpdateRestart => return Ok(()),
             }
@@ -834,15 +788,15 @@ struct EventPlatform {
     wakeups: tokio::sync::mpsc::Receiver<()>,
 }
 
-/// The event platform of an admitted generation: none while no event
-/// responses are admitted on the machine or any considered project. The
-/// gate guarantees the transport is configured whenever one is.
+/// The event platform of an admitted generation: none while event responses
+/// are not admitted on this machine. The gate guarantees the transport is
+/// configured whenever they are.
 fn event_platform(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     admitted: &Admitted,
 ) -> Result<Option<EventPlatform>, RunnerError> {
-    if !admitted.module_anywhere(Module::Events)? {
+    if !admitted.events_admitted() {
         return Ok(None);
     }
     let transport = Arc::new(EventTransport::from_config(admitted.global())?);

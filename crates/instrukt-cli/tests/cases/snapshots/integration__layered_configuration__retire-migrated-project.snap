@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: migrated_project_text
+---
+schema_version: 8
+project: legacy
+modules:
+  todos: false
+board: acme/43

@@ -14,7 +14,7 @@
       "UC-BN2": 3
     },
     "project/instrukt/spec/feature/company/conversations": {
-      "UC-CV1": 11
+      "UC-CV1": 9
     },
     "project/instrukt/spec/feature/configuration/configuration-editing": {
       "UC-CE1": 5,
@@ -44,7 +44,6 @@
       "UC-SH2": 2
     },
     "project/instrukt/spec/feature/docs/snippet-validation": {
-      "UC-SV1": 15,
       "UC-SV2": 5,
       "UC-SV3": 2,
       "UC-SV5": 6
@@ -93,8 +92,7 @@
       "UC-ED3": 2
     },
     "project/instrukt/spec/feature/runner/event-envelope": {
-      "UC-EE15": 2,
-      "UC-EE4": 3
+      "UC-EE15": 2
     },
     "project/instrukt/spec/feature/runner/event-transport": {
       "UC-ET3": 2,
@@ -106,7 +104,6 @@
       "UC-GH8": 2
     },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
-      "UC-IF19": 13,
       "UC-IF22": 3,
       "UC-IF23": 2,
       "UC-IF24": 2,
@@ -145,7 +142,7 @@
     },
     "project/instrukt/spec/feature/runner/session-continuity": {
       "UC-SS10": 3,
-      "UC-SS13": 4,
+      "UC-SS13": 3,
       "UC-SS17": 4,
       "UC-SS18": 2,
       "UC-SS20": 2,
@@ -159,7 +156,6 @@
       "UC-TT4": 4
     },
     "project/instrukt/spec/feature/runner/work-dispatch": {
-      "UC-RD1": 26,
       "UC-RD2": 2
     },
     "project/instrukt/spec/feature/specs/binding-reservation": {

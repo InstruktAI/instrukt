@@ -15,3 +15,5 @@ post-rewrite: current
   last run: none
 post-checkout: current
   last run: sync succeeded
+pre-push: current
+  last run: none

@@ -83,7 +83,3 @@ not this system: its errors are relayed to the person it belongs to.
 - **The front door itself fails.** Keep the occurrence and the refusal in your
   session, and carry on with your work; the failure is itself an occurrence
   for the operator.
-
-## See Also
-
-- [general/procedure/company-assistance](company-assistance.md)

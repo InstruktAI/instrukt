@@ -27,39 +27,41 @@ they are not adapter command templates.
 
 ### History enablement
 
-`modules.history` is a boolean allowed in both layers and defaults on; an
-explicit project value overrides the global value. Operational enablement is
-owned by `project/instrukt/spec/feature/runner/history`; infrastructure demand
-is owned by `project/instrukt/spec/feature/runner/module-installation`.
+`modules.history` is a global-only boolean and defaults on; project layers
+cannot declare or override it. Operational enablement is owned by
+`project/instrukt/spec/feature/runner/history`; infrastructure demand is owned
+by `project/instrukt/spec/feature/runner/module-installation`.
 
 ### Todos enablement
 
-`modules.todos` is a boolean allowed in both layers. Inside an adopted project
-repository it defaults on; outside an adopted project (and in the global layer
-alone) it defaults off. An explicit global value overrides that default, and an
-explicit project value overrides the global value (`modules.todos: false` opts a
-project out).
+`modules.todos` is a project-only boolean. Inside an adopted project repository
+it defaults on (`modules.todos: false` opts a project out, such as for company
+homes, docs-only repos, or non-SDLC repos); outside an adopted project it is
+off, and the global layer cannot declare it. Whenever `modules.todos` is active
+for a project, blueprint is enabled automatically (no separate
+`modules.blueprint` toggle exists; repositories with `modules.todos: false`
+keep blueprint off).
 
-Whenever `modules.todos` is effectively on, valid global `llm.screening` is
-required (including resolution of an optional `${NAME}` `llm.screening.api_key`
-reference against `<selected INSTRUKT_HOME>/secrets.env`): an absent, invalid,
-or secret-missing `llm.screening` produces a cross-setting validation finding
-at `modules.todos` (`TodosNeedScreening`) naming the configuration and secrets
-doors (`sdlc/principle/design-fundamentals`, Fail Fast).
+Whenever `modules.todos` is active in an adopted project, valid global
+`llm.screening` is required (including resolution of an optional `${NAME}`
+`llm.screening.api_key` reference against `<selected
+INSTRUKT_HOME>/secrets.env`): an absent, invalid, or secret-missing
+`llm.screening` produces a cross-setting validation finding at `modules.todos`
+(`TodosNeedScreening`) naming the configuration and secrets doors
+(`sdlc/principle/design-fundamentals`, Fail Fast).
 
 - `config validate` (project and global) and `instrukt install --check` report
   the finding without changing anything.
-- `config patch` refuses a project or global write that enables `modules.todos`
-  without valid global `llm.screening`, and refuses a global write that removes
-  or breaks `llm.screening` while `modules.todos` is effectively on globally or
-  in any published project checkout. Patching an unrelated key on a layer where
-  the finding already stood (or patching `llm.screening` into compliance, or
-  setting `modules.todos: false`) is not blocked by the pre-existing finding.
-- Loaded runner admission withholds only `todos` admission (`AdmittedProject::todos = false`
-  on affected projects, and global `todos` withholding when global
-  `modules.todos: true`) while leaving unrelated modules (`events`, `history`,
-  `company`, `backup`, `review`) running; `instrukt todo` commands refuse
-  naming the finding and door.
+- `config patch` refuses a project write that enables `modules.todos` without
+  valid global `llm.screening`, and refuses a global write that removes or
+  breaks `llm.screening` while `modules.todos` is active in any published
+  project checkout. Patching an unrelated key on a layer where the finding
+  already stood (or patching `llm.screening` into compliance, or setting
+  `modules.todos: false`) is not blocked by the pre-existing finding.
+- Loaded runner admission withholds only `todos` admission
+  (`AdmittedProject::todos = false` on affected projects) while leaving
+  unrelated capabilities (events, `history`, `company`, `backup`, `review`)
+  running; `instrukt todo` commands refuse naming the finding and door.
 
 ### Destructive runtime retention
 
@@ -81,14 +83,21 @@ or behavioral-extraction completion is a retention configuration value.
 
 ### Event enablement
 
-The effective `modules.events` switch is authoritative. Subscriptions remain in
-published documentation while off and produce no activation. A nonempty valid
+Event transport and standing procedure activation are always active whenever
+`runner.runtime` is configured in the global layer (and intake/publication are
+active on a dedicated receive-only ingress computer where `ingress.computer`
+names this machine and `ingress.reactions` names another). There is no
+`modules.events` configuration toggle. On plain non-runner CLI machines without
+`runner.runtime` configured (and not acting as a receive-only ingress),
+subscriptions remain in published documentation and produce no activation, and
+neither NATS nor background runner services are required. A nonempty valid
 `webhooks:` map in a project layer or a company home adds receiver demand only
-while events are enabled for it (the effective switch for a project, the
-machine's global switch for a company home); a declaration with events off
-produces a plain validation finding naming that switch. An empty map adds no receiver demand. Source declarations never silently
-enable events. Installation and withdrawal are owned by
-`project/instrukt/spec/feature/runner/module-installation`; these schema rules install nothing.
+on the designated ingress computer while events are active there; an empty map
+adds no receiver demand. `webhooks:` and `events.watch:` remain strictly opt-in
+with zero overhead when absent and never silently activate a runner on a
+non-runner machine. Installation and withdrawal are owned by
+`project/instrukt/spec/feature/runner/module-installation`; these schema rules
+install nothing.
 
 ### Automatic review enablement
 
@@ -103,8 +112,8 @@ finding: no machine setting opts a repository in. The setting is independent of
 Each of these is a finding at `review.automatic`, in plain words naming what is
 missing:
 
-- the project's effective `modules.events` is off, since a review request is
-  an event response;
+- `runner.runtime` is not configured in the machine's global layer, since a
+  review request is delivered as an event on a runner-enabled host;
 - the project's code is not on GitHub
   (`project/instrukt/spec/feature/work/github-record`);
 - the active published set for the project does not route
@@ -291,7 +300,8 @@ layer or company home never decides or overrides a machine's release channel
 | `schema_version` | each document | configuration |
 | `agents.<name>.git_author` | global only | commit composition |
 | `backup` (required `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, `age_recipient`; optional `prefix`, `keep`, `time`) | global only | runner home backup |
-| `modules: {blueprint, todos, events, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint and events default off; core has no switch) | both (project overrides global; either overrides defaults) | each module |
+| `modules.todos` (boolean; defaults on for adopted project repositories and off outside one; implicitly enables blueprint) | project only | todos & blueprint |
+| `modules.history` (boolean; defaults on) | global only | history |
 | `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
 | `events.watch: [{remote, ref}]` | project only | runner |
 | `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
@@ -302,12 +312,12 @@ layer or company home never decides or overrides a machine's release channel
 | `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
 | `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
-| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
+| `nats` (optional `local.url`, a plain `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, either a plain `nats://<host>:<port>` address or an explicit TLS-first `tls://<host>:<port>` address with no embedded credentials, path, query, or fragment naming the cluster endpoint, the local endpoint when left out; `tls://` uses the existing key under the current global `schema_version` with no migration required for plain or single-computer layers) | global only; written by installation wherever a runner-enabled host or module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) and event transport (`project/instrukt/spec/feature/runner/event-transport`) |
 | `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
 | `runner.notify` | global only | the runner |
-| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
+| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter for CLI caller lookup without enabling runner events or NATS) | global only | runtime |
 | `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
 | `runner.autostart` (mapping `{enabled, prep: {enabled, feature, change, bug, task}, work: {enabled, feature, change, bug, task}}`, every leaf boolean, no extra keys) | both; the project overrides | runner and work build-entry gate |
@@ -374,13 +384,14 @@ valid only beside `company_repository: true`. With a `project` of the form
 `company-<key>`, it declares the repository's company identity: the company's
 key and the name people write the company by
 (`project/instrukt/spec/domain/configuration`, The company identity). A
-company repository without a company identity has a finding naming the key,
-repaired by an `instrukt config patch` of the project layer. It is a finding
-against the project's `modules.events`: `instrukt config validate` reports
-it, a patch that would leave it is refused, and a layer that arrives with it
-withholds the home's event responses, as a module finding withholds its
-module's work (`project/instrukt/spec/feature/runner/work-dispatch`, Admitted
-configuration), since prerequisites are checked where they enter
+company repository without a company identity has a `NoCompanyIdentity` finding
+naming the missing or invalid identity key (`project` or `company_name`),
+repaired by an `instrukt config patch` of the project layer:
+`instrukt config validate` reports it, a patch that would leave it is refused,
+and a layer that arrives with it withholds only that home's event responses
+without withholding its other capabilities
+(`project/instrukt/spec/feature/runner/work-dispatch`, Admitted configuration),
+since prerequisites are checked where they enter
 (`sdlc/principle/design-fundamentals`, Fail Fast).
 
 Runtime choice is global-only: a cloned repository does not decide which runtime
@@ -389,27 +400,48 @@ there is no project-layer `actions` key. CI required checks remain the merge gat
 
 ### Event configuration values and cross-computer agreement
 
-A `nats` declaration is required where event responses are on: events travel
-over the local NATS server and the cluster endpoint `nats.cluster.url` names,
-which identifies one shared server; absence of the cluster endpoint uses the
-local server visibly. An unavailable configured endpoint is not absence.
-Installation writes the declaration wherever a module needs messaging
+A `nats` declaration is required on runner-enabled hosts (where `runner.runtime`
+is configured) and receive-only ingress hosts: events travel over the local
+NATS server and the cluster endpoint `nats.cluster.url` names, which identifies
+one shared server; absence of the cluster endpoint uses the local server
+visibly. An unavailable configured endpoint is not absence. Installation writes
+the declaration wherever a runner-enabled host or module needs messaging
 (`project/instrukt/spec/feature/runner/module-installation`, Local NATS
-server); a command that needs the endpoints before it has names
-`instrukt install` as the fix. instrukt uses no Redis: a global layer that
-still declares `redis` has an unknown-key finding at `redis`.
-Approvers are not configured: a project layer that still declares
-`approvals` has an unknown-key finding at `approvals`.
-Credentials remain references and expanded values are masked in reads and
-findings.
+server); a command that needs the endpoints before installation has written it
+names `instrukt install` as the fix. instrukt uses no Redis: a global layer
+that still declares `redis` has an unknown-key finding at `redis`. Approvers
+are not configured: a project layer that still declares `approvals` has an
+unknown-key finding at `approvals`. Credentials remain references and expanded
+values are masked in reads and findings.
 
-Where the effective configuration turns event responses on and the machine layer
-has no `nats` declaration, that is a finding at `modules.events`: `config patch`
-refuses it, `config validate` and `install --check` report it, and a project layer
-that arrives with it through a commit is not admitted for event responses on that
-computer; its todos and history are unaffected
-(`sdlc/principle/design-fundamentals`, Fail Fast: prerequisites are checked
-where they enter, never discovered by the running runner).
+The global messaging declaration also admits an explicit TLS-first cluster
+endpoint for connecting to a remote cluster server behind TLS termination,
+while continuing to accept existing plain cluster declarations and
+single-computer declarations with no cluster endpoint. The local server
+remains loopback-only and plain, and messaging settings remain global-only.
+A malformed, credential-bearing, or unsupported cluster endpoint declaration,
+or any messaging declaration in a project layer or company home, is a
+validation finding that `config validate` reports and `config patch` refuses
+without disclosing secret values (`sdlc/principle/design-fundamentals`, Fail
+Fast).
+
+While `runner.runtime` is configured (or the computer is a receive-only ingress)
+and the machine layer has no `nats` declaration yet, `config validate` and
+`config patch` permit recording desired `runner.runtime` configuration before
+`instrukt install` writes `nats`; `install --check` reports the unmet local NATS
+dependency, and runner admission withholds only event transport and activation
+with an `EventsNeedTransport` finding at `nats` naming `instrukt install`,
+leaving todos, history, backup, and company connectors running unaffected.
+
+A company home declaring `connectors:` likewise requires a global `nats`
+declaration for local conversation transport
+(`project/instrukt/spec/feature/configuration/company-homes`, What a company's
+connector needs): unlike `modules.events`, `instrukt config patch --company <name>`
+permits declaring a connector before `instrukt install` writes `nats` so
+company onboarding never deadlocks, while `instrukt config validate --company <name>`
+and `instrukt install --check` report missing `nats` with the `instrukt install`
+repair door and runner configuration admission withholds the company's
+connectors without affecting unrelated modules or non-runner commands.
 
 `ingress.computer` is the existing stable instrukt machine ID. `ingress.reactions`
 names, by the same kind of ID, the one computer that activates procedures for
@@ -450,8 +482,8 @@ never taken from a body field. Sources use native `{name, payload}`, a payload
 field through `name_from`, fixed `name`, or GitHub normalization through
 `verify: github`, as defined by the inbound framework.
 
-Invalid domains, unknown verification schemes, conflicting name sources, misplaced keys, malformed references, unreadable ingress
-values and configured sources with effective events off are findings. Unknown
+Invalid domains, unknown verification schemes, conflicting name sources, misplaced keys, malformed references, and unreadable ingress
+values are findings. Unknown
 keys remain findings; no direction or `sources` subkey is accepted. The typed
 configuration also generates editor schemas. Schema validation itself starts
 no receiver, NATS server or scheduler; infrastructure convergence belongs to
@@ -468,8 +500,7 @@ A revision-checked patch records desired enablement, never successful setup.
 The configuration agent follows it with `instrukt install` to converge dependencies
 and `instrukt install --check` to verify them. Disable stops workload admission;
 explicit convergence removes only owned units with no remaining enabled demand,
-retaining data and foreign services. Disabling events with sources declared
-requires removing those source declarations in the same valid patch. No new
+retaining data and foreign services. No new
 installer toggle, shared configuration layer or runtime detection is added.
 
 ### Runtime choice
@@ -502,7 +533,7 @@ No command/agent verb kind or agent-action exit-status router exists.
 | `message_peer` | Send the supplied substantive text to an addressed peer/coordinator conversation, preserving the target and source attribution. |
 | `read_thread` | Read an identified conversation's relevant messages and attribution; state extent, pagination and unavailable evidence. This is not history search. |
 | `inspect_thread` | Inspect an identified thread or own child/task's state/result, distinguishing unavailable observation, input wait, failure and confirmed absence. A scheduled reply check is permitted inspection of a running child. |
-| `schedule_check` | Set, update or clear this agent's one scheduled reply check (`general/procedure/ai-to-ai-operations`) through the runtime's scheduler, at the interval the agent supplies, carrying its own identity so a later run can clear it. |
+| `schedule_check` | Set, update or clear this agent's one scheduled reply check (`general/procedure/ai-to-ai-operations`) through the runtime's scheduler, at the deadline or interval the agent supplies, carrying its own identity so a later run can clear it. |
 | `look_around` | Discover current conversations in the supplied project/scope, including native current-thread metadata search and settled threads where supported. It releases no archive/history search service. |
 | `steer` | Deliver current direction at the target's supported safe input boundary while its turn and children continue; state queued/entry degradation when native interjection is absent. |
 | `start_thread` | Start a separately addressed conversation with its supplied project, semantic key, display title, initialized brief and placement. Repository todos use a single `<slug>/work` worktree; tasks create no git worktree. A worker uses `dispatch`. |
@@ -715,6 +746,25 @@ global document directing to `instrukt install`; it changes neither per-thread
 state nor runtime content. Only the global schema advances for this setting
 change; project and company documents retain their own versions.
 
+The global and project schemas' forward conversion (version constants owned by
+`GLOBAL_SCHEMA_VERSION` and `PROJECT_SCHEMA_VERSION` in
+`crates/instrukt-core/src/config/_schema.rs`, with forward conversion steps in
+`crates/instrukt-core/src/config/_migrate.rs`) consolidates and cleans
+`modules.*` in one step without error, preserving every other setting:
+
+- Global migration strips `modules.events`, `modules.blueprint`, and
+  `modules.todos` (whether `true` or `false`), preserving `modules.history` and
+  pruning an emptied `modules` mapping.
+- Project migration strips `modules.events`, `modules.blueprint`, and
+  `modules.history` (whether `true` or `false`) and any `events` or `blueprint`
+  entries under `requires`, preserving `modules.todos` and pruning an emptied
+  `modules` mapping or `requires` list.
+- On current global and project schemas, retired `modules.events` and
+  `modules.blueprint` fail validation and atomic configuration writes as unknown
+  keys (`requires` entries naming them fail as invalid values), global
+  `modules.todos` fails as not permitted in the global layer, and project
+  `modules.history` fails as not permitted in the project layer.
+
 ### Environment
 
 `INSTRUKT_NOW=<RFC 3339>` overrides the clock, for verification and
@@ -909,13 +959,37 @@ Then validation reports the offending declaration and configuration writes refus
 ### UC-CL15: Require valid global screening configuration whenever todos are enabled
 
 ```gherkin
-Given an adopted project or global configuration has todos effectively enabled
+Given an adopted project configuration has modules.todos enabled
 When global llm.screening is absent, invalid, or references a missing or blank api_key secret
 Then configuration validation reports a finding at modules.todos naming llm.screening
-And admitted project and global configuration withholds todos while leaving unrelated modules admitted
-And configuration patching refuses enabling todos without valid llm.screening or breaking llm.screening while todos are on
-But patching llm.screening into validity or disabling modules.todos is accepted
+And admitted project configuration withholds todos while leaving unrelated capabilities admitted
+And configuration patching refuses enabling project modules.todos without valid llm.screening or breaking global llm.screening while any adopted project has todos on
+But patching llm.screening into validity or setting project modules.todos to false is accepted
 ```
+
+### UC-CL16: Migrate retired and cross-layer modules.* settings forward and enforce single-layer module ownership on current schemas
+
+```gherkin
+Given an older global configuration declaring any combination of modules.events, modules.blueprint, modules.todos, and modules.history
+And an older project configuration declaring any combination of modules.events, modules.blueprint, modules.history, modules.todos, and requires entries naming events or blueprint
+When each configuration is validated, read, or upgraded through instrukt install
+Then forward migration strips modules.events, modules.blueprint, global modules.todos, project modules.history, and retired requires entries cleanly while preserving global modules.history, project modules.todos, and every other setting
+But when a current-schema global or project configuration declares modules.events or modules.blueprint
+Then configuration validation reports an unknown key and configuration writes refuse it
+And when a current-schema global configuration declares modules.todos or a current-schema project configuration declares modules.history
+Then configuration validation reports not permitted in layer and configuration writes refuse it
+```
+
+### UC-CL17: Declare an explicit TLS-first remote cluster messaging endpoint globally
+
+```gherkin
+Given an operator configures a computer's global messaging settings for a remote cluster server behind TLS termination
+When the operator declares an explicit TLS-first cluster endpoint and validates or writes the global configuration
+Then configuration accepts the declaration while continuing to accept existing plain cluster declarations and single-computer setups without a cluster endpoint
+But when a project layer or company home declares messaging settings, or the global cluster endpoint declaration is malformed, carries embedded credentials, or requests an unsupported transport
+Then validation reports the offending setting and configuration writes refuse it
+```
+
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a

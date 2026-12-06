@@ -353,13 +353,19 @@ pub(crate) fn migrate_restored(
     migrate(home, module_stores, company, now)
 }
 
-/// Retired company explicit-reply outbox files removed at the upgrade boundary.
-const RETIRED_COMPANY_REPLIES_FILES: &[&str] = &[
+/// Retired company satellite SQLite files removed at the upgrade boundary after
+/// `state/instrukt.db` commits its migrations (v51 reconciles legacy
+/// `connector-read-back.sqlite` watermarks before unlinking).
+const RETIRED_COMPANY_SATELLITE_FILES: &[&str] = &[
     "company-replies.db",
     "company-replies.db-wal",
     "company-replies.db-shm",
     "company-replies.db-journal",
     "company-replies.lock",
+    "connector-read-back.sqlite",
+    "connector-read-back.sqlite-wal",
+    "connector-read-back.sqlite-shm",
+    "connector-read-back.sqlite-journal",
 ];
 
 fn migrate(
@@ -373,7 +379,7 @@ fn migrate(
         return Err(error.into());
     }
     if pending.is_empty() {
-        let notices = cleanup_retired_company_replies(home);
+        let notices = cleanup_retired_company_satellites(home);
         return Ok(Upgraded {
             migrated: false,
             notices,
@@ -400,30 +406,30 @@ fn migrate(
         });
     }
     notices.extend(completed);
-    notices.extend(cleanup_retired_company_replies(home));
+    notices.extend(cleanup_retired_company_satellites(home));
     Ok(Upgraded {
         migrated: true,
         notices,
     })
 }
 
-/// Remove retired `state/company-replies.db*` and `state/company-replies.lock`
-/// regular files left behind by earlier releases. Refuses symlinks and
-/// directories without failing installation.
-fn cleanup_retired_company_replies(home: &Home) -> Vec<String> {
+/// Remove retired company satellite files (`company-replies.*` and
+/// `connector-read-back.sqlite*`) left behind by earlier releases. Refuses
+/// symlinks and directories without failing installation.
+fn cleanup_retired_company_satellites(home: &Home) -> Vec<String> {
     let state_dir = home.state_dir();
     let mut notices = Vec::new();
-    for name in RETIRED_COMPANY_REPLIES_FILES {
+    for name in RETIRED_COMPANY_SATELLITE_FILES {
         let path = state_dir.join(name);
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 tracing::warn!(
-                    event = "retired_company_replies_skipped",
+                    event = "retired_company_satellite_skipped",
                     path = %path.display(),
                     reason = %error,
-                    "cannot inspect retired company-replies file; leaving it untouched"
+                    "cannot inspect retired company satellite file; leaving it untouched"
                 );
                 continue;
             }
@@ -435,32 +441,32 @@ fn cleanup_retired_company_replies(home: &Home) -> Vec<String> {
                 "path is not a regular file"
             };
             tracing::warn!(
-                event = "retired_company_replies_skipped",
+                event = "retired_company_satellite_skipped",
                 path = %path.display(),
                 reason,
-                "refusing to remove non-regular retired company-replies path"
+                "refusing to remove non-regular retired company satellite path"
             );
             continue;
         }
         match fsx::remove_file(&path) {
             Ok(()) => {
                 tracing::info!(
-                    event = "retired_company_replies_removed",
+                    event = "retired_company_satellite_removed",
                     path = %path.display(),
-                    "removed retired company-replies outbox file"
+                    "removed retired company satellite file"
                 );
                 notices.push(format!(
-                    "removed retired company replies file {}",
+                    "removed retired company satellite file {}",
                     path.display()
                 ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 tracing::warn!(
-                    event = "retired_company_replies_skipped",
+                    event = "retired_company_satellite_skipped",
                     path = %path.display(),
                     reason = %error,
-                    "cannot remove retired company-replies file; leaving it untouched"
+                    "cannot remove retired company satellite file; leaving it untouched"
                 );
             }
         }
@@ -477,6 +483,22 @@ fn migrate_each(
     for (store, found, known) in &pending.stores {
         let migrated = if store.file == home.history_db_file() {
             crate::history::migrate(home).map_err(MigrationError::from)
+        } else if store.file == home.state_db_file() && *found < 51 {
+            // Strictly after pre-migration backup and before opening state/instrukt.db
+            // for v51 migration, pre-read legacy read-back watermarks read-only.
+            let legacy_read_back_watermarks = match company {
+                Some(company) => company.legacy_read_back_watermarks(home)?,
+                None => std::collections::BTreeMap::new(),
+            };
+            let packet_ref_cb =
+                |source: &str, boundary: &str| company.and_then(|c| c.packet_ref(source, boundary));
+            let ctx = state_db::StateMigrationContext {
+                legacy_read_back_watermarks,
+                packet_ref: Some(&packet_ref_cb),
+            };
+            StoreDb::open_migrating_with(store, &ctx)
+                .map(drop)
+                .map_err(MigrationError::from)
         } else {
             StoreDb::open_migrating(store)
                 .map(drop)
@@ -619,6 +641,16 @@ fn back_up(home: &Home, now: Timestamp, pending: &Pending) -> Result<PathBuf, Mi
     }
 
     let mut databases = vec![(Store::state(home).name, home.state_db_file())];
+    if pending
+        .stores
+        .iter()
+        .any(|(store, found, _)| store.file == home.state_db_file() && *found < 51)
+    {
+        databases.push((
+            "the connector read-back store",
+            home.state_dir().join("connector-read-back.sqlite"),
+        ));
+    }
     databases.extend(
         pending
             .stores
@@ -807,11 +839,14 @@ mod tests {
             "company-replies.db-wal",
             "company-replies.db-shm",
             "company-replies.lock",
+            "connector-read-back.sqlite",
+            "connector-read-back.sqlite-wal",
+            "connector-read-back.sqlite-shm",
         ];
         for name in regular_names {
             std::fs::write(state.join(name), b"legacy").unwrap();
         }
-        let symlink_path = state.join("company-replies.db-journal");
+        let symlink_path = state.join("connector-read-back.sqlite-journal");
         symlink(&outside_target, &symlink_path).unwrap();
         let unrelated = state.join("keep-me.txt");
         std::fs::write(&unrelated, b"unrelated").unwrap();

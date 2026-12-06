@@ -526,6 +526,39 @@ mod tests {
     }
 
     #[test]
+    fn subscriptions_require_an_explicit_home_kind() {
+        assert_eq!(
+            codes(
+                "description: d\nrole: responder\nsubscriptions: ['*']\n",
+                Taxonomy::Procedure
+            ),
+            [FindingCode::SubscriptionHomeMissing]
+        );
+    }
+
+    #[test]
+    fn attendance_values_are_validated_before_publication() {
+        assert_eq!(
+            codes(
+                "description: d\nrole: responder\nsubscriptions: ['*']\nsubscription_home: project\nsubscription_attendance: public\n",
+                Taxonomy::Procedure
+            ),
+            [FindingCode::DeliverySettingInvalid]
+        );
+    }
+
+    #[test]
+    fn home_identity_metadata_requires_a_subscription() {
+        assert_eq!(
+            codes(
+                "description: d\nrole: responder\nsubscription_identity: subject\n",
+                Taxonomy::Procedure
+            ),
+            [FindingCode::DeliverySettingMisplaced]
+        );
+    }
+
+    #[test]
     fn parameters_are_read_with_a_role() {
         let fm = Frontmatter::read(
             map(

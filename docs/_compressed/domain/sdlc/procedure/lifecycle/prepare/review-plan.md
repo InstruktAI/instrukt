@@ -1,6 +1,6 @@
 ---
-source_sha256: 91085db6beb15d867fea28e5a543825670440542b9b9f229012f3e44a78f728f
-model: gpt-6.2-sol
+source_sha256: a9b07877e7e536185ffefcdc0bbe079db8dd08059cb066236f45d4c9f43d19f9
+model: gpt-6.2-astra
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and situation-specific shaping, preparation quality not DoD lane.
@@ -66,7 +66,7 @@ model: gpt-6.2-sol
 - Requirement-Violation = structural decision lacking architecture reasoning, or bug local patch where diagnosis names prescribing decision previously failed this way.
 ### 6. Review lane anticipation
 - MUST write `Lane anticipation` in `plan-review-findings.md`, every catalog lane (`sdlc/policy/definition-of-done-lanes`) one line satisfied (how), triggered-but-unmet (finding), or `N/A` (reason); deliverable lanes name artifact and producing phase, task only when work produces it.
-- tests = governing project contract; unless opt-out under `sdlc/policy/testing`, task and scenario-bound test.
+- MUST assess planned test evidence under project ruling and `sdlc/policy/testing`: scenario bindings, internal test eligibility and owner, reason for any task adding no test.
 - security = validation point, auth check and adding task.
 - documentation hard gate = prepare-authored pending snippet/section or `doc_impact_none` | `doc_deferred` (`sdlc/procedure/lifecycle/prepare/plan-draft`); no work-phase doc task required; change has no PRD, behavioral delta without update or explicit `doc_impact_none: <reason>` -> blocking Requirement-Violation until reflected/justified.
 - MUST owner-local check each pending feature-spec region per `sdlc/policy/preparation-artifact-quality`; other context decides predicate -> Important, remove or one-sentence owner pointer.

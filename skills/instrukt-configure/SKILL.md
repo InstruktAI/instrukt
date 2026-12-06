@@ -37,24 +37,34 @@ infrastructure readiness.
 Keep the developer's existing choices unless their requested outcome changes
 them. Ask only for unresolved facts or intent instrukt cannot supply. Settle
 participating computers, each project's placement, intended module enablement
-(blueprint, default-on todos for adopted project repositories, opt-in events,
-and default-on history), the one ingress computer, the one computer that reacts
-to external facts, and the operator-supplied cluster endpoint. Preserve an
-existing runtime choice; an unset `runner.runtime` stays unset until the
-developer chooses one for runtime-dependent work.
+(project-only default-on `modules.todos` for adopted project repositories —
+which also enables blueprint implicitly — and global-only default-on
+`modules.history`; events have no separate switch and activate automatically
+whenever `runner.runtime` is configured globally or on a receive-only ingress
+host), the one ingress computer, the one computer that reacts to external
+facts, and the operator-supplied cluster endpoint. Preserve an existing
+runtime choice; an unset `runner.runtime` stays unset until the developer
+chooses one for runtime-dependent work.
 
-Offer history and todos like the other modules, explaining both default-on
-settings: history defaults on globally (local history needs no NATS, while
-history demands the local NATS server whose cluster endpoint merged search uses
-even when events are off), and todos defaults on for adopted project
-repositories (requiring GitHub and making `main` integrator-only; `events`
-stays opt-in). For an explicitly core-only setup, record `modules.history:
-false` and, per project (or globally), `modules.todos: false`; existing history
-remains stored when disabled. When `modules.todos` is active on an adopted
-repository and `instrukt docs validate` flags unknown pending slugs from a
-legacy TeleClaude workspace (`pending-slug-unknown`), assess each legacy slug
-against its real remaining need before migrating it into an `instrukt` todo or
-removing stale pending doc references — never blindly carry dead legacy slugs.
+Offer history and todos clearly, explaining both default-on settings and their
+single-layer ownership: `modules.history` is global-only and defaults on
+(local history needs no NATS, while operator history demands the local NATS
+server whose cluster endpoint merged search uses), and `modules.todos` is
+project-only and defaults on for adopted project repositories (requiring GitHub,
+making `main` integrator-only, and enabling blueprint automatically;
+`modules.todos: false` opts out docs-only repos, company homes, or non-SDLC
+repos and keeps blueprint off). Events activate automatically whenever
+`runner.runtime` is configured in the global layer (or on receive-only
+ingress), across adopted projects (including `modules.todos: false` repos) and
+company homes, while plain non-runner CLI machines without `runner.runtime`
+stay NATS-free. For an explicitly core-only setup, omit `runner.runtime`,
+record `modules.history: false` in the global layer, and set `modules.todos:
+false` in each opted-out project; existing history remains stored when
+disabled. When `modules.todos` is active on an adopted repository and
+`instrukt docs validate` flags unknown pending slugs from a legacy TeleClaude
+workspace (`pending-slug-unknown`), assess each legacy slug against its real
+remaining need before migrating it into an `instrukt` todo or removing stale
+pending doc references — never blindly carry dead legacy slugs.
 
 Prepare one brief for the participating agents containing the agreed facts and
 each computer's intended result. Read each computer's machine ID, and its own
@@ -195,13 +205,14 @@ in the report.
    `instrukt config validate --global` and each addressed project with
    `instrukt config validate`; read back effective values. Keep already matching
    documents as they are.
-3. For developer-enabled modules, use `instrukt install` to converge demand
-   across adopted projects. `--module todos` or `--module events` or `--module history` can narrow
-   the requested installation/check scope. Use full convergence for withdrawal
-   after disable so remaining projects' demand is counted. An events-disable
-   patch removes conflicting source declarations in the same valid patch.
-   Let installation own resource reuse, repair, ingress placement and retained
-   consumer readiness; report its named prerequisites for any incomplete setup.
+3. For active modules and runner setup, use `instrukt install` to converge
+   demand across adopted projects. `--module todos` (including implicit
+   blueprint `graphifyy`), `--module events`, `--module history`, or
+   `--module conversations` can narrow the requested installation/check scope.
+   Use full convergence for withdrawal after disabling a module or unsetting
+   `runner.runtime` so remaining demand is counted. Let installation own
+   resource reuse, repair, ingress placement and retained consumer readiness;
+   report its named prerequisites for any incomplete setup.
 4. Run `instrukt install --check` with the same scope. Inspect
    `instrukt ticks status` where todos or events need scheduling, and
    `instrukt events status` for event setup or retained event findings.

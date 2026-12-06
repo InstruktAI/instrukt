@@ -530,11 +530,8 @@ pub fn patch(
 /// The findings for which a patch from `before` to `next` of `layer` at
 /// `path` is refused: those of `next`, less the ones that already stood on
 /// `before`. Todos already on stay a validation finding; only a write that
-/// switches them on is refused for it. Event responses that already lacked
-/// their transport stay a finding too; a write that switches them on
-/// without it, or removes it from under them, is refused. Automatic review
-/// already on stays a finding; only a write that switches it on is refused
-/// for one.
+/// switches them on is refused for it. Automatic review already on stays a
+/// finding; only a write that switches it on is refused for one.
 fn refused_findings(
     home: &Home,
     layer: &Layer,
@@ -551,31 +548,17 @@ fn refused_findings(
                 f.kind != FindingKind::TodosNeedGitHub && f.kind != FindingKind::TodosNeedScreening
             });
         }
-        if super::_validate::needs_transport(&super::_effective::effective_value(
-            global.as_ref(),
-            Some(before),
-        )?) {
-            findings.retain(|f| f.kind != FindingKind::EventsNeedTransport);
-        }
         if super::_review::review_on(before) {
             findings.retain(|f| f.key != super::_review::REVIEW_AUTOMATIC_KEY);
         }
     }
     if layer.kind() == LayerKind::Global {
         let before_effective = super::_effective::effective_value(Some(before), None)?;
-        let next_effective = super::_effective::effective_value(Some(next), None)?;
-        if super::_validate::needs_transport(&before_effective) {
-            findings.retain(|f| f.kind != FindingKind::EventsNeedTransport);
-        }
         if super::_validate::thread_retention_unavailable(&before_effective).is_some() {
             findings.retain(|f| !super::withholds_thread_retention(f));
         }
         let read_home = home.opened(Opening::Read);
-        let before_had_todos_screening =
-            super::_llm::global_todos_need_screening(&read_home, before)?;
-        let newly_enabled_global_todos = !super::_validate::effective_todos_on(&before_effective)
-            && super::_validate::effective_todos_on(&next_effective);
-        if before_had_todos_screening && !newly_enabled_global_todos {
+        if super::_llm::global_todos_need_screening(&read_home, before)? {
             findings.retain(|f| f.kind != FindingKind::TodosNeedScreening);
         }
     }
@@ -1127,10 +1110,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().join("user"));
         std::fs::create_dir_all(home.root().join("state")).unwrap();
-        // No event transport on this computer.
+        // Runner runtime is configured, without event transport yet (non-blocking).
+        super::super::_runtime::install_fixture();
         std::fs::write(
             home.root().join(CONFIG_FILE_NAME),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
         )
         .unwrap();
         std::fs::write(
@@ -1145,12 +1129,10 @@ mod tests {
         .unwrap();
         let root = dir.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        // Event responses already lack their transport: that finding stood
-        // before the patch, and the patch does not refuse for it.
         std::fs::write(
             root.join(CONFIG_FILE_NAME),
             format!(
-                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub:\n  repository: acme/demo\nmodules:\n  events: true\n"
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub:\n  repository: acme/demo\n"
             ),
         )
         .unwrap();

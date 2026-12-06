@@ -408,6 +408,20 @@ sections make the scope choice reviewable:
 - observable success outcomes;
 - unresolved decisions that genuinely belong to the human.
 
+An open human decision is admissible only when at least two distinct realizations
+each honor standing principles and the system's existing standard path — or
+prove a concrete gap where that standard path fails — and diverge on a
+genuinely human-owned axis (product, business, strategic, or exposure). A
+realization that introduces a backward-compatibility or version-tolerance
+fallback for unmigrated owned data instead of forward-migrating once
+(`sdlc/policy/backward-compatibility-hygiene`), or departs from the existing
+standard path without proving why that path cannot satisfy the outcome
+(`sdlc/policy/definition-of-done-lanes`), is not an admissible option. When
+standing principles and the existing standard path leave only one compliant
+realization, the PRD states that aligned decision as decided scope with its
+grounded basis rather than asking the human to pick between the standard path
+and an exception or fallback.
+
 The PRD does not prove that a prescribed process was followed. It preserves the
 semantic outcomes of shaping so an independent reader can audit the choices and
 re-run the questions for omissions.
@@ -530,8 +544,7 @@ Plans anticipate what delivery review will check. The PRD owns observable
 outcomes; architecture owns the technical reconciliation needed to preserve
 them; the plan names the task that delivers each outcome and architectural
 constraint. A plan task without a concrete deliverable is incomplete. Unless the project opts out under
-`sdlc/policy/testing`, the plan names the scenario-bound test the task binds
-under that project's testing contract. Preparation prescribes no log records or
+`sdlc/policy/testing`, a task delivering a scenario names its binding. For an internal change, the plan identifies the admitted owner-level evidence or explains why no additional test is warranted. Preparation prescribes no log records or
 runtime evidence for a delivery. The PRD remains mechanism-free and carries no
 DoD-implications block.
 

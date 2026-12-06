@@ -61,9 +61,12 @@ pub enum FindingKind {
     /// `modules.todos` is on while global `llm.screening` is absent, invalid,
     /// or missing its API key secret.
     TodosNeedScreening,
-    /// `modules.events` is on while the machine declares no `nats`, the
+    /// Event responses are active while the machine declares no `nats`, the
     /// event transport.
     EventsNeedTransport,
+    /// A company home declares `connectors` while the machine declares no
+    /// `nats`, the local conversation transport.
+    ConnectorsNeedTransport,
     /// A company home's local-only material that its repository tracks or
     /// does not ignore.
     LeavesTheComputer,
@@ -95,6 +98,7 @@ impl FindingKind {
             Self::TodosNeedGitHub => "todos_need_github",
             Self::TodosNeedScreening => "todos_need_screening",
             Self::EventsNeedTransport => "events_need_transport",
+            Self::ConnectorsNeedTransport => "connectors_need_transport",
             Self::LeavesTheComputer => "leaves_the_computer",
             Self::CompanyDocumentNotTracked => "company_document_not_tracked",
             Self::AutomaticReviewNotReady => "automatic_review_not_ready",

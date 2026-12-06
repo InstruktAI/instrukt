@@ -132,14 +132,13 @@ fn configure_machine(
         format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),
         format!("channel: {}", channel.as_str()),
         "modules:".to_owned(),
-        "  todos: true".to_owned(),
         "  history: false".to_owned(),
-        "  events: false".to_owned(),
         "github:".to_owned(),
         format!("  api_url: {}", fake.url()),
+        "runner:".to_owned(),
+        "  runtime: t3".to_owned(),
     ];
     if let Some(script) = notify_script {
-        lines.push("runner:".to_owned());
         lines.push(format!("  notify: {}", script.display()));
     }
     lines.push(String::new());

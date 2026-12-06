@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::config::{self, CONFIG_FILE_NAME, InitOutcome, Layer};
+use crate::config::{self, CONFIG_FILE_NAME, Configuration, InitOutcome, Layer, Module};
 use crate::docs::{INDEX_FILE, SCHEMA_FILE};
 use crate::fsx::atomic_write;
 use crate::home::Home;
@@ -124,7 +124,18 @@ pub fn init(
     let generated = bounds.resolve(&root.join(GENERATED_FILE))?;
     let kept_path = bounds.resolve(&root.join(KEPT_INSTRUCTIONS))?;
     let ignore = bounds.resolve(&root.join(".gitignore"))?;
-    let hooks_plan = _hooks::plan_install_at(home, &root)?;
+    let project_layer = Layer::Project(root.clone());
+    let project_layer_exists = exists(&project_layer.path(home))?;
+    // Resolve blueprint (implied by `modules.todos`) before writing any file so
+    // pre-write hook validation stays intact: an existing project layer governs
+    // itself (honoring `modules.todos: false`), while first-time adoption will
+    // create a project layer where `modules.todos` defaults on.
+    let blueprint = if project_layer_exists {
+        Configuration::load(home, Some(&root))?.module_enabled(Module::Todos)?
+    } else {
+        true
+    };
+    let hooks_plan = _hooks::plan_install_for_blueprint(&root, blueprint)?;
     // Read before anything is written: a root `AGENTS.md` that is not
     // instrukt's rendering is the developer's own, whether or not the
     // project's index already exists.
@@ -142,8 +153,7 @@ pub fn init(
     let mut parts = Vec::new();
     // An existing project layer is committed to the repository: it is checked
     // and converted in memory, and only a commit brings it current.
-    let project_layer = Layer::Project(root.clone());
-    let layer = if exists(&project_layer.path(home))? {
+    let layer = if project_layer_exists {
         config::bring_current(home, &project_layer)?;
         PartOutcome::AlreadyPresent
     } else {

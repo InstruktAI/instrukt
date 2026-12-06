@@ -33,12 +33,31 @@ has one durable reader, `<name>-<computer>`, on each event stream it reads; two
 consumers are separate readers, never competing for one. The
 procedure-activation matcher is one consumer, not one reader per procedure.
 
-New readers start at the present, prepared before relevant producers. A reader
-holds one message in flight: a pending or retried message is offered again
-before anything newer, also after a crash, and later messages wait. Each handler
-is serialized across its streams; consumers run independently. A bounded tick
-gives each reader an opportunity and retains unresolved work across
-invocations.
+New readers start at the present, prepared before relevant producers. Two
+delivery concurrency modes are supported on the shared consumer runtime:
+
+- **Serialized single-in-flight mode (default for event-procedure reactions):**
+  a reader holds one message in flight; a pending or retried message is offered
+  again before anything newer, also after a crash, and later messages wait. Each
+  handler is serialized across its streams; consumers run independently.
+- **Keyed-concurrency mode (for interactive keyed workloads such as company
+  conversations):** a reader may hold multiple messages in flight across
+  distinct keys concurrently so a slow, waiting, or failing key never blocks
+  unrelated keys, while serializing active execution per key (at most one
+  active in-flight message per key at a time, in stream arrival order among
+  ready messages). When a message fails and enters delayed retry backoff, it
+  releases the key's active slot so newer ready messages for that same key may
+  proceed ahead of the deferred retry. Each message is delivered individually
+  for single-turn framing rather than batched across messages, acknowledged only
+  once its handler settles it, and retried or dead-lettered independently of
+  other keys. Company conversation traffic stays isolated from the
+  procedure-activation consumer so wildcard (`*`) or general event procedure
+  subscriptions never activate on conversation messages
+  (`project/instrukt/spec/feature/company/conversations`,
+  `project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+
+A bounded tick gives each reader an opportunity and retains unresolved work
+across invocations.
 
 A repeat of an occurrence ID is dropped by the stream before any reader sees
 it (`project/instrukt/spec/feature/runner/event-transport`, Retention
@@ -57,15 +76,19 @@ replay old stream messages.
 
 The reliability defaults are three handling attempts, a 30,000 ms wait before a
 message whose attempt ended without an outcome is offered again, and a
-5,000 ms recovery sweep while running. While running, a reader with nothing to read
-waits on its stream for the next message for up to that sweep, instead of
-sleeping between reads, so a new message is handled as it arrives. A failed attempt is offered again at the
-next opportunity; later work in that consumer waits until the message is
-handled or parked. An attempt cut off by a crash or a stop counts as an attempt.
-Invocation shutdown retains pending obligations for the next drain. A malformed
-message enters this failure path with its original payload as evidence.
+5,000 ms recovery sweep while running. While running, a reader with nothing to
+read waits on its stream for the next message for up to that sweep, instead of
+sleeping between reads, so a new message is handled as it arrives. Under
+serialized single-in-flight mode, a failed attempt is offered again at the next
+opportunity and later work in that consumer waits until the message is handled
+or parked. Under keyed-concurrency mode, a failed attempt enters delayed retry
+backoff and releases its key's active slot so unrelated keys and newer ready
+messages for the same key proceed while the deferred attempt waits. An attempt
+cut off by a crash or a stop counts as an attempt. Invocation shutdown retains
+pending obligations for the next drain. A malformed message enters this failure
+path with its original payload as evidence.
 
-At the third failed attempt the handler parks the message: it publishes a
+At the final failed attempt the handler parks the message: it publishes a
 dead-letter record to the dead-letter stream of the message's endpoint
 (`INSTRUKT_LOCAL_DLQ` or `INSTRUKT_DLQ`) and ends the message's delivery. The
 record names the consumer and the source coordinate, retains the original
@@ -73,14 +96,16 @@ envelope or raw payload, and records the attempt count, the message's stream
 time as first attempt, the last attempt and the last failure. When the last
 attempt ended without an outcome, the server's notice that attempts ran out is
 kept by the endpoint's advisory stream, and the consumer parks that message with
-the failure "attempts ran out without an outcome". A message whose attempts ran
-out unparked, because its last attempt was cut off or the park of its third
-failure failed, is parked with that failure before the reader handles any
-later message; one that no later message follows is parked from the server's
-notice. Each park carries one identity per
-reader and message, so the stream keeps one record however many times it is
-published. The parked message stays in its source stream; other consumers still
-read it.
+the failure "attempts ran out without an outcome". Under serialized
+single-in-flight mode, a message whose attempts ran out unparked (because its
+last attempt was cut off or the park of its final failure failed) is parked
+with that failure before the reader handles any later message; under
+keyed-concurrency mode, parking an unparked exhausted message is isolated to
+that message's own delivery path and never blocks unrelated keys. One that no
+later message follows is parked from the server's notice. Each park carries one
+identity per reader and message, so the stream keeps one record however many
+times it is published. The parked message stays in its source stream; other
+consumers still read it.
 
 Every dead letter is announced as `instrukt.system.event.dead_lettered`, a
 fact recorded in the local event log and published like any other local fact,
@@ -210,6 +235,17 @@ When an event the other procedure subscribes to arrives
 Then that procedure's agent takes the event up
 And if the agent has closed, its successor takes the next event up
 And the developer can read that procedure and sees the broken entry named in the reading and in status
+```
+
+### UC-EC14: Process independent keyed messages concurrently while serializing active work per key
+
+```gherkin
+Given a developer has a keyed-concurrency consumer handling messages partitioned by key
+When an active message for a first key is slow and messages arrive for a second key and again for the first key
+Then the second key's message is handled and acknowledged without waiting for the first key
+And the later message for the first key waits until the active message for that same key finishes
+When an earlier message for a key fails and enters delayed retry backoff while a newer message arrives for that same key
+Then the newer message is handled without waiting for the deferred retry
 ```
 
 ## Known caveats

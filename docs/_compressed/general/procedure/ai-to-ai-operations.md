@@ -1,6 +1,6 @@
 ---
-source_sha256: 7415775821eaae5a50bac562a862a05eb8dae3bcd801c8d66e4d77c8514dbf9c
-model: gpt-6.2-sol
+source_sha256: ce73465540b1a37e2aae29d1bc1e7f40f05959685af1bc8bba748dd2ba514611
+model: gemini-4-neon
 ---
 - preconditions = established task/mandate/project; configured runtime addresses session on this computer; role-governed dispatch follows own procedure, no alternative workflow/wider mandate.
 1. MUST resolve project/assignment from record or explicit brief; follow existing todo-role session binding, NEVER infer from similar briefs or target another environment.
@@ -33,9 +33,10 @@ model: gpt-6.2-sol
 8. MUST confirm outcome; accepted message != processing/resolved obstruction; step complete only required artifact/stamp in record; ended child missing evidence -> bounded follow-up if continuable; confirmed unavailable -> owning recovery; preserve binding/evidence/outstanding work.
 9. MUST at handoff confirm release/cleanup via governing configured capabilities; finished turn neither closes another session nor releases claim; retain further-round workers and human-question thread; release via `instrukt todo update <slug> --unclaim`, record contribution/handoff; runtime owns ending/cleanup except completed todo orchestrators.
 ## Scheduled reply check
-- MUST while expected child/helper/message reply outstanding at yield keep one scheduled check at interval based on expected work, update as awaited items change (`general/principle/parallel-work`):
+- native completion wakes on normal finishes; check = sliding one-shot watchdog for missed wakes/stalls (recurring fallback only if runtime lacks one-shot triggers) (`general/principle/parallel-work`).
+- MUST while expected child/helper/message reply outstanding at yield hold one scheduled reply check past expected completion (>=15m reviews/planning, 25-30m builds/test suites), sliding deadline forward (or adjusting interval on recurring-only scheduler) when dispatching next child or as awaited items change:
 <!-- @config: runtime.schedule_check -->
-- MUST on fire inspect each outstanding item (5), route attention (4); check reason to look not evidence, NEVER send status-only request; clear when none outstanding and before claim release/thread finish; runner-started executions runner recovers; no runtime scheduler -> report gap with outcome, rely on native delivery.
+- MUST on fire inspect every outstanding item (5), route attention (4); check reason to look not evidence, NEVER send status-only request; if awaited work still actively progressing re-arm with backoff; clear once none outstanding and before claim release/thread finish; runner-started executions runner recovers; no runtime scheduler -> report gap with outcome, rely on native delivery.
 - MUST focused worker outputs assigned artifacts/own turn; message other sessions only brief-authorized collaboration; read named conversation via configured runtime read; NEVER administer dispatcher.
 - outputs = recorded delegated session/owner, evidence-based attention assessment, next contribution/owner or completion artifact/stamp.
 - unavailable observation = gap not health/failure/completion; preserve for governing agent; instrukt retries only observations of own unattended executions.

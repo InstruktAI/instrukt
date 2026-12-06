@@ -121,22 +121,27 @@ lifecycle contract.
    and retain a thread that holds a human question. Release the claim with
    `instrukt todo update <slug> --unclaim` and record the contribution's handoff. Apart from finishing completed todo orchestrator threads, the runtime owns session ending and cleanup.
 
-**Scheduled reply check** (`general/principle/parallel-work`). While a reply
-you expect is still outstanding when your turn yields — from a child or helper
-you dispatched, or to a message you sent that awaits an answer — keep one
-scheduled reply check, at an interval you choose from how long the awaited
-work should take, and update it as what you await changes:
+**Scheduled reply check** (`general/principle/parallel-work`). Native
+completion wakes you on normal finishes; this check is a sliding one-shot
+watchdog for missed wakes or stalls (falling back to a recurring schedule only
+where the runtime lacks one-shot triggers). While a reply you expect is still
+outstanding when your turn yields — from a child or helper you dispatched, or
+to a message you sent that awaits an answer — hold one scheduled reply check
+set past expected completion (at least 15 minutes for reviews or planning,
+25–30 minutes for builds or test suites), and slide its deadline forward (or
+adjust its interval on a recurring-only scheduler) when dispatching the next
+child or as what you await changes:
 
 <!-- @config: runtime.schedule_check -->
 
-Each time it fires, inspect every outstanding item (step 5) and route what it
-shows as attention arriving (step 4). It is a reason to look, never evidence,
-and it sends nothing that only asks for status. Clear it once nothing you
-await is outstanding, and before you release a claim or finish your thread.
-An awaited item that is itself an execution the runner started is the
-runner's to recover, not this check's. Where the runtime has no scheduler,
-its value says so: report that gap with your outcome and rely on native
-delivery.
+When it fires, inspect every outstanding item (step 5) and route what it shows
+as attention arriving (step 4). It is a reason to look, never evidence, and it
+sends nothing that only asks for status. If awaited work is still actively
+progressing, re-arm the check with backoff; clear it once nothing you await is
+outstanding, and before you release a claim or finish your thread. An awaited
+item that is itself an execution the runner started is the runner's to recover,
+not this check's. Where the runtime has no scheduler, its value says so: report
+that gap with your outcome and rely on native delivery.
 
 A focused worker's outputs belong in its assigned artifacts and its own turn.
 It messages other sessions only where its brief authorizes that

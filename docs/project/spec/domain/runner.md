@@ -13,11 +13,13 @@ orchestration, operational session inspection, event-source translation and
 time eligibility, including anomaly reporting. It executes the enabled modules'
 work in one process, entered through `instrukt run` or `instrukt tick` and
 woken by the OS scheduler. The long-lived `instrukt run` also hosts, through
-hosting the company context implements, that context's connectors and
-connected-conversation relay (`project/instrukt/spec/domain/company`);
-scheduled `tick` does not. It has no consumer daemon beside the runner;
-with a company's connector declared, an owned service keeps `instrukt run`
-itself running.
+hosting the company context implements, that context's thin protocol connectors
+and the runner's shared keyed-concurrency JetStream consumer
+(`company-conversations` on `INSTRUKT_CONVERSATIONS`,
+`project/instrukt/spec/domain/company`); scheduled `tick` does not. It has no
+consumer daemon beside the runner; with a company's connector declared, an
+owned service keeps `instrukt run` itself running alongside the local NATS
+server.
 A separate opt-in loopback webhook receiver accepts signed external events,
 and the returns of people's sign-ins to MCP servers, on the designated ingress
 computer. The work context owns work content, artifacts
@@ -393,16 +395,18 @@ remote-tracking branches, never a branch that exists only on the computer,
 and asks the company context's proposal lookups
 (`project/instrukt/spec/domain/company`):
 
-- **Opens pull requests.** For each such head that is an admitted proposal,
-  is not contained in the remote-tracking canonical branch, and that no pull
-  request, open or closed, has as its head, the runner has work's GitHub
-  boundary open a pull request for its branch, as the identity the
-  `company-agent` role selects. The pull request is then reviewed as every
-  eligible pull request is.
-- **Hands off.** When an open pull request's current head is an admitted
-  proposal, holds an approving verdict that work answers is current and covers
-  the canonical branch, and is not contained in the remote-tracking canonical
-  branch, the runner emits `runner.proposal_approved`.
+- **Opens pull requests.** For each such head that company admits as a
+  recorded local proposal, is not contained in the remote-tracking canonical
+  branch, and that no pull request, open or closed, has as its head, the
+  runner has work's GitHub boundary open a pull request for its branch, as the
+  identity the `company-agent` role selects. The pull request is then reviewed
+  as every eligible pull request is.
+- **Hands off.** When an open eligible pull request's current head is admitted
+  by the company context for its author kind (recorded local proposal for a
+  configured App bot, or trusted human pull request for a trusted human
+  GitHub author), holds an approving verdict that work answers is current and
+  covers the canonical branch, and is not contained in the remote-tracking
+  canonical branch, the runner emits `runner.proposal_approved`.
 - **Reports.** `instrukt events status` lists, with their doors, the
   unestablished entries the company context names and a proposal store whose
   condition is not usable, derived through the company context's snapshot
@@ -649,10 +653,12 @@ responsibility is distinct from its configured role class.
 - **Root entity:** The current invocation.
 - **Contains:** Effective module enablement and todo pickup policy, and the
   work selected for dispatch during that execution.
-- **Invariants:** Execution follows the enabled modules. Todo pickup mode
-  controls todos only; event activation remains independently switchable.
-  One process handles those enabled responsibilities. It runs only with the
-  prerequisites it admitted at its start or at a later wake
+- **Invariants:** Execution follows the enabled modules and whether
+  `runner.runtime` (or receive-only ingress) activates events. Todo pickup mode
+  controls todos only; event activation runs automatically on runner-enabled
+  hosts independently of `modules.todos` and todo pickup mode. One process
+  handles those active responsibilities. It runs only with the prerequisites it
+  admitted at its start or at a later wake
   (`sdlc/principle/design-fundamentals`, Fail Fast); a long-lived runner part
   that depends on a service outside instrukt retries transient outages until
   that service returns (`project/instrukt/design/architecture/outside-gate`).
@@ -765,15 +771,20 @@ responsibility is distinct from its configured role class.
 
 ### Events and conversations
 
-Two paths bring the outside world to agents, and they never cross. Events carry
-facts: signed webhooks and observed state become events, published procedures
-subscribe to them, and standing agents answer in the home the event names.
-Conversations carry a person talking to a company's agent and belong to the
+Two paths bring the outside world to agents over the shared local NATS
+JetStream spine, and their streams never cross. Domain events carry facts on
+`INSTRUKT_LOCAL` and `INSTRUKT_EVENTS`: signed webhooks and observed state
+become events, published procedures subscribe to them, and standing agents
+answer in the home the event names. Company conversations carry a person
+talking to a company's agent over the structurally isolated local stream
+`INSTRUKT_CONVERSATIONS` (`instrukt.local.conversations`) and belong to the
 company context (`project/instrukt/spec/domain/company`). A connector emits no
-event and activates no subscribed
-procedure: the conversation's session starts from the company-assistance procedure
-(`project/instrukt/spec/feature/company/conversations`), and an event never
-reaches a conversation session.
+domain event into `INSTRUKT_LOCAL` or `events`, and `procedure-activation`
+never attaches to `INSTRUKT_CONVERSATIONS`, so no subscribed procedure
+(including wildcard `*`) is ever activated by a conversation message, and no
+domain event reaches a conversation session
+(`project/instrukt/spec/feature/company/conversations`,
+`project/instrukt/spec/feature/runner/event-transport`).
 
 ### Event-platform boundary
 
@@ -792,13 +803,29 @@ one published procedure runs in each company's own home, wherever its publishing
 project is checked out.
 A project-local subscribed procedure reaches only that project's origin.
 
-`instrukt run` hosts independent event readers. `instrukt tick` gives each a
-bounded pending-then-new drain, retaining durable readers on the server between
-invocations. A scheduled-only computer reacts to retained instrukt events on its
-next wake, within stream retention.
-One consumer's slow handler or unreachable endpoint does not block unrelated
-readers or local work. SQLite writer-lock ownership is limited to local write
-sections; network waits and reactions run outside it.
+`instrukt run` hosts independent durable consumers on the shared consumer
+runtime supporting two delivery modes
+(`project/instrukt/spec/feature/runner/event-consumers`):
+
+- **Serialized (`max_ack_pending: 1`)** for domain event consumers
+  (`procedure-activation`, `review-delivery`), which `instrukt tick` also
+  drains in bounded pending-then-new passes when `instrukt run` is absent.
+- **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
+  `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
+  only, never `instrukt tick`), executing distinct binding keys concurrently
+  while serializing active work per key in an in-memory per-key queue with
+  `AckKind::Progress` heartbeats (never burning `max_deliver` with busy-key
+  `Nak`). A failed attempt returns `AckKind::Nak(Some(delay))` and releases
+  the key's active slot immediately so newer ready messages for that key
+  proceed ahead of the deferred retry.
+
+Declaring any company connector demands the local NATS server (`nats.local`)
+and prepares `INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`,
+`INSTRUKT_ADVISORIES`, and `company-conversations` independently of
+`modules.events`, and `instrukt events status` inspects that consumer whenever
+connectors are declared. One consumer's slow handler or unreachable endpoint
+does not block unrelated readers or local work. SQLite writer-lock ownership
+is limited to local write sections; network waits and reactions run outside it.
 
 A1's local event log remains the one local record. NATS JetStream owns delivery
 bookkeeping: positions, bounded replay, attempts, dropping a repeated event ID
@@ -806,6 +833,27 @@ for seven days, and setting aside what keeps failing. Existing local event rows
 retain retryable publication status and coordinates so a committed fact is
 published later with its original ID. This supplies no separate outbox/inbox service and
 no accepted ingress buffering during a cluster outage.
+
+Every cluster-scoped runner capability — cluster event transport, computer fleet
+membership and queries, merged history search, and MCP sign-in returns — shares
+the runner's single cluster NATS client boundary supplied with configuration's
+typed endpoint transport classification (`project/instrukt/spec/domain/configuration`,
+`project/instrukt/spec/feature/runner/event-transport`). When `nats.cluster.url`
+declares explicit TLS-first transport (`tls://<host>:<port>`), the runner
+establishes TLS immediately on TCP connect before reading any NATS protocol
+greeting, sends SNI and verifies the server certificate chain and hostname
+against system root certificates, ignores backend-advertised server-discovery
+addresses on the TLS-first cluster connection, authenticates inside the TLS
+tunnel with this computer's own NKey signing key, and fails closed with no
+plaintext downgrade and no silent fallback to the local NATS server. The local
+loopback endpoint (`nats.local.url`) remains plain and isolated on its own
+independent connection slot so cluster verification, authentication, or
+connectivity failures leave local event streams, local company conversations,
+and unrelated local work unaffected while surfacing visibly without secret
+disclosure across `instrukt install`, `instrukt install --check`, `instrukt
+events status`, and cluster operations
+(`project/instrukt/spec/feature/runner/module-installation`,
+`sdlc/policy/security-awareness`).
 
 ### Mechanical canonical checkout maintenance
 
@@ -1088,7 +1136,7 @@ Operators and agents inspect live fleet membership through
 `instrukt fleet members [--json]` and evaluate capability-removal readiness
 through `instrukt fleet check-removal <capability> [--json]`. Both are strict
 read-only inspection commands: they take no local lock, create no state or
-identity file, need no enabled events module, and read the fleet membership
+identity file, need no configured `runner.runtime`, and read the fleet membership
 record over the configured cluster NATS endpoint with this computer's key,
 needing no permission beyond what installation checks for the fleet query
 (`project/instrukt/spec/feature/runner/module-installation`). They are
@@ -1271,11 +1319,12 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   `state/runner.lock` and `state/writer.lock` (after `instrukt tick` releases
   `state/runner.lock`, and in a bounded deferred background pass in
   `instrukt run`, matching worktree reclamation), serialized per home by
-  non-blocking `state/self-update.lock`. Core-only installations with
-  `modules.history: false` and no enabled projects, companies, or global
-  `events` retain `TickMode::NoDemand`; default installations (`modules.history`
-  on) and hosts with `todos`, `events`, or company connectors inherit the
-  existing shared minute wake-up or runner service
+  non-blocking `state/self-update.lock`. Plain non-runner CLI installations
+  without `runner.runtime` (and not receive-only ingress), with global
+  `modules.history: false` and no enabled projects or company connectors,
+  retain `TickMode::NoDemand`; default installations (global `modules.history`
+  on) and hosts with `runner.runtime`, project `modules.todos`, or company
+  connectors inherit the existing shared minute wake-up or runner service
   (`project/instrukt/spec/feature/runner/module-installation`).
 - **Deployment-authority binary guard:** Under
   `project/instrukt/policy/deployment-authority`, self-update resolves its
@@ -1425,10 +1474,10 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
   and appends `instrukt.installation.release_held` to the local event log
   (`DbEventLog` in `state/instrukt.db`, `EventScope::Local`, once per
-  `(active_release, held_release)` pair) so enabled `events` publishes it to
-  `INSTRUKT_LOCAL` and activates any matching local platform standing
-  procedure. Whenever no local standing procedure will activate to handle the
-  hold — because global `modules.events` is off, because this computer only
+  `(active_release, held_release)` pair) so a runner-enabled host publishes it
+  to `INSTRUKT_LOCAL` and activates any matching local platform standing
+  procedure. Whenever no local standing procedure activates to handle the hold
+  — because `runner.runtime` is not configured, because this computer only
   receives (`global.receives_only(home)` holds), or because no active published
   `SubscriptionHome::Platform` procedure in `GlobalIndex` matches
   `instrukt.installation.release_held` (including an absent or unreadable
@@ -1443,7 +1492,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   under `INSTRUKT_HOME`) with no project slug and no company context, requiring
   no registered local `instrukt` git checkout
   (`project/instrukt/spec/feature/runner/procedure-standing-agent`). When
-  global `modules.events` is enabled and this computer activates standing
+  `runner.runtime` is configured and this computer activates standing
   procedures (excluding receive-only ingress computers where
   `global.receives_only(home)` holds, per
   `project/instrukt/spec/feature/runner/module-installation`), `instrukt
@@ -1451,9 +1500,10 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   root's runtime project (creating `<INSTRUKT_HOME>/platform/` when absent, or
   reporting it unmet under `install --check`); receive-only ingress computers
   demand neither `Feature::StandingAgents` nor a platform runtime project. When
-  global `modules.events` is enabled and no adopted project or company home
-  enables `events`, `instrukt install` records global platform `events` demand
-  so local NATS and the shared minute wake-up converge on checkout-free hosts.
+  `runner.runtime` is configured (or this computer is a receive-only ingress)
+  and no adopted project or company home contributes project-level events
+  demand, `instrukt install` records global platform `events` demand so local
+  NATS and the shared minute wake-up converge on checkout-free hosts.
 - **Local update standing query (`runner → publication`):** Runner implements
   the core-declared `SelfUpdateStanding` trait, reading global `channel`,
   compiled `BUILD_VERSION`, and `state/self-update.json` lock-free without
@@ -1621,7 +1671,7 @@ commit stays in data.
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
-| `runner.proposal_approved` | In a company home admitted for automatic review, an open pull request's current head is an admitted proposal, holds an approving verdict work answers is current and covers the canonical branch, and is not contained in the remote-tracking canonical branch | Project, the pull request's number, head branch and base branch, the exact head commit and the pinned base its verdict was admitted against | Project, head commit | Workflow's subscribed integrator, which composes that exact head into a candidate; the event authorizes nothing by itself |
+| `runner.proposal_approved` | In a company home admitted for automatic review, an open eligible pull request's current head is admitted by the company context for its author kind (`project/instrukt/spec/domain/company`), holds an approving verdict work answers is current and covers the canonical branch, and is not contained in the remote-tracking canonical branch | Project, the pull request's number, head branch and base branch, the exact head commit and the pinned base its verdict was admitted against | Project, head commit | Workflow's subscribed integrator, which composes that exact head into a candidate; the event authorizes nothing by itself |
 
 `runner.worktree_submitted` is a state: a newer submission for the same branch
 takes the place of an older one that delivery has not selected for handover.
@@ -1792,8 +1842,8 @@ reference.
 | docs → runner | Customer / Supplier | Procedures and their event subscriptions |
 | publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
 | work → runner | Customer / Supplier | The state database's file, writer lock and migrations, holding the runner's tables |
-| company → runner | Customer / Supplier | Conversation hosting in `instrukt run` and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
-| runner → company | Customer / Supplier | Keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
 
 Carrying a company's knowledge proposals adds these crossings:

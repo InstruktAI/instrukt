@@ -78,7 +78,7 @@ fn submission_project() -> anyhow::Result<(Crew, NatsServer)> {
     crew.project.repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nboard: acme/1\nmodules:\n  todos: true\n  events: true\ngithub:\n  repository: {}\nworkflow:\n  domain: crew\n",
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nboard: acme/1\nmodules:\n  todos: true\ngithub:\n  repository: {}\nworkflow:\n  domain: crew\n",
             crate::fixtures::work::REPOSITORY
         ),
     );

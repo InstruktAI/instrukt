@@ -57,7 +57,7 @@ pub use _agents_file::{agents_revision, agents_value, patch_agents};
 
 pub use _admitted::{
     AdmissionError, Admitted, AdmittedCompany, AdmittedProject, AdmittedSecrets, Candidate,
-    Current, Offer, serve,
+    Current, Offer, serve, served,
 };
 pub use _autostart::{AutostartConfig, AutostartPhase, AutostartPhaseConfig};
 pub use _backup::{
@@ -107,7 +107,8 @@ pub use _mcp::{
 };
 pub use _module::Module;
 pub use _nats::{
-    NATS_KEY, NATS_LOOPBACK_PREFIX, NatsDeclaration, NatsSettings, nats_loopback_port,
+    NATS_KEY, NATS_LOOPBACK_PREFIX, NatsClusterEndpoint, NatsDeclaration, NatsSettings,
+    NatsTransport, nats_loopback_port, parse_nats_cluster_url,
 };
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
@@ -126,7 +127,8 @@ pub use _schema::{
 pub use _skill_values::SkillValues;
 pub use _thread_retention::withholds_thread_retention;
 pub use _validate::{
-    connector_procedure_finding, connector_role_procedure_finding, validate, validate_local,
+    connector_nats_finding, connector_procedure_finding, connector_role_procedure_finding,
+    validate, validate_local,
 };
 pub use _webhooks::{
     Ingress, SigningSecrets, WebhookProtocol, WebhookSource, WebhookSources, ingress_url_admitted,

@@ -6,9 +6,10 @@ visibility: public
 
 ## What it is
 
-The events module makes a project's standing agents responsive to changes,
-mostly from outside instrukt. A developer adopting instrukt can learn what
-changed upstream without a CI pipeline driving the response.
+Event activation makes every adopted project's and company home's standing
+agents responsive to changes whenever `runner.runtime` is configured on the
+computer. A developer adopting instrukt can learn what changed upstream without
+a CI pipeline driving the response.
 
 ## Canonical fields
 
@@ -26,8 +27,13 @@ contract. Pending declarations stay inactive; event-source data selects no route
 Procedure frontmatter carries subscriptions. They travel with the
 documentation even when events are disabled. The runner reads an event, resolves matching published subscriptions and durably accepts keyed activations. The runtime adapter owns the subsequent start or wake.
 
-`modules.events` is the sole events switch, available in both layers (project overrides global). `events.watch` is only the project watch list. Off leaves existing subscriptions inert.
-Todo pickup settings do not govern these activations.
+Event activation is always active for every adopted project (including
+repositories with `modules.todos: false`) and company home whenever
+`runner.runtime` is configured in the global layer; on plain non-runner CLI
+machines without `runner.runtime` configured, existing subscriptions remain in
+published documentation and stay inert. `events.watch` is an opt-in project
+watch list with zero overhead when undeclared. Todo pickup settings do not
+govern these activations.
 
 Procedures subscribe to instrukt's vocabulary. Event-source adapters translate
 native deliveries; procedures do not subscribe directly to one runtime's native
@@ -176,6 +182,15 @@ When a required check fails on a current selected branch head
 Then their integrator receives that exact branch, commit and failed check result
 And repeated observation of that same failure creates no duplicate delivery
 But unrelated branches and successful or unfinished checks do not produce this failure delivery
+```
+
+### UC-EA3: Activate standing procedures automatically on a docs-only repository on a runner-enabled host
+
+```gherkin
+Given a developer has configured runner.runtime on their computer and adopted a repository with modules.todos disabled
+And a standing procedure subscribes to an event for that repository
+When that event is recorded for the repository
+Then the runner activates and delivers the event to the subscribed standing agent without requiring a separate events toggle
 ```
 
 ## Known caveats

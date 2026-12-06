@@ -200,31 +200,28 @@ fn findings_in_scope(
         workflow_capabilities(home, &effective, &mut found);
     }
     if layer.kind() == LayerKind::Global {
-        let global_todos_on = effective_todos_on(&effective);
         let mut any_project_todos = false;
         if other_projects {
             let projects: Vec<Option<Value>> = match given.projects {
                 Some(projects) => projects.iter().map(|(_, value)| value.clone()).collect(),
-                None => super::_llm::published_project_layers(home, value, global_todos_on)?,
+                None => super::_llm::published_project_layers(home, value)?,
             };
             for project_value in projects {
                 let selected = effective_value(Some(value), project_value.as_ref())?;
                 if effective_todos_on(&selected) {
                     any_project_todos = true;
-                }
-                // The default flow was checked above; project-specific selections join admission too.
-                if global_todos_on
-                    && selected
+                    if selected
                         .get("workflow")
                         .and_then(|w| w.get("domain"))
                         .and_then(Value::as_str)
                         .is_some_and(|domain| domain != "sdlc")
-                {
-                    workflow_capabilities(home, &selected, &mut found);
+                    {
+                        workflow_capabilities(home, &selected, &mut found);
+                    }
                 }
             }
         }
-        if global_todos_on || any_project_todos {
+        if any_project_todos {
             found.extend(super::_llm::todos_screening_finding(home, Some(value)));
         }
     }
@@ -503,6 +500,26 @@ pub fn connector_procedure_finding(
         .then(|| missing_role_procedure(home, company, None, super::COMPANY_AGENT_ROLE))
 }
 
+/// Global `nats` prerequisite for declared company connectors; omitted from
+/// `findings_in_scope` so `config patch --company` avoids onboarding deadlock.
+pub fn connector_nats_finding(
+    home: &Home,
+    company: &crate::ids::ProjectSlug,
+    global: Option<&Value>,
+) -> Option<Finding> {
+    if global.and_then(|v| v.get(super::NATS_KEY)).is_some() {
+        return None;
+    }
+    Some(Finding {
+        document: home.company_dir(company).join(super::COMPANY_DOCUMENT),
+        key: "connectors".into(),
+        kind: FindingKind::ConnectorsNeedTransport,
+        message: format!(
+            "company `{company}` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
+        ),
+    })
+}
+
 /// `instrukt config validate`: the findings of `layer`. A missing layer,
 /// or one of a newer schema version, is refused rather than judged. A
 /// project layer is judged as converted in memory; one committed at an
@@ -510,14 +527,17 @@ pub fn connector_procedure_finding(
 /// the inspection notice, and the next commit brings it current
 /// (`docs/project/spec/feature/configuration/owned-files.md`).
 pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError> {
-    let global = if layer.kind() == LayerKind::Project {
+    let global = if matches!(layer.kind(), LayerKind::Project | LayerKind::Company) {
         super::_layer::inspect_layer(home, &Layer::Global)
             .ok()
             .and_then(|view| view.value)
     } else {
         None
     };
-    let view = super::_layer::inspect_layer_over(home, layer, global.as_ref())?;
+    let inspect_global = (layer.kind() == LayerKind::Project)
+        .then_some(global.as_ref())
+        .flatten();
+    let view = super::_layer::inspect_layer_over(home, layer, inspect_global)?;
     let path = view.path;
     let Some(value) = view.value else {
         return Err(ConfigError::NoLayer {
@@ -531,6 +551,9 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
         if let Some(entries) = value.get("connectors").and_then(Value::as_mapping)
             && !entries.is_empty()
         {
+            if let Some(finding) = connector_nats_finding(home, name, global.as_ref()) {
+                findings.push(finding);
+            }
             let agents = super::Agents::load(home).ok();
             let mut reported_default = false;
             for (key, entry) in entries {
@@ -653,34 +676,18 @@ pub(crate) fn judge(
     match kind {
         LayerKind::Project => {
             required_modules(value, &effective, &mut found);
-            event_transport(&effective, &mut found);
             found.extend(super::_identity::findings(value));
         }
         LayerKind::Global => {
             runner_runtime(value, &effective, &mut found);
-            event_transport(&effective, &mut found);
             found.extend(thread_retention_unavailable(&effective));
         }
         LayerKind::Company => {
             super::_mcp::check_company_cross_refs(value, global, &mut found);
         }
     }
-    feature_capabilities(value, &effective, this, &mut found);
+    feature_capabilities(value, kind, &effective, this, &mut found);
     references(value, kind, &effective, &mut found);
-    if let Some(sources) = value.get("webhooks").and_then(Value::as_mapping)
-        && !sources.is_empty()
-        && effective
-            .get("modules")
-            .and_then(|m| m.get("events"))
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
-        found.push(KeyFinding::new(
-            "webhooks",
-            FindingKind::ModuleSwitchedOff,
-            "webhook sources require modules.events enabled",
-        ));
-    }
     if kind == LayerKind::Company
         && value
             .get("connectors")
@@ -740,13 +747,13 @@ fn chosen_runtime(effective: &Value) -> Option<&'static RuntimeDeclaration> {
     resolve_runtime(configured).ok()
 }
 
-/// A module switch this layer turns on whose features the chosen runtime
-/// cannot carry: no runtime is chosen, or it leaves verbs those features
-/// need empty (`session-continuity`, "Verb-gated features"). A
-/// `runner.runtime` naming no entry is its own finding and is not judged
-/// again here.
+/// A module switch or global `runner.runtime` this layer turns on whose
+/// features the chosen runtime cannot carry (`session-continuity`,
+/// "Verb-gated features"). A `runner.runtime` naming no entry is its own
+/// finding and is not judged again here.
 fn feature_capabilities(
     value: &Value,
+    kind: LayerKind,
     effective: &Value,
     this: Option<&crate::machine::MachineId>,
     out: &mut Vec<KeyFinding>,
@@ -756,29 +763,36 @@ fn feature_capabilities(
     let Some(chosen) = chosen_runtime(effective) else {
         return;
     };
-    for module in ["events", "todos"] {
-        let on = value
+    if kind == LayerKind::Project
+        && value
             .get("modules")
-            .and_then(|m| m.get(module))
+            .and_then(|m| m.get(Module::Todos.key()))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let features = Feature::switched_on_by(module);
-        if !on || features.is_empty() {
-            continue;
+            .unwrap_or(false)
+    {
+        let features = Feature::switched_on_by(Module::Todos.key());
+        if let Some(unavailable) = availability(chosen, features) {
+            out.push(KeyFinding::new(
+                "modules.todos",
+                FindingKind::RuntimeCapabilityMissing,
+                unavailable.describe(features),
+            ));
         }
-        // Receiving and publishing need no agent: events on the ingress that
-        // is not the reacting computer need no runtime.
-        if module == "events" && receiving_only(effective, this) {
-            continue;
+    }
+    // Receiving and publishing need no agent: events on the ingress that is
+    // not the reacting computer need no runtime.
+    if kind == LayerKind::Global
+        && runner_runtime_configured(value)
+        && !receiving_only(effective, this)
+    {
+        let features = &[Feature::StandingAgents];
+        if let Some(unavailable) = availability(chosen, features) {
+            out.push(KeyFinding::new(
+                "runner.runtime",
+                FindingKind::RuntimeCapabilityMissing,
+                unavailable.describe(features),
+            ));
         }
-        let Some(unavailable) = availability(chosen, features) else {
-            continue;
-        };
-        out.push(KeyFinding::new(
-            &join("modules", module),
-            FindingKind::RuntimeCapabilityMissing,
-            unavailable.describe(features),
-        ));
     }
 }
 
@@ -824,31 +838,13 @@ fn required_modules(value: &Value, effective: &Value, out: &mut Vec<KeyFinding>)
     }
 }
 
-/// Whether event responses are on in `effective`.
-pub(crate) fn events_on(effective: &Value) -> bool {
+/// Whether `runner.runtime` is explicitly configured in `effective`.
+pub(crate) fn runner_runtime_configured(effective: &Value) -> bool {
     effective
-        .get("modules")
-        .and_then(|m| m.get(Module::Events.key()))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// Event responses need the event transport they are carried on: a finding
-/// at `modules.events` while it is on and the machine declares no `nats`.
-/// Whether `effective` switches event responses on without declaring the
-/// event transport they are carried on.
-pub(crate) fn needs_transport(effective: &Value) -> bool {
-    events_on(effective) && effective.get(super::NATS_KEY).is_none()
-}
-
-fn event_transport(effective: &Value, out: &mut Vec<KeyFinding>) {
-    if needs_transport(effective) {
-        out.push(KeyFinding::new(
-            "modules.events",
-            FindingKind::EventsNeedTransport,
-            "event responses need the event transport, and `nats` is not declared; declare it in the global layer first (`instrukt config patch --global`), then run `instrukt install`",
-        ));
-    }
+        .get("runner")
+        .and_then(|r| r.get("runtime"))
+        .and_then(Value::as_str)
+        .is_some()
 }
 
 fn runner_runtime(value: &Value, _effective: &Value, out: &mut Vec<KeyFinding>) {
@@ -1003,12 +999,13 @@ mod tests {
     #[test]
     fn t3_supports_todos_and_queued_event_delivery() {
         crate::config::_runtime::install_fixture();
-        let doc = current_document(
-            LayerKind::Global,
-            "runner: {runtime: t3}\nmodules: {todos: true, events: true}\nnats: {}",
+        let global = current_document(LayerKind::Global, "runner: {runtime: t3}\nnats: {}");
+        assert!(judge(&global, LayerKind::Global, None, None).is_empty());
+        let project = current_document(
+            LayerKind::Project,
+            "project: demo\nmodules: {todos: true}\n",
         );
-        let found = judge(&doc, LayerKind::Global, None, None);
-        assert!(found.is_empty());
+        assert!(judge(&project, LayerKind::Project, Some(&global), None).is_empty());
     }
     #[test]
     fn a_declared_connector_needs_a_chosen_runtime_that_carries_conversations() {
@@ -1227,25 +1224,54 @@ connectors:
         )
         .unwrap();
 
-        // Enabling global modules.todos without llm.screening is refused.
-        let rev = super::super::revision(&home, &Layer::Global).unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let project_yaml = repo.join(super::super::CONFIG_FILE_NAME);
+        std::fs::write(
+            &project_yaml,
+            format!(
+                "schema_version: {}\nproject: demo\ngithub: {{repository: acme/demo}}\nmodules: {{todos: false}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let project_layer = Layer::Project(repo.clone());
+
+        // Enabling project modules.todos without global llm.screening is refused.
+        let rev = super::super::revision(&home, &project_layer).unwrap();
         let err = super::super::patch(
             &home,
-            &Layer::Global,
+            &project_layer,
             &rev,
             &serde_yaml_ng::from_str("modules: {todos: true}\n").unwrap(),
         )
         .unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
 
-        // Pre-existing global todos without llm.screening still allows unrelated patch (`ticks`).
+        // Publish a project with pre-existing modules.todos: true and no llm.screening.
         std::fs::write(
-            home.global_config(),
+            &project_yaml,
             format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{todos: true}}\n"
+                "schema_version: {}\nproject: demo\ngithub: {{repository: acme/demo}}\nmodules: {{todos: true}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
             ),
         )
         .unwrap();
+        let record = crate::publication::PublishedRecord {
+            project: crate::ids::ProjectSlug::parse("demo").unwrap(),
+            checkout: repo.clone(),
+            commit: crate::ids::CommitSha::parse("0123456789abcdef0123456789abcdef01234567")
+                .unwrap(),
+            remote: None,
+        };
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        std::fs::write(
+            home.publication_state_dir().join("demo.yaml"),
+            serde_yaml_ng::to_string(&record).unwrap(),
+        )
+        .unwrap();
+
+        // Pre-existing published project todos without llm.screening still allows unrelated global patch (`ticks`).
         let rev = super::super::revision(&home, &Layer::Global).unwrap();
         super::super::patch(
             &home,
@@ -1270,7 +1296,7 @@ connectors:
         .unwrap();
         assert!(validate(&home, &Layer::Global).unwrap().is_empty());
 
-        // Removing llm.screening while modules.todos is on is refused.
+        // Removing llm.screening while a published project has modules.todos on is refused.
         let rev = super::super::revision(&home, &Layer::Global).unwrap();
         let err = super::super::patch(
             &home,
@@ -1280,5 +1306,75 @@ connectors:
         )
         .unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn company_connector_patch_succeeds_without_nats_while_validate_reports_transport_finding() {
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::config::_connectors::install_fixture();
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+        )
+        .unwrap();
+        let company = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        std::fs::write(
+            company_dir.join(super::super::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {}\ncompany: acme\n",
+                super::super::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let connector_yaml = "connectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n";
+        let layer = Layer::Company(company.clone());
+
+        // `config patch --company` succeeds without global `nats` (deadlock-free onboarding).
+        let rev = super::super::revision(&home, &layer).unwrap();
+        let secrets = home.company_secrets_file(&company);
+        std::fs::write(&secrets, "SLACK_APP=xapp-1\nSLACK_BOT=xoxb-1\n").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::super::patch(
+            &home,
+            &layer,
+            &rev,
+            &serde_yaml_ng::from_str(connector_yaml).unwrap(),
+        )
+        .unwrap();
+
+        // `config validate --company` reports missing global `nats` with `instrukt install` door.
+        let findings = validate(&home, &layer).unwrap();
+        let transport_finding = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::ConnectorsNeedTransport && f.key == "connectors")
+            .unwrap_or_else(|| {
+                panic!("expected ConnectorsNeedTransport finding, got: {findings:?}")
+            });
+        insta::assert_snapshot!(
+            transport_finding.message,
+            @"company `acme` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
+        );
+
+        // Once global `nats` is declared, the transport finding clears.
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+            ),
+        )
+        .unwrap();
+        let findings = validate(&home, &layer).unwrap();
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.kind == FindingKind::ConnectorsNeedTransport),
+            "unexpected transport finding after adding nats: {findings:?}"
+        );
     }
 }

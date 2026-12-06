@@ -548,11 +548,11 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         project: &project,
         cwd: ctx.cwd.clone(),
     };
-    // A local read closes no work transaction, so no approval attention
-    // is owed after it, and it waits on no writer.
+    // Approval attention runs only after a committed local write.
     let writes = command.can_change_the_record();
     let result = session.dispatch(command, ctx);
     if writes
+        && result.is_ok()
         && let Err(error) = instrukt_runner::deliver_approval_attention(
             &ctx.home,
             &env,

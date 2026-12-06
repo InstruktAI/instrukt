@@ -253,7 +253,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
-        std::fs::write(home.global_config(), "schema_version: 12\n").unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
         std::fs::write(home.secrets_file(), "TOP_SECRET=value123\n").unwrap();
         let db_path = home.state_dir().join("instrukt.db");
         let conn = Connection::open(&db_path).unwrap();

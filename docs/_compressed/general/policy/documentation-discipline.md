@@ -1,5 +1,5 @@
 ---
-source_sha256: e9521bceb7dd67494891c94594de44f0e219e7c439e4a2019100c00e8e4ac750
+source_sha256: dbffd9f21358dbccef337849c0d9963bd914132d353f6f7c059e7345e9f9cb10
 model: antigravity
 ---
 ## Reality
@@ -8,7 +8,7 @@ model: antigravity
 - directive text on agent-reachable surface = executable contract (runtime decision block, worker brief, procedure step, CLI next move); discriminator = action directed, never readership; shared human/agent string resolves to contract.
 - MUST reflect directive changes in owning snippet AND independently review commit; absence of test makes higher risk; NEVER label copy-only, wording or "no logic change".
 - presentation-only model prompt (summary voice, title style) = no agent action; review by `general/policy/commits`.
-- snippet without `delivered_by` = current contract; stale = defect; MUST update or mark pending when code changes; pending/clearing per `general/principle/documentation-first-development`, carriers `general/procedure/doc-snippet-authoring`.
+- snippet without `delivered_by` = current contract; stale = defect; MUST update or mark pending when code changes; pending/clearing per `general/principle/documentation-first-development`, carriers `general/procedure/pending-snippet-carriers`.
 - MUST session finding current contract limit record it in owning snippet: spec Known caveats | design Failure modes when system failure; sections per `general/spec/snippet-authoring-schema`.
 - MUST for agent behavior correction trace every steering text (loaded snippets, command help/prompts, briefs, runtime values), rewrite/remove every competing statement; code steering named in change and carried by delivering todo (`sdlc/policy/process-change-authority`); commit body names occurrence for review of read path (`sdlc/policy/definition-of-done-lanes`, Doc-snippet hygiene).
 ## Delivery

@@ -8,7 +8,7 @@ use serde_yaml_ng::Value;
 use super::_effective::effective_value;
 use super::_error::{ConfigError, FindingKind};
 use super::_schema::{DEFAULT_GITHUB_API_URL, KeyFinding};
-use super::_validate::events_on;
+use super::_validate::runner_runtime_configured;
 use crate::home::Home;
 use crate::ids::ProjectSlug;
 use crate::index::{GlobalIndex, IndexEntry, IndexScope};
@@ -89,9 +89,9 @@ pub(crate) fn findings(
         )
     };
     let mut found = Vec::new();
-    if !events_on(&effective_value(global, Some(value))?) {
+    if !runner_runtime_configured(&effective_value(global, Some(value))?) {
         found.push(finding(
-            "automatic review asks for each review with an event, and the project's effective `modules.events` is off; switch event responses on first".to_owned(),
+            "automatic review asks for each review with an event, and `runner.runtime` is not configured in the global layer; set `runner.runtime` first (`instrukt config patch --global`)".to_owned(),
         ));
     }
     let configured = value

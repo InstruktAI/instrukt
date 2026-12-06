@@ -13,8 +13,9 @@ publication's operation) and the hook sections, and it reports what the
 repository's first sync will claim on the computer. It owns instrukt's
 marked section in each git hook it uses, living beside whatever else the
 project and its tools put there, and routes each hook to the context that
-acts on it — publication after main changes, the blueprint on a push to main
-or a pull advancing main, when blueprint is enabled.
+acts on it — publication after main changes, and blueprint on a push to main
+or a pull advancing main whenever `modules.todos` is enabled (which enables
+blueprint automatically).
 It composes attributed commits (`instrukt repo commit`): the acting agent as
 author, using the selected App's bot noreply identity for a recorded bot role;
 the session it ran in; the caller's declaration of human involvement; and the
@@ -419,8 +420,9 @@ This context emits no events.
 
 - **configuration** — Customer / Supplier. Configuration supplies the project
   slug, runtime choice, role/App references, non-bot agent git authors and the
-  blueprint switch. Bot author resolution follows
-  `project/instrukt/spec/feature/work/github-apps`, consumed through CLI wiring.
+  project-only `modules.todos` switch (which implicitly governs blueprint). Bot
+  author resolution follows `project/instrukt/spec/feature/work/github-apps`,
+  consumed through CLI wiring.
 - **docs** — Customer / Supplier. `instrukt repo commit` invokes docs
   validation over the staged index whenever staged changes touch `docs/` in an
   adopted project (`project/instrukt/spec/feature/repository/attributed-commit`).
@@ -443,7 +445,8 @@ This context emits no events.
 - **workflow** — Customer / Supplier. Repository supplies candidate integration
   branches and exact-commit main advancement.
 - Core declares the optional todo-existence and graph-generation interfaces;
-  the CLI wires work and blueprint implementations when their modules are on.
+  the CLI wires work and blueprint implementations whenever project-only
+  `modules.todos` is on.
 - **work's GitHub boundary** — Customer / Supplier. Company home adoption has
   the company's repository created, its administrator made and its default
   branch set through an interface core declares and the CLI wires

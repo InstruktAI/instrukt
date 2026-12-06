@@ -3,7 +3,7 @@ source: crates/instrukt-cli/tests/cases/github-record.rs
 expression: "format!(\"edited after delivery:\\n{}---\\nstale comment digest:\\n{}\",\nString::from_utf8_lossy(&edited_refusal.get_output().stderr),\nString::from_utf8_lossy(&stale_comment_digest_refusal.get_output().stderr),)"
 ---
 edited after delivery:
-instrukt: comment `issue-comment:1032` was edited after delivery; re-read its current admitted text and re-run with `--comment-digest c196bced2b38` only if it still states this decision: @instruktai-author Wait, hold off — actually PRD approved after confirming section 2!
+instrukt: comment `issue-comment:1016` was edited after delivery; re-read its current admitted text and re-run with `--comment-digest c196bced2b38` only if it still states this decision: @instruktai-author Wait, hold off — actually PRD approved after confirming section 2!
 ---
 stale comment digest:
-instrukt: stale `--comment-digest` `deadbeef0000` for `issue-comment:1032`; current admitted text (`--comment-digest c196bced2b38`): @instruktai-author Wait, hold off — actually PRD approved after confirming section 2!
+instrukt: stale `--comment-digest` `deadbeef0000` for `issue-comment:1016`; current admitted text (`--comment-digest c196bced2b38`): @instruktai-author Wait, hold off — actually PRD approved after confirming section 2!
