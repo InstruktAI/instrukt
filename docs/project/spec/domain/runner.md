@@ -193,6 +193,7 @@ and stamps; workflow owns authorization and derived workflow state.
 
 
 
+<!-- planned-change:native-subthread-commit-review -->
 - **Owns:** Per-computer history extraction/search and merged history queries
   (consuming runtime's non-live `ColdTextSource` for retained conversation text
   extraction and `RuntimeDeclaration`'s static legacy-history normalizer hook
@@ -223,6 +224,36 @@ and stamps; workflow owns authorization and derived workflow state.
   per-worker failure files (`state/runner-workers/` and
   `state/computer-fleet.json`) and its wake-loop state files
   (`state/runner-skipped-wake.json` and `state/runner-admission.json`).
+<!-- change:native-subthread-commit-review -->
+- **Owns:** Per-computer history extraction/search and merged history queries
+  (consuming runtime's non-live `ColdTextSource` for retained conversation text
+  extraction and `RuntimeDeclaration`'s static legacy-history normalizer hook
+  for legacy record normalization); module-aware runner execution; todo dispatch policy;
+  procedure activation from events; NATS delivery of author-decision events for
+  held integration candidates; operational session inspection, keyed start
+  orchestration, and session reuse behavior; unattended event/approval delivery
+  and runner-owned execution observation; time eligibility and missed-run
+  decisions; anomaly-notification routing; resolving a session's assignment from
+  work's, its own and the company context's facts; agents' access to declared
+  MCP servers (which declarations a caller sees and the login a call carries),
+  people's sign-ins to them and the logins kept from them; the meaning and
+  writes of its tables in the state database (the event log, request validators,
+  watched-ref observations, executions, authoritative object bindings and
+  generation history, pending delivery targets and per-key locks, held task
+  failures and the last wake-up, MCP client registrations, signed-in logins and
+  their generations, and pending sign-ins and their waiting calls), whose schema
+  is published in `project/instrukt/spec/feature/work/state-database`; the
+  history store with its file, lock and migrations, holding retained history,
+  source positions and import progress
+  (`project/instrukt/spec/feature/runner/history`); encrypted home backup and
+  guarded restore, its local bookkeeping and staleness-notification stores, its
+  staleness threshold and local standing query, and convergence of the owned
+  daily home backup timer (`project/instrukt/spec/feature/runner/home-backup`,
+  `project/instrukt/spec/feature/runner/module-installation`); the runner's
+  per-worker failure files (`state/runner-workers/` and
+  `state/computer-fleet.json`) and its wake-loop state files
+  (`state/runner-skipped-wake.json` and `state/runner-admission.json`).
+<!-- /planned-change:native-subthread-commit-review -->
 
 - **Does not own:** The vendor-neutral runtime adapter boundary, concrete
   runtime adapters, runtime capability declarations, and T3 wire/compatibility
