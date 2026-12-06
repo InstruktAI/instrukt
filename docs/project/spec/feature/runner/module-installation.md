@@ -420,6 +420,7 @@ operations remain NATS-free.
   and the server admits only its public key. The server's configuration is
   written whole under `state/nats/` on every install from those settings, and
   the service is restarted when it changes.
+<!-- planned-change:secure-remote-nats-cluster -->
 - **Endpoints.** A home reaches two messaging endpoints: the local endpoint is
   this server, at `nats.local.url`;
   the cluster endpoint is the server named by `nats.cluster.url`, which several
@@ -430,6 +431,23 @@ operations remain NATS-free.
   reached with this computer's key over a plain connection: this contract
   carries no other credentials and no TLS for a cluster server on another
   machine.
+<!-- change:secure-remote-nats-cluster -->
+- **Endpoints.** A home reaches two messaging endpoints: the local endpoint is
+  this server, at `nats.local.url`;
+  the cluster endpoint is the server named by `nats.cluster.url`, which several
+  computers share by naming the same server. With only the local endpoint
+  configured, the cluster endpoint is the local server, and a client reports
+  that fallback once, when it first takes it. Each endpoint is reached on its
+  own: one that cannot be reached leaves the other serving. Both endpoints
+  authenticate with this computer's own signing key (never shared seeds). The
+  local endpoint always uses a plain loopback connection; the cluster endpoint
+  supports either a plain connection or an explicit TLS-first connection with
+  certificate and hostname verification and no downgrade
+  (`project/instrukt/spec/feature/runner/event-transport`). When installation
+  or `install --check` cannot verify TLS, reach, or authenticate against the
+  configured cluster endpoint, it reports an observable unmet finding naming
+  the cause without downgrading or silently substituting the local server.
+<!-- /planned-change:secure-remote-nats-cluster -->
 - **Supervision.** The server runs as an owned native unit under instrukt's own
   name for this home — the same kind of unit as the runner service — and
   survives runner exit. Cron cannot keep it running: a computer with only cron

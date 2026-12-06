@@ -33,6 +33,22 @@ unreachable keeps its stream and reader positions; it never causes silent
 rerouting. Each endpoint is reached on its own: one that cannot be reached
 leaves the other's readers, publication and unrelated local work running.
 
+<!-- planned:secure-remote-nats-cluster -->
+When the cluster endpoint is configured for explicit TLS-first transport (for
+example, to reach a remote cluster server behind a TCP edge that terminates
+TLS), the client negotiates TLS immediately on connection before any NATS
+protocol exchange, verifies the server's certificate chain and hostname, and
+then authenticates using this computer's own signing key (never a shared seed).
+A TLS-first cluster endpoint never downgrades to plaintext and never silently
+falls back to the local server when verification or connection fails; the
+failure is reported visibly without disclosing secret material, while the local
+endpoint continues serving local work unaffected. Existing plain cluster
+configurations and single-computer setups without a cluster endpoint remain
+supported unchanged. Every cluster-scoped runner consumer — cluster event
+streams, fleet membership and queries, and MCP sign-in returns — shares this
+single cluster transport contract without alternate routing.
+<!-- /planned:secure-remote-nats-cluster -->
+
 Each endpoint carries its own domain event stream: `INSTRUKT_LOCAL`
 (`instrukt.local.events`) on the local endpoint and `INSTRUKT_EVENTS`
 (`instrukt.cluster.events`) on the cluster endpoint. Both live on one server
@@ -236,12 +252,32 @@ But when the stream cannot be reached
 Then the command still succeeds and the fact stays pending for the next tick or run
 ```
 
+<!-- planned:secure-remote-nats-cluster -->
+### UC-ET9: Connect securely to a remote cluster messaging endpoint through TLS termination
+
+```gherkin
+Given an operator configures this computer with a local messaging server and an explicit TLS-first remote cluster endpoint behind TLS termination
+And this computer's own signing key is authorized on the cluster server
+When an authenticated client on this computer connects to the cluster endpoint to read a shared sign-in return
+Then TLS is negotiated before NATS protocol exchange with certificate and hostname verification
+And the client authenticates with this computer's own signing key and reads the shared sign-in return
+And the computer's local messaging server continues serving local work independently
+But when the remote endpoint presents an untrusted certificate, a hostname mismatch, or refuses TLS in favor of plaintext
+Then the connection is rejected without downgrading to plaintext or silently falling back to the local server
+And the failure is reported visibly while unrelated local messaging work continues
+```
+<!-- /planned:secure-remote-nats-cluster -->
+
 ## Known caveats
 
 - The stream and SQLite share no transaction. A side effect before an acknowledgement can be repeated after a crash, and requires owner idempotency.
 - The local publication handover covers committed local facts only. Ingress cannot accept a failed cluster publication into a local outage buffer.
 - Stream discarding, a new or lost reader, or a repeat after the duplicate window prevents a permanent exactly-once guarantee.
+<!-- planned-change:secure-remote-nats-cluster -->
 - Credentials and TLS for a cluster server on another machine are outside this contract: the cluster endpoint is reached with this computer's key over a plain connection.
+<!-- change:secure-remote-nats-cluster -->
+- Each computer authenticates to both endpoints with its own signing key; shared seeds across computers, mutual TLS client certificates, decentralized operator/JWT accounts, and hub/leaf NATS topologies are outside this contract.
+<!-- /planned-change:secure-remote-nats-cluster -->
 - This contract creates no live UI consumer. Live delivery, where an actual owner admits it, captures a current position, uses bounded memory and source recovery rather than readers or historical replay.
 - While a messaging endpoint cannot be reached, a command that records a fact waits up to the connect timeout before it returns.
 
