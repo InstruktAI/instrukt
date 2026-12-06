@@ -5,12 +5,28 @@ description: Published subscriptions deterministically accept one activation per
 
 ## What it is
 
+<!-- planned-change:route-company-inbound-via-nats -->
 One independent procedure-activation consumer per computer reads the
 known-origin events that computer emitted that are not external facts and, on
 the reacting computer alone, external facts
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). It matches the current published subscription set
 and durably accepts each matched responsibility in the local SQLite store.
 Routing chooses no session and performs no runtime start, wake or domain effect.
+<!-- change:route-company-inbound-via-nats -->
+One independent procedure-activation consumer per computer reads only the
+domain event streams (`INSTRUKT_LOCAL` and `INSTRUKT_EVENTS`) for known-origin
+events that computer emitted that are not external facts and, on the reacting
+computer alone, external facts
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). It
+never attaches to the local conversation stream (`INSTRUKT_CONVERSATIONS`), so
+company conversation messages structurally never reach routing or activate any
+subscribed procedure, including wildcard `*` subscriptions
+(`project/instrukt/spec/feature/runner/event-transport`,
+`project/instrukt/spec/feature/company/conversations`). It matches the current
+published subscription set and durably accepts each matched responsibility in
+the local SQLite store. Routing chooses no session and performs no runtime
+start, wake or domain effect.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ## Canonical fields
 

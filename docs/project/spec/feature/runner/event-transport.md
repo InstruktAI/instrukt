@@ -33,10 +33,23 @@ unreachable keeps its stream and reader positions; it never causes silent
 rerouting. Each endpoint is reached on its own: one that cannot be reached
 leaves the other's readers, publication and unrelated local work running.
 
+<!-- planned-change:route-company-inbound-via-nats -->
 Each endpoint carries its own event stream: `INSTRUKT_LOCAL` on the local
 endpoint and `INSTRUKT_EVENTS` on the cluster endpoint. Both live on one server
 when the endpoints share it; each stream is still read once per logical
 consumer.
+<!-- change:route-company-inbound-via-nats -->
+Each endpoint carries its own domain event stream: `INSTRUKT_LOCAL`
+(`instrukt.local.events`) on the local endpoint and `INSTRUKT_EVENTS`
+(`instrukt.cluster.events`) on the cluster endpoint. Both live on one server
+when the endpoints share it; each stream is still read once per logical
+consumer. When any company home declares a connector, the local endpoint also
+carries a dedicated conversation stream, `INSTRUKT_CONVERSATIONS`
+(`instrukt.local.conversations`), structurally isolated from the domain event
+streams so company conversation traffic never enters `INSTRUKT_LOCAL`,
+`INSTRUKT_EVENTS`, or the SQLite `events` table, and never shares retention
+capacity with domain events.
+<!-- /planned-change:route-company-inbound-via-nats -->
 
 ### Coordinates, order and reader lifetime
 
@@ -115,6 +128,44 @@ still holds are remembered. A retained local row extends neither window. A
 message discarded before a reader reached it is a recorded loss, never a
 successful effect (`project/instrukt/spec/feature/runner/event-consumers`).
 Ingress claims share the cluster stream's duplicate window.
+
+<!-- planned:route-company-inbound-via-nats -->
+### Local conversation stream (`INSTRUKT_CONVERSATIONS`)
+
+Company inbound messages use a dedicated file-backed JetStream stream
+`INSTRUKT_CONVERSATIONS` on the local NATS endpoint alone (never on the cluster
+endpoint), provisioned when any company home declares a connector regardless of
+whether `modules.events` is enabled:
+
+- **Subject and isolation:** Single subject `instrukt.local.conversations`,
+  disjoint from `instrukt.local.events` and `instrukt.cluster.events`. Event
+  consumers (`procedure-activation`, `review-delivery`) attach only to domain
+  event streams and structurally never receive conversation messages.
+- **Retention and deduplication:** Limits retention capped at 10,000 messages
+  with `allow_direct: true` and a seven-day `duplicate_window` (matching
+  `INSTRUKT_LOCAL` and exceeding the connector reconnect scan's answering
+  window). Thin connectors publish each raw addressed provider message before
+  acknowledging the provider, setting `Nats-Msg-Id` deterministically from
+  `(company, connector, conversation, message)` as a NUL-separated SHA-256
+  digest (`conv:<sha256>`), so live deliveries and reconnect scans deduplicate
+  natively at the stream boundary without a SQLite inbox or context-receipt
+  table.
+- **Consumption and dead letters:** Only long-lived `instrukt run` attaches the
+  durable keyed-concurrency pull consumer `company-conversations` to
+  `INSTRUKT_CONVERSATIONS` (`instrukt tick` never reads it). Bounded retries
+  and delayed negative acknowledgements live on JetStream
+  (`project/instrukt/spec/feature/runner/event-consumers`). When retries
+  exhaust, `company-conversations` parks sanitized failure metadata (stream
+  coordinates, consumer name, company/connector/conversation/message identity,
+  and failure reason — never conversation message text or credentials) onto
+  `INSTRUKT_LOCAL_DLQ` (with `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>`
+  captured by `INSTRUKT_ADVISORIES` for crash recovery), making conversation
+  dead letters visible through `instrukt events dead-letters` without writing
+  conversation text into `events`.
+- **Status inspection:** `instrukt events status` inspects the local NATS
+  endpoint and the `company-conversations` consumer whenever any company home
+  declares a connector, even when `modules.events` is off.
+<!-- /planned:route-company-inbound-via-nats -->
 
 ## Use cases
 
