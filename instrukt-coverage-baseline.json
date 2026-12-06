@@ -44,7 +44,6 @@
       "UC-SH2": 2
     },
     "project/instrukt/spec/feature/docs/snippet-validation": {
-      "UC-SV1": 15,
       "UC-SV2": 5,
       "UC-SV3": 2,
       "UC-SV5": 6
