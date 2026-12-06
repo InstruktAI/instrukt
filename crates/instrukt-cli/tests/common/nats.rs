@@ -1,7 +1,7 @@
 //! Real, disposable NATS server on a free loopback port, killed when dropped.
 
-use std::io::Read;
-use std::net::TcpStream;
+use std::io::{ErrorKind, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -328,16 +328,16 @@ impl TlsTestPki {
 
     /// Starts a TLS-terminating proxy forwarding to `backend_port` with a leaf
     /// certificate for `dns_name` signed by this fixture's trusted CA.
-    pub fn trusted_proxy(&self, backend_port: u16, dns_name: &str) -> TlsTerminatingProxy {
+    pub fn trusted_proxy(&self, backend_port: u16, dns_name: &str) -> LoopbackProxy {
         let (chain, key) = issue_leaf(&self.trusted_ca, dns_name);
-        TlsTerminatingProxy::start(backend_port, chain, key)
+        LoopbackProxy::start_tls(backend_port, chain, key)
     }
 
     /// Starts a TLS-terminating proxy forwarding to `backend_port` with a leaf
     /// certificate for `dns_name` signed by an unrelated untrusted CA.
-    pub fn untrusted_proxy(&self, backend_port: u16, dns_name: &str) -> TlsTerminatingProxy {
+    pub fn untrusted_proxy(&self, backend_port: u16, dns_name: &str) -> LoopbackProxy {
         let (chain, key) = issue_leaf(&self.untrusted_ca, dns_name);
-        TlsTerminatingProxy::start(backend_port, chain, key)
+        LoopbackProxy::start_tls(backend_port, chain, key)
     }
 }
 
@@ -371,16 +371,137 @@ fn issue_leaf(
     (chain, private_key)
 }
 
-/// Real TLS-terminating TCP proxy forwarding decrypted streams to a backend
-/// plain NATS server on loopback. Stops its listener and runtime on `Drop`.
-pub struct TlsTerminatingProxy {
+#[derive(Clone)]
+enum ForwardMode {
+    Tls(tokio_rustls::TlsAcceptor),
+    Plaintext,
+}
+
+fn localhost_ips() -> Vec<IpAddr> {
+    let mut unique = Vec::new();
+    for addr in ("localhost", 0).to_socket_addrs().unwrap() {
+        let ip = addr.ip();
+        if !unique.contains(&ip) {
+            unique.push(ip);
+        }
+    }
+    unique
+}
+
+/// Every loopback socket address that `localhost` resolves to on this host,
+/// plus IPv4 and IPv6 loopback whenever the host can bind them.
+pub fn localhost_probe_addrs(port: u16) -> Vec<SocketAddr> {
+    let mut ips = localhost_ips();
+    let ipv4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    if !ips.contains(&ipv4) {
+        ips.push(ipv4);
+    }
+    let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    if !ips.contains(&ipv6) && TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+        ips.push(ipv6);
+    }
+    ips.into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect()
+}
+
+async fn bind_localhost_listeners() -> (u16, Vec<tokio::net::TcpListener>) {
+    let ipv4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let mut required = vec![ipv4];
+    for ip in localhost_ips() {
+        if !required.contains(&ip) {
+            required.push(ip);
+        }
+    }
+    let ipv6_required = required.contains(&ipv6);
+
+    for _ in 0..16 {
+        let primary = match tokio::net::TcpListener::bind((required[0], 0)).await {
+            Ok(listener) => listener,
+            Err(err) if err.kind() == ErrorKind::AddrInUse => continue,
+            Err(err) => panic!("failed to bind loopback listener on {}: {err}", required[0]),
+        };
+        let port = primary.local_addr().unwrap().port();
+        let mut listeners = vec![primary];
+        let mut addr_in_use = false;
+
+        for &ip in &required[1..] {
+            match tokio::net::TcpListener::bind((ip, port)).await {
+                Ok(listener) => listeners.push(listener),
+                Err(err) if err.kind() == ErrorKind::AddrInUse => {
+                    addr_in_use = true;
+                    break;
+                }
+                Err(err) => {
+                    panic!("failed to bind required localhost address {ip}:{port}: {err}");
+                }
+            }
+        }
+        if addr_in_use {
+            continue;
+        }
+
+        if !ipv6_required {
+            match tokio::net::TcpListener::bind((ipv6, port)).await {
+                Ok(listener) => listeners.push(listener),
+                Err(err) if err.kind() == ErrorKind::AddrInUse => continue,
+                Err(_) => {
+                    // IPv6 loopback is unavailable on this host and `localhost` does not resolve to it.
+                }
+            }
+        }
+
+        return (port, listeners);
+    }
+
+    panic!("loopback proxy found no shared free port across localhost addresses in 16 tries");
+}
+
+async fn forward_connection(
+    mut stream: tokio::net::TcpStream,
+    backend_port: u16,
+    mode: ForwardMode,
+) {
+    match mode {
+        ForwardMode::Tls(acceptor) => {
+            let Ok(mut tls_stream) = acceptor.accept(stream).await else {
+                return;
+            };
+            let Ok(mut backend) = tokio::net::TcpStream::connect(("127.0.0.1", backend_port)).await
+            else {
+                return;
+            };
+            let _ = tokio::io::copy_bidirectional(&mut tls_stream, &mut backend).await;
+        }
+        ForwardMode::Plaintext => {
+            let Ok(mut backend) = tokio::net::TcpStream::connect(("127.0.0.1", backend_port)).await
+            else {
+                return;
+            };
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut backend).await;
+        }
+    }
+}
+
+/// Real loopback TCP proxy binding every address `localhost` resolves to on a
+/// single shared port (and IPv6 loopback when the host supports it), forwarding
+/// TLS-terminated or plaintext streams to a backend NATS server on `127.0.0.1`.
+/// Stops its listeners and runtime on `Drop`.
+pub struct LoopbackProxy {
     pub port: u16,
-    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    shutdown: Option<tokio::sync::watch::Sender<bool>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-impl TlsTerminatingProxy {
-    fn start(
+impl LoopbackProxy {
+    /// Starts a plaintext TCP forwarder to `backend_port` on every `localhost`
+    /// loopback address.
+    pub fn plaintext(backend_port: u16) -> Self {
+        Self::start(backend_port, ForwardMode::Plaintext)
+    }
+
+    fn start_tls(
         backend_port: u16,
         cert_chain: Vec<rustls::pki_types::CertificateDer<'static>>,
         key: rustls::pki_types::PrivateKeyDer<'static>,
@@ -391,46 +512,46 @@ impl TlsTerminatingProxy {
             .with_single_cert(cert_chain, key)
             .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        Self::start(backend_port, ForwardMode::Tls(acceptor))
+    }
+
+    fn start(backend_port: u16, mode: ForwardMode) -> Self {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u16>(1);
         let thread = std::thread::Builder::new()
-            .name("test-tls-proxy".into())
+            .name("test-loopback-proxy".into())
             .spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap();
                 runtime.block_on(async move {
-                    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                        .await
-                        .unwrap();
-                    let port = listener.local_addr().unwrap().port();
+                    let (port, listeners) = bind_localhost_listeners().await;
                     let _ = ready_tx.send(port);
-                    loop {
-                        tokio::select! {
-                            _ = &mut shutdown_rx => break,
-                            accepted = listener.accept() => {
-                                let Ok((stream, _)) = accepted else { break };
-                                let acceptor = acceptor.clone();
-                                tokio::spawn(async move {
-                                    let Ok(mut tls_stream) = acceptor.accept(stream).await else {
-                                        return;
-                                    };
-                                    let Ok(mut backend) =
-                                        tokio::net::TcpStream::connect(("127.0.0.1", backend_port))
-                                            .await
-                                    else {
-                                        return;
-                                    };
-                                    let _ = tokio::io::copy_bidirectional(
-                                        &mut tls_stream,
-                                        &mut backend,
-                                    )
-                                    .await;
-                                });
+                    let mut accept_tasks = tokio::task::JoinSet::new();
+                    for listener in listeners {
+                        let mut shutdown_rx = shutdown_rx.clone();
+                        let mode = mode.clone();
+                        accept_tasks.spawn(async move {
+                            loop {
+                                tokio::select! {
+                                    changed = shutdown_rx.changed() => {
+                                        if changed.is_err() || *shutdown_rx.borrow() {
+                                            break;
+                                        }
+                                    }
+                                    accepted = listener.accept() => {
+                                        let Ok((stream, _)) = accepted else { break };
+                                        let mode = mode.clone();
+                                        tokio::spawn(async move {
+                                            forward_connection(stream, backend_port, mode).await;
+                                        });
+                                    }
+                                }
                             }
-                        }
+                        });
                     }
+                    while accept_tasks.join_next().await.is_some() {}
                 });
                 runtime.shutdown_timeout(Duration::from_millis(200));
             })
@@ -449,15 +570,44 @@ impl TlsTerminatingProxy {
     }
 }
 
-impl Drop for TlsTerminatingProxy {
+impl Drop for LoopbackProxy {
     fn drop(&mut self) {
         if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
+            let _ = tx.send(true);
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
+}
+
+/// Probes an explicit TLS-first NATS endpoint at a specific loopback socket
+/// address while verifying the server certificate against `server_name` and
+/// `ca_cert_path`.
+pub fn probe_tls_first(
+    addr: std::net::SocketAddr,
+    server_name: &str,
+    ca_cert_path: &Path,
+    seed: &str,
+) -> Result<(), async_nats::ConnectError> {
+    instrukt_outside::http::ensure_crypto_provider();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let client = async_nats::ConnectOptions::new()
+            .nkey(seed.to_owned())
+            .tls_first()
+            .ignore_discovered_servers()
+            .add_root_certificates(ca_cert_path.to_path_buf())
+            .tls_server_name(server_name)
+            .connection_timeout(Duration::from_secs(3))
+            .connect(format!("tls://{addr}"))
+            .await?;
+        drop(client);
+        Ok(())
+    })
 }
 
 impl Drop for NatsServer {

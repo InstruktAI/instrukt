@@ -6,7 +6,9 @@ use crate::common;
 use crate::fixtures::event_transport as transport_support;
 use crate::fixtures::webhooks::Receiver;
 use crate::fixtures::workflow;
-use common::nats::{NatsServer, TlsTestPki, client_with_seed};
+use common::nats::{
+    LoopbackProxy, NatsServer, TlsTestPki, client_with_seed, localhost_probe_addrs, probe_tls_first,
+};
 use common::nats_proxy::{NatsGate, Rule};
 use instrukt_runner::transport::EventScope;
 use transport_support::Computer;
@@ -447,6 +449,7 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
     let trusted_proxy = pki.trusted_proxy(cluster.port(), "localhost");
     let untrusted_proxy = pki.untrusted_proxy(cluster.port(), "localhost");
     let wrong_host_proxy = pki.trusted_proxy(cluster.port(), "wrong.example.test");
+    let plaintext_proxy = LoopbackProxy::plaintext(cluster.port());
 
     // Separate ingress computer authenticated with its own distinct NKey.
     let ingress_env = common::TestEnv::new();
@@ -566,12 +569,26 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
             .is_none()
     );
 
+    for addr in localhost_probe_addrs(trusted_proxy.port) {
+        assert!(
+            probe_tls_first(addr, "localhost", pki.ca_cert_path(), &client_seed).is_ok(),
+            "every loopback address ({addr}) must accept verified TLS-first connections"
+        );
+    }
+
     let normalize = |text: &str| {
         text.replace(&trusted_proxy.port.to_string(), "<PORT>")
             .replace(&untrusted_proxy.port.to_string(), "<PORT>")
             .replace(&wrong_host_proxy.port.to_string(), "<PORT>")
+            .replace(&plaintext_proxy.port.to_string(), "<PORT>")
             .replace(&cluster.port().to_string(), "<PORT>")
             .replace(&client.computer(), "<MACHINE_ID>")
+    };
+    let normalize_addr = |text: &str, addr: std::net::SocketAddr| {
+        let normalized_url = normalize(&format!("tls://{addr}"));
+        normalize(text)
+            .replace(&normalized_url, "tls://localhost:<PORT>")
+            .replace(&addr.ip().to_string(), "localhost")
     };
     let mut failure_transcript = String::new();
 
@@ -662,9 +679,24 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
             .is_none()
     );
 
+    let untrusted_expected =
+        normalize(&String::from_utf8_lossy(&untrusted_mcp.get_output().stderr));
+    for addr in localhost_probe_addrs(untrusted_proxy.port) {
+        write_client_config(&format!("tls://{addr}"));
+        let per_addr = client
+            .env
+            .run(&client.env.path(""), ["mcp", "check-ingress"])
+            .failure();
+        assert_eq!(
+            normalize(&String::from_utf8_lossy(&per_addr.get_output().stderr)),
+            untrusted_expected,
+            "every loopback address ({addr}) must reach TLS and reject the untrusted CA"
+        );
+    }
+
     failure_transcript.push_str(&format!(
         "=== untrusted-ca ===\nmcp-check-ingress:\n{}install:\n{}\ninstall-check:\n{}\nevents-status-findings:\n{}\n",
-        normalize(&String::from_utf8_lossy(&untrusted_mcp.get_output().stderr)),
+        untrusted_expected,
         normalize(&serde_json::to_string_pretty(&untrusted_install_json["findings"]).unwrap()),
         normalize(&serde_json::to_string_pretty(&untrusted_check_json["findings"]).unwrap()),
         normalize(&serde_json::to_string_pretty(&untrusted_status_json["findings"]).unwrap()),
@@ -699,16 +731,32 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
             .unwrap()
             .is_none()
     );
+    let wrong_host_expected = normalize(&String::from_utf8_lossy(
+        &wrong_host_mcp.get_output().stderr,
+    ));
+    for addr in localhost_probe_addrs(wrong_host_proxy.port) {
+        write_client_config(&format!("tls://{addr}"));
+        let per_addr = client
+            .env
+            .run(&client.env.path(""), ["mcp", "check-ingress"])
+            .failure();
+        assert_eq!(
+            normalize_addr(
+                &String::from_utf8_lossy(&per_addr.get_output().stderr),
+                addr
+            ),
+            wrong_host_expected,
+            "every loopback address ({addr}) must reach TLS and reject the wrong hostname"
+        );
+    }
     failure_transcript.push_str(&format!(
         "=== hostname-mismatch ===\nmcp-check-ingress:\n{}events-status-findings:\n{}\n",
-        normalize(&String::from_utf8_lossy(
-            &wrong_host_mcp.get_output().stderr
-        )),
+        wrong_host_expected,
         normalize(&serde_json::to_string_pretty(&wrong_host_json["findings"]).unwrap()),
     ));
 
-    // 5. Plaintext / downgrade rejection (tls:// pointed directly at plain nats-server).
-    write_client_config(&format!("tls://localhost:{}", cluster.port()));
+    // 5. Plaintext / downgrade rejection (tls:// pointed at a plaintext NATS listener).
+    write_client_config(&plaintext_proxy.tls_url());
     let plaintext_mcp = client
         .env
         .run(&client.env.path(""), ["mcp", "check-ingress"])
@@ -747,9 +795,23 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
             .unwrap()
             .is_none()
     );
+    let plaintext_expected =
+        normalize(&String::from_utf8_lossy(&plaintext_mcp.get_output().stderr));
+    for addr in localhost_probe_addrs(plaintext_proxy.port) {
+        write_client_config(&format!("tls://{addr}"));
+        let per_addr = client
+            .env
+            .run(&client.env.path(""), ["mcp", "check-ingress"])
+            .failure();
+        assert_eq!(
+            normalize(&String::from_utf8_lossy(&per_addr.get_output().stderr)),
+            plaintext_expected,
+            "every loopback address ({addr}) must reach plaintext NATS and reject downgrade"
+        );
+    }
     failure_transcript.push_str(&format!(
         "=== plaintext-downgrade ===\nmcp-check-ingress:\n{}events-status-findings:\n{}\n",
-        normalize(&String::from_utf8_lossy(&plaintext_mcp.get_output().stderr)),
+        plaintext_expected,
         normalize(&serde_json::to_string_pretty(&plaintext_json["findings"]).unwrap()),
     ));
 
@@ -761,6 +823,15 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
         .env
         .run(&client.env.path(""), ["mcp", "check-ingress"])
         .failure();
+    for addr in localhost_probe_addrs(trusted_proxy.port) {
+        let error =
+            probe_tls_first(addr, "localhost", pki.ca_cert_path(), &unauthorized_seed).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            async_nats::ConnectErrorKind::AuthorizationViolation,
+            "every loopback address ({addr}) must reach TLS and reject the unauthorized NKey"
+        );
+    }
     failure_transcript.push_str(&format!(
         "=== unauthorized-nkey ===\nmcp-check-ingress:\n{}",
         normalize(&String::from_utf8_lossy(&unauth_mcp.get_output().stderr)),
