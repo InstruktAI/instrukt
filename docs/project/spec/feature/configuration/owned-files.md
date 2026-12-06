@@ -5,12 +5,22 @@ description: Machine-local secrets for every instrukt entry path, versioned owne
 
 ## What it is
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 instrukt keeps secret material on the computer that uses it and evolves its
 owned file shapes through versioned migrations. Interactive commands, hooks,
 receiver requests and scheduled ticks use the same protected secret source and
 migration rules. After an upgrade, a valid older project layer is read
 converted, and the machine's older documents are converted by
 `instrukt install`.
+<!-- change:company-yaml-committed-capabilities -->
+instrukt keeps secret material on the computer that uses it and evolves its
+owned file shapes through versioned migrations. Interactive commands, hooks,
+receiver requests and scheduled ticks use the same protected secret source and
+migration rules. After an upgrade, valid older committed repository documents
+(a project's `instrukt.yaml` and a company repository's `company.yaml`) are
+read converted in memory, and the machine's older documents are converted by
+`instrukt install`.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ## Canonical fields
 
@@ -50,6 +60,7 @@ resolves current and previous signing references at each request for rotation.
 
 ### Owned-shape migration
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 Owned file shapes are versioned and migrated when they change. The files
 instrukt owns on the machine, the global layer and company home documents
 among them, convert only at the upgrade boundary: `instrukt install`, and
@@ -92,6 +103,59 @@ refusing an older machine-owned document with the `instrukt install` door.
 Receiver inspection and signature rejection use the in-memory view; a verified
 valid delivery refuses an older machine-owned document rather than converting
 it.
+<!-- change:company-yaml-committed-capabilities -->
+Owned file shapes are versioned and migrated when they change. The files
+instrukt owns on the machine — the global layer and the machine's stores —
+convert only at the upgrade boundary: `instrukt install`, and
+`instrukt backup restore` into the live home
+(`project/instrukt/spec/feature/runner/module-installation`, which owns the
+backup taken before anything converts). Every other command, reading or
+writing, publication and ticks among them, refuses an older machine-owned
+document, naming the file, its version and the `instrukt install` door, and
+leaves it as found. The diagnostic reads — `instrukt status`,
+`instrukt events status`, `instrukt ticks status`, `instrukt config validate`
+and `instrukt install --check` — instead read it converted in memory, leave
+files and locks untouched, and report that `instrukt install` converts it.
+
+Committed repository configuration documents — a project's `instrukt.yaml` and a
+company repository's `company.yaml` — change only in a commit, as do the editor
+modelines and the repository's generated root `AGENTS.md`
+(`project/instrukt/spec/feature/publication/agent-entrypoints`).
+instrukt's pre-commit hook section converts an older valid committed
+configuration document (`instrukt.yaml` and, in a company repository,
+`company.yaml`) and stages it into the commit being made, and the
+`instrukt config` writing verbs a developer runs convert it in their checkout.
+Every other path — checkout and standalone skill rendering, the hooks that run
+after a commit, publication, installation convergence, `instrukt install`,
+canonical-branch fast-forward sync, host admission and ticks among them —
+converts a valid older committed document in memory and leaves the file on disk
+as committed so canonical-branch checkouts are never dirtied by host upgrades.
+`instrukt config validate` judges a committed document (`instrukt.yaml` or
+`company.yaml`) older than the binary's schema as converted in memory and
+reports its pending conversion as a notice, never a finding, so a release that
+knows a newer schema validates a repository that has not converted yet
+(`sdlc/policy/backward-compatibility-hygiene`: a shape read across a
+multi-version fleet moves once its slowest reader has caught up). Where a newer
+schema requires a field that cannot be invented during conversion (such as a
+connector's required `handle`), validation and rendering fail closed on the
+missing field rather than inventing a value.
+Every write to a configuration layer, a conversion or an
+`instrukt config` writing verb, keeps the document's text outside the top-level
+keys it changes, comments and formatting included. A conversion
+preserves supported user settings and writes atomically; a failed conversion leaves its source intact
+and reports the cause. Existing rejection of a configuration version newer
+than the binary remains the upgrade door. A document below its kind's baseline,
+the oldest schema version that kind is brought forward from (owned by each
+kind's schema declaration), is refused with an error that names the file and
+its version. A revision read during inspection names
+the bytes on disk. A revision-checked writing patch verifies those bytes under
+the configuration write lock, converting a committed repository document
+(`instrukt.yaml` or `company.yaml`) in the checkout and refusing an older
+machine-owned document with the `instrukt install` door.
+Receiver inspection and signature rejection use the in-memory view; a verified
+valid delivery refuses an older machine-owned document rather than converting
+it.
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 Migration preserves explicit module settings and configuration inheritance.
 An absent history setting follows the configuration owner

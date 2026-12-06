@@ -589,6 +589,7 @@ selects a bot actor.
 
 ### Company home documents
 
+<!-- planned-change:company-yaml-committed-capabilities -->
 A company home's `company.yaml` is a document of its own beside the two
 layers (`project/instrukt/spec/feature/configuration/company-homes`). It
 carries `schema_version`, `company` and the keys the layer rules permit in a
@@ -597,6 +598,17 @@ no layer: a read with `--company <name>` answers from that document alone. It
 is validated, patched, revision-checked and migrated like a layer document, and
 as a machine-owned file it converts only at the upgrade boundary
 (`project/instrukt/spec/feature/configuration/owned-files`).
+<!-- change:company-yaml-committed-capabilities -->
+A company home's `company.yaml` is a committed document of its own beside the
+two layers (`project/instrukt/spec/feature/configuration/company-homes`). It
+carries `schema_version`, `company` and the keys the layer rules permit in a
+company home; any other key there is a finding naming the key. It combines with
+no layer: a read with `--company <name>` answers from that document alone. It
+is validated, patched, revision-checked and migrated like a committed
+repository layer document, converting in the checkout through `pre-commit` and
+`instrukt config` writing verbs and in memory on read-only paths
+(`project/instrukt/spec/feature/configuration/owned-files`).
+<!-- /planned-change:company-yaml-committed-capabilities -->
 
 ### Effective configuration
 
