@@ -7,7 +7,7 @@ use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
 use common::nats::NatsServer;
 use common::nats_proxy::{NatsGate, Rule};
-use instrukt_runner::consumers::MAX_HANDLING_ATTEMPTS;
+use instrukt_runner::consumers::{MAX_HANDLING_ATTEMPTS, STALE_PENDING};
 use instrukt_runner::events::EventEnvelope;
 use instrukt_runner::transport::EventScope;
 use serde_json::json;
@@ -355,58 +355,53 @@ fn a_message_whose_attempts_ran_out_without_an_outcome_is_parked_from_the_server
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
 fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
-    // While parking the exhausted message fails, later work waits instead of
-    // being accepted or acknowledged.
-    let blocked = Computer::new();
-    let blocked_server = NatsServer::new();
-    let gate = NatsGate::new(&blocked_server);
-    blocked.config(&blocked_server, None);
-    blocked.reroute(&blocked_server.url, &gate.url);
-    blocked.subscribe("erp.invoice.*");
-    blocked.tick();
-    append(
-        &blocked_server,
-        &event(&blocked, "unparked", "erp.invoice.paid"),
-    );
-    append(
-        &blocked_server,
-        &event(&blocked, "later", "erp.invoice.paid"),
-    );
-    // Its attempts ran out and nothing parked it.
-    blocked_server.exhaust(
-        EventScope::Local.stream(),
-        &blocked.group(),
-        MAX_HANDLING_ATTEMPTS,
-    );
-    gate.set(Rule::Refuse(EventScope::Local.dead_letter_subject().into()));
-    blocked.tick();
-    let blocked_reader = blocked.reader(&blocked_server, EventScope::Local);
-    assert_eq!(
-        (
-            dead_letters(&blocked_server, EventScope::Local).len(),
-            logged(&blocked, "instrukt.system.event.dead_lettered").len(),
-            blocked.accepted(),
-            blocked_reader.position,
-            blocked_reader.in_flight,
-        ),
-        (0, 0, 0, 0, 1)
-    );
-
-    // Once parking succeeds, the exhausted message is parked and announced and
-    // only the later message is accepted.
     let computer = Computer::new();
     let server = NatsServer::new();
+    let gate = NatsGate::new(&server);
     computer.config(&server, None);
+    computer.reroute(&server.url, &gate.url);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     append(&server, &event(&computer, "unparked", "erp.invoice.paid"));
     append(&server, &event(&computer, "later", "erp.invoice.paid"));
+    // Its attempts ran out and nothing parked it.
     server.exhaust(
         EventScope::Local.stream(),
         &computer.group(),
         MAX_HANDLING_ATTEMPTS,
     );
+    // While parking the exhausted message fails, later work waits instead of
+    // being accepted or acknowledged.
+    gate.set(Rule::Refuse(EventScope::Local.dead_letter_subject().into()));
     computer.tick();
+    let blocked = computer.reader(&server, EventScope::Local);
+    assert_eq!(
+        (
+            dead_letters(&server, EventScope::Local).len(),
+            logged(&computer, "instrukt.system.event.dead_lettered").len(),
+            computer.accepted(),
+            blocked.position,
+            blocked.in_flight,
+        ),
+        (0, 0, 0, 0, 1)
+    );
+
+    // Once parking succeeds, the same reader parks and announces the exhausted
+    // message and then accepts only the later message.
+    gate.set(Rule::Pass);
+    let _running = support::Running::start(&computer);
+    common::wait_until(
+        "the exhausted message is parked and later work is accepted",
+        STALE_PENDING + std::time::Duration::from_secs(30),
+        || {
+            let reader = computer.reader(&server, EventScope::Local);
+            computer.accepted() == 1
+                && !dead_letters(&server, EventScope::Local).is_empty()
+                && !logged(&computer, "instrukt.system.event.dead_lettered").is_empty()
+                && reader.position >= 2
+                && reader.in_flight == 0
+        },
+    );
     let parked = dead_letters(&server, EventScope::Local);
     assert_eq!(
         (
@@ -431,9 +426,7 @@ fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    let reader = computer.reader(&server, EventScope::Local);
     assert_eq!(accepted, ["later"]);
-    assert_eq!((reader.position, reader.in_flight), (2, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
