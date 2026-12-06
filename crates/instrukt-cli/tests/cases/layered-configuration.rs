@@ -1253,18 +1253,15 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         ["install", "--module", "conversations", "--json"],
     )
     .success();
-    let migrated_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-        &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
-    )
-    .unwrap();
+    let migrated_global_text =
+        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
+    let migrated_global: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&migrated_global_text).unwrap();
     assert_eq!(
         migrated_global["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
     );
-    assert_eq!(migrated_global["modules"]["history"].as_bool(), Some(false));
-    assert!(migrated_global["modules"].get("events").is_none());
-    assert!(migrated_global["modules"].get("blueprint").is_none());
-    assert!(migrated_global["modules"].get("todos").is_none());
+    insta::assert_snapshot!("retire-migrated-global", migrated_global_text);
 
     // Patching the legacy project v7 migrates it 7 -> 8, stripping retired/misplaced keys
     // and pruning the emptied `requires` list while preserving `modules.todos` and `board`.
@@ -1281,18 +1278,14 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         ],
     )
     .success();
+    let migrated_project_text = legacy_repo.read("instrukt.yaml");
     let migrated_project: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&legacy_repo.read("instrukt.yaml")).unwrap();
+        serde_yaml_ng::from_str(&migrated_project_text).unwrap();
     assert_eq!(
         migrated_project["schema_version"].as_u64(),
         Some(PROJECT_SCHEMA_VERSION)
     );
-    assert_eq!(migrated_project["modules"]["todos"].as_bool(), Some(false));
-    assert!(migrated_project["modules"].get("events").is_none());
-    assert!(migrated_project["modules"].get("blueprint").is_none());
-    assert!(migrated_project["modules"].get("history").is_none());
-    assert!(migrated_project.get("requires").is_none());
-    assert_eq!(migrated_project["board"].as_str(), Some("acme/43"));
+    insta::assert_snapshot!("retire-migrated-project", migrated_project_text);
 
     // 2. Global v12 whose `modules:` contains only retired/misplaced keys prunes `modules:` completely.
     write_global(
@@ -1304,17 +1297,17 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         ["install", "--module", "conversations", "--json"],
     )
     .success();
-    let pruned_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-        &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
-    )
-    .unwrap();
+    let pruned_global_text =
+        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
+    let pruned_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(&pruned_global_text).unwrap();
     assert_eq!(
         pruned_global["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
     );
-    assert!(pruned_global.get("modules").is_none());
+    insta::assert_snapshot!("retire-pruned-global", pruned_global_text);
 
     // 3. Current schema (global 13, project 8) rejects retired keys and wrong-layer module keys.
+    use instrukt_core::config::FindingKind;
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
@@ -1322,24 +1315,22 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     );
     let global_findings =
         instrukt_core::config::validate(&home, &instrukt_core::config::Layer::Global).unwrap();
-    let global_kinds: Vec<(&str, instrukt_core::config::FindingKind)> = global_findings
-        .iter()
-        .map(|f| (f.key.as_str(), f.kind))
-        .collect();
-    assert!(global_kinds.contains(&(
-        "modules.events",
-        instrukt_core::config::FindingKind::UnknownKey
-    )));
-    assert!(global_kinds.contains(&(
-        "modules.blueprint",
-        instrukt_core::config::FindingKind::UnknownKey
-    )));
-    assert!(global_kinds.contains(&(
-        "modules.todos",
-        instrukt_core::config::FindingKind::NotPermittedInLayer
-    )));
-    env.run(env.home(), ["config", "validate", "--global"])
+    let global_kinds: Vec<FindingKind> = global_findings.iter().map(|f| f.kind).collect();
+    assert_eq!(
+        global_kinds,
+        vec![
+            FindingKind::UnknownKey,
+            FindingKind::UnknownKey,
+            FindingKind::NotPermittedInLayer,
+        ]
+    );
+    let global_validated = env
+        .run(env.home(), ["config", "validate", "--global"])
         .failure();
+    insta::assert_snapshot!(
+        "retire-current-global-validate",
+        stdout(&env, &global_validated)
+    );
 
     write_global(&env, "schema_version: 13\n");
     let invalid_proj = project(
@@ -1352,30 +1343,22 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         &instrukt_core::config::Layer::Project(invalid_proj.path().to_path_buf()),
     )
     .unwrap();
-    let proj_kinds: Vec<(&str, instrukt_core::config::FindingKind)> = proj_findings
-        .iter()
-        .map(|f| (f.key.as_str(), f.kind))
-        .collect();
-    assert!(proj_kinds.contains(&(
-        "modules.events",
-        instrukt_core::config::FindingKind::UnknownKey
-    )));
-    assert!(proj_kinds.contains(&(
-        "modules.blueprint",
-        instrukt_core::config::FindingKind::UnknownKey
-    )));
-    assert!(proj_kinds.contains(&(
-        "modules.history",
-        instrukt_core::config::FindingKind::NotPermittedInLayer
-    )));
-    assert!(proj_kinds.contains(&(
-        "requires.0",
-        instrukt_core::config::FindingKind::InvalidValue
-    )));
-    assert!(proj_kinds.contains(&(
-        "requires.1",
-        instrukt_core::config::FindingKind::InvalidValue
-    )));
-    env.run(invalid_proj.path(), ["config", "validate"])
+    let proj_kinds: Vec<FindingKind> = proj_findings.iter().map(|f| f.kind).collect();
+    assert_eq!(
+        proj_kinds,
+        vec![
+            FindingKind::UnknownKey,
+            FindingKind::UnknownKey,
+            FindingKind::NotPermittedInLayer,
+            FindingKind::InvalidValue,
+            FindingKind::InvalidValue,
+        ]
+    );
+    let proj_validated = env
+        .run(invalid_proj.path(), ["config", "validate"])
         .failure();
+    insta::assert_snapshot!(
+        "retire-current-project-validate",
+        stdout(&env, &proj_validated)
+    );
 }
