@@ -28,7 +28,7 @@ Move one hosted company cleanly from a source host box to a destination host box
 
 2. **Quiesce and disable the source guest (mandatory single cut point for both modes).**
    - While still live, do a quick warm check that destination prerequisites and any required backup credentials / age private identity are on hand to keep downtime brief.
-   - Stop **and disable** the source guest's `instrukt` runner service (including its OS boot/wake-up service registration so reboots or ticks cannot restart it) and stop its agent runtime service cleanly. Wait for in-flight turns to drain or stop, and verify no `instrukt` runner, connector, or runtime process is running inside the source guest (`general/principle/grounding`).
+   - Stop **and disable** both the source guest's `instrukt` runner service (including its OS boot/wake-up service registrations so reboots or ticks cannot restart it) and its agent runtime service cleanly. Wait for in-flight turns to drain or stop, and verify no `instrukt` runner, connector, or agent runtime process is running inside the source guest (`general/principle/grounding`).
    - Do **not** delete the source guest; keep it stopped and disabled as the pre-cutover rollback point.
 
 3. **Finalize git work and capture the quiesced source state (from the single cut point).**
@@ -46,8 +46,9 @@ Move one hosted company cleanly from a source host box to a destination host box
    - **Reconstruct git checkouts without overwriting local files:** Clone the company repository and project repositories to their target HEADs into clean staging paths or initialize remotes cleanly so restored gitignored local files (`company.yaml`, `secrets.env`, `.instrukt/`) inside `~/.instrukt/companies/<key>/` remain intact; confirm `git status` shows clean tracked trees matching the recorded HEAD commits.
 
 5. **Converge the destination guest and cut over.**
-   - Re-verify on the source host box that the source guest's runner and runtime remain stopped and disabled (zero chance of dual-active connectors).
-   - Inside the destination guest, adopt and publish doctrine repositories (`instrukt sync`), validate configuration (`instrukt config validate`), and run `instrukt install` (which converges and starts/restarts the managed runner service when connectors are declared) followed by an installation check. Confirm zero findings.
+   - Re-verify on the source host box that both the source guest's `instrukt` runner (and its OS boot/wake-up registrations) and its agent runtime service remain stopped and disabled (zero chance of dual-active connectors).
+   - Inside the destination guest, enable and start the agent runtime service first and confirm it is reachable locally (while the `instrukt` runner and connectors remain stopped so no company messages are handled yet).
+   - Inside the destination guest, adopt and publish doctrine repositories (`instrukt sync`), validate configuration (`instrukt config validate`), and run `instrukt install` (which converges the runtime project against the running runtime and starts/restarts the managed runner service and connectors) followed by an installation check. Confirm zero findings.
    - Verify `instrukt events status` reports every company connector connected and healthy, and re-link the operator's remote runtime UI to the destination guest (plus any technical company owner's direct link).
 
 6. **Verify transferred state and live operation, then retire the source guest.**
