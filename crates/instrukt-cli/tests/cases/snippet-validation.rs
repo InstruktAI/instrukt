@@ -192,6 +192,10 @@ fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
 fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong() {
     let env = TestEnv::new();
     let repo = project(&env);
+    repo.write(
+        "instrukt.yaml",
+        "schema_version: 6\nproject: demo\ncompany_repository: true\nmodules: {todos: false}\n",
+    );
     valid_tree(&repo);
     let clean = validate(&env, &repo, &[]);
     assert!(clean.success, "{}{}", clean.out, clean.err);
@@ -385,10 +389,11 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
     );
     repo.write(
         "docs/project/concept/way.md",
-        &snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n- acme/principle/session\n",
-        ),
+        &referring("concept", "- project/demo/concept/dependency\n", ""),
+    )
+    .write(
+        "docs/project/concept/dependency.md",
+        &referring("concept", "- acme/principle/session\n", ""),
     )
     .write(
         "docs/project/index.yaml",
