@@ -30,7 +30,12 @@ static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
 };
 static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
 
-fn selection_after_mark(model: Option<&str>, expired: bool) -> anyhow::Result<(String, String)> {
+fn check_first_eligible(
+    model: Option<&str>,
+    expired: bool,
+    profile_index: usize,
+    model_index: usize,
+) -> anyhow::Result<()> {
     install_runtime_declarations(&RUNTIMES);
     let dir = fsx::temp_dir(&tempfile::Builder::new())?;
     let home = Home::at_user_home(dir.path().to_path_buf());
@@ -65,32 +70,31 @@ fn selection_after_mark(model: Option<&str>, expired: bool) -> anyhow::Result<(S
         },
     ];
     let selected = selections(&config, &home, &order, if expired { expiry } else { now })?;
-    Ok((selected[0].profile.to_string(), selected[0].model.clone()))
+    let expected_profile = &order[profile_index].agent;
+    let expected_model =
+        agents["profiles"][expected_profile.as_str()]["strong"][model_index]["model"]
+            .as_str()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "missing model {model_index} for fixture profile {expected_profile}"
+                )
+            })?;
+    assert_eq!(&selected[0].profile, expected_profile);
+    assert_eq!(selected[0].model, expected_model);
+    Ok(())
 }
 
 #[test]
 fn restricted_model_falls_through_its_own_profiles_chain_first() -> anyhow::Result<()> {
-    assert_eq!(
-        selection_after_mark(Some("claude-sonnet-5-5"), false)?,
-        ("claude".into(), "claude-opus-5-5".into())
-    );
-    Ok(())
+    check_first_eligible(Some("claude-sonnet-5-5"), false, 0, 1)
 }
 
 #[test]
 fn restricted_profile_falls_through_to_the_next_profile() -> anyhow::Result<()> {
-    assert_eq!(
-        selection_after_mark(None, false)?,
-        ("codex".into(), "gpt-6.1-sol".into())
-    );
-    Ok(())
+    check_first_eligible(None, false, 1, 0)
 }
 
 #[test]
 fn model_restriction_expires_at_equality() -> anyhow::Result<()> {
-    assert_eq!(
-        selection_after_mark(Some("claude-sonnet-5-5"), true)?,
-        ("claude".into(), "claude-sonnet-5-5".into())
-    );
-    Ok(())
+    check_first_eligible(Some("claude-sonnet-5-5"), true, 0, 0)
 }
