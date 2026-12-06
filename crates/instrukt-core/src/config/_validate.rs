@@ -1074,25 +1074,49 @@ connectors:
         assert!(findings.is_empty(), "{findings:?}");
 
         let parsed = super::super::_company::connectors(valid.get("connectors")).unwrap();
-        assert_eq!(parsed.len(), 2);
-        let first = parsed.iter().find(|c| c.key == "slack").unwrap();
-        assert_eq!(first.handle, "@agent");
-        assert_eq!(first.purpose, None);
-        assert_eq!(first.kind, "slack");
-        assert_eq!(first.role.as_str(), "company-agent");
-        assert_eq!(first.admit, super::super::ConnectorAdmit::Members);
-        assert_eq!(
-            first.session_scope,
-            super::super::SessionScope::Conversation
-        );
-
-        let second = parsed.iter().find(|c| c.key == "second").unwrap();
-        assert_eq!(second.handle, "@coder");
-        assert_eq!(second.purpose.as_deref(), Some("Coding assistance"));
-        assert_eq!(second.kind, "slack");
-        assert_eq!(second.role.as_str(), "company-agent");
-        assert_eq!(second.admit, super::super::ConnectorAdmit::AdminsOnly);
-        assert_eq!(second.session_scope, super::super::SessionScope::Company);
+        insta::assert_debug_snapshot!(parsed, @r#"
+        [
+            DeclaredConnector {
+                key: "slack",
+                handle: "@agent",
+                purpose: None,
+                kind: "slack",
+                role: RoleName(
+                    "company-agent",
+                ),
+                admit: Members,
+                session_scope: Conversation,
+                entry: Mapping {
+                    "handle": String("@agent"),
+                    "app_token": String("${APP_A}"),
+                    "bot_token": String("${BOT_A}"),
+                },
+            },
+            DeclaredConnector {
+                key: "second",
+                handle: "@coder",
+                purpose: Some(
+                    "Coding assistance",
+                ),
+                kind: "slack",
+                role: RoleName(
+                    "company-agent",
+                ),
+                admit: AdminsOnly,
+                session_scope: Company,
+                entry: Mapping {
+                    "kind": String("slack"),
+                    "handle": String("@coder"),
+                    "purpose": String("Coding assistance"),
+                    "role": String("company-agent"),
+                    "admit": String("admins_only"),
+                    "session_scope": String("company"),
+                    "app_token": String("${APP_B}"),
+                    "bot_token": String("${BOT_B}"),
+                },
+            },
+        ]
+        "#);
 
         // Unknown kind, invalid admit/session_scope, and retired reply_mode are reported at their paths.
         let invalid = current_document(

@@ -156,13 +156,9 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
         .success();
     let company_notice = String::from_utf8_lossy(&company_validated.get_output().stderr)
         .replace(company_yaml.to_str().unwrap(), "[COMPANY]");
-    assert!(
-        company_notice.contains("schema_version 7 inspected as 8"),
-        "expected v7->v8 inspection notice, got:\n{company_notice}"
-    );
-    assert!(
-        company_notice.contains("next writing command"),
-        "expected committed-layer conversion notice, got:\n{company_notice}"
+    insta::assert_snapshot!(
+        company_notice.trim_end(),
+        @"instrukt: [COMPANY]: schema_version 7 inspected as 8; file migrates on the next writing command"
     );
     assert_eq!(
         std::fs::read_to_string(&company_yaml).unwrap(),

@@ -276,10 +276,9 @@ fn a_companys_secrets_stay_out_of_its_repository() {
     let untracked = env
         .run(&env.path(""), ["config", "validate", "--company", "acme"])
         .failure();
-    let untracked_out = stdout(&untracked).replace(base.trim_end_matches('/'), "[TMP]");
-    assert!(
-        untracked_out.contains("company.yaml: repository:"),
-        "expected untracked company.yaml finding, got:\n{untracked_out}"
+    insta::assert_snapshot!(
+        stdout(&untracked).replace(base.trim_end_matches('/'), "[TMP]"),
+        @"[TMP]/home/.instrukt/companies/acme/company.yaml: repository: the home's repository does not track it; stage `company.yaml` and commit"
     );
     env.git(&dir, ["add", "-A"]);
     insta::assert_snapshot!(env.git(&dir, ["diff", "--cached", "--name-only"]), @r"
@@ -310,10 +309,9 @@ fn a_companys_secrets_stay_out_of_its_repository() {
     let ignored = env
         .run(&env.path(""), ["config", "validate", "--company", "acme"])
         .failure();
-    let ignored_out = stdout(&ignored).replace(base.trim_end_matches('/'), "[TMP]");
-    assert!(
-        ignored_out.contains("company.yaml: repository:") && ignored_out.contains(".gitignore"),
-        "expected tracked-but-ignored company.yaml finding, got:\n{ignored_out}"
+    insta::assert_snapshot!(
+        stdout(&ignored).replace(base.trim_end_matches('/'), "[TMP]"),
+        @"[TMP]/home/.instrukt/companies/acme/company.yaml: repository: the home's repository ignores it in `.gitignore`; remove `/company.yaml` from `.gitignore` and commit"
     );
     std::fs::write(dir.join(".gitignore"), &ignore_before).unwrap();
     env.run(&env.path(""), ["config", "validate", "--company", "acme"])
@@ -649,14 +647,7 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
         )
         .success(),
     );
-    assert!(
-        schema.contains("handle"),
-        "schema missing handle:\n{schema}"
-    );
-    assert!(
-        schema.contains("purpose"),
-        "schema missing purpose:\n{schema}"
-    );
+    insta::assert_snapshot!("company-ch7-connectors-schema", schema);
 
     let patch = |yaml: &str| {
         let rev = stdout(
@@ -696,36 +687,38 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
         &env.run(&here, ["config", "get", "--company", "acme", "connectors"])
             .success(),
     );
-    assert!(read.contains("@acme"), "{read}");
-    assert!(read.contains("General team assistant"), "{read}");
+    insta::assert_snapshot!(read, @r"
+    slack:
+      handle: '@acme'
+      app_token: ${SLACK_APP_TOKEN}
+      bot_token: ${SLACK_BOT_TOKEN}
+      purpose: General team assistant
+    ");
 
     // Refused via `config patch`: missing handle, blank handle, multiline handle, blank purpose.
+    let home = env.instrukt_home().display().to_string();
     let missing_handle = patch(
         "connectors: {ops: {kind: slack, app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}'}}",
     )
     .failure();
-    assert!(
-        stderr(&missing_handle).contains("connectors.ops.handle"),
-        "{}",
-        stderr(&missing_handle)
+    insta::assert_snapshot!(
+        stderr(&missing_handle).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.ops.handle: missing; the channel handle people address for this connector (for example `@agent`)"
     );
     let blank_handle = patch("connectors: {slack: {handle: '   '}}").failure();
-    assert!(
-        stderr(&blank_handle).contains("connectors.slack.handle"),
-        "{}",
-        stderr(&blank_handle)
+    insta::assert_snapshot!(
+        stderr(&blank_handle).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: expected a non-blank single-line channel handle"
     );
     let multiline_handle = patch("connectors: {slack: {handle: \"@acme\\n@other\"}}").failure();
-    assert!(
-        stderr(&multiline_handle).contains("connectors.slack.handle"),
-        "{}",
-        stderr(&multiline_handle)
+    insta::assert_snapshot!(
+        stderr(&multiline_handle).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: expected a non-blank single-line channel handle"
     );
     let blank_purpose = patch("connectors: {slack: {purpose: '   '}}").failure();
-    assert!(
-        stderr(&blank_purpose).contains("connectors.slack.purpose"),
-        "{}",
-        stderr(&blank_purpose)
+    insta::assert_snapshot!(
+        stderr(&blank_purpose).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.purpose: expected a non-blank description of what this agent handles"
     );
 
     // Direct invalid write to `company.yaml`: `config validate --company` reports the
@@ -750,14 +743,8 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
     let validated = env
         .run(&here, ["config", "validate", "--company", "acme"])
         .failure();
-    let out = stdout(&validated);
-    let handle_lines: Vec<&str> = out
-        .lines()
-        .filter(|line| line.contains("connectors.slack.handle"))
-        .collect();
-    assert_eq!(
-        handle_lines.len(),
-        1,
-        "expected exactly one handle finding without duplication from rendering, got:\n{out}"
+    insta::assert_snapshot!(
+        stdout(&validated).replace(&home, "[INSTRUKT_HOME]"),
+        @"[INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)"
     );
 }

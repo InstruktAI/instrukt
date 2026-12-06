@@ -377,37 +377,6 @@ webhooks:
     skills(&env, &repo, &[]).success();
     let skill = repo.read(SKILL);
     insta::assert_snapshot!("company_plugin_capabilities_skill", &skill);
-    assert!(skill.contains("## Company Capabilities"));
-    assert!(
-        skill
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .contains("computed Company Capabilities directory")
-    );
-    assert!(skill.contains("admit `admins_only`"));
-    assert!(skill.contains("`https://erp.example.com/api/v2/mcp`"));
-    for forbidden in [
-        "OPS_APP_TOKEN",
-        "OPS_BOT_TOKEN",
-        "ANNA_ERP_KEY",
-        "ERP_WEBHOOK_SECRET",
-        "session_scope",
-        "context_messages",
-        "speaker_login",
-        "sign-in",
-        "webhooks",
-        "profiles",
-        "credentials",
-        "company.yaml",
-        "instrukt config",
-        "~/.instrukt",
-    ] {
-        assert!(
-            !skill.contains(forbidden),
-            "SKILL.md leaked excluded/host token `{forbidden}`:\n{skill}"
-        );
-    }
 
     let v0 = version(&repo);
 
@@ -421,10 +390,7 @@ webhooks:
     );
     skills(&env, &repo, &[]).success();
     assert_eq!(version(&repo), [v0[0], v0[1], v0[2] + 1]);
-    assert!(
-        repo.read(SKILL)
-            .contains("Deployments, incidents, and releases")
-    );
+    assert_ne!(repo.read(SKILL), skill);
     let v1 = version(&repo);
 
     // Changing an excluded field leaves SKILL.md and the plugin version unchanged.
@@ -446,7 +412,7 @@ webhooks:
     repo.write("company.yaml", "schema_version: 8\ncompany: wrong\n");
     let before_invalid = untouched(&repo);
     let invalid_out = printed(&skills(&env, &repo, &[]).code(1));
-    assert!(invalid_out.contains("company.yaml"), "{invalid_out}");
+    insta::assert_snapshot!("company_plugin_capabilities_invalid", invalid_out);
     assert_eq!(before_invalid.changed(), Vec::<std::path::PathBuf>::new());
     assert_eq!(repo.read(SKILL), skill_before);
     assert_eq!(repo.read(CATALOG), catalog_before);
@@ -455,7 +421,7 @@ webhooks:
     std::fs::remove_file(repo.path().join("company.yaml")).unwrap();
     let before_absent = untouched(&repo);
     let absent_out = printed(&skills(&env, &repo, &[]).code(1));
-    assert!(absent_out.contains("company.yaml"), "{absent_out}");
+    insta::assert_snapshot!("company_plugin_capabilities_absent", absent_out);
     assert_eq!(before_absent.changed(), Vec::<std::path::PathBuf>::new());
     assert_eq!(repo.read(SKILL), skill_before);
     assert_eq!(repo.read(CATALOG), catalog_before);
@@ -466,7 +432,7 @@ webhooks:
     std::os::unix::fs::symlink(&outside, repo.path().join("company.yaml")).unwrap();
     let before_symlink = untouched(&repo);
     let symlink_out = printed(&skills(&env, &repo, &[]).code(1));
-    assert!(symlink_out.contains("symbolic link"), "{symlink_out}");
+    insta::assert_snapshot!("company_plugin_capabilities_symlink", symlink_out);
     assert_eq!(before_symlink.changed(), Vec::<std::path::PathBuf>::new());
     assert_eq!(repo.read(SKILL), skill_before);
     assert_eq!(repo.read(CATALOG), catalog_before);

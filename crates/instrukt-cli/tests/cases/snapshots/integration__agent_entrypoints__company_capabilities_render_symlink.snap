@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/agent-entrypoints.rs
+expression: combined(&symlink_render)
+---
+company.yaml: is a symbolic link, and nothing is read through a link; replace it with the regular file itself; fix or commit a valid `company.yaml`; the file is left as it is until then
+instrukt: the findings above leave their files as they were; fix them and run `instrukt docs render` again

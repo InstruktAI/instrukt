@@ -1271,7 +1271,9 @@ mod tests {
                 .unwrap()
                 .expect("v7 company document converts in a company repository");
         let text = String::from_utf8(converted).unwrap();
-        assert!(text.contains("schema_version: 8\n"));
-        assert!(!text.contains("yaml-language-server"));
+        insta::assert_snapshot!(text, @r"
+        schema_version: 8
+        company: acme
+        ");
     }
 }
