@@ -728,12 +728,14 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
         KeyedOutcome,
     };
     use instrukt_runner::state::RunnerState;
-    use instrukt_runner::transport::{CONVERSATIONS_SUBJECT, EventTransport};
+    use instrukt_runner::transport::{CONVERSATIONS_STREAM, CONVERSATIONS_SUBJECT, EventTransport};
     use tokio::sync::{Notify, watch};
+
+    type AttemptGates = HashMap<(String, u64), Arc<Notify>>;
 
     struct TestKeyedHandler {
         events: Arc<Mutex<Vec<(String, String, u64)>>>,
-        gates: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+        gates: Arc<Mutex<AttemptGates>>,
         entered: Arc<Mutex<Vec<String>>>,
         retry_once_id: String,
         retried: Arc<Mutex<bool>>,
@@ -759,7 +761,12 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
                 let key = value["key"].as_str().unwrap().to_owned();
                 let id = value["id"].as_str().unwrap().to_owned();
                 self.entered.lock().unwrap().push(id.clone());
-                let gate = self.gates.lock().unwrap().get(&id).cloned();
+                let gate = self
+                    .gates
+                    .lock()
+                    .unwrap()
+                    .get(&(id.clone(), delivery.delivered))
+                    .cloned();
                 if let Some(gate) = gate {
                     gate.notified().await;
                 }
@@ -771,7 +778,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
                     let mut retried = self.retried.lock().unwrap();
                     if !*retried {
                         *retried = true;
-                        return KeyedOutcome::RetryAfter(Duration::from_millis(600));
+                        return KeyedOutcome::RetryAfter(Duration::from_secs(120));
                     }
                 }
                 KeyedOutcome::Ack
@@ -798,12 +805,22 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
     let mut config = KeyedConsumerConfig::conversations();
     assert!(matches!(config.mode(), DeliveryMode::Keyed { .. }));
     config.ack_wait = Duration::from_secs(3);
+    config.controlled_clock = true;
+
+    let clock_now = Arc::new(Mutex::new(
+        "2030-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
+    ));
+    let clock_reader = Arc::clone(&clock_now);
+    let clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync> =
+        Arc::new(move || *clock_reader.lock().unwrap());
 
     let events = Arc::new(Mutex::new(Vec::new()));
     let entered = Arc::new(Mutex::new(Vec::new()));
     let gate_a1 = Arc::new(Notify::new());
+    let gate_a3 = Arc::new(Notify::new());
     let mut gates = HashMap::new();
-    gates.insert("a1".to_owned(), Arc::clone(&gate_a1));
+    gates.insert(("a1".to_owned(), 1), Arc::clone(&gate_a1));
+    gates.insert(("a3".to_owned(), 1), Arc::clone(&gate_a3));
     let handler: Arc<dyn KeyedHandler> = Arc::new(TestKeyedHandler {
         events: Arc::clone(&events),
         gates: Arc::new(Mutex::new(gates)),
@@ -822,7 +839,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
     )
     .unwrap();
     consumer.prepare().unwrap();
-    let handle = consumer.start(Arc::new(jiff::Timestamp::now)).unwrap();
+    let handle = consumer.start(clock).unwrap();
 
     let publish = |id: &str, key: &str| {
         let payload = serde_json::json!({ "id": id, "key": key }).to_string();
@@ -871,27 +888,50 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
     }
 
     // 2. When a3 enters delayed RetryAfter backoff, key-a's slot releases
-    // immediately so newer ready a4 completes ahead of a3's redelivery.
+    // immediately so queued ready a4 completes ahead of a3's redelivery
+    // (driven deterministically via the controlled clock, no wall-clock race).
     publish("a3", "key-a");
+    common::wait_until("a3 enters handler", Duration::from_secs(10), || {
+        entered.lock().unwrap().iter().any(|id| id == "a3")
+    });
+    publish("a4", "key-a");
     common::wait_until(
-        "a3 completes its first attempt into RetryAfter",
+        "a4 pulled and queued behind active a3",
+        Duration::from_secs(10),
+        || {
+            server
+                .reader(CONVERSATIONS_STREAM, "company-conversations-test-computer")
+                .is_some_and(|reader| reader.in_flight == 2)
+        },
+    );
+    assert!(
+        !entered.lock().unwrap().iter().any(|id| id == "a4"),
+        "a4 must stay queued while a3's first attempt is still active"
+    );
+    gate_a3.notify_one();
+    common::wait_until(
+        "a4 completes while a3 waits in RetryAfter backoff",
+        Duration::from_secs(10),
+        || events.lock().unwrap().iter().any(|(_, id, _)| id == "a4"),
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, id, d)| id == "a3" && *d == 2),
+        "a3 must not redeliver before its controlled-clock retry delay elapses"
+    );
+    *clock_now.lock().unwrap() += jiff::SignedDuration::from_secs(121);
+    common::wait_until(
+        "a3 succeeds on redelivery once controlled clock advances past backoff",
         Duration::from_secs(10),
         || {
             events
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(_, id, d)| id == "a3" && *d == 1)
-        },
-    );
-    publish("a4", "key-a");
-    common::wait_until(
-        "a4 completes and a3 succeeds on redelivery",
-        Duration::from_secs(10),
-        || {
-            let log = events.lock().unwrap();
-            log.iter().any(|(_, id, _)| id == "a4")
-                && log.iter().any(|(_, id, d)| id == "a3" && *d == 2)
+                .any(|(_, id, d)| id == "a3" && *d == 2)
         },
     );
     let log = events.lock().unwrap();
