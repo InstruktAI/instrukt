@@ -34,7 +34,7 @@ restart, then check the logs` is directive. One string reaching a human and an
   defect.** If code changes and a current snippet does not, the change updates it
   or marks it pending. Pending state and its clearing on delivery are
   `general/principle/documentation-first-development`; the carriers
-  are `general/procedure/doc-snippet-authoring`.
+  are `general/procedure/pending-snippet-carriers`.
 - **A limit found is recorded with its contract.** A limit of a current contract
   that investigation or review uncovers is recorded by the session that found it,
   in the owning snippet: a spec's `Known caveats`, or a design's `Failure modes`

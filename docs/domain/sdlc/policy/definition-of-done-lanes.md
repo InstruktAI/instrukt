@@ -660,7 +660,7 @@ own description does not satisfy this check.
 **Procedure composition check.** When a changed procedure carries root
 frontmatter, or its subscriptions or Required reads changed, the reviewer reads
 the frontmatter of every other procedure in the corpus, pending ones included,
-and applies what `general/procedure/doc-snippet-authoring` requires of a
+and applies what `general/procedure/procedure-composition` requires of a
 procedure a session is started into:
 its role is declared by no other procedure, an event or trigger whose
 responsibility a standing role already carries is a route in that role's entry
@@ -678,7 +678,7 @@ Do not use `instrukt todo show <slug>` 404 as evidence that a pending snippet is
 undeliverable.
 
 **Project extension-point check.** For each changed general procedure, ask the
-authoring rule's question (`general/procedure/doc-snippet-authoring`): does
+authoring rule's question (`general/procedure/index-curation`): does
 this procedure have to behave differently per project? If it does, it declares
 a named extension point with its purpose, carries no project-specific content,
 and reports when a run finds no project fill. For each changed project fill,
