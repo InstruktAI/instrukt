@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/company-plugin.rs
+expression: symlink_out
+---
+company.yaml: a symbolic link, and nothing of a skill or its catalog is read, written or removed through one; replace it with what it points to
+instrukt: the findings above left every skill and the catalog as they were; fix them and run `instrukt docs skills` again

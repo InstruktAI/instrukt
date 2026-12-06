@@ -1090,34 +1090,7 @@ webhooks:
 
     let rendered = repo.git(["show", "HEAD:AGENTS.md"]);
     insta::assert_snapshot!("company_capabilities_agents", rendered);
-    assert_eq!(repo.git(["status", "--porcelain"]), "");
-
-    // Projected fields (`admit`, service URLs) are included; excluded secret,
-    // auth, channel-internal, webhook, profile, and credential fields never appear.
-    assert!(rendered.contains("admit `admins_only`"));
-    assert!(rendered.contains("`https://erp.example.com/api/v2/mcp`"));
-    assert!(rendered.contains("`https://crm.example.com/mcp`"));
-    for forbidden in [
-        "OPS_APP_TOKEN",
-        "OPS_BOT_TOKEN",
-        "SLACK_APP_TOKEN",
-        "SLACK_BOT_TOKEN",
-        "CRM_LOGIN",
-        "ANNA_ERP_KEY",
-        "ERP_WEBHOOK_SECRET",
-        "session_scope",
-        "context_messages",
-        "speaker_login",
-        "sign-in",
-        "webhooks",
-        "profiles",
-        "credentials",
-    ] {
-        assert!(
-            !rendered.contains(forbidden),
-            "AGENTS.md leaked excluded token `{forbidden}`:\n{rendered}"
-        );
-    }
+    assert!(repo.git(["status", "--porcelain"]).is_empty());
 
     // A clone with no secrets.env renders byte-identical AGENTS.md offline.
     let remote = env.bare_remote("company-acme-cap");
@@ -1136,35 +1109,36 @@ webhooks:
         "schema_version: 8\ncompany: acme\nmembers:\n  anna:\n    name: Anna Bakker\n    email: anna@acme.example\n",
     );
     env.run(repo.path(), ["docs", "render"]).success();
-    let members_only = repo.read("AGENTS.md");
-    assert!(members_only.contains("## Company Capabilities"));
-    assert!(members_only.contains("### Company People"));
-    assert!(!members_only.contains("### Live Agents and Channels"));
-    assert!(!members_only.contains("### Connected Services"));
+    insta::assert_snapshot!(
+        "company_capabilities_agents_members_only",
+        repo.read("AGENTS.md")
+    );
 
     // All-empty omission: no connectors, mcp, or members omits the section completely.
     repo.write("company.yaml", "schema_version: 8\ncompany: acme\n");
     env.run(repo.path(), ["docs", "render"]).success();
-    let all_empty = repo.read("AGENTS.md");
-    assert!(!all_empty.contains("## Company Capabilities"));
+    insta::assert_snapshot!("company_capabilities_agents_empty", repo.read("AGENTS.md"));
+
+    let committed_schema_version = |repo: &Repo| -> Option<u64> {
+        let parsed: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&repo.git(["show", "HEAD:company.yaml"])).unwrap();
+        parsed["schema_version"].as_u64()
+    };
 
     // Pre-commit converts v7 company.yaml when staged directly.
     repo.write("company.yaml", "schema_version: 7\ncompany: acme\n");
     commit_through_hook(&env, &repo, "staged v7 company.yaml");
-    assert!(
-        repo.git(["show", "HEAD:company.yaml"])
-            .contains("schema_version: 8")
+    assert_eq!(
+        committed_schema_version(&repo),
+        Some(instrukt_core::config::COMPANY_SCHEMA_VERSION)
     );
-    assert_eq!(repo.git(["status", "--porcelain"]), "");
+    assert!(repo.git(["status", "--porcelain"]).is_empty());
 
     // Pre-commit also converts an unstaged v7 company.yaml during a docs/project/ commit.
     repo.write("company.yaml", "schema_version: 7\ncompany: acme\n");
     repo.git(["add", "company.yaml"]);
     repo.git(["commit", "--no-verify", "--quiet", "-m", "seed v7 company"]);
-    assert!(
-        repo.git(["show", "HEAD:company.yaml"])
-            .contains("schema_version: 7")
-    );
+    assert_eq!(committed_schema_version(&repo), Some(7));
     repo.write(
         "docs/project/concept/company.md",
         &snippet("concept", "Acme Updated", "", &[]),
@@ -1177,11 +1151,11 @@ webhooks:
         "edit docs while company.yaml is v7",
     ]);
     env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
-    assert!(
-        repo.git(["show", "HEAD:company.yaml"])
-            .contains("schema_version: 8")
+    assert_eq!(
+        committed_schema_version(&repo),
+        Some(instrukt_core::config::COMPANY_SCHEMA_VERSION)
     );
-    assert_eq!(repo.git(["status", "--porcelain"]), "");
+    assert!(repo.git(["status", "--porcelain"]).is_empty());
 
     // Invalid v7 company.yaml (connector lacking handle) fails closed in pre-commit:
     // leaves company.yaml intact at v7 and AGENTS.md unchanged.
@@ -1192,34 +1166,40 @@ webhooks:
     let hook_run = env
         .run(repo.path(), ["hooks", "run", "pre-commit"])
         .success();
-    let hook_err = shown(&env, &hook_run.get_output().stderr);
-    assert!(
-        hook_err.contains("refused; nothing was written")
-            && hook_err.contains("connectors.slack.handle"),
-        "{hook_err}"
+    insta::assert_snapshot!(
+        "company_capabilities_pre_commit_invalid_v7_err",
+        shown(&env, &hook_run.get_output().stderr)
     );
     let hook_status = stdout(&env, &env.run(repo.path(), ["hooks", "status"]).success());
-    assert!(
-        hook_status.contains("connectors.slack.handle"),
-        "expected recorded pre-commit failure in hooks status:\n{hook_status}"
+    insta::assert_snapshot!(
+        "company_capabilities_pre_commit_invalid_v7_status",
+        hook_status.replace(&repo.head(), "[SHA]")
     );
     assert_eq!(repo.read("company.yaml"), invalid_v7);
     assert_eq!(repo.read("AGENTS.md"), before_agents);
 
+    let combined = |assert: &assert_cmd::assert::Assert| {
+        format!(
+            "{}{}",
+            stdout(&env, assert),
+            shown(&env, &assert.get_output().stderr)
+        )
+    };
+
     // Fail-closed on invalid v8, absent, and symlinked company.yaml without mutating AGENTS.md.
     repo.write("company.yaml", "schema_version: 8\ncompany: wrong-key\n");
     let invalid_render = env.run(repo.path(), ["docs", "render"]).failure();
-    assert!(
-        stdout(&env, &invalid_render).contains("company.yaml")
-            || shown(&env, &invalid_render.get_output().stderr).contains("company.yaml")
+    insta::assert_snapshot!(
+        "company_capabilities_render_invalid_v8",
+        combined(&invalid_render)
     );
     assert_eq!(repo.read("AGENTS.md"), before_agents);
 
     std::fs::remove_file(repo.path().join("company.yaml")).unwrap();
     let absent_render = env.run(repo.path(), ["docs", "render"]).failure();
-    assert!(
-        stdout(&env, &absent_render).contains("company.yaml")
-            || shown(&env, &absent_render.get_output().stderr).contains("company.yaml")
+    insta::assert_snapshot!(
+        "company_capabilities_render_absent",
+        combined(&absent_render)
     );
     assert_eq!(repo.read("AGENTS.md"), before_agents);
 
@@ -1227,14 +1207,15 @@ webhooks:
     std::fs::write(&outside, "schema_version: 8\ncompany: acme\n").unwrap();
     std::os::unix::fs::symlink(&outside, repo.path().join("company.yaml")).unwrap();
     let symlink_render = env.run(repo.path(), ["docs", "render"]).failure();
-    assert!(
-        stdout(&env, &symlink_render).contains("symbolic link")
-            || shown(&env, &symlink_render.get_output().stderr).contains("symbolic link")
+    insta::assert_snapshot!(
+        "company_capabilities_render_symlink",
+        combined(&symlink_render)
     );
     assert_eq!(repo.read("AGENTS.md"), before_agents);
 
     // A non-company repository committing an unrelated root `company.yaml`
     // leaves it untouched and succeeds cleanly.
+    let unrelated = "schema_version: 7\ncompany: unrelated\n";
     let ordinary = env.git_repo("ordinary-project");
     ordinary
         .write("instrukt.yaml", &layer("ordinary-project"))
@@ -1246,15 +1227,12 @@ webhooks:
             "docs/project/concept/app.md",
             &snippet("concept", "App", "", &[]),
         )
-        .write("company.yaml", "schema_version: 7\ncompany: unrelated\n");
+        .write("company.yaml", unrelated);
     env.run(ordinary.path(), ["hooks", "install"]).success();
     commit_through_hook(&env, &ordinary, "ordinary repo with unrelated company.yaml");
     assert_eq!(
         ordinary.git(["show", "HEAD:company.yaml"]),
-        "schema_version: 7\ncompany: unrelated"
+        unrelated.trim_end()
     );
-    assert_eq!(
-        ordinary.read("company.yaml"),
-        "schema_version: 7\ncompany: unrelated\n"
-    );
+    assert_eq!(ordinary.read("company.yaml"), unrelated);
 }

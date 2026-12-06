@@ -550,14 +550,12 @@ mcp:
 
         // Read-only load converts in memory without writing to disk.
         let loaded = crate::config::Configuration::load_company(&home, &company).unwrap();
-        assert_eq!(
+        assert!(
             loaded
                 .members()
                 .unwrap()
                 .by_email("alex@acme.test")
-                .unwrap()
-                .name,
-            "Alex"
+                .is_some()
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
 
@@ -566,15 +564,18 @@ mcp:
             crate::config::converted_company_document(&company_dir, golden_v7.as_bytes())
                 .unwrap()
                 .expect("v7 converts to v8");
-        let parsed: Value = serde_yaml_ng::from_slice(&converted).unwrap();
-        assert_eq!(
-            parsed["schema_version"].as_u64(),
-            Some(crate::config::COMPANY_SCHEMA_VERSION)
-        );
-        assert_eq!(
-            parsed["members"]["alex"]["email"].as_str(),
-            Some("alex@acme.test")
-        );
+        insta::assert_snapshot!(String::from_utf8(converted).unwrap(), @r"
+        schema_version: 8
+        company: acme
+        members:
+          alex:
+            name: Alex
+            email: alex@acme.test
+        mcp:
+          linear:
+            url: https://mcp.linear.app/mcp
+            description: Issue tracking
+        ");
     }
 
     #[test]
@@ -598,30 +599,27 @@ connectors:
 
         let err = crate::config::converted_company_document(&company_dir, golden_v7.as_bytes())
             .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                crate::config::ConfigError::Invalid(ref findings)
-                    if findings.0.iter().any(|f| {
-                        f.key == "connectors.slack.handle"
-                            && f.kind == crate::config::FindingKind::Missing
-                    })
-            ),
-            "{err:?}"
+        assert!(matches!(err, crate::config::ConfigError::Invalid(_)));
+        insta::assert_snapshot!(
+            err.to_string().replace(path.to_str().unwrap(), "[COMPANY]"),
+            @r"
+        refused; nothing was written:
+        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)
+        "
         );
 
         let migrate_err =
             crate::config::migrate(&home, &crate::config::Layer::Company(company)).unwrap_err();
-        assert!(
-            matches!(
-                migrate_err,
-                crate::config::ConfigError::Invalid(ref findings)
-                    if findings.0.iter().any(|f| {
-                        f.key == "connectors.slack.handle"
-                            && f.kind == crate::config::FindingKind::Missing
-                    })
-            ),
-            "{migrate_err:?}"
+        assert!(matches!(
+            migrate_err,
+            crate::config::ConfigError::Invalid(_)
+        ));
+        insta::assert_snapshot!(
+            migrate_err.to_string().replace(path.to_str().unwrap(), "[COMPANY]"),
+            @r"
+        refused; nothing was written:
+        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)
+        "
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
     }

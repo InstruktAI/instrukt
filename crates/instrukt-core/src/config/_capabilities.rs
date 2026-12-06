@@ -242,37 +242,66 @@ members:
         let caps = committed_company_capabilities(Some(doc.as_bytes()), Some(&slug("acme")))
             .expect("valid committed company.yaml projects offline");
         assert!(!caps.is_empty());
-
-        assert_eq!(caps.connectors.len(), 2);
-        assert_eq!(caps.connectors[0].key, "a-frontdesk");
-        assert_eq!(caps.connectors[0].handle, "@agent");
-        assert_eq!(caps.connectors[0].purpose, None);
-        assert_eq!(caps.connectors[0].admit, ConnectorAdmit::Members);
-        assert_eq!(caps.connectors[1].key, "z-coder");
-        assert_eq!(caps.connectors[1].handle, "@coder");
-        assert_eq!(
-            caps.connectors[1].purpose.as_deref(),
-            Some("Engineering and PRs")
-        );
-        assert_eq!(caps.connectors[1].admit, ConnectorAdmit::AdminsOnly);
-
-        let service_names: Vec<&str> = caps.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(service_names, ["a-crm", "z-erp"]);
-        assert_eq!(caps.services[0].url, "https://crm.acme.test/mcp");
-        assert_eq!(caps.services[0].description, "Customer accounts");
-
-        let person_keys: Vec<(&str, &str, &str)> = caps
-            .people
-            .iter()
-            .map(|p| (p.key.as_str(), p.name.as_str(), p.email.as_str()))
-            .collect();
-        assert_eq!(
-            person_keys,
-            [
-                ("alex", "Alex Rivera", "alex@acme.test"),
-                ("zoe", "zoe", "zoe@acme.test"),
-            ]
-        );
+        insta::assert_debug_snapshot!(caps, @r#"
+        CompanyCapabilities {
+            connectors: [
+                ProjectedConnector {
+                    key: "a-frontdesk",
+                    handle: "@agent",
+                    kind: "slack",
+                    purpose: None,
+                    role: RoleName(
+                        "company-agent",
+                    ),
+                    admit: Members,
+                },
+                ProjectedConnector {
+                    key: "z-coder",
+                    handle: "@coder",
+                    kind: "slack",
+                    purpose: Some(
+                        "Engineering and PRs",
+                    ),
+                    role: RoleName(
+                        "company-agent",
+                    ),
+                    admit: AdminsOnly,
+                },
+            ],
+            services: [
+                ProjectedService {
+                    name: ProjectSlug(
+                        "a-crm",
+                    ),
+                    url: "https://crm.acme.test/mcp",
+                    description: "Customer accounts",
+                },
+                ProjectedService {
+                    name: ProjectSlug(
+                        "z-erp",
+                    ),
+                    url: "https://erp.acme.test/mcp",
+                    description: "ERP records",
+                },
+            ],
+            people: [
+                ProjectedPerson {
+                    key: ProjectSlug(
+                        "alex",
+                    ),
+                    name: "Alex Rivera",
+                    email: "alex@acme.test",
+                },
+                ProjectedPerson {
+                    key: ProjectSlug(
+                        "zoe",
+                    ),
+                    name: "zoe",
+                    email: "zoe@acme.test",
+                },
+            ],
+        }
+        "#);
     }
 
     #[test]
@@ -285,8 +314,21 @@ members:
         let v7 = "schema_version: 7\ncompany: acme\nmembers:\n  sam:\n    email: sam@acme.test\n";
         let caps =
             committed_company_capabilities(Some(v7.as_bytes()), Some(&slug("acme"))).unwrap();
-        assert_eq!(caps.people.len(), 1);
-        assert_eq!(caps.people[0].email, "sam@acme.test");
+        insta::assert_debug_snapshot!(caps, @r#"
+        CompanyCapabilities {
+            connectors: [],
+            services: [],
+            people: [
+                ProjectedPerson {
+                    key: ProjectSlug(
+                        "sam",
+                    ),
+                    name: "sam",
+                    email: "sam@acme.test",
+                },
+            ],
+        }
+        "#);
     }
 
     #[test]
@@ -371,9 +413,11 @@ members:
         ));
         // v7 with connector lacking handle fails closed.
         let v7_connector = "schema_version: 7\ncompany: acme\nconnectors:\n  slack:\n    app_token: '${A}'\n    bot_token: '${B}'\n";
-        assert!(matches!(
-            committed_company_capabilities(Some(v7_connector.as_bytes()), Some(&slug("acme"))),
-            Err(CompanyCapabilitiesFinding::Invalid(ref msg)) if msg.contains("connectors.slack.handle")
-        ));
+        let Err(CompanyCapabilitiesFinding::Invalid(msg)) =
+            committed_company_capabilities(Some(v7_connector.as_bytes()), Some(&slug("acme")))
+        else {
+            panic!("expected Invalid finding for v7 connector lacking handle");
+        };
+        insta::assert_snapshot!(msg, @"connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)");
     }
 }

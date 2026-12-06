@@ -144,18 +144,18 @@ mod tests {
         };
 
         let rendered = render(&caps).expect("non-empty capabilities render");
-        assert!(rendered.contains("## Company Capabilities"));
-        assert!(rendered.contains("### Live Agents and Channels"));
-        assert!(!rendered.contains("### Connected Services"));
-        assert!(rendered.contains("### Company People"));
-        assert!(rendered.contains(
-            "- `@agent` (`slack`, role `company-agent`, admit `members`) — General team support"
-        ));
-        assert!(
-            rendered
-                .contains("- `` `@coder` `` (`slack`, role `company-agent`, admit `admins_only`)")
-        );
-        assert!(rendered.contains("- Alex Rivera — `alex@acme.test`"));
+        insta::assert_snapshot!(rendered, @r"
+        ## Company Capabilities
+
+        ### Live Agents and Channels
+
+        - `@agent` (`slack`, role `company-agent`, admit `members`) — General team support
+        - `` `@coder` `` (`slack`, role `company-agent`, admit `admins_only`)
+
+        ### Company People
+
+        - Alex Rivera — `alex@acme.test`
+        ");
         assert!(
             crate::docs::visible_references(&rendered).is_empty(),
             "rendered capabilities must never produce visible @ references: {rendered}"
@@ -174,9 +174,12 @@ mod tests {
             people: Vec::new(),
         };
         let rendered = render(&caps).unwrap();
-        assert!(!rendered.contains("### Live Agents and Channels"));
-        assert!(rendered.contains("### Connected Services"));
-        assert!(!rendered.contains("### Company People"));
-        assert!(rendered.contains("- `erp` (`https://erp.acme.test/mcp`) — ERPNext records"));
+        insta::assert_snapshot!(rendered, @r"
+        ## Company Capabilities
+
+        ### Connected Services
+
+        - `erp` (`https://erp.acme.test/mcp`) — ERPNext records
+        ");
     }
 }
