@@ -166,7 +166,11 @@ This context emits no events.
 
 ## Governing designs and decisions
 
+<!-- planned-change:retire-modules-events-toggle -->
 - **`project/instrukt/design/architecture/overview`** — `specs` is part of the always-on core; trace is available only with the blueprint module on.
+<!-- change:retire-modules-events-toggle -->
+- **`project/instrukt/design/architecture/overview`** — `specs` is part of the always-on core; trace is available whenever `modules.todos` is active for the project (which enables blueprint automatically).
+<!-- /planned-change:retire-modules-events-toggle -->
 - **`project/instrukt/policy/testing`** — this repository binds its own tests to use cases and checks them with `instrukt specs coverage --check`.
 
 ## Context map position

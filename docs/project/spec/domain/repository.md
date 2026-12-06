@@ -5,6 +5,7 @@ description: "Repository — instrukt's git integration in a project: adopting a
 
 ## What it is
 
+<!-- planned-change:retire-modules-events-toggle -->
 The repository context is where instrukt meets a project's git repository. It
 adopts a repository (`instrukt init`): the project layer, `docs/project/`
 with its index and starting schema, the ignore
@@ -21,6 +22,25 @@ the session it ran in; the caller's declaration of human involvement; and the
 work item when given. It does not decide what a sync publishes or a
 graph contains, owns no lint or test hook, and never runs the project's own
 commands.
+<!-- change:retire-modules-events-toggle -->
+The repository context is where instrukt meets a project's git repository. It
+adopts a repository (`instrukt init`): the project layer, `docs/project/`
+with its index and starting schema, the ignore
+lines, the editor schemas with their modelines (generated through
+publication's operation) and the hook sections, and it reports what the
+repository's first sync will claim on the computer. It owns instrukt's
+marked section in each git hook it uses, living beside whatever else the
+project and its tools put there, and routes each hook to the context that
+acts on it — publication after main changes, and blueprint on a push to main
+or a pull advancing main whenever `modules.todos` is enabled (which enables
+blueprint automatically).
+It composes attributed commits (`instrukt repo commit`): the acting agent as
+author, using the selected App's bot noreply identity for a recorded bot role;
+the session it ran in; the caller's declaration of human involvement; and the
+work item when given. It does not decide what a sync publishes or a
+graph contains, owns no lint or test hook, and never runs the project's own
+commands.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 It also adopts a company's home (`instrukt init --company <key>`), carrying
 out the generation decision configuration makes

@@ -5,6 +5,7 @@ description: Use-case traceability through the tests — from a use case to the 
 
 ## What it is
 
+<!-- planned-change:retire-modules-events-toggle -->
 `instrukt specs trace` connects what a project promises to the code that keeps
 the promise, without writing use-case ids into production code. The connection
 runs through the tests: a use
@@ -13,6 +14,17 @@ reach. Read the other way, the files of a change are reached by tests, and
 their bindings name the use cases at stake when those files change, grouped by
 the folder of the spec that holds them. Trace is available only when the
 blueprint module is on.
+<!-- change:retire-modules-events-toggle -->
+`instrukt specs trace` connects what a project promises to the code that keeps
+the promise, without writing use-case ids into production code. The connection
+runs through the tests: a use
+case is bound by tests, and the latest structural graph says what those tests
+reach. Read the other way, the files of a change are reached by tests, and
+their bindings name the use cases at stake when those files change, grouped by
+the folder of the spec that holds them. Trace is available whenever
+`modules.todos` is active for the project (which enables blueprint
+automatically).
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## Canonical fields
 
@@ -51,10 +63,18 @@ blueprint module is on.
   The caller never checks freshness (`project/instrukt/spec/feature/blueprint/blast-radius`).
 - A use case that no binding names answers with no tests and says so.
 - An unknown spec id or use-case id is refused as unknown.
+<!-- planned-change:retire-modules-events-toggle -->
 - With no graph for the project yet, a use-case trace says so and lists the
   binding tests only; a file trace says the blueprint is unavailable and that
   the caller explores by hand. With the blueprint module off, the command says
   the module is off.
+<!-- change:retire-modules-events-toggle -->
+- With no graph for the project yet, a use-case trace says so and lists the
+  binding tests only; a file trace says the blueprint is unavailable and that
+  the caller explores by hand. When `modules.todos` is `false` (or outside an
+  adopted project), blueprint is off and the command reports that blueprint
+  requires `modules.todos`.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## Use cases
 

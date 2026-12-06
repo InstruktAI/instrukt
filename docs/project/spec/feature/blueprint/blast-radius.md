@@ -41,7 +41,11 @@ command says so and the agent explores by hand.
   error.
 - **Unreadable graph** (missing or not satisfying the contract): the same
   unavailable answer.
+<!-- planned-change:retire-modules-events-toggle -->
 - **Module off:** the command says the blueprint module is off.
+<!-- change:retire-modules-events-toggle -->
+- **Todos off:** when `modules.todos` is `false` (or outside an adopted project), blueprint is off and the command reports that blueprint requires `modules.todos`.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## Use cases
 

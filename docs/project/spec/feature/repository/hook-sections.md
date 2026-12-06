@@ -5,6 +5,7 @@ description: instrukt's git hook sections — one marked section per hook file b
 
 ## What it is
 
+<!-- planned-change:retire-modules-events-toggle -->
 Git hooks are shared: a project, its hook manager and other tools all put
 behaviour there. instrukt owns one marked section per hook file it uses and
 touches nothing else. Its `pre-commit` section puts what instrukt generates
@@ -15,11 +16,25 @@ and returning at once. When blueprint is enabled, its hook sections hand
 pushes to main and pulls advancing main to blueprint
 (`project/instrukt/spec/feature/blueprint/graph-generation`). instrukt adds no lint or test hooks;
 projects keep their own tooling.
+<!-- change:retire-modules-events-toggle -->
+Git hooks are shared: a project, its hook manager and other tools all put
+behaviour there. instrukt owns one marked section per hook file it uses and
+touches nothing else. Its `pre-commit` section puts what instrukt generates
+from a repository's content into the commit being made, so committed files
+change only in a commit. Its post-hook sections keep publication current
+after every change to main — commit, merge or rebase — by starting a sync
+and returning at once. When `modules.todos` is enabled (which enables
+blueprint automatically), its hook sections hand pushes to main and pulls
+advancing main to blueprint
+(`project/instrukt/spec/feature/blueprint/graph-generation`). instrukt adds no
+lint or test hooks; projects keep their own tooling.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## Canonical fields
 
 ### Hooks used
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Hook | When instrukt installs it | What the hook run does |
 | --- | --- | --- |
 | `pre-commit` | always | converts an older project layer to the current schema, inserts or corrects the editor modelines of the files being committed, renders the repository's root `AGENTS.md` from the content being committed and removes renderings instrukt left below the root, staging all of them into the commit being made (`project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/spec/feature/publication/editor-schemas`, `project/instrukt/spec/feature/publication/agent-entrypoints`) |
@@ -28,6 +43,16 @@ projects keep their own tooling.
 | `post-rewrite` | always | starts `instrukt sync` detached; when a pull through rebase advances main and blueprint is enabled, hands the revision to blueprint |
 | `post-checkout` | always | in the primary checkout, starts `instrukt sync` detached; in a linked worktree, does nothing |
 | `pre-push` | the blueprint module is on | hands a push to main to the blueprint, which starts generation detached (`project/instrukt/spec/domain/blueprint`) |
+<!-- change:retire-modules-events-toggle -->
+| Hook | When instrukt installs it | What the hook run does |
+| --- | --- | --- |
+| `pre-commit` | always | converts an older project layer to the current schema, inserts or corrects the editor modelines of the files being committed, renders the repository's root `AGENTS.md` from the content being committed and removes renderings instrukt left below the root, staging all of them into the commit being made (`project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/spec/feature/publication/editor-schemas`, `project/instrukt/spec/feature/publication/agent-entrypoints`) |
+| `post-commit` | always | starts `instrukt sync` detached; after a partial commit, returns an index entry the pre-commit conversion left in its unconverted form to the committed version, leaving every other staging choice as it is; invokes the company context's proposal recording in the session and the repository the commit was made in and waits for it, deciding nothing about it, and what the commit waits for is the recording's (`project/instrukt/spec/domain/company`, Knowledge proposal); the recording never fails the commit |
+| `post-merge` | always | starts `instrukt sync` detached; when a pull or runner fast-forward advances main to its fetched upstream head and `modules.todos` is enabled (blueprint implicitly active), hands the revision to blueprint |
+| `post-rewrite` | always | starts `instrukt sync` detached; when a pull through rebase advances main and `modules.todos` is enabled (blueprint implicitly active), hands the revision to blueprint |
+| `post-checkout` | always | in the primary checkout, starts `instrukt sync` detached; in a linked worktree, does nothing |
+| `pre-push` | `modules.todos` is enabled (blueprint implicitly active) | hands a push to main to the blueprint, which starts generation detached (`project/instrukt/spec/domain/blueprint`) |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 - Graph-generation policy belongs to
   `project/instrukt/spec/feature/blueprint/graph-generation`; each
@@ -172,7 +197,11 @@ And their other hook files are installed as usual
 ## Known caveats
 
 - An existing non-executable hook is left non-executable and install reports it.
+<!-- planned-change:retire-modules-events-toggle -->
 - The pre-push section is installed only while blueprint is on; `hooks install` removes it when blueprint is switched off.
+<!-- change:retire-modules-events-toggle -->
+- The pre-push section is installed only while `modules.todos` is on (which enables blueprint automatically); `hooks install` removes it when `modules.todos` is `false`.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## See Also
 

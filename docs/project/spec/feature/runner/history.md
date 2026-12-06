@@ -5,10 +5,18 @@ description: Runtime-neutral cold human–agent dialogue, company-local retentio
 
 ## What it is
 
+<!-- planned-change:retire-modules-events-toggle -->
 History is a monorepo module controlled by `modules.history`, on by default.
 When off, every history command reports the module is off before accessing its
 data or source; `instrukt run` starts neither history extraction nor the history
 query responder. Existing stored history and source positions survive disable.
+<!-- change:retire-modules-events-toggle -->
+History is a monorepo module controlled by global-only `modules.history`, on by
+default. When off, every history command reports the module is off before
+accessing its data or source; `instrukt run` starts neither history extraction
+nor the history query responder. Existing stored history and source positions
+survive disable.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 instrukt makes past human–agent dialogue searchable through a store local to
 each runtime environment.
