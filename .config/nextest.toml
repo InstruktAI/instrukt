@@ -57,6 +57,11 @@ threads-required = 6
 [[profile.default.overrides]]
 filter = 'test(=conversations::a_member_is_answered_for_a_message_written_while_the_assistant_was_offline)'
 threads-required = 2
+
+# UC-GR8 / UC-PR2 runs four independent GitHub owner-decision fixtures in parallel.
+[[profile.default.overrides]]
+filter = 'test(=github_record::github_owner_decisions_verify_provenance_writers_immutability_and_retire_slash_commands)'
+threads-required = 4
 # UC-ER2 waits the fleet query's full 120 s for its offline member, beside
 # three other computers' fixtures and a runner.
 [[profile.default.overrides]]
