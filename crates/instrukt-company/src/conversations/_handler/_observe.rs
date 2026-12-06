@@ -82,8 +82,7 @@ impl ConversationHandler {
                 return ObserveOutcome::Finish(KeyedOutcome::Ack);
             }
             if turn.replied_at.is_some() {
-                self.ephemeral
-                    .clear_unavailable(k.company, k.connector, k.conversation, k.message);
+                self.clear_ephemeral(&k);
             }
             if let Ok(Some(refreshed)) = reread(&state, &binding) {
                 binding = refreshed;
@@ -172,17 +171,27 @@ impl ConversationHandler {
                     if turn.observed_run_id.as_deref() != Some(run_id.as_str()) {
                         let _ = record_observed_run(&state, &k, run_id.as_str(), now);
                     }
-                    self.attach_active(
-                        &k,
-                        &binding.conversation,
-                        &session,
-                        turn.dispatch_command_id.as_deref(),
-                    );
+                    if turn.replied_at.is_none() {
+                        self.attach_active(
+                            &k,
+                            &binding.conversation,
+                            &session,
+                            turn.dispatch_command_id.as_deref(),
+                        );
+                    }
                     if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
                         return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
                     }
                 }
                 TurnObservation::PreStart => {
+                    if turn.replied_at.is_none() {
+                        self.ephemeral.clear_unavailable(
+                            k.company,
+                            k.connector,
+                            k.conversation,
+                            k.message,
+                        );
+                    }
                     if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
                         return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
                     }

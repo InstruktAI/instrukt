@@ -753,6 +753,30 @@ fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
         tracker.claim_notice(&acme, "slack", &due2[0], t_fail2 + NOTICE_AFTER),
         NoticeStep::Post
     );
+
+    // Clearing the message (e.g. once an explicit reply posts) drops its status
+    // immediately, and later active/outage updates do not re-expose status.
+    let session: SessionRef = "t3:s1".parse().unwrap();
+    tracker.clear_message(&acme, "slack", "C1", "m1");
+    assert!(tracker.unfinished_for(&home, &acme, "slack").is_empty());
+    tracker.set_active_turn(
+        &acme,
+        "slack",
+        "C1",
+        "m1",
+        super::_ephemeral::ActiveTurnRef {
+            binding_conversation: "C1",
+            session: &session,
+            input_id: Some("cmd-1"),
+        },
+    );
+    tracker.mark_unavailable(&acme, "slack", "C1", "m1", t_fail2 + NOTICE_AFTER);
+    assert!(tracker.unfinished_for(&home, &acme, "slack").is_empty());
+    assert!(
+        tracker
+            .due_notices(&acme, "slack", t_fail2 + NOTICE_AFTER + NOTICE_AFTER)
+            .is_empty()
+    );
 }
 
 #[test]
