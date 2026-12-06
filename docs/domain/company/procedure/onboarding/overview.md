@@ -8,7 +8,7 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/onboarding](../../../policy/onboarding.md)
+- [general/policy/onboarding](../../../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -29,7 +29,7 @@ goes through the same onboarding.
 - **Company onboarding** (this procedure) runs where platform onboarding
   stands. It gives one company its home, its knowledge, its messaging and its
   services, and proves business assistance
-  (`general/procedure/company-assistance`). Software building for a company is
+  (`company/procedure/assistance`). Software building for a company is
   a later addition the operator asks for (step 11); baseline onboarding never
   raises it.
 
@@ -175,8 +175,8 @@ onboarded company runs step 11, then step 7, then step 10.
    the services.
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
-   read `general/procedure/company/onboarding/service-connection` (and any
-   matching guide in `general/procedure/company/onboarding/services/overview`)
+   read `company/procedure/onboarding/service-connection` (and any
+   matching guide in `company/procedure/onboarding/services/overview`)
    and run it for every company-enabled core service — including services
    provisioned by their own procedures during onboarding as well as external
    services named in the intake — so each enabled service is declared in the
@@ -186,7 +186,7 @@ onboarded company runs step 11, then step 7, then step 10.
    messaging workspace shows for them.
 7. **Install what the company needs.** Make sure this computer publishes the
    procedure for the role `company-agent` by reading
-   `general/procedure/company-assistance`. When it is not found, clone the docs
+   `company/procedure/assistance`. When it is not found, clone the docs
    repository that publishes it, adopt it with `instrukt init` and run
    `instrukt sync` in it. Then run `instrukt install`, then `instrukt install
    --check` and `instrukt events status`. Each names what is unmet or not
@@ -239,7 +239,7 @@ onboarded company runs step 11, then step 7, then step 10.
 10. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;
     the messaging and its state; each service's outcome from
-    `general/procedure/company/onboarding/service-connection`; each outcome of
+    `company/procedure/onboarding/service-connection`; each outcome of
     step 9; and every step still open with what it waits on.
 11. **Turn on software building.** Run this when the operator asks for
     software or apps to be built for an onboarded company. Skip each part
@@ -290,7 +290,7 @@ onboarded company runs step 11, then step 7, then step 10.
   list-tools <server> --company <key>` in a terminal of their own: one action,
   the command you prepared, done when they give you its output. Act on what
   those name with the recovery of
-  `general/procedure/company/onboarding/service-connection`, and report what
+  `company/procedure/onboarding/service-connection`, and report what
   neither names as open. A sign-in not kept for the person is repeated with
   the account whose address their messaging workspace shows.
 - **Instrukt's own diagnostic reached the person.** That part of the proof
@@ -300,9 +300,9 @@ onboarded company runs step 11, then step 7, then step 10.
 
 ## See Also
 
-- [general/procedure/company/onboarding/service-connection](service-connection.md)
-- [general/procedure/company/onboarding/services/overview](services/overview.md)
-- [general/procedure/company/hosting](../hosting.md)
-- [general/procedure/company/migration](../migration.md)
-- [general/procedure/company-assistance](../../company-assistance.md)
-- [general/procedure/technical-coordinator](../../technical-coordinator.md)
+- [company/procedure/onboarding/service-connection](service-connection.md)
+- [company/procedure/onboarding/services/overview](services/overview.md)
+- [company/procedure/hosting](../hosting.md)
+- [company/procedure/migration](../migration.md)
+- [company/procedure/assistance](../assistance.md)
+- [general/procedure/technical-coordinator](../../../../general/procedure/technical-coordinator.md)

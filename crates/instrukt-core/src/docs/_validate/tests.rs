@@ -97,7 +97,7 @@ fn with_todos_on_unknown_slugs_and_undeclared_roles_are_findings() {
     let c = corpus(&[
         ("docs/project/procedure/p.md", &procedure(PENDING_BUILDER)),
         (
-            "docs/general/procedure/company-assistance.md",
+            "docs/domain/company/procedure/assistance.md",
             &procedure("role: company-agent\n"),
         ),
     ]);

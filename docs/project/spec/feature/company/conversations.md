@@ -1,5 +1,5 @@
 ---
-description: Conversations — a person addresses a company's agent in a connected channel; each conversation is bound to an agent session in the company's home, started from the procedure declaring the connector's role (default `company-assistance`), every addressed message is its own turn naming its sender, and the session's answer is posted back, never through event subscriptions.
+description: Conversations — a person addresses a company's agent in a connected channel; each conversation is bound to an agent session in the company's home, started from the procedure declaring the connector's role (default `company/procedure/assistance`), every addressed message is its own turn naming its sender, and the session's answer is posted back, never through event subscriptions.
 binding_reservations:
   UC-CV21: thin-live-runtime-boundary
 ---
@@ -109,7 +109,7 @@ path is the same for every connector, whichever channel it speaks to
   `company-agent` while retaining the connector's recorded role on the session
   binding. The procedure comes from the docs repository that publishes it
   (`project/instrukt/spec/feature/publication/docs-repositories`); instrukt's
-  own publishes `company-agent`'s as `general/procedure/company-assistance`. The
+  own publishes `company-agent`'s as `company/procedure/assistance`. The
   procedure is instrukt's and the knowledge is the company's; neither repeats
   the other.
 - The session's opening input is the runner-authored assignment prompt,
@@ -149,7 +149,7 @@ path is the same for every connector, whichever channel it speaks to
   stay exclusively with their existing bindings and new conversations bind under
   the newly declared scope, with no overlap or double delivery.
 - Under the default `company-agent` procedure
-  (`general/procedure/company-assistance`), the conversation's agent works
+  (`company/procedure/assistance`), the conversation's agent works
   through the company's declared MCP servers
   (`project/instrukt/spec/feature/runner/mcp-access`) and on the company's
   own documents in its home, which it may change and commit
@@ -453,7 +453,7 @@ about instrukt's internals:
 | The agent has been unable to work on it for one minute | One message, worded by the connector, beginning with the person's mention: "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again." One best-effort attempt per person and conversation outage. |
 | The agent answers | The agent's explicit reply; the person never repeats their message. |
 | The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
-| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`general/procedure/company-assistance`). |
+| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
 | They are not one of the company's own | The fixed reply above. |
 
 Nothing else is posted: no part names, no causes inside instrukt or the runtime,
