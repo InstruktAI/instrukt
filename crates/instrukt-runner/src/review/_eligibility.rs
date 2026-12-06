@@ -12,8 +12,7 @@ use crate::interfaces::ReviewIdentities;
 /// The kind of trusted GitHub author who opened an eligible pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrustedAuthor {
-    /// A GitHub `User` with a trusted repository association (`OWNER`,
-    /// `MEMBER`, or `COLLABORATOR`).
+    /// A GitHub `User` whose repository association is in [`TRUSTED_ASSOCIATIONS`].
     Human,
     /// A configured GitHub App bot identity.
     Bot,
