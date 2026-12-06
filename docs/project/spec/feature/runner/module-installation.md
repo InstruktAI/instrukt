@@ -78,13 +78,12 @@ unused; withdrawal waits for a complete demand read.
 <!-- change:retire-modules-events-toggle -->
 | Effective demand | Infrastructure and prerequisites |
 | --- | --- |
-| Core, without `runner.runtime` configured (and not a receive-only ingress), with history explicitly off and no project with todos or history enabled | No periodic wake-up, NATS server or receiver installation. Documentation/configuration remain usable without a runtime. |
+| Core, without `runner.runtime` configured (and not a receive-only ingress), with global `modules.history: false` and no project with `modules.todos` enabled | No periodic wake-up, NATS server, Graphify, or receiver installation. Documentation/configuration remain usable without a runtime. |
 | Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, NATS server, receiver, or runtime solely for backup. |
 | History on an operator computer, a configured `runner.runtime` (or receive-only ingress), or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for history or sign-in. |
-| Blueprint enabled | Release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>`; uv is an unmet prerequisite when installation is needed and uv is absent. No wake-up, NATS server or receiver solely for blueprint. |
-| History enabled (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. Without `runner.runtime` configured, no event streams, event consumers or receiver solely for history. |
+| History enabled globally (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. Without `runner.runtime` configured, no event streams, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No receiver solely for conversations; once `nats` is written, the runner service keeps the local NATS server (Local NATS server below). |
-| Todos enabled | One shared minute wake-up unless `ticks: off`; selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; on a runner-enabled host (`runner.runtime` configured), the local NATS server and event streams/readers converge alongside it. |
+| Todos enabled in an adopted project (default; implicitly enables blueprint) | One shared minute wake-up unless `ticks: off`; release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>` (`uv` is an unmet prerequisite when installation is needed and `uv` is absent; non-blocking graceful fallback on plain CLI machines without `graphifyy`); selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; on a runner-enabled host (`runner.runtime` configured), the local NATS server and event streams/readers converge alongside it. Repositories with `modules.todos: false` demand no `graphifyy`. |
 | `runner.runtime` configured (or receive-only ingress), no sources | Shared wake-up unless `ticks: off`; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; `Feature::StandingAgents` and runtime projects for adopted projects (including `modules.todos: false` repositories), company homes, and `~/.instrukt/platform/` when this computer activates standing procedures (excluding receive-only ingress computers). No receiver. |
 | `runner.runtime` configured (or receive-only ingress) with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
@@ -256,8 +255,8 @@ one rule whatever the root is:
 | `instrukt config get [<path>] [--global] [--json]` and `instrukt config get --revision [--global]` | Read settings and revision with credentials redacted or references preserved. |
 | `instrukt config patch --revision <rev> [--global] --from-file <file>` | Validate and atomically record desired configuration; standard input and `--yaml` retain their existing alternatives. Installs nothing. |
 | `instrukt config validate [--global]` | Validate layer, effective module/runtime prerequisites and source references; names findings without exposing secret values. |
-| `instrukt install [--module todos\|events\|history\|blueprint\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. `--module events` narrows convergence to the event infrastructure dependency set (NATS streams/readers, receiver, event runtime projects, wake-up). |
-| `instrukt install --check [--module todos\|events\|history\|blueprint\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
+| `instrukt install [--module todos\|events\|history\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. `--module todos` converges todos work, wake-up, and blueprint's pinned `graphifyy`; `--module events` narrows convergence to the event infrastructure dependency set (NATS streams/readers, receiver, event runtime projects, wake-up). |
+| `instrukt install --check [--module todos\|events\|history\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
 | `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
 | `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
 | `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
@@ -866,6 +865,7 @@ And durable work, Redis data, credentials and pending activations remain
 And foreign services and shared executables are unchanged
 ```
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-MI12: Converge the release-pinned blueprint engine without host dependence
 
 ```gherkin
@@ -881,6 +881,22 @@ Then installation reports the unmet prerequisite and its repair door
 But with blueprint disabled
 Then Graphify is neither installed nor required and an existing tool is retained
 ```
+<!-- change:retire-modules-events-toggle -->
+### UC-MI12: Converge the release-pinned blueprint engine without host dependence
+
+```gherkin
+Given an adopted project has modules.todos enabled (so blueprint is implicitly active)
+When the developer runs installation (bare or --module todos) with uv available
+Then the pinned Graphify is installed with uv's tool and binary directories inside the instrukt home
+And repeating installation reuses a matching version and repairs a missing, broken or drifted version
+When installation is checked with a missing, broken or drifted Graphify
+Then it reports unmet demand and changes no files
+When Graphify needs installation and uv is absent or fails
+Then installation reports the unmet prerequisite and its repair door
+But when every adopted project sets modules.todos to false
+Then Graphify is neither installed nor required and an existing tool is retained
+```
+<!-- /planned-change:retire-modules-events-toggle -->
 
 <!-- planned-change:retire-modules-events-toggle -->
 ### UC-MI14: Serve sign-in returns without a webhook source

@@ -27,13 +27,21 @@ they are not adapter command templates.
 
 ### History enablement
 
+<!-- planned-change:retire-modules-events-toggle -->
 `modules.history` is a boolean allowed in both layers and defaults on; an
 explicit project value overrides the global value. Operational enablement is
 owned by `project/instrukt/spec/feature/runner/history`; infrastructure demand
 is owned by `project/instrukt/spec/feature/runner/module-installation`.
+<!-- change:retire-modules-events-toggle -->
+`modules.history` is a global-only boolean and defaults on; project layers
+cannot declare or override it. Operational enablement is owned by
+`project/instrukt/spec/feature/runner/history`; infrastructure demand is owned
+by `project/instrukt/spec/feature/runner/module-installation`.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### Todos enablement
 
+<!-- planned-change:retire-modules-events-toggle -->
 `modules.todos` is a boolean allowed in both layers. Inside an adopted project
 repository it defaults on; outside an adopted project (and in the global layer
 alone) it defaults off. An explicit global value overrides that default, and an
@@ -55,18 +63,40 @@ doors (`sdlc/principle/design-fundamentals`, Fail Fast).
   in any published project checkout. Patching an unrelated key on a layer where
   the finding already stood (or patching `llm.screening` into compliance, or
   setting `modules.todos: false`) is not blocked by the pre-existing finding.
-<!-- planned-change:retire-modules-events-toggle -->
 - Loaded runner admission withholds only `todos` admission (`AdmittedProject::todos = false`
   on affected projects, and global `todos` withholding when global
   `modules.todos: true`) while leaving unrelated modules (`events`, `history`,
   `company`, `backup`, `review`) running; `instrukt todo` commands refuse
   naming the finding and door.
 <!-- change:retire-modules-events-toggle -->
-- Loaded runner admission withholds only `todos` admission (`AdmittedProject::todos = false`
-  on affected projects, and global `todos` withholding when global
-  `modules.todos: true`) while leaving unrelated capabilities (events, `history`,
-  `company`, `backup`, `review`) running; `instrukt todo` commands refuse
-  naming the finding and door.
+`modules.todos` is a project-only boolean. Inside an adopted project repository
+it defaults on (`modules.todos: false` opts a project out, such as for company
+homes, docs-only repos, or non-SDLC repos); outside an adopted project it is
+off, and the global layer cannot declare it. Whenever `modules.todos` is active
+for a project, blueprint is enabled automatically (no separate
+`modules.blueprint` toggle exists; repositories with `modules.todos: false`
+keep blueprint off).
+
+Whenever `modules.todos` is active in an adopted project, valid global
+`llm.screening` is required (including resolution of an optional `${NAME}`
+`llm.screening.api_key` reference against `<selected
+INSTRUKT_HOME>/secrets.env`): an absent, invalid, or secret-missing
+`llm.screening` produces a cross-setting validation finding at `modules.todos`
+(`TodosNeedScreening`) naming the configuration and secrets doors
+(`sdlc/principle/design-fundamentals`, Fail Fast).
+
+- `config validate` (project and global) and `instrukt install --check` report
+  the finding without changing anything.
+- `config patch` refuses a project write that enables `modules.todos` without
+  valid global `llm.screening`, and refuses a global write that removes or
+  breaks `llm.screening` while `modules.todos` is active in any published
+  project checkout. Patching an unrelated key on a layer where the finding
+  already stood (or patching `llm.screening` into compliance, or setting
+  `modules.todos: false`) is not blocked by the pre-existing finding.
+- Loaded runner admission withholds only `todos` admission
+  (`AdmittedProject::todos = false` on affected projects) while leaving
+  unrelated capabilities (events, `history`, `company`, `backup`, `review`)
+  running; `instrukt todo` commands refuse naming the finding and door.
 <!-- /planned-change:retire-modules-events-toggle -->
 
 ### Destructive runtime retention
@@ -357,7 +387,8 @@ layer or company home never decides or overrides a machine's release channel
 | `schema_version` | each document | configuration |
 | `agents.<name>.git_author` | global only | commit composition |
 | `backup` (required `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, `age_recipient`; optional `prefix`, `keep`, `time`) | global only | runner home backup |
-| `modules: {blueprint, todos, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint defaults off; core has no switch; events are always active when `runner.runtime` is configured) | both (project overrides global; either overrides defaults) | each module |
+| `modules.todos` (boolean; defaults on for adopted project repositories and off outside one; implicitly enables blueprint) | project only | todos & blueprint |
+| `modules.history` (boolean; defaults on) | global only | history |
 | `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
 | `events.watch: [{remote, ref}]` | project only | runner |
 | `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
@@ -783,12 +814,22 @@ state nor runtime content. Only the global schema advances for this setting
 change; project and company documents retain their own versions.
 
 <!-- planned:retire-modules-events-toggle -->
-The global and project schemas' forward conversion consumes and removes the
-retired `modules.events` key (whether `true` or `false`) and any `events` entry
-under `requires` without error, removing an emptied `modules` or `requires`
-mapping/list while preserving every other setting. A current-schema global or
-project document carrying `modules.events` or `requires: [events]` fails
-validation as an unknown key / unknown module.
+The global (`12 -> 13`) and project (`7 -> 8`) schemas' forward conversion
+consolidates and cleans `modules.*` in one step without error, preserving every
+other setting:
+
+- Global migration strips `modules.events`, `modules.blueprint`, and
+  `modules.todos` (whether `true` or `false`), preserving `modules.history` and
+  pruning an emptied `modules` mapping.
+- Project migration strips `modules.events`, `modules.blueprint`, and
+  `modules.history` (whether `true` or `false`) and any `events` or `blueprint`
+  entries under `requires`, preserving `modules.todos` and pruning an emptied
+  `modules` mapping or `requires` list.
+- On current schemas (global `13`, project `8`), retired `modules.events` and
+  `modules.blueprint` fail validation as unknown keys (`requires` entries
+  naming them fail as invalid values), global `modules.todos` fails as not
+  permitted in the global layer, and project `modules.history` fails as not
+  permitted in the project layer.
 <!-- /planned:retire-modules-events-toggle -->
 
 ### Environment
@@ -982,6 +1023,7 @@ But when they supply an unsupported channel value (such as nightly) or declare a
 Then validation reports the offending declaration and configuration writes refuse it
 ```
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-CL15: Require valid global screening configuration whenever todos are enabled
 
 ```gherkin
@@ -992,16 +1034,31 @@ And admitted project and global configuration withholds todos while leaving unre
 And configuration patching refuses enabling todos without valid llm.screening or breaking llm.screening while todos are on
 But patching llm.screening into validity or disabling modules.todos is accepted
 ```
-
-<!-- planned:retire-modules-events-toggle -->
-### UC-CL16: Migrate legacy modules.events out of older global and project configuration and reject it on current schemas
+<!-- change:retire-modules-events-toggle -->
+### UC-CL15: Require valid global screening configuration whenever todos are enabled
 
 ```gherkin
-Given an older global or project configuration declares modules.events as true or false
-When the configuration is validated, read, or upgraded through instrukt install
-Then forward migration strips modules.events cleanly while preserving every other setting and succeeds without manual edits
-But when a current-schema global or project configuration declares modules.events
-Then configuration validation reports an unknown key at modules.events and configuration writes refuse it
+Given an adopted project configuration has modules.todos enabled
+When global llm.screening is absent, invalid, or references a missing or blank api_key secret
+Then configuration validation reports a finding at modules.todos naming llm.screening
+And admitted project configuration withholds todos while leaving unrelated capabilities admitted
+And configuration patching refuses enabling project modules.todos without valid llm.screening or breaking global llm.screening while any adopted project has todos on
+But patching llm.screening into validity or setting project modules.todos to false is accepted
+```
+<!-- /planned-change:retire-modules-events-toggle -->
+
+<!-- planned:retire-modules-events-toggle -->
+### UC-CL16: Migrate retired and cross-layer modules.* settings forward and enforce single-layer module ownership on current schemas
+
+```gherkin
+Given an older global configuration declaring any combination of modules.events, modules.blueprint, modules.todos, and modules.history
+And an older project configuration declaring any combination of modules.events, modules.blueprint, modules.history, modules.todos, and requires entries naming events or blueprint
+When each configuration is validated, read, or upgraded through instrukt install
+Then forward migration strips modules.events, modules.blueprint, global modules.todos, project modules.history, and retired requires entries cleanly while preserving global modules.history, project modules.todos, and every other setting
+But when a current-schema global or project configuration declares modules.events or modules.blueprint
+Then configuration validation reports an unknown key and configuration writes refuse it
+And when a current-schema global configuration declares modules.todos or a current-schema project configuration declares modules.history
+Then configuration validation reports not permitted in layer and configuration writes refuse it
 ```
 <!-- /planned:retire-modules-events-toggle -->
 

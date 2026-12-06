@@ -22,9 +22,16 @@ A pull moving remote main also starts generation through post-merge/post-rewrite
   (`project/instrukt/spec/domain/repository`) sees a push whose
   destination is `main`, records the SHA being pushed and starts generation
   detached; it returns at once. Pushes to other branches start nothing.
+<!-- planned-change:retire-modules-events-toggle -->
 - The section is installed only while the blueprint module is on. It never
   fails the push: a generation that cannot start or fails leaves the push
   unaffected.
+<!-- change:retire-modules-events-toggle -->
+- The section is installed only while `modules.todos` is on (which enables
+  blueprint automatically; repositories with `modules.todos: false` omit it). It
+  never fails the push: a generation that cannot start or fails leaves the push
+  unaffected.
+<!-- /planned-change:retire-modules-events-toggle -->
 - Local commits and checkouts that do not advance main start no generation. A pull advancing main starts detached generation through post-merge/post-rewrite.
 
 ### Generation
@@ -55,6 +62,7 @@ A pull moving remote main also starts generation through post-merge/post-rewrite
 
 ## Use cases
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-BG1: A developer pushes to main without waiting and the revision gets mapped
 
 ```gherkin
@@ -66,6 +74,19 @@ When several revisions are pushed while a mapping is still running
 Then the newest of them is mapped next and the ones between are skipped
 And agents' answers name the newest mapped revision
 ```
+<!-- change:retire-modules-events-toggle -->
+### UC-BG1: A developer pushes to main without waiting and the revision gets mapped
+
+```gherkin
+Given an adopted project with modules.todos enabled (so blueprint is implicitly active)
+When a developer pushes a revision to main
+Then the push completes without waiting for the map
+And once mapping finishes, agents' structural answers reflect that revision and name it
+When several revisions are pushed while a mapping is still running
+Then the newest of them is mapped next and the ones between are skipped
+And agents' answers name the newest mapped revision
+```
+<!-- /planned-change:retire-modules-events-toggle -->
 
 Extension of UC-BG1: if mapping fails or is interrupted, agents continue
 receiving answers from the last complete map, naming that map's revision.

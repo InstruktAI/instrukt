@@ -5,6 +5,7 @@ description: "The blueprint context — a structural node-link graph of a projec
 
 ## What it is
 
+<!-- planned-change:retire-modules-events-toggle -->
 The blueprint context gives agents a structural map of a project's code. For
 every remote-main revision obtained by push or pull it has a graph engine produce a node-link graph
 of that revision, keeps the graph under the revision's SHA in the home, and
@@ -14,6 +15,20 @@ questions and explanations. Agents only ever call `instrukt blueprint …`; the
 engine stays underneath. The context is a switchable module. It does not own
 the git hook that starts generation, the module switch or engine setting, the
 use-case bindings that trace joins with the graph, or the engine's extraction.
+<!-- change:retire-modules-events-toggle -->
+The blueprint context gives agents a structural map of a project's code. For
+every remote-main revision obtained by push or pull it has a graph engine produce a node-link graph
+of that revision, keeps the graph under the revision's SHA in the home, and
+answers questions from the latest complete graph: which code depends on a set
+of changed files, how one part reaches another, and, where the engine can, free
+questions and explanations. Agents only ever call `instrukt blueprint …`; the
+engine stays underneath. Blueprint has no separate configuration toggle: it is
+enabled automatically whenever `modules.todos` is active for an adopted project
+and off whenever `modules.todos` is `false` (or outside an adopted project). It
+does not own the git hook that starts generation, the `modules.todos` switch or
+`blueprint.engine` setting, the use-case bindings that trace joins with the
+graph, or the engine's extraction.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ## Ubiquitous language
 

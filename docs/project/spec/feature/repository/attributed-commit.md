@@ -162,6 +162,7 @@ And the staged change remains staged in the index
 And the agent's next commit succeeds
 ```
 
+<!-- planned-change:retire-modules-events-toggle -->
 ### UC-RC5: Canonical-branch commits follow the project's todos switch
 
 ```gherkin
@@ -173,6 +174,19 @@ Then the commit succeeds on the canonical branch with normal attribution and rev
 When an agent commits on the canonical branch of an unadopted repository even if global modules.todos is true
 Then no integrator restriction blocks the commit
 ```
+<!-- change:retire-modules-events-toggle -->
+### UC-RC5: Canonical-branch commits follow the project's todos switch
+
+```gherkin
+Given an adopted project repository on its canonical branch
+When modules.todos is enabled (explicitly or by default) and an agent runs instrukt repo commit on the canonical branch
+Then nothing is committed and the refusal explains that the canonical branch is integrator-only while modules.todos is enabled
+When the project sets modules.todos to false and the agent commits on the canonical branch
+Then the commit succeeds on the canonical branch with normal attribution and review-routing behavior
+When an agent commits on the canonical branch of an unadopted repository
+Then no integrator restriction blocks the commit
+```
+<!-- /planned-change:retire-modules-events-toggle -->
 
 ### UC-RC6: Documentation commits fail fast on validation, compressed-unit, or entrypoint-budget defects while non-doc commits skip the gate
 

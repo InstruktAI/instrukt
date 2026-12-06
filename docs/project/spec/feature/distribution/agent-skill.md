@@ -101,12 +101,14 @@ way, whatever was done before:
      `instrukt install` when the module runs through the runner.
 <!-- change:retire-modules-events-toggle -->
    - **Configure or switch a module.** Adopted project repositories inherit
-     `modules.todos` on by default; event transport and standing procedure
-     activation are automatic whenever `runner.runtime` is configured on the
-     machine (with no `modules.events` toggle). For todos, when status reports
-     that this repository's code is not on GitHub or the developer wants a
-     core-only repository without an integrator, keep or switch todos off
-     explicitly with `modules.todos: false` via `instrukt config patch`. When
+     project-only `modules.todos` on by default (which also enables blueprint
+     automatically); global-only `modules.history` defaults on; event transport
+     and standing procedure activation are automatic whenever `runner.runtime`
+     is configured on the machine (with no `modules.events` or
+     `modules.blueprint` toggle). For todos, when status reports that this
+     repository's code is not on GitHub or the developer wants a core-only
+     repository without an integrator or blueprint graph, keep or switch todos
+     off explicitly with `modules.todos: false` via `instrukt config patch`. When
      status reports a feature a module needs unavailable on the configured
      runtime, name the missing adapter capabilities or absent runtime choice
      and keep the module off until a configured adapter supports it. When

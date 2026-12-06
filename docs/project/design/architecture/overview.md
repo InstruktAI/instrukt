@@ -38,6 +38,7 @@ runtime adapter and consumed as facts by publication.
 
 ### Modules and crates
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
 | `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
@@ -47,6 +48,17 @@ runtime adapter and consumed as facts by publication.
 | `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
+<!-- change:retire-modules-events-toggle -->
+| Module | Contexts | Switch | Needs |
+| --- | --- | --- | --- |
+| `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
+| `blueprint` | blueprint | implicit under `modules.todos` (project-only) | a graph engine adapter (shipped `graphify` converged with todos demand, or configured `blueprint.engine`) |
+| `todos` | work, workflow; runner dispatching todos; runtime | `modules.todos` (project-only, default on for adopted repos); `runner.autostart` | GitHub, a runtime adapter, global `llm.screening` |
+| `history` | runner history extraction, retained search and merged queries; runtime cold text source | `modules.history` (global-only, default on) | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | always active when `runner.runtime` is configured (or receive-only ingress) | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
+| `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
+<!-- /planned-change:retire-modules-events-toggle -->
 
 One Cargo workspace, one binary `instrukt`. Crates: `instrukt-cli`,
 `instrukt-core`, `instrukt-blueprint`, `instrukt-runtime` (the runtime
