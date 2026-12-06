@@ -212,9 +212,6 @@ Then the latest stable SemVer release is installed and the rolling edge build is
 
 ## Known caveats
 
-- The installer supports Apple Silicon macOS and the two 64-bit Linux
-  architectures listed above.
-
 - Checksums prove integrity against the release, not authorship: trust rests
   on the GitHub release served over HTTPS.
 
