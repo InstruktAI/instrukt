@@ -10,6 +10,7 @@ use crate::fixtures::flavor;
 use crate::fixtures::runtime;
 use crate::fixtures::work;
 use common::TestEnv;
+use common::t3_readiness::{IssuedSession, SessionLabel, SessionScope};
 use flavor::Tracked;
 use runtime::FakeRuntime;
 
@@ -680,8 +681,8 @@ fn unreported_models_fall_through_the_same_ready_profiles_chain() {
     assert_eq!(
         assert_auth_session_revocation(
             &p.env,
-            "instrukt-keyed-launch",
-            "orchestration:operate",
+            SessionLabel::KeyedLaunch,
+            SessionScope::Operate,
             true
         ),
         1
@@ -768,24 +769,28 @@ fn readiness_failing(p: &Tracked) -> bool {
 }
 
 fn assert_readiness_revocation(env: &TestEnv, revoked: bool) -> usize {
-    assert_auth_session_revocation(env, "instrukt-readiness", "orchestration:read", revoked)
+    assert_auth_session_revocation(env, SessionLabel::Readiness, SessionScope::Read, revoked)
 }
 
-fn assert_auth_session_revocation(env: &TestEnv, label: &str, scope: &str, revoked: bool) -> usize {
+fn assert_auth_session_revocation(
+    env: &TestEnv,
+    label: SessionLabel,
+    scope: SessionScope,
+    revoked: bool,
+) -> usize {
     let fake = runtime::FakeT3::create(env);
     let mut found = 0;
     for entry in std::fs::read_dir(env.path("t3-readiness/tokens")).unwrap() {
         let path = entry.unwrap().path();
-        let token: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        if token["label"] == label {
+        let token = IssuedSession::read(&path);
+        if token.label == label {
             found += 1;
-            assert_eq!(token["scope"], scope);
-            assert_eq!(token["revoked"], revoked);
+            assert_eq!(token.scope, scope);
+            assert_eq!(token.revoked, revoked);
             assert!(fake.revoke_attempts(path.file_stem().unwrap().to_str().unwrap()) > 0);
         }
     }
-    assert!(found > 0, "no credential issued for {label}");
+    assert!(found > 0, "no credential issued for {label:?}");
     found
 }
 
