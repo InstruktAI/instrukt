@@ -1105,8 +1105,8 @@ reading runner's files or contacting remote storage.
   upon retry exhaustion or confirmed idle-without-reply posts one best-effort
   standard member-facing error reply directly through the connector, records the
   real cause for `instrukt events status`, raises one per-message operator
-  anomaly, and settles the message (parking sanitized metadata onto
-  `INSTRUKT_LOCAL_DLQ` when retries exhaust)
+  anomaly, and settles the message (parking onto host-local `INSTRUKT_LOCAL_DLQ`
+  under the standard dead-letter contract when retries exhaust)
   (`project/instrukt/spec/domain/company`,
   `project/instrukt/spec/feature/company/conversations`,
   `project/instrukt/spec/feature/runner/event-consumers`,

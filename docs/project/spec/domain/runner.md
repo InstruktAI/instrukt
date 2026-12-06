@@ -870,12 +870,12 @@ runtime supporting two delivery modes
   proceed ahead of the deferred retry.
 
 Declaring any company connector demands the local NATS server (`nats.local`)
-and prepares `INSTRUKT_CONVERSATIONS` and `company-conversations` independently
-of `modules.events`, and `instrukt events status` inspects that consumer
-whenever connectors are declared. One consumer's slow handler or unreachable
-endpoint does not block unrelated readers or local work. SQLite writer-lock
-ownership is limited to local write sections; network waits and reactions run
-outside it.
+and prepares `INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`,
+`INSTRUKT_ADVISORIES`, and `company-conversations` independently of
+`modules.events`, and `instrukt events status` inspects that consumer whenever
+connectors are declared. One consumer's slow handler or unreachable endpoint
+does not block unrelated readers or local work. SQLite writer-lock ownership
+is limited to local write sections; network waits and reactions run outside it.
 <!-- /planned-change:route-company-inbound-via-nats -->
 
 A1's local event log remains the one local record. NATS JetStream owns delivery

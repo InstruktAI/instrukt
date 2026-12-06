@@ -65,10 +65,9 @@ NATS endpoint) each retry inside themselves until their service returns, and rep
 Company connections and the keyed conversation consumer follow the admitted
 generation as it changes. Adding a connector starts it, changing its settings or
 tokens renews its connection, and withdrawing it ends that connection. The
-connector checks its provider permissions before taking member questions;
-declaring connectors requires the local NATS endpoint (`nats`) in the global
-layer, and missing `nats` withholds company connectors with a configuration
-finding without failing unrelated work.
+connector checks its provider permissions before taking member questions, and
+withholds connectors whose local prerequisites (including global `nats`) are
+unmet under `project/instrukt/spec/feature/configuration/company-homes`.
 
 
 **Parts that depend on a service outside instrukt.** The keyed conversation
