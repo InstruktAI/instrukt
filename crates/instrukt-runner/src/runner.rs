@@ -394,13 +394,11 @@ pub fn run(
     let mut evaluation = crate::computer_fleet::EvaluationHost::default();
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
     let company = cx.wiring.company.as_ref();
-    let mut conv_consumer = consumers::ConversationConsumerHost::default();
-    if let Some(company) = company {
-        let initial = current.get();
-        if let Err(error) = company.maintain_conversations(cx.home, &initial, clock()) {
-            tracing::warn!(event = "conversation_maintenance_failed", %error);
-        }
-        conv_consumer.reconcile(cx, &state, &current, &initial, &clock);
+    let initial = current.get();
+    if let Some(company) = company
+        && let Err(error) = company.maintain_conversations(cx.home, &initial, clock())
+    {
+        tracing::warn!(event = "conversation_maintenance_failed", %error);
     }
     let publisher: Arc<dyn crate::interfaces::ConversationPublisher> =
         Arc::new(consumers::LiveConversationPublisher::new(current.clone()));
@@ -419,6 +417,10 @@ pub fn run(
         ),
         None => None,
     };
+    let mut conv_consumer = consumers::ConversationConsumerHost::default();
+    if company.is_some() {
+        conv_consumer.reconcile(cx, &state, &current, &initial, &clock);
+    }
     let rt = instrukt_outside::runtime::runtime().map_err(RunnerError::AsyncRuntime)?;
     // Worktree reclamation: what the wakes reported, and the thread its
     // deferred work runs on, started again for each wake once it ended.
