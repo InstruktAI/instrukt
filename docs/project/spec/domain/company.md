@@ -30,11 +30,13 @@ hosting (runner), or the state database's file and migrations (work).
 
 It also records each knowledge proposal: a commit a conversation session
 makes in its company's repository, in a turn whose speaker the connector
-recorded as an administrator of the company. From those records and the
-repository it answers whether a head is an admitted proposal, so an
-administrator's change to the company's knowledge is carried to review and
-integration with no person moving it, while every other change waits for a
-person.
+recorded as an administrator of the company. From those records, the
+repository, and the caller's declared admission source it answers whether a
+head is an admitted proposal, so both a recorded local administrator change
+and a caller-classified trusted human pull request
+(`project/instrukt/spec/feature/runner/pull-request-review`) are carried to
+integration with no person merging them, while every other change waits for
+a person.
 
 ## Canonical fields
 
@@ -226,12 +228,21 @@ snapshot, rather than opening conversation tables. This boundary follows
     its cause to the commit's standard error and records nothing; the commit
     is unrecorded and waits for a person. A failure of this local store is a
     defect of the part, not an outage.
-  - A head is an admitted proposal only when every commit it adds to the
-    company's canonical branch is a proposal, and the paths it changes are
-    only the company's knowledge as publication classifies it (Knowledge
-    source classification, below) and the root `AGENTS.md` rendered from
-    it. One commit or one path
-    outside that leaves the whole head waiting for a person.
+  - Every admitted proposal adds at least one commit to the company's
+    remote-tracking canonical branch and changes only the company's knowledge
+    as publication classifies it (Knowledge source classification, below) and
+    the root `AGENTS.md` rendered from it. One path outside that leaves the
+    whole head waiting for a person.
+  - Admission depends on the caller's declared proposal source (selected by
+    runner under `project/instrukt/spec/feature/runner/pull-request-review`):
+    - **Recorded local proposal:** every commit the head adds to the
+      remote-tracking canonical branch must be a recorded knowledge proposal;
+      one unrecorded or unestablished commit leaves the head waiting for a
+      person, and an unreadable or unmigrated legacy proposal store fails
+      closed.
+    - **Trusted human pull request:** admitted on its non-empty diff against
+      the remote-tracking canonical branch and the strict company-knowledge
+      path guard without requiring local `post-commit` proposal records.
 - **Identifier:** Company and commit.
 - **Lifecycle:** Recorded by this context's recording operation, which the
   repository's `post-commit` hook run invokes
@@ -246,8 +257,10 @@ The proposal admission core consumes publication's ordinary company source
 classification and separately retains its explicit rendered root entrypoint
 case. The source-format input covers company-owned project taxonomy sources,
 project index and optional schema; it admits neither base release-data edits
-nor arbitrary generated/configuration/runtime paths. Existing company identity,
-recorded speaker/admin, proposal evidence and whole-head invariants apply.
+nor arbitrary generated/configuration/runtime paths. Company identity,
+source-appropriate authorship (recorded speaker/admin for local proposals or
+runner-established trusted human GitHub author for direct pull requests), and
+whole-head path invariants apply.
 
 ## Ubiquitous language
 
@@ -291,11 +304,14 @@ recorded speaker/admin, proposal evidence and whole-head invariants apply.
   administrator of the company.
 
 **Admitted proposal**
-: A head every commit of which, added to the company's canonical branch, is a
-  knowledge proposal, and whose changed paths are only the company's
-  knowledge as its owners define it and the root `AGENTS.md` rendered from
-  it. Only an admitted proposal is carried to review and integration with no
-  person moving it.
+: A head that adds at least one commit to the company's remote-tracking
+  canonical branch, whose changed paths are only the company's knowledge as
+  publication classifies it and the root `AGENTS.md` rendered from it, and
+  that satisfies the caller's declared admission source — either every added
+  commit is a recorded knowledge proposal (recorded local proposal) or the
+  caller supplies trusted human pull-request provenance
+  (`project/instrukt/spec/feature/runner/pull-request-review`). Only an
+  admitted proposal enters automated proposal handoff to integration.
 
 ## Ownership boundary
 
@@ -441,7 +457,9 @@ Knowledge proposals extend this boundary:
     unlinks them lock-free.
   - The proposal lookups, declared by runner, implemented by this context and
     wired by the CLI, as the conversation assignment lookup is:
-    - whether a head is an admitted proposal;
+    - whether a head is an admitted proposal for the caller's declared
+      admission source (recorded local proposal or trusted human pull
+      request);
     - the unestablished entries whose commit a remote-tracking branch holds,
       with their causes;
     - the store's condition: usable, unreadable, legacy database present

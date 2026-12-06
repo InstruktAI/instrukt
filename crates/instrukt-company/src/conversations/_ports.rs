@@ -73,8 +73,9 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         home: &Home,
         root: &std::path::Path,
         head: &instrukt_core::ids::CommitSha,
+        source: instrukt_runner::interfaces::ProposalSource,
     ) -> Result<bool, instrukt_runner::interfaces::CompanyError> {
-        crate::proposals::admitted(home, root, head)
+        crate::proposals::admitted(home, root, head, source)
     }
 
     fn unestablished_proposals(

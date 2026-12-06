@@ -218,13 +218,20 @@ integrator neither renders nor requires a new skill rendering in its candidate.
 A refused or non-reproducible entrypoint leaves the candidate unpromoted under
 the existing remediation routes. For a company home without CI,
 `instrukt docs render --check` on the exact candidate supplies the local
-rendering evidence. Existing exact-head independent review and candidate gates
-remain in force. Proposal admission is still the company context's answer
-(`project/instrukt/spec/domain/company`), including its explicit root rendered
-entrypoint case; changing company source format adds no proposal authority.
-The commit that carries the rendering is covered by reproduction (Review
-coverage of a candidate) and owes no review of its own, as a mechanical change
-owes none (`general/policy/commits`).
+rendering evidence. Exact-head independent review and candidate gates apply
+uniformly to every company proposal arriving through `runner.proposal_approved`
+— whether from a recorded local proposal or a trusted human pull request
+(`project/instrukt/spec/domain/company`,
+`project/instrukt/spec/feature/runner/pull-request-review`). The standing
+integrator remains the sole writer of the company's canonical branch,
+composing the approved head, rendering and checking root `AGENTS.md`,
+verifying CI or the local check, and fast-forwarding the canonical branch;
+instrukt itself never moves the canonical branch directly. Proposal admission
+is the company context's answer (`project/instrukt/spec/domain/company`),
+including its explicit root rendered entrypoint case; changing company source
+format adds no proposal authority. The commit that carries the rendering is
+covered by reproduction (Review coverage of a candidate) and owes no review of
+its own, as a mechanical change owes none (`general/policy/commits`).
 
 ### Recovery of a red canonical branch
 
