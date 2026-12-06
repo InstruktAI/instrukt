@@ -51,9 +51,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Install the repository toolchain
+        run: rustup toolchain install
+      - name: Install release target for the repository toolchain
+        run: rustup target add ${{ matrix.target }}
       - name: Refresh Linux package index
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq
