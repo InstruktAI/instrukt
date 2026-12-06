@@ -35,6 +35,18 @@ Approval binds the current artifact; changing it leaves the old approval stale.
 The evidence and provenance envelope belongs to
 `project/instrukt/spec/feature/work/stamps`.
 
+<!-- planned:hitl-irreversibility-gate -->
+An irreversibility sign-off is an approval record of the same kind, binding
+the todo's current preparation evidence; the gate it satisfies is specified in
+`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`. Besides
+the two sources above, a project owner signs off with one action on GitHub:
+releasing the todo's hold from its issue while it waits for that sign-off. The
+record attributes the sign-off to the owner's GitHub login and the action, and
+binds the evidence current when the action was taken. The same release by a
+collaborator who is not an owner records no sign-off; who is an owner belongs
+to `project/instrukt/spec/feature/work/github-record`.
+<!-- /planned:hitl-irreversibility-gate -->
+
 Every recorded approval is eligible for carry only on a current independent
 reviewer's conclusion, under
 `project/instrukt/spec/feature/workflow/preparation`. Carry retains the
@@ -146,6 +158,18 @@ Then the record identifies the checked digest, the checking actor and the suppli
 ```
 
 ### UC-AP4
+
+<!-- planned:hitl-irreversibility-gate -->
+### UC-AP5: Sign off irreversible work with one action on GitHub
+
+```gherkin
+Given a project owner reviews a todo on GitHub that waits for their irreversibility sign-off
+When they release it from its issue with one action
+Then the record attributes a sign-off of the todo's current preparation to their GitHub login
+But when a collaborator who is not a project owner releases it
+Then no sign-off is recorded
+```
+<!-- /planned:hitl-irreversibility-gate -->
 
 ## Known caveats
 
