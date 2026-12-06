@@ -164,17 +164,20 @@ members, profiles — with its contract. `instrukt secrets set|generate --compan
 <!-- planned:project-and-company-listing -->
 ### Listing
 
-`instrukt company list` lists the companies on this computer: each folder
-under `~/.instrukt/companies/` that holds a company (The home), by its key,
-with its home. It reads only this computer's companies folder, contacts no
-other computer or service and writes nothing. A folder that is not a company
-is not listed as one; validation names it. A computer with no companies lists
-none and succeeds.
+`instrukt company list [--json]` lists the companies on this computer: each
+folder under `~/.instrukt/companies/` that holds a company (The home), sorted
+by its key, with its home. It reads only this computer's companies folder,
+contacts no other computer or service and writes nothing (including no log file
+or store sidecar). A folder that holds no valid company settings document is
+not listed as a company; validation names it. A company settings document at an
+older or newer schema version is refused naming the upgrade door
+(`project/instrukt/spec/feature/configuration/owned-files`). A computer with no
+companies lists none and succeeds.
 
 The listing is the platform admin's: the operator, and an agent session acting
 for the operator, list the companies from any working directory on the
 computer. A session bound to a company, as its recorded assignment shows, is
-refused, naming that the listing is the operator's
+refused whatever its role class, naming that the listing is the operator's
 (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
 <!-- /planned:project-and-company-listing -->
 
