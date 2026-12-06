@@ -4,7 +4,7 @@ expression: "hooks_status(&env, &repo)"
 ---
 hooks directory: [TMP]/demo/.git/hooks
 runs recorded for the repository at [TMP]/demo/.git
-pre-push: not shown; whether the blueprint module is on cannot be told: [TMP]/demo/instrukt.yaml is not valid YAML: did not find expected node content at line 1 column 2, while parsing a flow node
+pre-push: not shown; whether blueprint (`modules.todos`) is on cannot be told: [TMP]/demo/instrukt.yaml is not valid YAML: did not find expected node content at line 1 column 2, while parsing a flow node
 pre-commit: current
   last run: every file was already in committed form; 1 finding(s) left files as they were
   finding: instrukt.yaml: cannot be read (it is not YAML: did not find expected node content at line 1 column 2, while parsing a flow node); nothing is rendered until it can

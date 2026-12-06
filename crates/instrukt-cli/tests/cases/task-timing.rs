@@ -58,6 +58,24 @@ fn registrar_stubs(env: &mut TestEnv) -> PathBuf {
     )
     .unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pin = include_str!("../../../instrukt-blueprint/graphify.version").trim();
+    let uv = dir.join("uv");
+    std::fs::write(
+        &uv,
+        format!(
+            r#"#!/bin/sh
+set -eu
+mkdir -p "$UV_TOOL_DIR/graphifyy" "$UV_TOOL_BIN_DIR"
+cat > "$UV_TOOL_BIN_DIR/graphify" <<'TOOL'
+#!/bin/sh
+echo 'graphify {pin}'
+TOOL
+chmod +x "$UV_TOOL_BIN_DIR/graphify"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", dir.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
     dir

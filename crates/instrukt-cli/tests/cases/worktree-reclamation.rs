@@ -265,8 +265,8 @@ fn submission_count(env: &crate::common::TestEnv, project: &str, worktree: &Path
     .unwrap()
 }
 
-/// Sets up an isolated project with `events: true` (and NO `todos: true`), a bare
-/// `origin` remote, a running NATS server, and `FakeT3`.
+/// Sets up an isolated project with `todos: false` (and runner events active via
+/// `runner.runtime`), a bare `origin` remote, a running NATS server, and `FakeT3`.
 fn ad_hoc_project(
     regenerable: bool,
 ) -> (
@@ -301,7 +301,7 @@ fn ad_hoc_project(
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  events: true\n{regen_yaml}"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n{regen_yaml}"
         ),
     );
     repo.write(".gitignore", "/build\n/out\n/target\n");

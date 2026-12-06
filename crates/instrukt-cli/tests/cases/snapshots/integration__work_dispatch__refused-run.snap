@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/work-dispatch.rs
 expression: "String::from_utf8_lossy(&refused.get_output().stderr)"
 ---
-instrukt: `instrukt run` serves the todos, events and history modules, configured retention and conversations, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, configure `runner.purge_finished_after`, or declare a connector in a company home
+instrukt: `instrukt run` serves runner events (`runner.runtime`), the todos and history modules, configured retention and conversations, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project or `modules.history` globally, configure `runner.purge_finished_after`, or declare a connector in a company home

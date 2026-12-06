@@ -50,7 +50,7 @@ fn snippet(taxonomy: &str, extra: &str, body: &str) -> String {
 
 /// The machine's runtime mapping: one agent CLI, `claude`, that dispatch
 /// defaults may name.
-const MACHINE: &str = "schema_version: 12\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 13\nrunner: {runtime: t3}\nagents: {}\n";
 
 /// A repository declaring project `demo` that publishes the `acme` domain,
 /// on a machine whose runtime mapping can start `claude`.
@@ -1057,7 +1057,10 @@ fn independent_subscriptions_use_their_own_roles_and_publish_the_implicit_handle
     let env = TestEnv::new();
     publish_crew_flavor(&env);
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml","schema_version: 6\nproject: demo\nmodules: {todos: true, events: true}\nworkflow: {domain: crew}\n");
+    repo.write(
+        "instrukt.yaml",
+        "schema_version: 8\nproject: demo\nmodules: {todos: true}\nworkflow: {domain: crew}\n",
+    );
     for (name, role) in [
         ("explicit", "role: custom-handler\n"),
         ("implicit", ""),

@@ -748,9 +748,20 @@ fn domain_reads_list_subscriptions_as_configured_responsibilities_while_events_a
         "docs/domain/reactions/index.yaml",
         "description: Reactions to project facts.\n",
     );
+    std::fs::write(
+        computer.env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     computer.project.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: fork\nmodules: {events: false}\n",
+        &format!(
+            "schema_version: {}\nproject: fork\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     publish(
         &computer,

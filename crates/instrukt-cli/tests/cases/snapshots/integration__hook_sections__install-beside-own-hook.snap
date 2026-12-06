@@ -8,3 +8,4 @@ post-commit: written before the line running exec (line 5)
 post-merge: written
 post-rewrite: written
 post-checkout: written
+pre-push: written

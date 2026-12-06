@@ -381,7 +381,7 @@ fn human_dialogue_survives_source_removal_and_disable() {
     insta::assert_snapshot!(
         String::from_utf8_lossy(&older_maintain.get_output().stderr)
             .replace(config.to_str().unwrap(), "[GLOBAL]"),
-        @"instrukt: [GLOBAL] has schema_version 9, older than the current 12; migrate it with `instrukt install`"
+        @"instrukt: [GLOBAL] has schema_version 9, older than the current 13; migrate it with `instrukt install`"
     );
     assert!(!agents.exists());
     // Disabled `modules.history` refuses before turning writing (no `agents.yaml` or request DB).
@@ -645,7 +645,14 @@ fn host_search_attributes_companies_without_writes() {
             ),
         )
         .unwrap();
-        std::fs::write(root.join(".instrukt/instrukt.yaml"),format!("schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true, todos: false, events: false}}\n",instrukt_core::config::GLOBAL_SCHEMA_VERSION)).unwrap();
+        std::fs::write(
+            root.join(".instrukt/instrukt.yaml"),
+            format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true}}\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
         let destination = root.join(".instrukt/state/history.db");
         if company == "earlier" {
             Connection::open(&destination)
@@ -726,7 +733,7 @@ fn host_search_attributes_companies_without_writes() {
         &seed,
     )
     .unwrap();
-    std::fs::write(acme.join(".instrukt/instrukt.yaml"),format!("schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true, todos: false, events: false}}\nnats:\n  local: {{url: '{url}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n  cluster: {{url: '{url}'}}\n",instrukt_core::config::GLOBAL_SCHEMA_VERSION,url=cluster.url)).unwrap();
+    std::fs::write(acme.join(".instrukt/instrukt.yaml"),format!("schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true}}\nnats:\n  local: {{url: '{url}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n  cluster: {{url: '{url}'}}\n",instrukt_core::config::GLOBAL_SCHEMA_VERSION,url=cluster.url)).unwrap();
     let server = common::nats::client(&cluster.url);
     for option in ["--computer", "--hosted-companies"] {
         let mut command = env.instrukt(&acme);

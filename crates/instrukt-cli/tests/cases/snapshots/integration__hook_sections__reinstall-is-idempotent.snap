@@ -8,3 +8,4 @@ post-commit: already current
 post-merge: already current
 post-rewrite: already current
 post-checkout: already current; the file is not executable, so git does not run it (left as it is)
+pre-push: already current

@@ -155,7 +155,10 @@ fn real_pinned_graphify_contract() {
     let repo = project(&env, None);
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules: {blueprint: true, history: false, todos: false}\n",
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: true}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
     );
     repo.write(
         "sample.py",
@@ -163,10 +166,10 @@ fn real_pinned_graphify_contract() {
     );
     let one = repo.commit("feat: real code-only contract fixture");
     env.run(repo.path(), ["sync"]).success();
-    env.run(repo.path(), ["install", "--module", "blueprint"])
+    env.run(repo.path(), ["install", "--module", "todos"])
         .success();
     let inspection = common::Snapshot::over(vec![], vec![env.home().into()]);
-    env.run(repo.path(), ["install", "--check", "--module", "blueprint"])
+    env.run(repo.path(), ["install", "--check", "--module", "todos"])
         .success();
     assert!(
         inspection.changed().is_empty(),

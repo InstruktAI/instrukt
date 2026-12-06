@@ -557,7 +557,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
     let env = TestEnv::new();
     let cluster = NatsServer::new();
     let declared = cluster.declaration(&env, None);
-    let mut c = Company::on(env, ", events: true", &declared, "");
+    let mut c = Company::on(env, "", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -1630,7 +1630,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     let env = TestEnv::new();
     let cluster = NatsServer::new();
     let declared = cluster.declaration(&env, None);
-    let mut c = Company::on(env, ", events: true", &declared, "");
+    let mut c = Company::on(env, "", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
@@ -1887,7 +1887,7 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
     let env = TestEnv::new();
     let cluster = NatsServer::new();
     let declared = cluster.declaration(&env, None);
-    let mut c = Company::on(env, ", events: true", &declared, "");
+    let mut c = Company::on(env, "", &declared, "");
     let machine = machine_id(&c.env);
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 

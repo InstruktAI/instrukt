@@ -13,10 +13,10 @@ use instrukt_runner::events::{Event, EventEnvelope, EventRef, ReferenceKind};
 
 const PROCEDURE: &str = "docs/domain/acme/procedure/attend.md";
 
-/// A developer's project with todos and events on, whose published
-/// standing procedure subscribes to fleet attention in the project.
+/// A developer's project with todos on (and runner events active via `runner.runtime`),
+/// whose published standing procedure subscribes to fleet attention in the project.
 fn attended() -> Tracked {
-    let project = Tracked::with_global_modules(true, "todos: true, events: true");
+    let project = Tracked::new(true);
     project.repo.write(
         PROCEDURE,
         &documented::snippet(

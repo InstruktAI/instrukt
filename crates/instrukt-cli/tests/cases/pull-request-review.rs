@@ -151,12 +151,7 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     let github = FakeGitHub::start();
     github.add_repo(COMPANY_REPO);
     let rt = FakeRuntime::new(&env, "rt", false);
-    global_layer_with(
-        &env,
-        "events: true, todos: false, history: false",
-        &[&rt],
-        "ticks: off\n",
-    );
+    global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
     github.configure(&env);
     env.set_env("GITHUB_TOKEN", "test-token");
     github.set_installation_permissions(
@@ -178,7 +173,7 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
             (
                 "instrukt.yaml",
                 format!(
-                    "schema_version: {}\nproject: proposal-docs\nmodules: {{history: false, todos: false}}\n",
+                    "schema_version: {}\nproject: proposal-docs\nmodules: {{todos: false}}\n",
                     instrukt_core::config::PROJECT_SCHEMA_VERSION
                 ),
             ),
@@ -213,7 +208,7 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     company.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{events: true, todos: false, history: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {COMPANY_REPO}}}\n",
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {COMPANY_REPO}}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );

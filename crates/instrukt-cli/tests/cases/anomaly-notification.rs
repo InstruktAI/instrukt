@@ -120,7 +120,13 @@ fn check_backup_staleness_notification() {
     ))
     .unwrap();
     std::fs::write(&path, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
-    std::fs::write(home.join("secrets.env"), "BK_KEY=ak\nBK_SECRET=sk\n").unwrap();
+    let secrets_path = home.join("secrets.env");
+    let mut secrets = std::fs::read_to_string(&secrets_path).unwrap_or_default();
+    if !secrets.is_empty() && !secrets.ends_with('\n') {
+        secrets.push('\n');
+    }
+    secrets.push_str("BK_KEY=ak\nBK_SECRET=sk\n");
+    std::fs::write(secrets_path, secrets).unwrap();
     std::fs::create_dir_all(home.join("state")).unwrap();
     let mid = "22223333444455556666777788889999";
     std::fs::write(home.join("state/machine-id"), format!("{mid}\n")).unwrap();

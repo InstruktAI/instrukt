@@ -8,4 +8,4 @@ post-commit: already current
 post-merge: already current
 post-rewrite: already current
 post-checkout: already current
-pre-push: removed (blueprint is off)
+pre-push: removed (blueprint is off because `modules.todos` is off)

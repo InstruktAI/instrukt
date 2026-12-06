@@ -21,7 +21,7 @@ use instrukt_todos::evidence::artifact_names;
 use crate::common::github::FakeGitHub;
 use crate::common::{Repo, TestEnv};
 use crate::fixtures::documented::{snippet, sync};
-use crate::fixtures::runtime::{FakeRuntime, global_layer};
+use crate::fixtures::runtime::{FakeRuntime, global_layer, global_layer_without_nats};
 
 /// The GitHub repository the project's work is reflected to.
 pub const REPOSITORY: &str = "acme/demo";
@@ -83,41 +83,52 @@ fn procedure(name: &str, role: &str, parameters: bool) -> (String, String) {
 impl Tracked {
     /// A published project whose `runner.autostart` is `autostart`.
     pub fn new(autostart: bool) -> Self {
-        Self::with_global_modules(autostart, "todos: true")
+        Self::with_global_modules(autostart, "")
     }
 
     /// As [`Tracked::new`], with the machine's global `modules` switches.
     /// The project's own layer always switches todos on.
     pub fn with_global_modules(autostart: bool, modules: &str) -> Self {
-        Self::build(autostart, modules, "todos: true", false)
+        Self::build(autostart, modules, "todos: true", false, true)
     }
 
     /// As [`Tracked::new`], with the project's own `modules` switches;
-    /// the machine's global layer switches only todos on.
+    /// the machine's global layer keeps its defaults.
     pub fn with_project_modules(autostart: bool, project_modules: &str) -> Self {
-        Self::build(autostart, "todos: true", project_modules, false)
+        Self::build(autostart, "", project_modules, false, true)
     }
 
-    /// A project integrating through the standing integrator: work and
-    /// events on, pickup deliberate, the flavor publishing an `integrator`
-    /// procedure subscribed to `workflow.finalized`, `runner.ci_completed`,
-    /// `workflow.finalized` and `runner.main_failing`, and `main` pushed to
-    /// a bare `origin`.
+    /// As [`Tracked::new`], but omitting `nats:` from the machine layer so
+    /// runner event activation is withheld while todos remain admitted.
+    pub fn without_nats(autostart: bool) -> Self {
+        Self::build(autostart, "", "todos: true", false, false)
+    }
+
+    /// A project integrating through the standing integrator: work on and
+    /// events active via `runner.runtime`, pickup deliberate, the flavor
+    /// publishing an `integrator` procedure subscribed to `workflow.finalized`,
+    /// `runner.ci_completed`, `workflow.finalized` and `runner.main_failing`,
+    /// and `main` pushed to a bare `origin`.
     pub fn integrating() -> Self {
-        Self::build(
-            false,
-            "todos: true, events: true",
-            "todos: true, events: true",
-            true,
-        )
+        Self::build(false, "", "todos: true", true, true)
     }
 
-    fn build(autostart: bool, modules: &str, project_modules: &str, integrator: bool) -> Self {
+    fn build(
+        autostart: bool,
+        modules: &str,
+        project_modules: &str,
+        integrator: bool,
+        with_nats: bool,
+    ) -> Self {
         let mut env = TestEnv::new();
         let github = FakeGitHub::start();
         github.add_repo(REPOSITORY).add_project("acme", 1);
         let rt = FakeRuntime::new(&env, "rt", false);
-        global_layer(&env, modules, &[&rt]);
+        if with_nats {
+            global_layer(&env, modules, &[&rt]);
+        } else {
+            global_layer_without_nats(&env, modules, &[&rt], "");
+        }
         github.configure(&env);
         env.set_env("GITHUB_TOKEN", "test-token");
         let repo = env.git_repo("demo");
