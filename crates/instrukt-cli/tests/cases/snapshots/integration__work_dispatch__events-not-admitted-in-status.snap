@@ -15,9 +15,9 @@ expression: admission
   ],
   "findings": [
     {
-      "document": "[REPO]/instrukt.yaml",
-      "key": "modules.events",
-      "message": "event responses need the event transport, and `nats` is not declared; declare it in the global layer first (`instrukt config patch --global`), then run `instrukt install`"
+      "document": "[HOME]/instrukt.yaml",
+      "key": "nats",
+      "message": "event transport is not configured yet; run `instrukt install`"
     }
   ]
 }

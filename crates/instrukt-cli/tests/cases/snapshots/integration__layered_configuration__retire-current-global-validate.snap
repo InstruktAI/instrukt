@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: "stdout(&env, &global_validated)"
+---
+[TMP]/home/.instrukt/instrukt.yaml: modules.events: unknown key
+[TMP]/home/.instrukt/instrukt.yaml: modules.blueprint: unknown key
+[TMP]/home/.instrukt/instrukt.yaml: modules.todos: not permitted in the global layer (project layer only)
+[TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier

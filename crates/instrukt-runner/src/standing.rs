@@ -308,7 +308,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
     let first = &items[0];
     let (root, project) = checkout(state, &first.home)?;
     let config = execution_config(state.home(), &first.home, &root)?;
-    if !config.module_enabled(instrukt_core::config::Module::Events)? {
+    if !config.runner_runtime_configured()? || config.receives_only(state.home()) {
         return Ok(());
     }
     let selected_runtime = config.runner_runtime()?;
@@ -757,9 +757,9 @@ pub fn reserve_manual(
         ));
     }
     let home = manual_home(config, entry, company)?.key();
-    if !config.module_enabled(instrukt_core::config::Module::Events)? {
+    if !config.runner_runtime_configured()? {
         return Err(SessionsError::Refused(
-            "standing entry requires modules.events".into(),
+            "standing entry requires `runner.runtime` in global configuration".into(),
         ));
     }
     let mut fixed = entry.clone();
@@ -1221,7 +1221,7 @@ pub(crate) fn replace_deleted(
     }
     let config = execution_config(state.home(), &home, &root)?;
     if config.runner_runtime()?.name() != adapter.runtime_name()
-        || !config.module_enabled(instrukt_core::config::Module::Events)?
+        || !config.runner_runtime_configured()?
     {
         return Err(SessionsError::Refused(
             "standing delivery is not enabled for this runtime and home".into(),

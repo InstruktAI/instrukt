@@ -107,7 +107,7 @@ asked for.
 | Range | The head is a commit of the repository that shares history with the project's canonical branch, and the named base is the pinned base. | The pinned base, or that the head shares no history with the canonical branch. |
 | Review state | The head's verdict on this computer is as its kind of ask requires (Kinds of ask), read from work (`project/instrukt/spec/feature/work/github-apps`). | The verdict that stands, the session that recorded its current version and `instrukt review show`; for a verdict handed off, the export and its door (`project/instrukt/spec/feature/work/github-apps`). |
 | Request | The commit has no live review request: none is queued, selected or handed over (`project/instrukt/spec/feature/runner/pull-request-review`). | The request with its standing, and the session that holds it once it was handed over. The door is that request's review, seen with `instrukt review show`. |
-| Events | The project enables `modules.events` so `runner.review_requested` and `runner.review_recorded` are delivered by the runner's NATS event spine. | That events are disabled and the door to enable `modules.events`. |
+| Events | The machine configures `runner.runtime` so `runner.review_requested` and `runner.review_recorded` are delivered by the runner's NATS event spine. | That `runner.runtime` is not configured and the door to configure `runner.runtime` and run `instrukt install`. |
 | Procedure | `sdlc/procedure/lifecycle/work/review-commits` is active in the project's published set, declares the `commit-reviewer` role, and subscribes to `runner.review_requested`. | The procedure and what the published set shows instead. |
 
 A refused ask starts no reviewer, sends nothing and records nothing.

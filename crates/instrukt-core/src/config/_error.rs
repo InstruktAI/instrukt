@@ -61,7 +61,7 @@ pub enum FindingKind {
     /// `modules.todos` is on while global `llm.screening` is absent, invalid,
     /// or missing its API key secret.
     TodosNeedScreening,
-    /// `modules.events` is on while the machine declares no `nats`, the
+    /// Event responses are active while the machine declares no `nats`, the
     /// event transport.
     EventsNeedTransport,
     /// A company home declares `connectors` while the machine declares no

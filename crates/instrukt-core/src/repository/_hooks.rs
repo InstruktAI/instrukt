@@ -87,16 +87,16 @@ pub struct HooksStatus {
     /// The repository the runs belong to: its git common directory, shared
     /// by all its worktrees.
     pub repository: PathBuf,
-    /// Why whether the blueprint module is on could not be told, when it
-    /// could not; its hook is then left out.
+    /// Why whether blueprint (enabled under `modules.todos`) is on could not be
+    /// told, when it could not; its hook is then left out.
     pub blueprint_unknown: Option<String>,
     pub hooks: Vec<HookStatus>,
 }
 
 /// Writes instrukt's section into each hook file it uses in the repository
-/// containing `cwd`, and removes the pre-push section while blueprint is
-/// off. Every edit is decided before any file is written: a file whose
-/// markers are damaged refuses the whole install.
+/// containing `cwd`, and removes the pre-push section while `modules.todos`
+/// (which enables blueprint) is off. Every edit is decided before any file is
+/// written: a file whose markers are damaged refuses the whole install.
 pub fn install_hooks(home: &Home, cwd: &Path) -> Result<HooksReport, RepositoryError> {
     let root = _git::root(cwd)?;
     install_at(home, &root)
@@ -117,9 +117,21 @@ pub(crate) struct InstallPlan {
 /// hook file and refuses one whose markers are damaged or that resolves
 /// outside the repository, writing nothing.
 pub(crate) fn plan_install_at(home: &Home, root: &Path) -> Result<InstallPlan, RepositoryError> {
+    let blueprint = Configuration::load(home, Some(root))?.module_enabled(Module::Todos)?;
+    plan_install_for_blueprint(root, blueprint)
+}
+
+/// Like [`plan_install_at`], given whether blueprint (implied by
+/// `modules.todos`) will be active once adoption completes. Used by
+/// [`super::_adoption::init`] before writing `instrukt.yaml` so pre-write hook
+/// validation stays intact while first-time adoption installs `pre-push`
+/// atomically.
+pub(crate) fn plan_install_for_blueprint(
+    root: &Path,
+    blueprint: bool,
+) -> Result<InstallPlan, RepositoryError> {
     let dir = _git::hooks_dir(root)?;
     let bounds = hook_bounds(root, &dir)?;
-    let blueprint = Configuration::load(home, Some(root))?.module_enabled(Module::Blueprint)?;
     let mut planned = Vec::new();
     for hook in Hook::ALL {
         let file = HookFile::read(&dir.path, hook, &bounds)?;
@@ -227,7 +239,7 @@ pub fn hooks_status(home: &Home, cwd: &Path) -> Result<HooksStatus, RepositoryEr
     // whether pre-push is in use asks it, and an answer it cannot give is
     // shown, never a failure.
     let (blueprint, blueprint_unknown) = match Configuration::load(home, Some(&root))
-        .and_then(|config| config.module_enabled(Module::Blueprint))
+        .and_then(|config| config.module_enabled(Module::Todos))
     {
         Ok(on) => (on, None),
         Err(error) => (false, Some(error.to_string())),

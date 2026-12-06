@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use instrukt_core::config::{Configuration, Module};
+use instrukt_core::config::Admitted;
 use instrukt_core::home::Home;
 use instrukt_core::index::{DroppedEntry, GlobalIndex, IndexEntries, IndexEntry, IndexScope};
 use instrukt_core::publication::PublishedRecord;
@@ -118,19 +118,15 @@ pub(crate) fn consumer(
                 return Ok(json!({"activations": 0}));
             }
             let subscriptions = subscriptions(&home)?.selected;
-            let root = if let EventHome::Project(project) = &event.home {
-                PublishedRecord::load(&home, project)
-                    .map_err(|error| failure(&error))?
-                    .map(|record| record.checkout)
-            } else {
-                None
+            let admitted = match instrukt_core::config::served(&home) {
+                Some(admitted) => admitted,
+                None => Arc::new(
+                    Admitted::load(&home)
+                        .map_err(|error| failure(&error))?
+                        .generation,
+                ),
             };
-            let config =
-                Configuration::load(&home, root.as_deref()).map_err(|error| failure(&error))?;
-            if !config
-                .module_enabled(Module::Events)
-                .map_err(|error| failure(&error))?
-            {
+            if !events_admitted_for(&admitted, &event.home) {
                 return Ok(json!({"activations": 0}));
             }
             let envelope = event.encode().map_err(|error| failure(&error))?;
@@ -252,4 +248,190 @@ pub(crate) fn end_replaceable(
     tx.execute("UPDATE runtime_inputs SET state='superseded' WHERE state='pending' AND input_id IN (SELECT input_id FROM standing_deliveries WHERE event_id=?1 AND procedure=?2 AND exact_home=?3)",params![event,procedure,home]).map_err(state::sql(&path))?;
     tx.execute("UPDATE standing_deliveries SET state='superseded' WHERE event_id=?1 AND procedure=?2 AND exact_home=?3",params![event,procedure,home]).map_err(state::sql(&path))?;
     Ok(())
+}
+
+/// Whether `admitted` permits event activation for `event_home`: machine-level
+/// event responses must be admitted, and a project-homed event must not belong
+/// to a project whose events were withheld (for instance by `NoCompanyIdentity`).
+fn events_admitted_for(admitted: &Admitted, event_home: &EventHome) -> bool {
+    if !admitted.events_admitted() {
+        return false;
+    }
+    if let EventHome::Project(project) = event_home {
+        return !admitted
+            .projects()
+            .iter()
+            .any(|admitted| &admitted.slug == project && !admitted.events);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::consumer;
+    use crate::events::EventEnvelope;
+    use crate::state::{self, RunnerState, StateError};
+    use instrukt_core::config::{
+        Admitted, Current, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, serve,
+    };
+    use instrukt_core::home::Home;
+    use instrukt_core::state_db::rusqlite::params;
+    use serde_json::json;
+
+    static SERVED_LOCK: Mutex<()> = Mutex::new(());
+
+    fn sample_event(id: &str, home: &str) -> EventEnvelope {
+        let payload = json!({
+            "id": id,
+            "type": "example.changed",
+            "source": "test",
+            "subject": "project:demo",
+            "time": "2026-12-06T12:00:00Z",
+            "data": {},
+            "home": home,
+            "home_owner": "unresolved",
+            "related": []
+        });
+        EventEnvelope::decode(&payload.to_string()).unwrap()
+    }
+
+    fn seed_event(state: &RunnerState, seq: i64, event: &EventEnvelope) {
+        let encoded = event.encode().unwrap();
+        state
+            .write::<_, StateError>(|tx| {
+                let path = state::db_path(tx);
+                tx.execute(
+                    "INSERT INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state) VALUES (?1, ?2, ?3, 'demo', '{}', ?4, ?2, '2026-12-06T12:00:00Z', 'local', 'pending')",
+                    params![seq, event.id, event.event_type, encoded],
+                )
+                .map_err(state::sql(&path))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn seed_subscription(home: &Home, project: &str) {
+        let path = home.index_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let yaml = format!(
+            "schema_version: 4\nsnippets:\n  - id: acme/procedure/respond\n    description: Respond\n    type: procedure\n    scope: global\n    domain: acme\n    path: domain/acme/procedure/respond.md\n    source_project: {project}\n    role: responder\n    subscriptions: ['example.*']\n    subscription_home: project\n"
+        );
+        std::fs::write(&path, yaml).unwrap();
+    }
+
+    #[test]
+    fn activation_uses_served_generation_even_after_disk_config_changes_or_breaks() {
+        let _guard = SERVED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::history::install_test_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222'}}\n"
+            ),
+        )
+        .unwrap();
+        seed_subscription(&home, "demo");
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.generation.events_admitted());
+        let current = Current::new(candidate.generation);
+        serve(&home, &current);
+
+        // Corrupt global config on disk after serving: activation must continue
+        // consuming the served generation rather than reading disk or failing.
+        std::fs::write(home.global_config(), "schema_version: [\n").unwrap();
+
+        let state = RunnerState::new(&home);
+        let event = sample_event("evt-1", "project:demo");
+        seed_event(&state, 1, &event);
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let consumer = consumer(&home, &state, tx).unwrap();
+        let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse().unwrap();
+        let result = (consumer.reaction)(&event, now).unwrap();
+        assert_eq!(result["activations"], json!(1));
+    }
+
+    #[test]
+    fn activation_withholds_project_whose_served_events_are_false() {
+        let _guard = SERVED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::history::install_test_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222'}}\n"
+            ),
+        )
+        .unwrap();
+
+        // Seed a published company repository missing its company identity so
+        // admission withholds events for `demo` alone (`NoCompanyIdentity`).
+        let checkout = dir.path().join("demo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(
+            checkout.join(instrukt_core::config::CONFIG_FILE_NAME),
+            format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ncompany_repository: true\nmodules: {{todos: false}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            home.publication_state_dir().join("demo.yaml"),
+            format!(
+                "project: demo\ncommit: {}\ncheckout: {}\n",
+                "a".repeat(40),
+                checkout.display()
+            ),
+        )
+        .unwrap();
+        seed_subscription(&home, "demo");
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.generation.events_admitted());
+        let demo = candidate
+            .generation
+            .projects()
+            .iter()
+            .find(|project| project.slug.as_str() == "demo")
+            .unwrap_or_else(|| panic!("demo missing; findings = {:?}", candidate.findings));
+        assert!(!demo.events);
+        let current = Current::new(candidate.generation);
+        serve(&home, &current);
+
+        let state = RunnerState::new(&home);
+        let withheld_event = sample_event("evt-withheld", "project:demo");
+        let admitted_event = sample_event("evt-admitted", "project:other");
+        seed_event(&state, 1, &withheld_event);
+        seed_event(&state, 2, &admitted_event);
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let consumer = consumer(&home, &state, tx).unwrap();
+        let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse().unwrap();
+        let withheld = (consumer.reaction)(&withheld_event, now).unwrap();
+        assert_eq!(withheld["activations"], json!(0));
+        let admitted = (consumer.reaction)(&admitted_event, now).unwrap();
+        assert_eq!(admitted["activations"], json!(1));
+    }
+
+    #[test]
+    fn activation_propagates_admission_error_when_unserved_config_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(home.global_config(), "schema_version: [\n").unwrap();
+        seed_subscription(&home, "demo");
+
+        let state = RunnerState::new(&home);
+        let event = sample_event("evt-invalid", "project:demo");
+        seed_event(&state, 1, &event);
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let consumer = consumer(&home, &state, tx).unwrap();
+        let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse().unwrap();
+        let _err = (consumer.reaction)(&event, now).unwrap_err();
+    }
 }

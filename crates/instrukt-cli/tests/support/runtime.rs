@@ -118,6 +118,23 @@ pub fn global_layer(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]) {
     global_layer_with(env, modules, runtimes, "");
 }
 pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime], extra: &str) {
+    write_global_layer(env, modules, runtimes, extra, true);
+}
+pub fn global_layer_without_nats(
+    env: &TestEnv,
+    modules: &str,
+    runtimes: &[&FakeRuntime],
+    extra: &str,
+) {
+    write_global_layer(env, modules, runtimes, extra, false);
+}
+fn write_global_layer(
+    env: &TestEnv,
+    modules: &str,
+    runtimes: &[&FakeRuntime],
+    extra: &str,
+    with_nats: bool,
+) {
     let file = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let notify = runtimes
@@ -129,7 +146,7 @@ pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]
             )
         })
         .unwrap_or_default();
-    let nats = if modules.contains("events: true") {
+    let nats = if with_nats && !extra.contains("nats:") {
         env.nats_declaration()
     } else {
         String::new()
@@ -139,10 +156,16 @@ pub fn global_layer_with(env: &TestEnv, modules: &str, runtimes: &[&FakeRuntime]
     } else {
         ""
     };
+    let modules_line = if modules.trim().is_empty() {
+        String::new()
+    } else {
+        format!("modules: {{{modules}}}\n")
+    };
     std::fs::write(
         file,
         format!(
-            "schema_version: 12\nmodules: {{{modules}}}\nrunner:\n  runtime: t3\n{notify}{nats}{llm}{extra}"
+            "schema_version: {}\n{modules_line}runner:\n  runtime: t3\n{notify}{nats}{llm}{extra}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
     .unwrap();

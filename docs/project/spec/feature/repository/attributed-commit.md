@@ -166,11 +166,11 @@ And the agent's next commit succeeds
 
 ```gherkin
 Given an adopted project repository on its canonical branch
-When effective modules.todos is enabled (explicitly or by default) and an agent runs instrukt repo commit on the canonical branch
+When modules.todos is enabled (explicitly or by default) and an agent runs instrukt repo commit on the canonical branch
 Then nothing is committed and the refusal explains that the canonical branch is integrator-only while modules.todos is enabled
 When the project sets modules.todos to false and the agent commits on the canonical branch
 Then the commit succeeds on the canonical branch with normal attribution and review-routing behavior
-When an agent commits on the canonical branch of an unadopted repository even if global modules.todos is true
+When an agent commits on the canonical branch of an unadopted repository
 Then no integrator restriction blocks the commit
 ```
 

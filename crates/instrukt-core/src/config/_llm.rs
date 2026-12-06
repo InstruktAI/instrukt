@@ -411,21 +411,17 @@ pub fn validate_todos_screening(
 }
 
 /// Whether global document `global` already triggers `TodosNeedScreening`
-/// (either via global `modules.todos: true` or via any published project whose
-/// effective `modules.todos` is `true`).
+/// (via any published project whose effective `modules.todos` is `true`).
 pub(super) fn global_todos_need_screening(
     home: &Home,
     global: &Value,
 ) -> Result<bool, ConfigError> {
-    let effective = effective_value(Some(global), None)?;
-    let mut todos_active = effective_todos_on(&effective);
-    if !todos_active {
-        for project_value in published_project_layers(home, global, false)? {
-            let selected = effective_value(Some(global), project_value.as_ref())?;
-            if effective_todos_on(&selected) {
-                todos_active = true;
-                break;
-            }
+    let mut todos_active = false;
+    for project_value in published_project_layers(home, global)? {
+        let selected = effective_value(Some(global), project_value.as_ref())?;
+        if effective_todos_on(&selected) {
+            todos_active = true;
+            break;
         }
     }
     Ok(todos_active && todos_screening_finding(home, Some(global)).is_some())
@@ -434,7 +430,6 @@ pub(super) fn global_todos_need_screening(
 pub(super) fn published_project_layers(
     home: &Home,
     global: &Value,
-    strict: bool,
 ) -> Result<Vec<Option<Value>>, ConfigError> {
     let records = crate::publication::PublishedRecord::load_all(home).map_err(|error| {
         ConfigError::InvalidValue {
@@ -444,10 +439,8 @@ pub(super) fn published_project_layers(
     })?;
     let mut layers = Vec::new();
     for record in records.into_iter().filter(|p| p.checkout.is_dir()) {
-        match read_project_usable(home, &record.checkout, Some(global)) {
-            Ok(layer) => layers.push(layer),
-            Err(error) if strict => return Err(error),
-            Err(_) => {}
+        if let Ok(layer) = read_project_usable(home, &record.checkout, Some(global)) {
+            layers.push(layer);
         }
     }
     Ok(layers)

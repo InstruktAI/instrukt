@@ -516,7 +516,10 @@ mod tests {
         std::fs::create_dir_all(home.root()).unwrap();
         let notify_log = dir.path().join("notified.txt");
         let global_yaml = [
-            "schema_version: 12".to_owned(),
+            format!(
+                "schema_version: {}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
             "runner:".to_owned(),
             format!("  notify: 'echo \"$1\" >> {}'", notify_log.display()),
         ]

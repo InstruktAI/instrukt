@@ -426,7 +426,7 @@ fn a_conversation_message_activates_no_subscribed_procedure() {
     );
     project.commit("docs: answer every event");
     documented::sync(&env, &project);
-    let mut c = Company::on(env, ", events: true", &declaration, "");
+    let mut c = Company::on(env, "", &declaration, "");
     c.run();
     c.slack
         .mention("C1", "USTEVEN", "<@UAGENT> Anything new?", None);
@@ -2255,7 +2255,7 @@ fn an_operator_onboards_a_company_while_the_runner_runs() {
     std::fs::create_dir_all(home.root()).unwrap();
     std::fs::write(
         home.root().join("instrukt.yaml"),
-        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false, todos: true}}\n{nats_decl}"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}"),
     ).unwrap();
     let clock = c.env.path("admission-clock");
     let now: jiff::Timestamp = "2026-11-20T12:00:00Z".parse().unwrap();
@@ -2458,7 +2458,7 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
         &[(
             "instrukt.yaml",
             format!(
-                "schema_version: {}\nproject: reacting\nmodules: {{history: false, todos: true, events: false}}\n",
+                "schema_version: {}\nproject: reacting\nmodules: {{todos: true}}\n",
                 instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         )],
@@ -3966,7 +3966,7 @@ fn knowledge_repository(
     std::fs::write(
         home.join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nproject: company-{COMPANY}\ncompany_repository: true\ncompany_name: Acme\nmodules: {{events: true, todos: false, history: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {KNOWLEDGE_REPOSITORY}}}\n",
+            "schema_version: {}\nproject: company-{COMPANY}\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {KNOWLEDGE_REPOSITORY}}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     )
@@ -4093,7 +4093,7 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
     let nats = env.nats_declaration();
     let github = crate::common::github::FakeGitHub::start();
     github.add_repo(KNOWLEDGE_REPOSITORY);
-    let mut c = Company::on(env, ", events: true, history: false", &nats, "");
+    let mut c = Company::on(env, ", history: false", &nats, "");
     github.configure(&c.env);
     c.env.set_env("GITHUB_TOKEN", "test-token");
     github.set_installation_permissions(

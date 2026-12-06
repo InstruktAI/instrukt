@@ -416,15 +416,15 @@ state supply no identity.
   only beside `company_repository: true`. A company repository whose
   `project` does not have the form `company-<key>` with a key of a company
   key's grammar, or whose layer holds no valid `company_name`, has no company
-  identity. That is a finding naming the key and its repair, an `instrukt
-  config patch` of the project layer. It is a finding against the project's
-  `modules.events`: `instrukt config validate` reports it, a patch that would
-  leave it is refused, and a layer that arrives with it withholds the home's
-  event responses, as a project layer's finding against a module withholds
-  that module's work (`project/instrukt/spec/feature/runner/work-dispatch`,
-  Admitted configuration). The identity is read from the committed document,
-  so a clone and a candidate read what the home reads, and it is the only
-  source of the key and the name a company plugin rendering takes
+  identity. That is a `NoCompanyIdentity` finding naming the missing or invalid
+  identity key (`project` or `company_name`) and its repair, an `instrukt
+  config patch` of the project layer: `instrukt config validate` reports it, a
+  patch that would leave it is refused, and a layer that arrives with it
+  withholds only that home's event responses without withholding its other
+  capabilities (`project/instrukt/spec/feature/runner/work-dispatch`, Admitted
+  configuration). The identity is read from the committed document, so a clone
+  and a candidate read what the home reads, and it is the only source of the
+  key and the name a company plugin rendering takes
   (`project/instrukt/spec/domain/publication`).
 
 ### Prepared company overview source
@@ -494,8 +494,9 @@ This context emits no events.
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug
   identifying the inventory and bindings.
-- **Blueprint** — customer / supplier: configuration supplies its module
-  switch and engine selection.
+- **Blueprint** — customer / supplier: configuration supplies project-only
+  `modules.todos` (which implicitly governs blueprint) and `blueprint.engine`
+  selection.
 - **Work, workflow, runner** — customer / supplier: configuration supplies
   board, approval gates, runtime choice and runner settings, and to runner the
   company homes with their settings and resolved secrets.

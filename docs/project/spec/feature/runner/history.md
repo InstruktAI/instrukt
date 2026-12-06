@@ -5,10 +5,11 @@ description: Runtime-neutral cold human–agent dialogue, company-local retentio
 
 ## What it is
 
-History is a monorepo module controlled by `modules.history`, on by default.
-When off, every history command reports the module is off before accessing its
-data or source; `instrukt run` starts neither history extraction nor the history
-query responder. Existing stored history and source positions survive disable.
+History is a monorepo module controlled by global-only `modules.history`, on by
+default. When off, every history command reports the module is off before
+accessing its data or source; `instrukt run` starts neither history extraction
+nor the history query responder. Existing stored history and source positions
+survive disable.
 
 instrukt makes past human–agent dialogue searchable through a store local to
 each runtime environment.
@@ -176,10 +177,10 @@ History extraction remains independently keyed by source identity and keeps its
 retained archives. A company's recorded conversation bindings select its runtime
 dialogue; raw business-chat archives are not a cold text source.
 
-Local extraction, lookup and search require no NATS and never require
-`modules.events`. Each always-on runtime environment owns its own history
-store: the operator home and each hosted company's home are separate owners
-and scopes. A company environment neither joins nor connects to a shared
+Local extraction, lookup and search require no NATS and never require a
+configured `runner.runtime`. Each always-on runtime environment owns its own
+history store: the operator home and each hosted company's home are separate
+owners and scopes. A company environment neither joins nor connects to a shared
 multi-tenant history-search transport: its history starts no responder on the
 cluster NATS endpoint, opens no connection to it and contributes no messaging
 demand (`project/instrukt/spec/feature/runner/module-installation`).

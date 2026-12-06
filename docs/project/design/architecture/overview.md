@@ -41,11 +41,11 @@ runtime adapter and consumed as facts by publication.
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
 | `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
-| `blueprint` | blueprint | on/off | a graph engine adapter |
-| `todos` | work, workflow; runner dispatching todos; runtime | on/off; `runner.autostart` | GitHub, a runtime adapter, global `llm.screening` |
-| `history` | runner history extraction, retained search and merged queries; runtime cold text source | on by default | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only, independently of events |
-| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | on/off | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
-| `conversations` | company: thin protocol connectors, conversation sessions, explicit replies, curated working status and company hosting; runner keyed conversation consumer; runtime | a company home's declared connector | the local NATS server (`nats`); selected runtime adapter; the long-lived runner, kept running by an owned service |
+| `blueprint` | blueprint | implicit under `modules.todos` (project-only) | a graph engine adapter (shipped `graphify` converged with todos demand, or configured `blueprint.engine`) |
+| `todos` | work, workflow; runner dispatching todos; runtime | `modules.todos` (project-only, default on for adopted repos); `runner.autostart` | GitHub, a runtime adapter, global `llm.screening` |
+| `history` | runner history extraction, retained search and merged queries; runtime cold text source | `modules.history` (global-only, default on) | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | always active when `runner.runtime` is configured (or receive-only ingress) | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
 
 One Cargo workspace, one binary `instrukt`. Crates: `instrukt-cli`,

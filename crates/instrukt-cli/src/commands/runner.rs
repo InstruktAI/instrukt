@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use instrukt_core::config::{Configuration, Module};
 use instrukt_runner::install::{Scheduler, WakeUp};
+use instrukt_runner::installation::InstallScope;
 use instrukt_runner::runner::{self, RunnerContext, TickOutcome};
 use instrukt_runner::sessions::Sessions;
 
@@ -136,7 +137,7 @@ struct JsonArgs {
 pub fn run_ticks(args: TicksArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         TicksCommand::Status(args) => {
-            let status = with_installation(ctx, true, None, |request| {
+            let status = with_installation(ctx, true, InstallScope::All, |request| {
                 instrukt_runner::installation::ticks_status(request, ctx.clock.now())
             })?;
             if args.json {
@@ -259,8 +260,8 @@ pub struct InstallArgs {
     /// Compare desired and actual infrastructure, and report pending upgrades, without changing packages, services or data; nonzero while anything is unmet or pending.
     #[arg(long)]
     check: bool,
-    /// Limit convergence to an enabled module's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
-    #[arg(long, value_parser = ["todos", "events", "history", "blueprint", "conversations"])]
+    /// Limit convergence to one scope's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
+    #[arg(long, value_parser = ["todos", "events", "history", "conversations"])]
     module: Option<String>,
     /// Render per-resource results and findings as JSON.
     #[arg(long)]
@@ -274,23 +275,28 @@ pub struct InstallArgs {
 /// Converge infrastructure demanded by adopted projects; modules off withdraw
 /// only unneeded owned units. Resolve reported prerequisites and rerun this command.
 pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let module = args.module.as_deref().and_then(Module::from_key);
-    let conversations = args.module.as_deref() == Some("conversations");
+    let scope = match args.module.as_deref() {
+        None => InstallScope::All,
+        Some("todos") => InstallScope::Todos,
+        Some("events") => InstallScope::Events,
+        Some("history") => InstallScope::History,
+        Some("conversations") => InstallScope::Conversations,
+        Some(other) => bail!("unknown install scope `{other}`"),
+    };
     // The upgrade boundary, admitted before anything was written: it backs
     // up and migrates first, then enters writing on a current home, and
     // convergence restarts a registered runner service onto it.
     let upgraded = if args.check {
         instrukt_runner::installation::Upgraded::default()
     } else {
-        let upgraded = with_installation(ctx, false, module, |request| {
+        let upgraded = with_installation(ctx, false, scope, |request| {
             instrukt_runner::installation::upgrade(request)
         })?;
         ctx.turn_writing()?;
         upgraded
     };
-    let mut report = with_installation(ctx, args.check, module, |request| {
+    let mut report = with_installation(ctx, args.check, scope, |request| {
         instrukt_runner::installation::converge(&instrukt_runner::installation::Request {
-            conversations,
             migrated: upgraded.migrated,
             defer_runner_restart: args.self_update_from_service,
             ..request.clone()
@@ -343,7 +349,7 @@ pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode>
 pub fn with_installation<T, E>(
     ctx: &Ctx,
     check: bool,
-    module: Option<Module>,
+    scope: InstallScope,
     action: impl FnOnce(&instrukt_runner::installation::Request<'_>) -> Result<T, E>,
 ) -> anyhow::Result<T>
 where
@@ -377,8 +383,7 @@ where
             path_env: &path_env,
         },
         check,
-        module,
-        conversations: false,
+        scope,
         github: ctx.github.as_ref(),
         now: ctx.clock.now(),
         company: Some(company.as_ref()),
@@ -389,9 +394,10 @@ where
     .map_err(Into::into)
 }
 
-/// `sessions` refuses only when both `modules.todos` and `modules.events` are
-/// off, in the caller's effective configuration and in every published
-/// project's; `run` and `tick` also serve history and configured retention
+/// `sessions` refuses only when `runner.runtime` is not configured, project
+/// `modules.todos` is off (locally and across published projects), and no
+/// company home declares a connector; `run` and `tick` also serve global
+/// `modules.history` and configured retention
 /// (`project/instrukt/spec/feature/runner/work-dispatch`).
 fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
@@ -413,11 +419,11 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     {
         return Ok(());
     }
-    if config.module_enabled(Module::Todos)? || config.module_enabled(Module::Events)? {
+    if config.module_enabled(Module::Todos)? {
         return Ok(());
     }
     let global = Configuration::load_global(&ctx.home)?;
-    if global.module_enabled(Module::Todos)? || global.module_enabled(Module::Events)? {
+    if global.runner_runtime_configured()? {
         return Ok(());
     }
     if !runner::considered_projects(&ctx.home)?.is_empty() {
@@ -425,16 +431,16 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     }
     if command == "run" {
         bail!(
-            "`instrukt run` serves the todos, events and history modules, configured retention and conversations, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, configure `runner.purge_finished_after`, or declare a connector in a company home"
+            "`instrukt run` serves runner events (`runner.runtime`), the todos and history modules, configured retention and conversations, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project or `modules.history` globally, configure `runner.purge_finished_after`, or declare a connector in a company home"
         );
     }
     if command == "sessions" {
         bail!(
-            "`instrukt sessions` serves the todos and events modules and the sessions conversations start, and all are off; switch on `modules.todos` or `modules.events`, or declare a connector in a company home"
+            "`instrukt sessions` serves runner events (`runner.runtime`), the todos module and the sessions conversations start, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project, or declare a connector in a company home"
         );
     }
     bail!(
-        "`instrukt {command}` serves the todos, events and history modules and configured retention, and all are off; switch on `modules.todos`, `modules.events` or `modules.history`, or configure `runner.purge_finished_after`"
+        "`instrukt {command}` serves runner events (`runner.runtime`), the todos and history modules and configured retention, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project or `modules.history` globally, or configure `runner.purge_finished_after`"
     )
 }
 

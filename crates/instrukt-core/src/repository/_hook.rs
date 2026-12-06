@@ -49,7 +49,8 @@ impl Hook {
         !matches!(self, Hook::PreCommit | Hook::PrePush)
     }
 
-    /// Whether the hook is installed only while the blueprint module is on.
+    /// Whether the hook is installed only while blueprint is active (implied
+    /// by `modules.todos`).
     pub(crate) fn needs_blueprint(self) -> bool {
         matches!(self, Hook::PrePush)
     }
