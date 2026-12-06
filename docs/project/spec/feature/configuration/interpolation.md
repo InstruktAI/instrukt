@@ -122,7 +122,7 @@ But an absent runtime or instruction is reported as unresolved rather than guess
   the contract. Configured action values do not revive this retired goal.
 - Only `runtime.session_id` and `runtime.<operation>` are derived
   runtime paths. Legacy executable verb mappings are neither read nor migrated.
-- Current-thread listing and metadata search do not release archive/history search; A3's history templates remain outside this contract.
+- Current-thread listing and search do not release archive/history search; A3's history templates remain outside this contract.
 
 ## See Also
 
