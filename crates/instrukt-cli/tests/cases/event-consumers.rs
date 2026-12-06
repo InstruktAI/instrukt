@@ -7,7 +7,7 @@ use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
 use common::nats::NatsServer;
 use common::nats_proxy::{NatsGate, Rule};
-use instrukt_runner::consumers::MAX_HANDLING_ATTEMPTS;
+use instrukt_runner::consumers::{MAX_HANDLING_ATTEMPTS, STALE_PENDING};
 use instrukt_runner::events::EventEnvelope;
 use instrukt_runner::transport::EventScope;
 use serde_json::json;
@@ -357,7 +357,9 @@ fn a_message_whose_attempts_ran_out_without_an_outcome_is_parked_from_the_server
 fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
     let computer = Computer::new();
     let server = NatsServer::new();
+    let gate = NatsGate::new(&server);
     computer.config(&server, None);
+    computer.reroute(&server.url, &gate.url);
     computer.subscribe("erp.invoice.*");
     computer.tick();
     append(&server, &event(&computer, "unparked", "erp.invoice.paid"));
@@ -368,26 +370,63 @@ fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
         &computer.group(),
         MAX_HANDLING_ATTEMPTS,
     );
+    // While parking the exhausted message fails, later work waits instead of
+    // being accepted or acknowledged.
+    gate.set(Rule::Refuse(EventScope::Local.dead_letter_subject().into()));
     computer.tick();
+    let blocked = computer.reader(&server, EventScope::Local);
+    assert_eq!(
+        (
+            dead_letters(&server, EventScope::Local).len(),
+            logged(&computer, "instrukt.system.event.dead_lettered").len(),
+            computer.accepted(),
+            blocked.position,
+            blocked.in_flight,
+        ),
+        (0, 0, 0, 0, 1)
+    );
+
+    // Once parking succeeds, the same reader parks and announces the exhausted
+    // message and then accepts only the later message.
+    gate.set(Rule::Pass);
+    let _running = support::Running::start(&computer);
+    common::wait_until(
+        "the exhausted message is parked and later work is accepted",
+        STALE_PENDING + std::time::Duration::from_secs(30),
+        || {
+            let reader = computer.reader(&server, EventScope::Local);
+            computer.accepted() == 1
+                && !dead_letters(&server, EventScope::Local).is_empty()
+                && !logged(&computer, "instrukt.system.event.dead_lettered").is_empty()
+                && reader.position >= 2
+                && reader.in_flight == 0
+        },
+    );
     let parked = dead_letters(&server, EventScope::Local);
     assert_eq!(
-        (parked.len(), parked[0]["original_entry_id"].as_str()),
-        (1, Some("1"))
+        (
+            parked.len(),
+            parked[0]["original_entry_id"].as_str(),
+            parked[0]["original_envelope"]["id"].as_str(),
+            parked[0]["failure"]
+                .as_str()
+                .is_some_and(|failure| !failure.is_empty()),
+        ),
+        (1, Some("1"), Some("unparked"), true)
     );
-    // The park was recorded before the later message was read.
-    let order: Vec<String> = computer
+    assert_eq!(
+        logged(&computer, "instrukt.system.event.dead_lettered").len(),
+        1
+    );
+    let accepted: Vec<String> = computer
         .db()
-        .prepare("SELECT name FROM events WHERE name = 'instrukt.system.event.dead_lettered' OR id = 'later' ORDER BY seq")
+        .prepare("SELECT event_id FROM procedure_activations ORDER BY event_id")
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(
-        order,
-        ["instrukt.system.event.dead_lettered", "erp.invoice.paid"]
-    );
-    assert_eq!(computer.accepted(), 1);
+    assert_eq!(accepted, ["later"]);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
