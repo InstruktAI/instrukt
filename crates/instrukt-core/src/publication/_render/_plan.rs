@@ -74,6 +74,9 @@ pub enum RenderFindingKind {
     /// A company's project index selects an entry outside the company's own
     /// project knowledge.
     ForeignCompanyEntry { index: String, entry: String },
+    /// A company's committed `company.yaml` is absent, malformed, invalid, or a
+    /// symbolic link, leaving the root `AGENTS.md` unchanged.
+    CompanyDocument { reason: String },
     /// The unit of a document the rendering holds in full has a finding.
     Unit { finding: UnitFinding },
     /// An in-scope document of the rendering is missing its compressed unit.
@@ -130,6 +133,10 @@ impl std::fmt::Display for RenderFinding {
             RenderFindingKind::ForeignCompanyEntry { index, entry } => write!(
                 f,
                 "{path}: {index} selects `{entry}`, which is no document of the company's own project knowledge; a company's entrypoint holds only its own documents, so remove the entry; the file is left as it is until then"
+            ),
+            RenderFindingKind::CompanyDocument { reason } => write!(
+                f,
+                "{path}: {reason}; fix or commit a valid `company.yaml`; the file is left as it is until then"
             ),
         }
     }

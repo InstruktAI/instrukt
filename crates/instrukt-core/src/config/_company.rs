@@ -17,6 +17,35 @@ use crate::ids::{ProjectSlug, RoleName};
 /// Why an empty `profiles` list is a finding.
 pub(super) const EMPTY_PROFILES: &str = "lists no profile; name the profiles its sessions start on, or remove profiles to use the machine-wide order";
 
+/// Structural validation of a company document's `profiles` list without
+/// consulting machine-local `agents.yaml`: refuses an empty list or any entry
+/// that is not a valid profile name.
+pub(super) fn check_profiles_structure(value: &Value, out: &mut Vec<KeyFinding>) {
+    let Some(names) = value.as_sequence() else {
+        return;
+    };
+    if names.is_empty() {
+        out.push(finding(
+            "profiles",
+            FindingKind::InvalidValue,
+            format!("profiles {EMPTY_PROFILES}"),
+        ));
+        return;
+    }
+    for (i, name) in names.iter().enumerate() {
+        let Some(name) = name.as_str() else {
+            continue;
+        };
+        if crate::ids::ProfileName::parse(name).is_err() {
+            out.push(finding(
+                &format!("profiles[{i}]"),
+                FindingKind::InvalidValue,
+                format!("`{name}` is not a valid profile name"),
+            ));
+        }
+    }
+}
+
 /// The findings of a company home's `profiles` against the profiles the
 /// machine's `agents.yaml` declares: each name it does not declare, and an
 /// empty list. Each names the company.
@@ -163,6 +192,23 @@ pub(super) fn connectors_schema() -> serde_json::Value {
     let entry_schema = |declaration: &Declaration, kind_required: bool| {
         let mut properties = serde_json::Map::new();
         let mut required: Vec<&str> = Vec::new();
+        properties.insert(
+            "handle".to_owned(),
+            serde_json::json!({
+                "type": "string",
+                "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
+                "description": "channel handle people address for this connector (for example `@agent` or `@coder`); one non-blank line",
+            }),
+        );
+        required.push("handle");
+        properties.insert(
+            "purpose".to_owned(),
+            serde_json::json!({
+                "type": "string",
+                "pattern": super::_schema::non_blank_pattern(),
+                "description": "short plain-language description of what this agent handles",
+            }),
+        );
         properties.insert(
             "kind".to_owned(),
             serde_json::json!({
@@ -452,6 +498,13 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                 }
             },
         };
+        if !fields.contains_key("handle") {
+            out.push(finding(
+                &join(&at, "handle"),
+                FindingKind::Missing,
+                "missing; the channel handle people address for this connector (for example `@agent`)",
+            ));
+        }
         for field in kind.fields {
             if matches!(field.rule, Rule::SecretReference { required: true, .. })
                 && !fields.contains_key(field.name)
@@ -467,6 +520,30 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
             let field = key_text(field);
             let field_at = join(&at, &field);
             match field.as_str() {
+                "handle" => {
+                    let valid = value.as_str().is_some_and(|handle| {
+                        !handle.trim().is_empty() && !handle.contains('\n') && !handle.contains('\r')
+                    });
+                    if !valid {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected a non-blank single-line channel handle",
+                        ));
+                    }
+                }
+                "purpose" => {
+                    let valid = value
+                        .as_str()
+                        .is_some_and(|purpose| !purpose.trim().is_empty());
+                    if !valid {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected a non-blank description of what this agent handles",
+                        ));
+                    }
+                }
                 "kind" => {}
                 "role" => {
                     if !value
@@ -525,7 +602,7 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         &field_at,
                         FindingKind::UnknownKey,
                         format!(
-                            "unknown field; {} takes {}, kind, role, admit and session_scope",
+                            "unknown field; {} takes {}, handle, purpose, kind, role, admit and session_scope",
                             kind.key,
                             listed(kind)
                         ),
@@ -609,6 +686,16 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
         .flatten()
         .map(|(key, entry)| {
             let name = key_text(key);
+            let handle = entry
+                .get("handle")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            let purpose = entry
+                .get("purpose")
+                .and_then(Value::as_str)
+                .map(|text| text.trim().to_owned());
             let kind = entry
                 .get("kind")
                 .and_then(Value::as_str)
@@ -632,6 +719,8 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
                 .unwrap_or_default();
             Ok(DeclaredConnector {
                 key: name,
+                handle,
+                purpose,
                 kind,
                 role,
                 admit,
@@ -675,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slack_declaration_needs_both_references_and_a_positive_context() {
+    fn a_slack_declaration_needs_handle_both_references_and_a_positive_context() {
         use FindingKind::{InvalidValue, Missing, UnknownKey};
         crate::config::_connectors::install_fixture();
         assert_eq!(
@@ -685,6 +774,7 @@ mod tests {
                 "connectors"
             ),
             [
+                ("connectors.slack.handle".to_owned(), Missing),
                 ("connectors.slack.bot_token".to_owned(), Missing),
                 ("connectors.slack.app_token".to_owned(), InvalidValue),
                 ("connectors.slack.context_messages".to_owned(), InvalidValue),
@@ -692,14 +782,35 @@ mod tests {
                 ("connectors.teams".to_owned(), UnknownKey),
             ]
         );
-        // Both references suffice.
+        // Handle and both references suffice; optional non-blank purpose is accepted.
         assert_eq!(
             judged(
-                "slack: {app_token: '${A}', bot_token: '${B}'}\n",
+                "slack: {handle: '@agent', app_token: '${A}', bot_token: '${B}'}\n",
                 check_connectors,
                 "connectors"
             ),
             []
+        );
+        assert_eq!(
+            judged(
+                "slack: {handle: '@agent', purpose: 'General company support', app_token: '${A}', bot_token: '${B}'}\n",
+                check_connectors,
+                "connectors"
+            ),
+            []
+        );
+        // Blank or multiline handle and blank purpose are refused.
+        assert_eq!(
+            judged(
+                "slack: {handle: '   ', purpose: '  ', app_token: '${A}', bot_token: '${B}'}\ncoder: {kind: slack, handle: \"@coder\\nextra\", app_token: '${A}', bot_token: '${B}'}\n",
+                check_connectors,
+                "connectors"
+            ),
+            [
+                ("connectors.slack.handle".to_owned(), InvalidValue),
+                ("connectors.slack.purpose".to_owned(), InvalidValue),
+                ("connectors.coder.handle".to_owned(), InvalidValue),
+            ]
         );
     }
 

@@ -16,12 +16,12 @@ Commands:
             or the agents file with --agents, if it is still at --revision
   init      Create the layer with the current schema version and defaults, or migrate an existing
             older one. With --company, also append each ignore line the home's .gitignore lacks —
-            /company.yaml, /secrets.env, /projects/ and /.instrukt/ — keeping every other line, in a
-            new home or an existing one
+            /secrets.env, /projects/ and /.instrukt/ — keeping every other line, in a new home or an
+            existing one
   validate  Report the layer's findings; exits non-zero when there are any. With --company, two
-            kinds: the configuration's, among them each local-only path the home's repository tracks
-            or does not ignore, and the findings of rendering the home's AGENTS.md from its working
-            tree
+            kinds: the configuration's, among them untracked or ignored company.yaml and each
+            local-only path the home's repository tracks or does not ignore, and the findings of
+            rendering the home's AGENTS.md from its working tree
   help      Print this message or the help of the given subcommand(s)
 
 Options:

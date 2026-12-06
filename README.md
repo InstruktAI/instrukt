@@ -239,14 +239,14 @@ With `github.org` declared once in the machine's settings, this creates Acme's p
 
 ```text
 ~/.instrukt/companies/acme/          # a checkout of Acme's own git repository
-├── AGENTS.md                        # generated from docs/project/index.yaml      (committed)
+├── AGENTS.md                        # generated from docs/project/index.yaml and company.yaml (committed)
 ├── docs/project/                    # who Acme is, its procedures and memory      (committed)
 │   ├── index.yaml                   # which snippets load in full, and which as one line
 │   └── concept/company.md           # the overview every new company starts with
 ├── skills/acme/                     # Acme's skill, written by the repository's CI publication
 ├── .claude-plugin/marketplace.json  # the catalog that lists it, written by that CI publication
 ├── instrukt.yaml                    # the repository's project layer              (committed)
-├── company.yaml                     # members, connectors, webhooks, MCP servers (this machine only)
+├── company.yaml                     # members, connectors, webhooks, MCP servers  (committed)
 └── secrets.env                      # company-scoped tokens and secrets          (this machine only)
 ```
 
@@ -259,6 +259,8 @@ Connecting Slack and the company's software takes a few lines in `company.yaml`:
 ```yaml
 connectors:
   slack:
+    handle: "@acme"
+    purpose: General team assistant for daily work
     app_token: ${SLACK_APP_TOKEN}
     bot_token: ${SLACK_BOT_TOKEN}
 mcp:

@@ -49,6 +49,7 @@ fn company(env: &TestEnv) -> Repo {
         "instrukt.yaml",
         "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
     )
+    .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write(
         "docs/project/index.yaml",
         "expanded:\n  - project/company-acme/concept/company\nlisted:\n  - project/company-acme/concept/systems\n  - project/company-acme/concept/suppliers\n",
@@ -328,4 +329,111 @@ fn an_operator_learns_whether_the_held_plugin_matches_its_documents() {
     let behind = skills(&env, &repo, &["--check"]).code(1);
     insta::assert_snapshot!("company_plugin_behind", printed(&behind));
     assert_eq!(before.changed(), Vec::<std::path::PathBuf>::new());
+}
+
+// spec: project/instrukt/spec/feature/publication/company-plugin UC-CP5
+#[test]
+fn company_capabilities_project_into_the_published_skill_and_fail_closed() {
+    let env = TestEnv::new();
+    let repo = company(&env);
+    let make_company_yaml = |purpose: &str, excluded_extra: &str| {
+        format!(
+            r#"schema_version: 8
+company: acme
+connectors:
+  ops:
+    kind: slack
+    handle: "@ops"
+    purpose: "{purpose}"
+    admit: admins_only
+    session_scope: company
+    context_messages: 5
+    app_token: "${{OPS_APP_TOKEN}}"
+    bot_token: "${{OPS_BOT_TOKEN}}"
+mcp:
+  erpnext:
+    url: https://erp.example.com/api/v2/mcp
+    description: Operate Acme ERPNext records
+    speaker_login: sign-in
+members:
+  anna:
+    name: Anna Bakker
+    email: anna@acme.example
+    credentials:
+      erpnext: "${{ANNA_ERP_KEY}}"
+  zoe:
+    email: zoe@acme.example
+webhooks:
+  erp:
+    secret: "${{ERP_WEBHOOK_SECRET}}"
+{excluded_extra}"#
+        )
+    };
+    repo.write(
+        "company.yaml",
+        &make_company_yaml("Deployments and incidents", "profiles: [default]\n"),
+    );
+
+    skills(&env, &repo, &[]).success();
+    let skill = repo.read(SKILL);
+    insta::assert_snapshot!("company_plugin_capabilities_skill", &skill);
+
+    let v0 = version(&repo);
+
+    // Changing a projected field updates SKILL.md and increments the patch version by 1.
+    repo.write(
+        "company.yaml",
+        &make_company_yaml(
+            "Deployments, incidents, and releases",
+            "profiles: [default]\n",
+        ),
+    );
+    skills(&env, &repo, &[]).success();
+    assert_eq!(version(&repo), [v0[0], v0[1], v0[2] + 1]);
+    assert_ne!(repo.read(SKILL), skill);
+    let v1 = version(&repo);
+
+    // Changing an excluded field leaves SKILL.md and the plugin version unchanged.
+    repo.write(
+        "company.yaml",
+        &make_company_yaml(
+            "Deployments, incidents, and releases",
+            "profiles: [default, night]\n",
+        ),
+    );
+    let before_excluded = untouched(&repo);
+    skills(&env, &repo, &[]).success();
+    assert_eq!(before_excluded.changed(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(version(&repo), v1);
+
+    // Invalid company.yaml fails closed without modifying skills/acme/ or catalog.
+    let skill_before = repo.read(SKILL);
+    let catalog_before = repo.read(CATALOG);
+    repo.write("company.yaml", "schema_version: 8\ncompany: wrong\n");
+    let before_invalid = untouched(&repo);
+    let invalid_out = printed(&skills(&env, &repo, &[]).code(1));
+    insta::assert_snapshot!("company_plugin_capabilities_invalid", invalid_out);
+    assert_eq!(before_invalid.changed(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(repo.read(SKILL), skill_before);
+    assert_eq!(repo.read(CATALOG), catalog_before);
+
+    // Absent company.yaml fails closed without modifying skills/acme/ or catalog.
+    std::fs::remove_file(repo.path().join("company.yaml")).unwrap();
+    let before_absent = untouched(&repo);
+    let absent_out = printed(&skills(&env, &repo, &[]).code(1));
+    insta::assert_snapshot!("company_plugin_capabilities_absent", absent_out);
+    assert_eq!(before_absent.changed(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(repo.read(SKILL), skill_before);
+    assert_eq!(repo.read(CATALOG), catalog_before);
+
+    // Symlinked company.yaml fails closed without modifying skills/acme/ or catalog.
+    let outside = env.path("outside-company.yaml");
+    std::fs::write(&outside, "schema_version: 8\ncompany: acme\n").unwrap();
+    std::os::unix::fs::symlink(&outside, repo.path().join("company.yaml")).unwrap();
+    let before_symlink = untouched(&repo);
+    let symlink_out = printed(&skills(&env, &repo, &[]).code(1));
+    insta::assert_snapshot!("company_plugin_capabilities_symlink", symlink_out);
+    assert_eq!(before_symlink.changed(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(repo.read(SKILL), skill_before);
+    assert_eq!(repo.read(CATALOG), catalog_before);
 }

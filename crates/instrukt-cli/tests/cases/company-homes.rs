@@ -267,26 +267,55 @@ fn a_companys_secrets_stay_out_of_its_repository() {
         .success();
     insta::assert_snapshot!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), @r"
     *.log
-    /company.yaml
     /secrets.env
     /projects/
     /.instrukt/
     ");
+    // Before company.yaml is tracked in git, validating the company flags it.
+    let base = env.path("").display().to_string();
+    let untracked = env
+        .run(&env.path(""), ["config", "validate", "--company", "acme"])
+        .failure();
+    insta::assert_snapshot!(
+        stdout(&untracked).replace(base.trim_end_matches('/'), "[TMP]"),
+        @"[TMP]/home/.instrukt/companies/acme/company.yaml: repository: the home's repository does not track it; stage `company.yaml` and commit"
+    );
     env.git(&dir, ["add", "-A"]);
     insta::assert_snapshot!(env.git(&dir, ["diff", "--cached", "--name-only"]), @r"
     .gitignore
+    company.yaml
     docs/index.yaml
     ");
+    env.run(&env.path(""), ["config", "validate", "--company", "acme"])
+        .success();
     // The secrets file tracked anyway: validating the company names it.
     env.git(&dir, ["add", "-f", "secrets.env"]);
     let validated = env
         .run(&env.path(""), ["config", "validate", "--company", "acme"])
         .failure();
-    let base = env.path("").display().to_string();
     insta::assert_snapshot!(
         stdout(&validated).replace(base.trim_end_matches('/'), "[TMP]"),
         @"[TMP]/home/.instrukt/companies/acme/secrets.env: repository: the home's repository tracks it; it stays on this computer, so untrack it with `git rm -r --cached` and commit"
     );
+    // Untracking secrets.env and re-ignoring company.yaml still flags
+    // company.yaml even though it is already tracked (`--no-index`).
+    env.git(&dir, ["rm", "--cached", "--quiet", "secrets.env"]);
+    let ignore_before = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+    std::fs::write(
+        dir.join(".gitignore"),
+        format!("{ignore_before}/company.yaml\n"),
+    )
+    .unwrap();
+    let ignored = env
+        .run(&env.path(""), ["config", "validate", "--company", "acme"])
+        .failure();
+    insta::assert_snapshot!(
+        stdout(&ignored).replace(base.trim_end_matches('/'), "[TMP]"),
+        @"[TMP]/home/.instrukt/companies/acme/company.yaml: repository: the home's repository ignores it in `.gitignore`; remove `/company.yaml` from `.gitignore` and commit"
+    );
+    std::fs::write(dir.join(".gitignore"), &ignore_before).unwrap();
+    env.run(&env.path(""), ["config", "validate", "--company", "acme"])
+        .success();
 }
 
 /// A computer whose fake GitHub serves the owning organisation `homes`, the
@@ -429,6 +458,7 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     // it, and nothing else is.
     let committed = [
         ("skeleton-layer", "instrukt.yaml"),
+        ("skeleton-company", "company.yaml"),
         ("skeleton-ignore", ".gitignore"),
         ("skeleton-index", "docs/project/index.yaml"),
         ("skeleton-overview", "docs/project/concept/company.md"),
@@ -579,6 +609,12 @@ fn another_computer_gets_an_existing_companys_home() {
         env.git(&remote, ["rev-parse", "main"])
     );
     assert!(home.join("company.yaml").is_file());
+    assert_eq!(
+        std::fs::read_to_string(home.join("company.yaml"))
+            .unwrap()
+            .trim_end(),
+        on_main(&env, &remote, "company.yaml")
+    );
     env.run(&env.path(""), ["config", "validate", "--company", "acme"])
         .success();
     let hooks = stdout(&env.run(&home, ["hooks", "status"]).success());
@@ -591,4 +627,133 @@ fn another_computer_gets_an_existing_companys_home() {
     // Nothing of the repository on GitHub is changed.
     assert_eq!(writes(&github), Vec::<String>::new());
     assert_eq!(env.git(&remote, ["for-each-ref"]), refs);
+}
+
+// spec: project/instrukt/spec/feature/configuration/company-homes UC-CH7
+#[test]
+fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
+    let env = TestEnv::new();
+    let here = env.path("");
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    crate::fixtures::conversing::publish_company_procedure(&env);
+    company(&env, "acme", None);
+    secret(&env, "acme", "SLACK_APP_TOKEN", "xapp-test");
+    secret(&env, "acme", "SLACK_BOT_TOKEN", "xoxb-test");
+
+    // The company schema describes both `handle` and `purpose` under `connectors`.
+    let schema = stdout(
+        &env.run(
+            &here,
+            ["config", "schema", "--company", "acme", "connectors"],
+        )
+        .success(),
+    );
+    insta::assert_snapshot!("company-ch7-connectors-schema", schema);
+
+    let patch = |yaml: &str| {
+        let rev = stdout(
+            &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+                .success(),
+        );
+        env.run(
+            &here,
+            [
+                "config",
+                "patch",
+                "--company",
+                "acme",
+                "--revision",
+                rev.trim(),
+                "--yaml",
+                yaml,
+            ],
+        )
+    };
+
+    // Valid connector with handle only, then with handle and purpose.
+    patch(
+        "connectors: {slack: {handle: '@acme', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}'}}",
+    )
+    .success();
+    env.run(&here, ["config", "validate", "--company", "acme"])
+        .success();
+
+    patch(
+        "connectors: {slack: {handle: '@acme', purpose: 'General team assistant', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}'}}",
+    )
+    .success();
+    env.run(&here, ["config", "validate", "--company", "acme"])
+        .success();
+    let read = stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "connectors"])
+            .success(),
+    );
+    insta::assert_snapshot!(read, @r"
+    slack:
+      handle: '@acme'
+      app_token: ${SLACK_APP_TOKEN}
+      bot_token: ${SLACK_BOT_TOKEN}
+      purpose: General team assistant
+    ");
+
+    // Refused via `config patch`: missing handle, blank handle, multiline handle, blank purpose.
+    let home = env.instrukt_home().display().to_string();
+    let missing_handle = patch(
+        "connectors: {ops: {kind: slack, app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}'}}",
+    )
+    .failure();
+    insta::assert_snapshot!(
+        stderr(&missing_handle).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.ops.handle: missing; the channel handle people address for this connector (for example `@agent`)"
+    );
+    let blank_handle = patch("connectors: {slack: {handle: '   '}}").failure();
+    insta::assert_snapshot!(
+        stderr(&blank_handle).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: expected a non-blank single-line channel handle"
+    );
+    let multiline_handle = patch("connectors: {slack: {handle: \"@acme\\n@other\"}}").failure();
+    insta::assert_snapshot!(
+        stderr(&multiline_handle).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: expected a non-blank single-line channel handle"
+    );
+    let blank_purpose = patch("connectors: {slack: {purpose: '   '}}").failure();
+    insta::assert_snapshot!(
+        stderr(&blank_purpose).replace(&home, "[INSTRUKT_HOME]"),
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.purpose: expected a non-blank description of what this agent handles"
+    );
+
+    // Direct invalid write to `company.yaml`: `config validate --company` reports the
+    // finding once (not duplicated by publication's AGENTS.md check).
+    let dir = env.instrukt_home().join("companies/acme");
+    std::fs::write(
+        dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    app_token: '${{SLACK_APP_TOKEN}}'\n    bot_token: '${{SLACK_BOT_TOKEN}}'\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let validated = env
+        .run(&here, ["config", "validate", "--company", "acme"])
+        .failure();
+    insta::assert_snapshot!(
+        stdout(&validated).replace(&home, "[INSTRUKT_HOME]"),
+        @"[INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)"
+    );
 }

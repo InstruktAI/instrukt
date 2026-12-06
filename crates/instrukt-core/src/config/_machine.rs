@@ -1,17 +1,17 @@
 //! The machine-configuration migration the upgrade boundary invokes
-//! (`project/instrukt/spec/feature/runner/module-installation`): which
-//! machine-owned documents are older than this build, and their conversion,
-//! the machine's layer first, then each company home by name. Only the
-//! boundary converts a machine-owned document
-//! (`project/instrukt/spec/feature/configuration/owned-files`); a
-//! [`MachineMigration`] exists only as [`machine_migration`] found it.
+//! (`project/instrukt/spec/feature/runner/module-installation`): whether the
+//! machine-owned global layer is older than this build, and its conversion.
+//! Only the upgrade boundary converts a machine-owned document
+//! (`project/instrukt/spec/feature/configuration/owned-files`); committed
+//! repository documents (`instrukt.yaml` and `company.yaml`) never mutate at
+//! the upgrade boundary. A [`MachineMigration`] exists only as
+//! [`machine_migration`] found it.
 
 use std::path::PathBuf;
 
 use super::_error::ConfigError;
 use super::_layer::{Converter, Layer, convert, inspect_layer};
 use crate::home::{Home, Opening};
-use crate::ids::ProjectSlug;
 
 /// One machine-owned document older than this build.
 #[derive(Debug, Clone)]
@@ -26,47 +26,21 @@ pub struct PendingDocument {
     pub notice: Option<String>,
 }
 
-/// A company home whose document could not be inspected, and why; it is
-/// left as found and its own commands report it.
-#[derive(Debug, Clone)]
-pub struct Uninspected {
-    pub company: ProjectSlug,
-    pub reason: String,
-}
-
 /// The machine-owned documents older than this build, in the order
 /// [`MachineMigration::apply`] converts them.
 #[derive(Debug)]
 pub struct MachineMigration {
     documents: Vec<PendingDocument>,
-    uninspected: Vec<Uninspected>,
 }
 
-/// Inspects `home`'s machine-owned documents without a lock or a write. A
-/// machine layer that cannot be read is refused; a company home that cannot
-/// be read is listed as uninspected.
+/// Inspects `home`'s machine-owned global layer without a lock or a write. A
+/// global layer that cannot be read is refused; committed company documents
+/// are never inspected or rewritten at the upgrade boundary.
 pub fn machine_migration(home: &Home) -> Result<MachineMigration, ConfigError> {
     let reading = home.opened(Opening::Diagnostic);
     let mut documents = Vec::new();
-    let mut uninspected = Vec::new();
     documents.extend(pending(&reading, Layer::Global)?);
-    for (company, unreadable) in super::company_folders(&reading)? {
-        let found = match unreadable {
-            Some(error) => Err(error),
-            None => pending(&reading, Layer::Company(company.clone())),
-        };
-        match found {
-            Ok(document) => documents.extend(document),
-            Err(error) => uninspected.push(Uninspected {
-                company,
-                reason: error.to_string(),
-            }),
-        }
-    }
-    Ok(MachineMigration {
-        documents,
-        uninspected,
-    })
+    Ok(MachineMigration { documents })
 }
 
 /// `layer`'s document when it is older than this build.
@@ -89,10 +63,6 @@ impl MachineMigration {
         &self.documents
     }
 
-    pub fn uninspected(&self) -> &[Uninspected] {
-        &self.uninspected
-    }
-
     pub fn is_empty(&self) -> bool {
         self.documents.is_empty()
     }
@@ -110,5 +80,35 @@ impl MachineMigration {
             converted(document);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{COMPANY_DOCUMENT, GLOBAL_SCHEMA_VERSION};
+    use crate::ids::ProjectSlug;
+
+    #[test]
+    fn machine_migration_excludes_older_committed_company_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+        )
+        .unwrap();
+        let company = ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        let v7 = "schema_version: 7\ncompany: acme\n";
+        let company_doc = company_dir.join(COMPANY_DOCUMENT);
+        std::fs::write(&company_doc, v7).unwrap();
+
+        let pending = machine_migration(&home).unwrap();
+        assert!(pending.is_empty());
+        pending.apply(&home, |_| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(&company_doc).unwrap(), v7);
     }
 }

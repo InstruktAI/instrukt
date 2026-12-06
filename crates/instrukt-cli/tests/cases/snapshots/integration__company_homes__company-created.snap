@@ -4,7 +4,7 @@ expression: "scrubbed(&env, &stdout(&added))"
 ---
 repository homes/company-acme: created with the company skeleton
 home: [TMP]/home/.instrukt/companies/acme
-settings document (company.yaml): created
+settings document (company.yaml): already present
 hook sections:
   hooks directory: [TMP]/home/.instrukt/companies/acme/.git/hooks
   pre-commit: written

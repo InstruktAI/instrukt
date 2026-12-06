@@ -11,11 +11,10 @@ load. A repository carries at most one rendered instruction file, the
 commit holds and stages it into it, so every checkout carries it — on a
 computer without instrukt, in a linked worktree, and in a cloud agent's clone.
 A project's root `AGENTS.md` is the selection in `docs/project/index.yaml`;
-a
-company home's `AGENTS.md` renders only its company-owned ordinary project
-selection under Company home entrypoint, without company-base.
- No instruction file below a repository's root is
-rendered.
+a company home's `AGENTS.md` renders its company-owned ordinary project
+selection together with its computed Company Capabilities projection under
+Company home entrypoint, without company-base. No instruction file below a
+repository's root is rendered.
 A company's repository also carries its CI-published skill, which is no
 instruction file: it is installed from the repository's plugin catalog
 (`project/instrukt/spec/feature/publication/company-plugin`).
@@ -27,8 +26,9 @@ and that runtime's own `agents` snippets. It sets the one settings key that
 makes a runtime load `AGENTS.md` files. Every instruction file instrukt
 renders is its own: it opens with the generated line, is written whole each
 time, whatever it held, and no record is kept of what was written. There is no
-master file and there are no addenda: each rendering has one source, an
-`index.yaml`.
+master file and there are no addenda: a project rendering reads its
+`index.yaml`, and a company home's rendering pairs its `index.yaml` with its
+committed `company.yaml` capability projection.
 
 
 ## Canonical fields
@@ -244,6 +244,15 @@ entrypoint; it is not absence authorizing deletion. Publication's
 entrypoint operation is used by hooks, local rendering and integration;
 none of those callers renders skills or the catalog. The runner starts from
 the committed entrypoint without rendering it.
+
+The local company entrypoint also renders the computed Company Capabilities
+projection owned by `project/instrukt/spec/feature/publication/company-plugin`
+(Company Capabilities projection) from the repository's committed
+`company.yaml`. Reading committed `company.yaml` uses only the repository tree
+being rendered — never local machine configuration or `secrets.env` —
+preserving deterministic byte-identical output across computers. A finding on
+`company.yaml` — including absence — leaves the existing root `AGENTS.md`
+untouched.
 
 Unit decisions belong to
 `project/instrukt/spec/feature/publication/compressed-units`; source composition
@@ -564,6 +573,18 @@ When publication runs for the project that owns the always-on doctrine
 Then each configured runtime's global instruction file names where its uncompressed text stands
 And that text holds the same selection with every source in its full prose
 And no agent runtime loads it
+```
+
+### UC-AE17: An operator gives hosted company agents live awareness of company capabilities from committed configuration
+
+```gherkin
+Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and its people alongside secret references and transport or OAuth settings
+When the operator commits through instrukt's hook or renders the repository's entrypoints
+Then the committed root instruction file includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
+And secret references, transport and session settings, OAuth plumbing, companion skills, and live runtime status are absent from the rendered file
+And rendering on another computer without local company secrets produces byte-identical output
+But when the company configuration is absent, invalid, or a symbolic link
+Then rendering reports the finding and leaves the existing root instruction file unchanged
 ```
 
 ## Known caveats

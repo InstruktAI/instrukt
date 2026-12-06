@@ -296,7 +296,8 @@ whether a unit means what its source means.
   `project/instrukt/spec/feature/publication/domain-plugin`; compressed-unit
   inspection, editor schemas, fingerprint and status contracts indexed below.
 - **Allowed dependencies** — docs' ordinary model/admitted selection; configuration's
-  supplied-document identity and generic lookup; repository hook state for status;
+  supplied-document identity, offline committed `company.yaml` capability-projection
+  read, and generic lookup; repository hook state for status;
   runtime's configured-agent targets and runner's local-only backup-standing
   (`HomeBackupStanding`) and self-update-standing (`SelfUpdateStanding`)
   interfaces, each wired through core-declared ports. Rendering imports no
@@ -328,7 +329,8 @@ Rendering a company's knowledge at integration extends this boundary:
   by repository and workflow; `instrukt docs render [--check]`; the separate
   hidden skill plan/render/check/validate surface consumed by CI.
 - **Allowed dependencies** — configuration (the company identity read from a
-  tree's project-layer document, as customer).
+  tree's project-layer document and the offline committed `company.yaml`
+  capability projection read from the same tree, as customer).
 
 Compressed units extend each part of that boundary:
 
@@ -398,8 +400,11 @@ Compressed units extend each part of that boundary:
 ### Standalone skill publication model
 
 Publication selects enabled skill bodies from one repository view. The CI
-company-skill selection uses committed company identity and always includes the
-explicit company-base release value followed by company-project selection.
+company-skill selection uses committed company identity, requires a valid
+non-symlinked committed `company.yaml` read through configuration's offline
+capability-projection contract, and always includes the explicit company-base
+release value followed by company-project selection and the shared computed
+Company Capabilities section (`project/instrukt/spec/feature/publication/company-plugin`).
 Domain selection consumes docs' single typed skill field. Normal source inputs
 come through the source owner's admitted-inventory contract; this consumer adds
 no source filter or independent company-base export. General and non-company
@@ -697,9 +702,12 @@ consumer contract; they are not company-base content.
     longer exists, only while it is instrukt's rendering.
   - At most one per repository, at its root; a rendering of instrukt's below
     the root is removed.
-  - A company home's rendering contains only company-owned ordinary project
-    knowledge selected by its project index. A source finding preserves its
-    previous root entrypoint.
+  - A company home's rendering pairs its company-owned ordinary project
+    knowledge selected by its project index with the shared computed Company
+    Capabilities projection read offline from committed `company.yaml`
+    (`project/instrukt/spec/feature/publication/company-plugin`). A source
+    finding or any `company.yaml` finding (including absence, invalid schema,
+    or symbolic link) preserves its previous root entrypoint.
   - It has no published commit, no claim and no index entry, and belongs to
     no project's published part.
 - **Identifier:** the file's path in its repository or home.
@@ -857,9 +865,12 @@ This context emits no events.
 - **configuration** — Customer / Supplier. Configuration supplies the project
   slug, the runtime choice and the check, made before publication, that the
   machine's documents are current.
-- **configuration** (company identity) — Customer / Supplier. Configuration
-  supplies the company identity a company repository's committed project layer
-  declares, read from a tree's project-layer document, with its finding.
+- **configuration** (company identity and capabilities) — Customer / Supplier.
+  Configuration supplies the company identity a company repository's committed
+  project layer declares and the strictly non-secret offline Company
+  Capabilities projection decoded from the same tree's committed `company.yaml`
+  (with zero machine-local, `agents.yaml`, or `secrets.env` reads), each with
+  its findings.
 - **workflow** (review coverage) — Customer / Supplier. Publication supplies
   its one operation rendering a tree's agent material, from which workflow
   reproduces a candidate's rendering commit.
