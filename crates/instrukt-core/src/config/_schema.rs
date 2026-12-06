@@ -555,7 +555,7 @@ fn check_shape(
         }
         Shape::NatsClusterUrl => {
             if !value.as_str().is_some_and(super::_nats::is_nats_address) {
-                out.push(invalid("expected nats://<host>:<port>"));
+                out.push(invalid(super::_nats::NATS_CLUSTER_URL_EXPECTED));
             }
         }
         Shape::SchemaVersion => {
@@ -1418,6 +1418,78 @@ runner: {{purge_finished_after: {window}}}
                     .iter()
                     .any(|f| f.key == key && f.kind == FindingKind::InvalidValue),
                 "{key}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_nats_cluster_url_validation_and_json_schema_match() {
+        let schema = layer_json_schema(LayerKind::Global);
+        let pattern =
+            schema["properties"]["nats"]["properties"]["cluster"]["properties"]["url"]["pattern"]
+                .as_str()
+                .unwrap();
+        let compiled = ecma_pattern(pattern);
+        let cases = [
+            ("nats://cluster.example.test:4222", true),
+            ("tls://nats.example.test:443", true),
+            ("nats://127.0.0.1:1", true),
+            ("tls://192.0.2.10:65535", true),
+            ("tls://[::1]:443", true),
+            ("nats://[2001:db8::1]:4222", true),
+            ("tls://[::ffff:127.0.0.1]:443", true),
+            ("", false),
+            ("nats.example.test:443", false),
+            ("http://nats.example.test:443", false),
+            ("https://nats.example.test:443", false),
+            ("ws://nats.example.test:443", false),
+            ("wss://nats.example.test:443", false),
+            ("nats+tls://nats.example.test:443", false),
+            ("TLS://nats.example.test:443", false),
+            ("NATS://cluster.example.test:4222", false),
+            ("tls://nats.example.test", false),
+            ("tls://nats.example.test:0", false),
+            ("tls://nats.example.test:65536", false),
+            ("tls://nats.example.test:0443", false),
+            ("tls://user:pass@nats.example.test:443", false),
+            ("nats://@cluster.example.test:4222", false),
+            ("tls://nats.example.test:443/", false),
+            ("tls://nats.example.test:443/path", false),
+            ("tls://nats.example.test:443?k=v", false),
+            ("tls://nats.example.test:443#frag", false),
+            ("tls://nats example.test:443", false),
+            ("tls://nats.example.test:443 ", false),
+            ("tls://nats.example.test:443\n", false),
+            ("tls://[::1]", false),
+            ("tls://::1:443", false),
+            ("tls://[]:443", false),
+            ("tls://[:::]:443", false),
+            ("tls://[not-ipv6]:443", false),
+            ("tls://[1:2:3:4:5:6:7:8:9]:443", false),
+        ];
+        for (url, expected) in cases {
+            let mut doc = yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats: {{cluster: {{}}}}\n"
+            ));
+            doc["nats"]["cluster"]
+                .as_mapping_mut()
+                .unwrap()
+                .insert(Value::from("url"), Value::from(url));
+            let json = serde_json::to_value(&doc).unwrap();
+            assert_eq!(
+                check(&doc, LayerKind::Global).is_empty(),
+                expected,
+                "check mismatch for {url:?}"
+            );
+            assert_eq!(
+                fits(&schema, &json),
+                expected,
+                "schema fits mismatch for {url:?}"
+            );
+            assert_eq!(
+                compiled.find(url).is_some(),
+                expected,
+                "ecma_pattern mismatch for {url:?}"
             );
         }
     }

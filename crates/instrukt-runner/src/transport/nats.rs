@@ -17,7 +17,7 @@ use async_nats::jetstream::{
 };
 use async_nats::{HeaderMap, header::NATS_MESSAGE_ID};
 use futures_util::StreamExt;
-use instrukt_core::config::NatsSettings;
+use instrukt_core::config::{NatsSettings, NatsTransport};
 
 use super::EventScope;
 
@@ -209,12 +209,29 @@ pub struct NatsClient {
 
 impl NatsClient {
     /// Connects to the server at `url` with the key `seed` names, as the
-    /// endpoint of `endpoint`'s scope.
-    async fn connect(url: &str, seed: &str, endpoint: EventScope) -> Result<Self, NatsError> {
-        let client = async_nats::ConnectOptions::new()
+    /// endpoint of `endpoint`'s scope using `transport`.
+    async fn connect(
+        url: &str,
+        seed: &str,
+        endpoint: EventScope,
+        transport: NatsTransport,
+    ) -> Result<Self, NatsError> {
+        let options = async_nats::ConnectOptions::new()
             .nkey(seed.to_owned())
             .connection_timeout(CONNECT_TIMEOUT)
-            .name("instrukt")
+            .name("instrukt");
+        let options = match transport {
+            NatsTransport::Plain => options,
+            NatsTransport::TlsFirst => {
+                // Ensure the ring CryptoProvider is installed before rustls builds a
+                // ClientConfig when multiple crypto backends exist in Cargo.lock.
+                instrukt_outside::http::ensure_crypto_provider();
+                // Negotiate TLS before reading NATS INFO and ignore backend
+                // connect_urls behind a TLS-terminating TCP edge.
+                options.tls_first().ignore_discovered_servers()
+            }
+        };
+        let client = options
             .connect(url)
             .await
             .map_err(|source| NatsError::Connect { endpoint, source })?;
@@ -227,7 +244,12 @@ impl NatsClient {
     pub fn connect_local(settings: &NatsSettings) -> Result<Self, NatsError> {
         wait(
             "connect",
-            Self::connect(&settings.local, &settings.seed, EventScope::Local),
+            Self::connect(
+                &settings.local,
+                &settings.seed,
+                EventScope::Local,
+                NatsTransport::Plain,
+            ),
         )
     }
 
@@ -597,8 +619,8 @@ impl NatsEndpoints {
 
     /// The address `scope`'s endpoint is reached at.
     pub fn url(&self, scope: EventScope) -> &str {
-        match (scope, self.settings.cluster.as_deref()) {
-            (EventScope::Cluster, Some(url)) => url,
+        match (scope, self.settings.cluster.as_ref()) {
+            (EventScope::Cluster, Some(cluster)) => cluster.url(),
             _ => &self.settings.local,
         }
     }
@@ -607,9 +629,19 @@ impl NatsEndpoints {
     /// yet; a failed connection is tried again by the next call.
     pub fn endpoint(&self, scope: EventScope) -> Result<NatsClient, NatsError> {
         let local = self.settings.local.as_str();
-        let (slot, url, endpoint) = match (scope, self.settings.cluster.as_deref()) {
-            (EventScope::Cluster, Some(url)) if url != local => {
-                (&self.cluster, url, EventScope::Cluster)
+        let (slot, url, endpoint, transport) = match (scope, self.settings.cluster.as_ref()) {
+            (EventScope::Cluster, Some(cluster))
+                if cluster.transport() == NatsTransport::TlsFirst || cluster.url() != local =>
+            {
+                (
+                    &self.cluster,
+                    cluster.url(),
+                    EventScope::Cluster,
+                    cluster.transport(),
+                )
+            }
+            (EventScope::Cluster, Some(_)) => {
+                (&self.local, local, EventScope::Local, NatsTransport::Plain)
             }
             (EventScope::Cluster, None) => {
                 if !FALLBACK_REPORTED.swap(true, Ordering::Relaxed) {
@@ -618,9 +650,9 @@ impl NatsEndpoints {
                         "the cluster NATS endpoint is unconfigured; cluster events use the local server"
                     );
                 }
-                (&self.local, local, EventScope::Local)
+                (&self.local, local, EventScope::Local, NatsTransport::Plain)
             }
-            _ => (&self.local, local, EventScope::Local),
+            (EventScope::Local, _) => (&self.local, local, EventScope::Local, NatsTransport::Plain),
         };
         let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = slot.as_ref() {
@@ -628,7 +660,7 @@ impl NatsEndpoints {
         }
         let client = wait(
             "connect",
-            NatsClient::connect(url, &self.settings.seed, endpoint),
+            NatsClient::connect(url, &self.settings.seed, endpoint, transport),
         )?;
         *slot = Some(client.clone());
         Ok(client)
