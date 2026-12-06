@@ -1278,6 +1278,7 @@ fn a_member_can_follow_the_status_of_an_unanswered_message() {
         scope.spawn(observing_a_running_turn_again_clears_its_and_the_queued_status);
         scope.spawn(a_running_turn_closes_an_observation_failure);
         scope.spawn(a_queued_turn_acceptance_closes_the_unavailable_interval);
+        scope.spawn(explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate);
         #[cfg(debug_assertions)]
         scope.spawn(a_completed_turn_is_read_again_after_a_locked_read);
     });
@@ -1351,6 +1352,75 @@ fn a_members_status_tracks_start_and_turn_updates() {
     // While the answer is posted the status keeps the agent's newest
     // message; it is cleared once the answer is posted.
     insta::assert_json_snapshot!("status-tells-the-state", shown(&c, channel, &asked));
+}
+
+fn explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate() {
+    let (mut c, _) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
+    let channel = "C1";
+    projected(&c);
+    let asked = c
+        .slack
+        .mention(channel, "USTEVEN", "<@UAGENT> Did v2 ship?", None);
+    let session = started(&c, &[]);
+    wait_for_binding(&c.env, &session);
+    c.set_status_line(&session, None, "Checking the changelog.");
+    wait("the curated status shown while running", || {
+        c.slack.status(channel, &asked).as_deref() == Some("Checking the changelog.")
+    });
+
+    // Post an explicit reply while the runtime turn is still active: the
+    // visible status clears immediately, while active-turn speaker correlation
+    // and the per-conversation turn-exit gate remain held until turn exit.
+    c.reply(&session, None, "Shipped in v2.");
+    wait(
+        "status cleared after explicit reply before turn exit",
+        || c.slack.posts().len() == 1 && c.slack.status(channel, &asked).is_none(),
+    );
+    // Active-turn speaker correlation stays valid while the turn is still open.
+    c.reply(&session, None, "Release notes attached.");
+    wait("second explicit reply posted during same turn", || {
+        c.slack.posts().len() == 2
+    });
+    assert_eq!(c.slack.status(channel, &asked), None);
+
+    // A follow-up in the same conversation waits in the keyed consumer until
+    // the runtime turn actually exits.
+    c.slack.mention(
+        channel,
+        "UANNA",
+        "<@UAGENT> Any rollback steps?",
+        Some(&asked),
+    );
+    wait("follow-up acknowledged", || {
+        c.slack.acknowledged().len() == 2
+    });
+    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
+    let computer = instrukt_core::machine::existing_machine_id(&home)
+        .unwrap()
+        .unwrap();
+    let consumer = format!("company-conversations-{computer}");
+    wait("follow-up queued behind active replied turn", || {
+        c.nats
+            .as_ref()
+            .unwrap()
+            .reader("INSTRUKT_CONVERSATIONS", &consumer)
+            .is_some_and(|reader| reader.in_flight == 2)
+    });
+    assert_eq!(
+        c.runtime.message_count(&session),
+        1,
+        "follow-up must wait until runtime turn exits even after explicit reply posted"
+    );
+
+    // Once the runtime turn exits idle, the gate releases and the follow-up starts.
+    c.finish_idle_without_reply(&session, None);
+    wait("follow-up dispatched after turn exit", || {
+        c.runtime.message_count(&session) == 2
+    });
+    c.finish_turn(&session, 1, "Revert tag v2.");
+    wait("follow-up answered and settled", || {
+        c.slack.posts().len() == 3 && all_turns_settled(&c)
+    });
 }
 
 fn working_status_stays_visible_during_a_slow_start() {

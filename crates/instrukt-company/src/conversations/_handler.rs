@@ -378,16 +378,9 @@ impl ConversationHandler {
                 if turn.attempt_status == AttemptStatus::Settled {
                     return DispatchLoopOutcome::AlreadySettled;
                 }
-                if turn.attempt_status == AttemptStatus::Dispatched
-                    && let Some(ref session) = binding.session
-                {
+                if turn.attempt_status == AttemptStatus::Dispatched && binding.session.is_some() {
                     if turn.replied_at.is_some() {
-                        self.attach_active(
-                            k,
-                            &binding.conversation,
-                            session,
-                            turn.dispatch_command_id.as_deref(),
-                        );
+                        self.clear_ephemeral(k);
                         return DispatchLoopOutcome::Attached(binding);
                     }
                     match self
@@ -779,20 +772,16 @@ impl KeyedHandler for ConversationHandler {
                 && turn.attempt_status == AttemptStatus::Dispatched
                 && let Some(name) = turn.sender_name.clone()
             {
-                self.ephemeral.register_admitted(
-                    &company,
-                    &incoming.connector,
-                    &incoming.conversation,
-                    &incoming.message,
-                    &incoming.sender,
-                    turn.updated_at,
-                );
                 if turn.replied_at.is_some() {
-                    self.ephemeral.clear_unavailable(
+                    self.clear_ephemeral(&k);
+                } else {
+                    self.ephemeral.register_admitted(
                         &company,
                         &incoming.connector,
                         &incoming.conversation,
                         &incoming.message,
+                        &incoming.sender,
+                        turn.updated_at,
                     );
                 }
                 Sender {
