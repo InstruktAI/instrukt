@@ -1,6 +1,6 @@
 ---
-source_sha256: 6d177a5296f9aa36ee9671fe677c79d6dac57472893203c72a555ac684042d2b
-model: gemini-4-neon
+source_sha256: fd04b9ace3b576a801c86ff9ebee09842b1b9e5fc0ff775ae90b648f033aa605
+model: antigravity
 ---
 - scope = independent exact committed head review for eligible PR/uncovered integration candidate via `runner.review_needed`, one-off worktree/human-directed branch via `runner.review_requested` (`instrukt review start`), or direct delegation; tracked builds use `sdlc/procedure/lifecycle/work/review-build` with `--phase build_review`. Shared review procedure owns lanes and verdict arithmetic.
 - automatic event coordinates (`runner.review_needed`) = project home, subject (`pull_request:<project>/<number>` | `repository_ref:<project>/origin/integrate`), exact `head`, pinned merge-base `base`, number `request`; PR also `pull_request`, `head_branch`, `base_branch`. Runner prefetches both objects in registered checkout on activating computer; never mutate checkout tree/branches.
@@ -18,7 +18,7 @@ model: gemini-4-neon
 - MUST execute `sdlc/procedure/lifecycle/review` over `base..head` with all triggered lanes, static review boundary, full changed-file context and governing current/pending contracts; outside todo lifecycle no downstream `verifier`.
 - MUST before answering/assigning lanes independently read diff, identify all material added/changed/removed outcomes and establish intent per contribution. Todo preparation entered on current `input` -> accept that input (`sdlc/policy/todo-creation-discipline`), compare delivery against it, approved requirements and governing contracts.
 - MUST for all others (outside todo or written ahead before preparation entry) compare intent to producing conversation per `general/policy/human-contract`: read commit bodies in range (`general/policy/commits`, `general/policy/documentation-discipline`), relevant exchanges in every distinct `Session:` conversation via `runtime.read_thread` (`sdlc/procedure/lifecycle/review`). Establish outcome and applicable limits including omitted directions and corrections current at production; person's words direct, agent plan/summary interprets, read go-ahead with released proposal. Author owns implementation within outcome; ground commit-body constraints at source, never freeze as scope.
-- MUST cite source and affected change for each intent contradiction in scope finding. No human direction -> authorized assignment and governing contracts. Tie unavailable source to contribution, apply shared evidence fallback; unresolved human decision -> authoring session.
+- MUST cite source and affected change for each intent contradiction in scope finding. Company home knowledge -> company owner/admin intent authorizes business facts and operating policies, never crossing `general/principle/agent-boundaries` (apply `Agent-boundaries check` in `sdlc/policy/definition-of-done-lanes`). No human direction -> authorized assignment and governing contracts. Tie unavailable source to contribution, apply shared evidence fallback; unresolved human decision -> authoring session.
 - MUST throughout published report (scope, findings, unavailable sources) identify conversations by address and paraphrase intent, contradiction or unavailability reason; no copied conversation text, secrets, machine-only paths/diagnostics (`sdlc/policy/security-awareness`). Give each investigator established intent and addresses; author evidence directs attention only; exclude unrelated work.
 
 ### 3. Record and return the exact-head verdict

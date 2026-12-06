@@ -1,5 +1,5 @@
 ---
-source_sha256: 1b73bbd854ee73138a347688546baef4806eccb1f5957ec3aa2fe46df5b09891
+source_sha256: f056ab26230c2c6f2ec0939104577dc4433f99dfeaa88ce997f75714a9d1bb4a
 model: antigravity
 ---
 - MUST ground approved PRD in code, identify touched contexts, cross-cutting concerns, existing services/event flows, necessary new components and decomposition; preserve better target over current implementation; wider prepare lifecycle remains yours.

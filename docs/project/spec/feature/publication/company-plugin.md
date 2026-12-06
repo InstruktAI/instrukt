@@ -41,43 +41,38 @@ and its authoring-format
 prerequisite does not expand them into the baseline. The read-knowledge and
 route-work procedures do not require the maintenance manual.
 
-The base's company-specific content is partitioned as follows:
+The base's company-specific content stays strictly on the company side of the
+company/platform wall (`general/principle/agent-boundaries`) — naming no
+platform internals, host paths, platform CLI tooling, shared doctrine
+collections, or platform-administration paths — and is partitioned as follows:
 
-- **Read knowledge.** Identifies company knowledge as company-owned sources
-  under the repository's ordinary project position and its index. Identifies
-  the company's home as the serving checkout, conventionally
-  `~/.instrukt/companies/<slug>/`, with `<slug>` the company's key, kept on
-  the reviewed default branch. It gives compact company source orientation.
-- **Route work.** Directs readers to the company's own documented live
-  services, agents and messaging channels, their purposes and who may reach
-  them. For live-service or software-building requests, it helps the person
-  frame the request and follows those routing and access rules. It directs
-  a person to a documented agent only when that agent handles the work and
-  admits them; otherwise it follows the documented route or states that no
-  live agent is documented for the work. Reading the skill grants no tool
-  access, authority to invoke or relay to live agents, or authority to push
-  company software directly.
-- **Maintain knowledge.** Gives the complete knowledge-change workflow to
-  an agent with repository access, including a cloud agent with no instrukt
-  or general doctrine: ground the correction in its source, edit the
-  company-owned documents and their index on a branch in a separate worktree
-  or clone, conventionally `company-<slug>`, and keep the serving checkout on
-  the reviewed default branch. Open a pull request, obtain review from
-  someone other than its author, and merge through the repository's review
-  path so the reviewed knowledge reaches company agents. Run `instrukt docs
-  validate` when instrukt is available; after pushing or opening the pull
-  request, inspect GitHub Actions results and fix failures before treating
-  the edit as ready for review or merge. Edit sources: `AGENTS.md` and
-  `skills/` are generated outputs. Settings, credentials, secrets and ignored
-  local state are not knowledge documents.
-- **Authoring format.** Supplies the compact authoring specification needed
-  by that workflow: taxonomy folders, path-derived ids, non-empty
-  `description` frontmatter, an H1 ending in the taxonomy's type suffix,
-  present-tense current company knowledge with history left in git, index
-  selection, and internal reference and prerequisite discipline. It is
-  self-contained within the base, with no required read of general or
-  another outside collection. Its source-model lineage is
-  `general/spec/snippet-authoring-schema` and
+- **Read knowledge.** Orients the reader to company-owned sources under
+  `docs/project/` and `docs/project/index.yaml`, grounds answers and action in
+  those documents, and scopes knowledge edits to the company's own repository
+  while treating separate domain skills as operating knowledge to work by.
+- **Route work.** Directs readers to the company's documented live agents,
+  services, and messaging channels under their documented access rules. Keeps
+  in-scope work direct when this session holds access; hands off across
+  responsibility or permission boundaries (or on request) with intent,
+  decisions, and evidence, naming the documented receiver and letting go.
+  States that reading company knowledge grants no tools, relay authority, or
+  software-push authority and forbids imitating another agent.
+- **Maintain knowledge.** Gives the self-service branch-and-PR knowledge-change
+  workflow to any agent with repository access (connected integration, clone,
+  or git worktree): act directly on explicit requests, confirm implicitly
+  surfaced facts in plain business language first, edit only `docs/project/`
+  and `docs/project/index.yaml` (leaving generated `AGENTS.md`, `skills/`,
+  settings, credentials, secrets, and local state untouched), follow automated
+  checks and independent review until green, merge through the review path, and
+  keep repository mechanics out of replies to non-technical people unless
+  asked. Hands over via `company-base/procedure/route-work` when repository
+  access is missing.
+- **Authoring format.** Supplies the compact, self-contained authoring format
+  and quality discipline for `docs/project/` (taxonomy, path-derived ids,
+  frontmatter, selection, internal references, single ownership, earning new
+  docs, present-tense truth, and staying inside company knowledge), with no
+  required read of general or another outside collection. Its source-model
+  lineage is `general/spec/snippet-authoring-schema` and
   `general/procedure/doc-snippet-authoring`; these platform citations are not
   dependencies to copy into the published instructions.
 

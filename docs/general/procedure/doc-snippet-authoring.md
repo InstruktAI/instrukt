@@ -285,10 +285,14 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     index and checked by `instrukt docs validate` as every project's are
     (`general/spec/snippet-authoring-schema`). It is a
     body selected for skill publication, so Step 5's self-contained reference
-    boundary applies. Author routine knowledge updates inside a separate
-    worktree (keeping the serving company home checkout on the reviewed
-    default branch), then route the committed worktree head through
-    independent review before integration onto the default branch
+    boundary applies. When authoring company home knowledge or company-facing
+    shared instructions, read `general/principle/agent-boundaries` and keep
+    company knowledge inside company business facts, operating policies, and
+    documented company-side routes with zero platform leakage. Author routine
+    knowledge updates inside a separate branch or worktree (keeping the serving
+    company home checkout on the reviewed default branch), then route the
+    committed branch or worktree head through independent review before
+    integration onto the default branch
     (`general/policy/commits`, `general/policy/documentation-discipline`).
 
 **Compressed units of the sources you change.** A source selected by its

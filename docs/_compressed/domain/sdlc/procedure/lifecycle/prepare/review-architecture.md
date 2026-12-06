@@ -1,5 +1,5 @@
 ---
-source_sha256: fdc31f987b6d227a2956337aa779eb18cb16f76d88742e4e489889305716aa69
+source_sha256: f21248298095182d75515426be947aaba309a92e5ef12852c4e5abb656cf8acd
 model: antigravity
 ---
 - entry = active undelivered slug, approved independently reviewed and human-approved PRD (`instrukt todo artifacts read {slug} prd`), architecture exists (`instrukt todo artifacts read {slug} architecture`).

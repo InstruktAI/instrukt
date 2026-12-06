@@ -1,21 +1,19 @@
 ---
-description: 'The self-contained format for company project knowledge: taxonomy, source-derived identity, snippet shape, selection and internal dependencies.'
+description: 'The self-contained authoring format and quality discipline for company knowledge under docs/project/: taxonomy, identity, shape, selection, references, and boundaries.'
 ---
 
 # Company Knowledge Authoring Format — Spec
 
 ## What it is
 
-The source format for company knowledge supplied through the ordinary project
-source model. The company repository owns its facts under `docs/project/`.
-Shared instructions live in the company-base domain; they are supplied with
-the company's knowledge.
+The source format and authoring discipline for company knowledge kept under
+`docs/project/` in the company's repository.
 
 ## Canonical fields
 
 ### Taxonomy and identity
 
-Place each source beneath the taxonomy directory that matches its purpose.
+Place each document beneath the taxonomy directory that matches its purpose.
 Further folders organize the subject; their names are part of the identity.
 
 | Directory | Purpose | H1 suffix | Required H2 sections |
@@ -29,55 +27,64 @@ Further folders organize the subject; their names are part of the identity.
 | `adr/` | A durable architectural decision | `— ADR` | Context, Decision, Consequences |
 
 The id of `docs/project/<taxonomy>/<rest>.md` is
-`project/<project-slug>/<taxonomy>/<rest>`. The committed project layer's
-`project` supplies `<project-slug>`; a company key and a project slug are not
-interchangeable. The path supplies identity, type and scope: author none of
-those as frontmatter fields. A company-base source has the identity
-`company-base/<taxonomy>/<rest>`.
+`project/<project-slug>/<taxonomy>/<rest>`, where the `project` field in
+`instrukt.yaml` (and existing ids in `docs/project/index.yaml`) supplies
+`<project-slug>`; a company key and a project slug are not interchangeable.
+The path supplies identity, type, and scope: author none of those in
+frontmatter.
 
-### Snippet shape and current truth
+### Document shape and authoring judgment
 
-Start each source with YAML frontmatter carrying a non-empty, one-line
-`description` of what it holds. Its first content line is one H1 ending in
-the taxonomy's suffix above. Use the required H2 sections for that type and
-subordinate headings for their parts. A repository's optional
-`docs/project/schema.yaml` adds its own section requirements; read it when it
-exists. An ADR also carries `date` and `number` frontmatter.
+Start each document with YAML frontmatter carrying a non-empty, one-line
+`description` of what it holds. Its first content line is one H1 ending in the
+taxonomy's suffix above. Use the required H2 sections for that type and
+subordinate headings for their parts. If `docs/project/schema.yaml` exists,
+follow its additional section requirements. An ADR also carries `date` and
+`number` frontmatter.
 
-State what is true of the company now in the present tense. Keep previous
-states in git history. Record company facts from their sources and distinguish
-an unresolved fact from an established one. Operational settings, login
-credentials, secret values and ignored local state belong outside the
-knowledge documents.
+Apply four authoring rules to every change:
+
+- **One owner per fact.** Record each company fact in one document and refer
+  to it by id elsewhere instead of copying it.
+- **Earn new documents.** Update an existing document when a fact fits its
+  subject; create a new document only for a distinct subject or decision that
+  cannot live cleanly in an existing one.
+- **Focused scope and present-tense truth.** State what is true of the company
+  now in the present tense; leave past states and change narration in git
+  history. Keep edits scoped to the stated outcome, and distinguish unresolved
+  facts from established ones.
+- **Stay inside company knowledge.** Document the company's business facts,
+  operating policies, and documented company-side routes. Keep out of company
+  documents: live operational state or bulky catalogs in baseline `expanded`
+  knowledge; surface-specific UI or client mechanics (such as app-specific
+  panels or single-client formatting); tool usage owned by separate domain
+  skills; instructions directing one company agent to perform another role's
+  work or overriding standing agent behavior; and operational settings, login
+  credentials, secrets, or local state.
 
 ### Selection
 
-`docs/project/index.yaml` is the project's one source selection. Its
-`expanded` list names snippet ids whose complete prerequisite closure belongs
-in the baseline. Its `listed` list names ids offered on demand with their
-descriptions. Select delivered snippets of this project only; a listed id
-stays outside the expanded closure. Required reads provide depth beneath
-that selection; indexes do not nest inside subject folders.
-
-The company-base index selects its shared instructions independently. A
-company index does not replace that selection. A document needed only by a
-particular procedure is that procedure's required read rather than another
-baseline or listing entry.
+`docs/project/index.yaml` is the repository's one source selection. Its
+`expanded` list names document ids whose complete prerequisite closure belongs
+in the baseline loaded for every session. Its `listed` list names ids offered
+on demand with their descriptions. Select delivered documents of this
+repository only, keep every `listed` id outside the `expanded` prerequisite
+closure, and do not nest index files inside subject folders. A document needed
+only by one procedure belongs in that procedure's `## Required reads` rather
+than in `expanded` or `listed`.
 
 ### References and prerequisites
 
-Name a source by its canonical id. In `## Required reads` and `## See Also`,
-write a same-repository snippet as a Markdown list item whose link text is
-its exact id and whose relative target names its source file. Required reads
-are the first H2 section when present and name prerequisites the reader needs
-before using the document. Require a subject folder's overview when one
-exists, then only additional prerequisites not already in that closure.
-Keep the dependency graph acyclic.
+Name a document by its canonical id. In `## Required reads` and `## See Also`,
+write each same-repository reference as a Markdown list item whose link text
+is its exact id and whose relative target names its source file. Required
+reads are the first H2 section when present and name prerequisites the reader
+needs before using the document. Require a subject folder's overview when one
+exists, then only additional prerequisites not already in that closure. Keep
+the dependency graph acyclic.
 
-Within the company's delivered knowledge, references resolve to company
-project sources or the supplied company-base sources. Keep the authored body
-self-contained within those sources, including every transitive prerequisite;
-an outside doctrine collection or another company's project is not an
-assumed read. Use a canonical id for a prose citation and a document's
-Required reads for an actual prerequisite. Keep a mere related reading in
-See Also rather than expanding what every reader must load.
+Keep all references self-contained within the company's own documents,
+including every transitive prerequisite; never reference external documentation
+sets or other companies. Use a canonical id for a prose citation,
+`## Required reads` for an actual prerequisite, and `## See Also` for mere
+related reading.
