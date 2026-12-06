@@ -516,7 +516,7 @@ pub(super) fn set_dispatch_command_id(
 pub(super) fn clear_rejected_dispatch(
     state: &RunnerState,
     k: &TurnKey<'_>,
-    failure: &str,
+    failure: Option<&str>,
     now: Timestamp,
 ) -> Result<(), StateError> {
     exec(

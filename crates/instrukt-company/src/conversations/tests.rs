@@ -1,21 +1,29 @@
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::_cold_history::{membership, packet_for};
-use super::_delivery::{opening_procedure, opening_procedure_for_role};
+use super::_delivery::{
+    DeliveryContext, DispatchStep, FramedDelivery, dispatch_once_blocking, opening_procedure,
+    opening_procedure_for_role,
+};
 use super::_ephemeral::EphemeralTracker;
+use super::_handler::{ConversationHandler, HandlerArgs};
 use super::_store::{
-    AttemptStatus, DispatchedTurn, TurnKey, TurnRecord, mark_replied, mark_retry_pending,
-    mark_settled, prune_settled_turns, record_dispatched,
+    AttemptStatus, DispatchedTurn, TurnKey, TurnRecord, ensure_binding, load_turn, mark_replied,
+    mark_retry_pending, mark_settled, prune_settled_turns, record_dispatched, set_binding_session,
 };
 use super::_turns::{TurnObservation, UNOBSERVED_SENT_GRACE, classify_turn};
 use super::{
     ConnectionState, ConversationError, NOTICE_AFTER, Notice, NoticeStep, SpeakerError,
-    effective_since, split,
+    effective_since, split, status_at,
 };
-use instrukt_connector::{RefusalReason, Status};
-use instrukt_core::config::{AgentSelection, Agents, COMPANY_AGENT_ROLE, Env, SHIPPED_AGENTS};
+use crate::connector_host::Connectors;
+use instrukt_connector::{Connector, ConnectorError, Incoming, RefusalReason, Sender, Status};
+use instrukt_core::config::{
+    Admitted, AgentSelection, Agents, COMPANY_AGENT_ROLE, Current, Env, SHIPPED_AGENTS,
+    SessionScope,
+};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, ProjectSlug, RoleName, RunId, SessionRef};
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
@@ -24,27 +32,35 @@ use instrukt_runner::interfaces::Membership;
 use instrukt_runner::runtime::{
     ActiveTurn, Capability, Conversation as RuntimeConversation, DeliveryRealization,
     DispatchError, ExecutionRootMode, ExecutionRootStatus, ObservedTurn, OpeningInput, Presence,
-    ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence,
-    SessionState, Thread, TurnState,
+    ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeRegistry, RuntimeStart,
+    SelectionOperation, SendEvidence, SessionState, Thread, TurnState,
 };
 use instrukt_runner::state::RunnerState;
 use jiff::{SignedDuration, Timestamp};
 
 struct StubAdapter {
     thread: Mutex<Result<Thread, RuntimeError>>,
+    dispatch_send_error: Mutex<Option<DispatchError>>,
 }
 
 impl StubAdapter {
     fn with_thread(thread: Thread) -> Self {
         Self {
             thread: Mutex::new(Ok(thread)),
+            dispatch_send_error: Mutex::new(None),
         }
     }
 
     fn with_error(error: RuntimeError) -> Self {
         Self {
             thread: Mutex::new(Err(error)),
+            dispatch_send_error: Mutex::new(None),
         }
+    }
+
+    fn with_dispatch_error(self, error: DispatchError) -> Self {
+        *self.dispatch_send_error.lock().unwrap() = Some(error);
+        self
     }
 }
 
@@ -136,6 +152,9 @@ impl RuntimeAdapter for StubAdapter {
         before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         before_frame().map_err(DispatchError::BeforeFrame)?;
+        if let Some(error) = self.dispatch_send_error.lock().unwrap().take() {
+            return Err(error);
+        }
         Ok(())
     }
     fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
@@ -1060,4 +1079,196 @@ fn stored_states_read_back_as_their_variants() {
     ] {
         assert_eq!(AttemptStatus::parse(status.as_str()), Some(status));
     }
+}
+
+struct StubConnectors {
+    now: Timestamp,
+}
+
+impl Connectors for StubConnectors {
+    fn open(
+        &self,
+        _admitted: &Admitted,
+        _company: &ProjectSlug,
+        _key: &str,
+    ) -> Result<Box<dyn Connector>, ConnectorError> {
+        Err(ConnectorError::new("stub connector unused"))
+    }
+
+    fn now(&self) -> Timestamp {
+        self.now
+    }
+}
+
+fn turn_failure_in_db(state: &RunnerState, key: &TurnKey<'_>) -> Option<String> {
+    state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT failure FROM conversation_turns
+                 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+                instrukt_core::state_db::rusqlite::params![
+                    key.company.as_str(),
+                    key.connector,
+                    key.conversation,
+                    key.message,
+                ],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .map_err(instrukt_runner::state::sql(path))
+        })
+        .unwrap()
+        .flatten()
+}
+
+#[tokio::test]
+async fn rejected_send_defers_sqlite_failure_until_outage_interval_opens() {
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let _db = StateDb::open(&home).unwrap();
+    let admitted = Admitted::load(&home).unwrap().generation;
+    let state = RunnerState::new(&home);
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let session: SessionRef = "t3:s-successor".parse().unwrap();
+    let t0: Timestamp = "2026-11-19T10:03:00Z".parse().unwrap();
+
+    let mut binding = ensure_binding(
+        &state,
+        &acme,
+        "slack",
+        "C1",
+        &role,
+        SessionScope::Conversation,
+    )
+    .unwrap();
+    set_binding_session(&state, &binding, &session, false).unwrap();
+    binding.session = Some(session.clone());
+
+    let incoming = Incoming {
+        connector: "slack".into(),
+        conversation: "C1".into(),
+        message: "m-retry".into(),
+        sender: "USTEVEN".into(),
+        text: "Can we ship?".into(),
+        written_at: t0,
+        is_direct: false,
+        thread: None,
+    };
+    let sender = Sender {
+        name: "Steven".into(),
+        email: Some("steven@acme.example".into()),
+        is_admin: true,
+    };
+    let framed = FramedDelivery {
+        boundary: "0123456789abcdef0123456789abcdef".into(),
+        content: "Can we ship?".into(),
+        packet_ref: None,
+        command_id: "cmd-retry-1".into(),
+    };
+    let key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m-retry",
+    };
+
+    let ephemeral = Arc::new(EphemeralTracker::new());
+    ephemeral.register_admitted(&acme, "slack", "C1", "m-retry", "USTEVEN", t0);
+
+    // AfterFrame rejected send (exact UC-CV8 successor redelivery refusal path):
+    // dispatch_once_blocking must roll back the rejected dispatch markers without
+    // publishing conversation_turns.failure ahead of pause_after_outage.
+    let after_frame_adapter =
+        StubAdapter::with_thread(stub_thread(&session, SessionState::InputReady))
+            .with_dispatch_error(DispatchError::AfterFrame(
+                RuntimeError::CommandPreviouslyRejected {
+                    command_id: "cmd-retry-1".into(),
+                    detail: "native server is not running".into(),
+                },
+            ));
+    let step = dispatch_once_blocking(&DeliveryContext {
+        home: &home,
+        admitted: &admitted,
+        adapter: &after_frame_adapter,
+        binding: &binding,
+        incoming: &incoming,
+        sender: &sender,
+        framed: &framed,
+        now: t0,
+    });
+    let DispatchStep::Failed(cause) = step else {
+        panic!("expected rejected AfterFrame send to return DispatchStep::Failed");
+    };
+    let turn = load_turn(&state, &key).unwrap().unwrap();
+    assert_eq!(turn.attempt_status, AttemptStatus::RetryPending);
+    assert_eq!(turn.dispatch_command_id, None);
+    assert_eq!(turn.observed_run_id, None);
+    assert_eq!(
+        turn_failure_in_db(&state, &key),
+        None,
+        "SQLite must not expose failure before pause_after_outage opens the outage interval"
+    );
+    let pre_outage_status = status_at(&home, t0).unwrap();
+    assert!(
+        pre_outage_status
+            .conversations
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .all(|row| row.failures.is_empty()),
+        "operator status must not report failure while EphemeralTracker::unavailable_since is None"
+    );
+
+    // Sibling BeforeFrame rejection after record_dispatched also keeps SQLite failure absent.
+    let before_frame_adapter =
+        StubAdapter::with_thread(stub_thread(&session, SessionState::InputReady))
+            .with_dispatch_error(DispatchError::BeforeFrame(RuntimeError::Refused(
+                "broken pipe".into(),
+            )));
+    let step = dispatch_once_blocking(&DeliveryContext {
+        home: &home,
+        admitted: &admitted,
+        adapter: &before_frame_adapter,
+        binding: &binding,
+        incoming: &incoming,
+        sender: &sender,
+        framed: &framed,
+        now: t0,
+    });
+    assert!(matches!(step, DispatchStep::Failed(_)));
+    let turn = load_turn(&state, &key).unwrap().unwrap();
+    assert_eq!(turn.attempt_status, AttemptStatus::RetryPending);
+    assert_eq!(turn.dispatch_command_id, None);
+    assert_eq!(turn_failure_in_db(&state, &key), None);
+
+    // Once pause_after_outage runs, the outage interval opens at t0 BEFORE SQLite
+    // publishes the failure, so advancing the clock past NOTICE_AFTER immediately
+    // yields the unavailable notice.
+    let handler = ConversationHandler::new(HandlerArgs {
+        home: home.clone(),
+        current: Current::new(admitted.clone()),
+        connectors: Arc::new(StubConnectors { now: t0 }),
+        ephemeral: Arc::clone(&ephemeral),
+        env: Env::from_pairs::<_, &str, &str>([]),
+        runtimes: Arc::new(RuntimeRegistry::default()),
+        clock: Arc::new(move || t0),
+    });
+    let (_tx, mut shutdown_rx) = tokio::sync::watch::channel(true);
+    assert!(
+        handler
+            .pause_after_outage(&state, &key, &incoming, &cause, &mut shutdown_rx)
+            .await
+    );
+    assert!(turn_failure_in_db(&state, &key).is_some());
+    let unfinished = ephemeral.unfinished_for(&home, &acme, "slack");
+    assert_eq!(unfinished.len(), 1);
+    assert_eq!(unfinished[0].status, Status::Unavailable);
+    assert_eq!(unfinished[0].since, Some(t0));
+    assert_eq!(
+        ephemeral.due_notices(&acme, "slack", t0 + SignedDuration::from_mins(2)),
+        vec![Notice {
+            conversation: "C1".into(),
+            sender: "USTEVEN".into(),
+        }]
+    );
 }
