@@ -387,32 +387,11 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_core::config::{
-        GLOBAL_SCHEMA_VERSION, RuntimeDeclaration, install_runtime_declarations,
-    };
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
     use instrukt_core::home::Opening;
 
-    static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
-        name: "t3",
-        purges_threads: true,
-        worktree_create: true,
-        worktree_attach: true,
-        cold_text_source: true,
-        link: false,
-        notify: false,
-        unattended_agent_selection: true,
-        native_capabilities: instrukt_core::config::NativeCapabilities {
-            shared_delegation: true,
-            worktree_attach: true,
-            agent_selection: true,
-        },
-        shipped_yaml: "",
-        legacy_history_normalizer: None,
-    };
-    static TEST_RUNTIMES: [&RuntimeDeclaration; 1] = [&TEST_RUNTIME];
-
     fn setup_home(yaml: &str) -> (tempfile::TempDir, Home) {
-        install_runtime_declarations(&TEST_RUNTIMES);
+        crate::history::install_test_runtime();
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Diagnostic);
         std::fs::create_dir_all(home.root()).unwrap();
