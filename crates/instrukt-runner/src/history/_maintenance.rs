@@ -368,8 +368,8 @@ pub(super) mod tests {
     use super::*;
     use crate::interfaces::{
         ColdMembership, CompanyError, CompanyPorts, CompanyRelayPass, CompanyStart,
-        CompanySupervision, HistoryScope, Membership, MembershipRevision, ProposalStoreCondition,
-        UnestablishedProposal,
+        CompanySupervision, HistoryScope, Membership, MembershipRevision, ProposalSource,
+        ProposalStoreCondition, UnestablishedProposal,
     };
     use crate::runtime::{
         Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
@@ -669,6 +669,7 @@ pub(super) mod tests {
             _home: &Home,
             _root: &Path,
             _head: &CommitSha,
+            _source: ProposalSource,
         ) -> Result<bool, CompanyError> {
             Ok(false)
         }
