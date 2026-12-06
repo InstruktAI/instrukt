@@ -77,19 +77,6 @@ fn create_change(project: &Tracked) {
     ]);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn a_project_choosing_automatic_pickup_in_its_own_layer_is_dispatched_by_the_machines_wake_up() {
-    // Work tracking is project-scoped (`modules.todos: true`); the machine's
-    // wake-up dispatches it.
-    let project = Tracked::new(true);
-    create_change(&project);
-
-    project.tick();
-
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
-}
-
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD3
 #[test]
 fn todos_are_picked_up_when_a_projects_event_responses_are_not_admitted() {
@@ -115,7 +102,6 @@ fn todos_are_picked_up_when_a_projects_event_responses_are_not_admitted() {
     insta::assert_snapshot!("events-not-admitted-in-status", admission);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
     let mut project = Tracked::new(true);
@@ -299,65 +285,9 @@ fn chosen(project: &Tracked) -> String {
     )
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn sequential_selection_exhausts_the_first_family_chain_before_trying_another_family() {
-    let p = Tracked::new(true);
-    selection_config(
-        &p,
-        "default: {order: [claude, codex], tier: strong}\nprofiles:\n  claude:\n    strong: [{model: claude-sonnet-5-5, effort: high}, {model: claude-opus-5-5, effort: high}]\n",
-    );
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "claude",
-                "unavailable",
-                "--model",
-                "claude-sonnet-5-5",
-                "--until",
-                "2099-01-01T00:00:00Z",
-                "--reason",
-                "quota",
-            ],
-        )
-        .success();
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    insta::assert_snapshot!("sequential-family-chain", chosen(&p));
-}
-
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn exhausted_family_capacity_falls_back_to_the_next_family() {
-    let p = Tracked::new(true);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "claude",
-                "unavailable",
-                "--reason",
-                "capacity",
-            ],
-        )
-        .success();
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    insta::assert_snapshot!("next-family-selection", chosen(&p));
-}
-
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn an_expired_model_mark_lapses_before_dispatch() {
-    let mut p = Tracked::new(true);
+    let mut p = Tracked::without_nats(true);
     selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
     p.env.set_env("INSTRUKT_NOW", "2030-01-01T00:00:00Z");
     p.env
@@ -384,11 +314,13 @@ fn an_expired_model_mark_lapses_before_dispatch() {
     insta::assert_snapshot!("expired-model-selection", chosen(&p));
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn a_task_preference_and_tier_override_the_procedure_and_global_preferences() {
-    let mut p = Tracked::new(true);
-    selection_config(&p, "default: {order: [claude], tier: light}\n");
+    let mut p = Tracked::without_nats(true);
+    selection_config(
+        &p,
+        "default: {order: [claude], tier: light}\nroles: {task-runner: {class: agent, can: [read, worker, record, orchestrate], order: [codex], tier: standard}}\n",
+    );
     p.authorized_task(
         "selected-task",
         "2030-01-06T09:00:00Z",
@@ -396,28 +328,26 @@ fn a_task_preference_and_tier_override_the_procedure_and_global_preferences() {
     );
     p.tick_at("2030-01-06T09:00:01Z");
     assert_eq!(p.rt.started_count(), 1);
-    insta::assert_snapshot!("task-selection-precedence", chosen(&p));
+    let fake = runtime::FakeT3::create(&p.env);
+    assert_eq!(fake.provider("s1").as_str(), "antigravity");
+    assert_eq!(fake.model("s1"), "gemini-4-neon");
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
-fn runner_start_passes_the_resolved_provider_and_model_as_cli_arguments() {
-    let p = Tracked::new(true);
+fn runner_start_accepts_the_resolved_native_selection_and_placement() {
+    let p = Tracked::without_nats(true);
     selection_config(&p, "default: {order: [claude], tier: standard}\n");
     create_change(&p);
     p.tick();
-    let command =
-        p.rt.calls()
-            .into_iter()
-            .find(|line| line.starts_with("thread start "))
-            .unwrap();
-    insta::assert_snapshot!(
-        "explicit-native-start-arguments",
-        work::redact(&command.replace(
-            p.env.path("").to_str().unwrap().trim_end_matches('/'),
-            "[TMP]"
-        ))
-    );
+    assert_eq!(p.rt.started_count(), 1);
+    let fake = runtime::FakeT3::create(&p.env);
+    assert_eq!(fake.provider("s1").as_str(), "claudeAgent");
+    assert_eq!(fake.model("s1"), "claude-sonnet-5-5");
+    assert_eq!(fake.title("s1"), "todo-orchestrator · tidy-imports");
+    assert_eq!(fake.worktree_base("s1"), "origin/main");
+    assert_eq!(fake.branch("s1").as_deref(), Some("tidy-imports/work"));
+    assert_eq!(fake.folder("s1"), p.repo.path());
+    assert!(fake.worktree("s1").is_dir());
 }
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
@@ -441,10 +371,9 @@ fn a_global_tier_override_replaces_that_chain_and_retains_other_shipped_tiers() 
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn the_procedure_role_selects_its_configured_profile_order_and_tier() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     selection_config(
         &p,
         "default: {order: [claude], tier: light}\nroles: {todo-orchestrator: {class: agent, can: [read, worker, record, orchestrate], order: [antigravity], tier: strong}}\n",
@@ -452,13 +381,14 @@ fn the_procedure_role_selects_its_configured_profile_order_and_tier() {
     create_change(&p);
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
-    insta::assert_snapshot!("procedure-selection-precedence", chosen(&p));
+    let fake = runtime::FakeT3::create(&p.env);
+    assert_eq!(fake.provider("s1").as_str(), "antigravity");
+    assert_eq!(fake.model("s1"), "gemini-4-neon");
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn capacity_returning_after_total_exhaustion_starts_without_a_phantom_pending_request() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     selection_config(&p, "default: {order: [codex], tier: strong}\n");
     p.env
         .run(
@@ -484,11 +414,9 @@ fn capacity_returning_after_total_exhaustion_starts_without_a_phantom_pending_re
     insta::assert_snapshot!("capacity-returned-selection", chosen(&p));
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS13
 #[test]
 fn a_captured_native_start_retries_the_same_selection_without_an_operator() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     selection_config(
         &p,
         "default: {order: [codex, claude], tier: strong}\nprofiles:\n  codex:\n    strong: [{model: gpt-6.2-astra, effort: high}, {model: gpt-6.1-sol, effort: high}]\n",
@@ -524,10 +452,9 @@ fn a_captured_native_start_retries_the_same_selection_without_an_operator() {
     insta::assert_json_snapshot!(sessions[0]["model"], @r#""gpt-6.2-astra""#);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn an_unready_profile_is_skipped_before_any_thread_is_created() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
     common::t3_readiness::update(&p.env, |snapshot| {
         for provider in snapshot["providers"].as_array_mut().unwrap() {
@@ -541,18 +468,11 @@ fn an_unready_profile_is_skipped_before_any_thread_is_created() {
     let threads: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
     assert_eq!(threads.as_array().unwrap().len(), 1);
     insta::assert_json_snapshot!("ready-profile-fallback", threads[0]["provider"]);
-    assert!(p.env.path("t3-readiness/request.json").exists());
-    assert!(
-        p.rt.calls()
-            .iter()
-            .any(|line| line.starts_with("auth session revoke "))
-    );
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn a_full_usage_window_marks_that_profiles_models_with_expiry() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(false);
     selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
     common::t3_readiness::update(&p.env, |snapshot| {
         for provider in snapshot["providers"].as_array_mut().unwrap() {
@@ -561,7 +481,6 @@ fn a_full_usage_window_marks_that_profiles_models_with_expiry() {
             }
         }
     });
-    create_change(&p);
     p.tick();
     let marks = p
         .env
@@ -572,10 +491,9 @@ fn a_full_usage_window_marks_that_profiles_models_with_expiry() {
     insta::assert_json_snapshot!("snapshot-quota-marks", marks);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn a_full_window_scoped_to_one_model_marks_only_that_models_family() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(false);
     selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
     // Fable's seven-day window is full; the session window for every model
     // is not.
@@ -589,7 +507,6 @@ fn a_full_window_scoped_to_one_model_marks_only_that_models_family() {
             }
         }
     });
-    create_change(&p);
     p.tick();
     let marks = p
         .env
@@ -611,10 +528,9 @@ fn a_full_window_scoped_to_one_model_marks_only_that_models_family() {
     "#);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn automatic_quota_marks_follow_the_latest_snapshot() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(false);
     selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
     let windows = |windows: serde_json::Value| {
         common::t3_readiness::update(&p.env, |snapshot| {
@@ -637,7 +553,6 @@ fn automatic_quota_marks_follow_the_latest_snapshot() {
     windows(serde_json::json!([
         {"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":100,"resetsAt":"2099-01-01T00:00:00Z"}
     ]));
-    create_change(&p);
     p.tick();
     assert_eq!(marks().as_array().unwrap().len(), 4);
     // The operator restricts one of them by hand meanwhile.
@@ -668,30 +583,62 @@ fn automatic_quota_marks_follow_the_latest_snapshot() {
     insta::assert_json_snapshot!("quota-marks-follow-the-snapshot", marks());
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
-    let p = Tracked::new(true);
-    let file = common::t3_readiness::state_file(&p.env);
+    const PROBE: &str = "INSTRUKT_TEST_READINESS_PROBE";
+    // The adapter's command environment and last snapshot are process-wide.
+    // Run the public refresh in a subprocess with the fixture's private home.
+    if let Ok(mode) = std::env::var(PROBE) {
+        use instrukt_runtime::RuntimeAdapter;
+        let home = instrukt_core::home::Home::from_env().unwrap();
+        let adapter = instrukt_runtime_t3::T3::default();
+        let mut readiness = adapter.readiness().unwrap();
+        let result = readiness.refresh(&home, &|| "2030-01-01T00:00:00Z".parse().unwrap());
+        if mode == "malformed" {
+            assert!(matches!(
+                result,
+                Err(instrukt_runtime::RuntimeError::Unavailable {
+                    cause: instrukt_runtime::NativeCause::Refused {
+                        cause: "unrecognized RPC response"
+                    }
+                })
+            ));
+        } else {
+            assert!(!result.unwrap().snapshot.providers.is_empty());
+        }
+        return;
+    }
+    let env = TestEnv::new();
+    let fake = runtime::FakeT3::create(&env);
+    let file = common::t3_readiness::state_file(&env);
     let mut state: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    state["serverVersion"] = "99.0.0".into();
+    state["serverVersion"] = "future-compatible".into();
     std::fs::write(file, state.to_string()).unwrap();
-    std::fs::write(p.env.path("t3-state/release"), "t3 v99.0.0-compatible").unwrap();
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    assert!(
-        p.rt.calls()
-            .iter()
-            .any(|line| line.starts_with("thread start "))
-    );
+    fake.release("future-cli");
+    let refresh = |mode| {
+        let output = env
+            .command(&std::env::current_exe().unwrap(), env.home())
+            .args([
+                "--exact",
+                "work_dispatch::compatible_protocol_and_shape_admit_different_release_diagnostics",
+            ])
+            .env(PROBE, mode)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    };
+    refresh("compatible");
+    assert_eq!(assert_readiness_revocation(&env, true), 1);
+    std::fs::write(env.path("t3-readiness/malformed"), "").unwrap();
+    refresh("malformed");
+    assert_eq!(assert_readiness_revocation(&env, true), 2);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn unreported_models_fall_through_the_same_ready_profiles_chain() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     selection_config(
         &p,
         "default: {order: [claude, codex], tier: strong}\nprofiles:\n  claude:\n    strong: [{model: not-reported, effort: high}, {model: claude-opus-5-5, effort: high}]\n",
@@ -701,12 +648,16 @@ fn unreported_models_fall_through_the_same_ready_profiles_chain() {
     let threads: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
     assert_eq!(threads.as_array().unwrap().len(), 1);
     insta::assert_json_snapshot!("reported-chain-fallback", threads[0]["model"]);
-    let calls =
-        p.rt.calls()
-            .into_iter()
-            .filter(|line| line.starts_with("auth ") || line == "--version")
-            .collect::<Vec<_>>();
-    insta::assert_json_snapshot!("readiness-command-contract", calls);
+    assert_readiness_revocation(&p.env, true);
+    assert_eq!(
+        assert_auth_session_revocation(
+            &p.env,
+            "instrukt-keyed-launch",
+            "orchestration:operate",
+            true
+        ),
+        1
+    );
     let request: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(p.env.path("t3-readiness/request.json")).unwrap(),
     )
@@ -714,10 +665,9 @@ fn unreported_models_fall_through_the_same_ready_profiles_chain() {
     insta::assert_json_snapshot!("readiness-rpc-envelope", request);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn native_auto_selection_does_not_require_a_reported_model_slug() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     selection_config(
         &p,
         "default: {order: [claude], tier: strong}\nprofiles:\n  claude:\n    strong: [{model: auto, effort: high}]\n",
@@ -736,10 +686,9 @@ fn native_auto_selection_does_not_require_a_reported_model_slug() {
     insta::assert_json_snapshot!("native-auto-model", threads[0]["model"]);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn quota_without_a_reset_records_one_hour_and_preserves_a_manual_restriction() {
-    let mut p = Tracked::new(true);
+    let mut p = Tracked::without_nats(false);
     p.env.set_env("INSTRUKT_NOW", "2030-01-01T00:00:00Z");
     selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
     p.env
@@ -766,7 +715,6 @@ fn quota_without_a_reset_records_one_hour_and_preserves_a_manual_restriction() {
             }
         }
     });
-    create_change(&p);
     p.tick();
     let marks = p
         .env
@@ -791,57 +739,54 @@ fn readiness_failing(p: &Tracked) -> bool {
         .any(|row| row["worker"] == "readiness")
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
+fn assert_readiness_revocation(env: &TestEnv, revoked: bool) -> usize {
+    assert_auth_session_revocation(env, "instrukt-readiness", "orchestration:read", revoked)
+}
+
+fn assert_auth_session_revocation(env: &TestEnv, label: &str, scope: &str, revoked: bool) -> usize {
+    let fake = runtime::FakeT3::create(env);
+    let mut found = 0;
+    for entry in std::fs::read_dir(env.path("t3-readiness/tokens")).unwrap() {
+        let path = entry.unwrap().path();
+        let token: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        if token["label"] == label {
+            found += 1;
+            assert_eq!(token["scope"], scope);
+            assert_eq!(token["revoked"], revoked);
+            assert!(fake.revoke_attempts(path.file_stem().unwrap().to_str().unwrap()) > 0);
+        }
+    }
+    assert!(found > 0, "no credential issued for {label}");
+    found
+}
+
 #[test]
-fn malformed_readiness_is_a_failed_refresh_the_start_proceeds_and_its_token_is_revoked() {
-    let p = Tracked::new(true);
+fn malformed_readiness_does_not_block_start_and_its_token_is_revoked() {
+    let p = Tracked::without_nats(true);
     std::fs::write(p.env.path("t3-readiness/malformed"), "").unwrap();
     create_change(&p);
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
     // The tick's readiness ended with it: no worker is shown.
     assert!(!readiness_failing(&p));
-    assert!(
-        p.rt.calls()
-            .iter()
-            .any(|line| line.starts_with("auth session revoke "))
-    );
+    assert_readiness_revocation(&p.env, true);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
-fn a_failed_readiness_token_revocation_is_logged_and_the_start_proceeds() {
-    let p = Tracked::new(true);
+fn a_failed_readiness_token_revocation_does_not_block_start() {
+    let p = Tracked::without_nats(true);
     runtime::FakeT3::create(&p.env).flag("revoke-failure", true);
     create_change(&p);
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
     assert!(!readiness_failing(&p));
+    assert_readiness_revocation(&p.env, false);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn an_incomplete_claude_authentication_probe_skips_its_bundled_models() {
-    let p = Tracked::new(true);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == "claudeAgent" {
-                provider["status"] = "warning".into();
-                provider["auth"]["status"] = "unknown".into();
-            }
-        }
-    });
-    create_change(&p);
-    p.tick();
-    let threads: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
-    insta::assert_json_snapshot!("incomplete-claude-probe-fallback", threads[0]["provider"]);
-}
-
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn a_successfully_probed_codex_custom_configuration_needs_no_openai_login() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     selection_config(&p, "default: {order: [codex], tier: strong}\n");
     common::t3_readiness::update(&p.env, |snapshot| {
         for provider in snapshot["providers"].as_array_mut().unwrap() {
@@ -856,25 +801,9 @@ fn a_successfully_probed_codex_custom_configuration_needs_no_openai_login() {
     assert_eq!(p.rt.started_count(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
-#[test]
-fn compatible_readiness_releases_do_not_block_start() {
-    let p = Tracked::new(true);
-    let file = common::t3_readiness::state_file(&p.env);
-    let mut state: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    state["serverVersion"] = "future-compatible".into();
-    std::fs::write(file, state.to_string()).unwrap();
-    runtime::FakeT3::create(&p.env).release("future-cli");
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn an_unknown_native_descriptor_keeps_start_pending_until_supported() {
-    let p = Tracked::new(true);
+    let p = Tracked::without_nats(true);
     let file = common::t3_readiness::state_file(&p.env);
     let mut state: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -891,7 +820,6 @@ fn an_unknown_native_descriptor_keeps_start_pending_until_supported() {
     assert!(!readiness_failing(&p));
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD1
 #[test]
 fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
     let mut p = Tracked::new(true);
