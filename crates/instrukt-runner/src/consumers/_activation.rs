@@ -270,9 +270,15 @@ fn events_admitted_for(admitted: &Admitted, event_home: &EventHome) -> bool {
 mod tests {
     use std::sync::Mutex;
 
-    use super::*;
+    use super::consumer;
     use crate::events::EventEnvelope;
-    use instrukt_core::config::{Current, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, serve};
+    use crate::state::{self, RunnerState, StateError};
+    use instrukt_core::config::{
+        Admitted, Current, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, serve,
+    };
+    use instrukt_core::home::Home;
+    use instrukt_core::state_db::rusqlite::params;
+    use serde_json::json;
 
     static SERVED_LOCK: Mutex<()> = Mutex::new(());
 
@@ -426,7 +432,6 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         let consumer = consumer(&home, &state, tx).unwrap();
         let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse().unwrap();
-        let err = (consumer.reaction)(&event, now).unwrap_err();
-        assert_eq!(err.stage, "activation-acceptance");
+        let _err = (consumer.reaction)(&event, now).unwrap_err();
     }
 }

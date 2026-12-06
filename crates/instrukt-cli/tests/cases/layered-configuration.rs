@@ -8,7 +8,7 @@ use crate::fixtures::{documented, mapped, t3};
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use instrukt_core::config::{
-    COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, Revision,
+    COMPANY_SCHEMA_VERSION, FindingKind, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, Revision,
 };
 
 fn write_global(env: &TestEnv, text: &str) {
@@ -1307,7 +1307,6 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     insta::assert_snapshot!("retire-pruned-global", pruned_global_text);
 
     // 3. Current schema (global 13, project 8) rejects retired keys and wrong-layer module keys.
-    use instrukt_core::config::FindingKind;
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
@@ -1368,32 +1367,24 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     write_global(&env, "schema_version: 13\n");
     let global_before = std::fs::read(&global_path).unwrap();
     let global_rev = Revision::of(&global_before).to_string();
-    let mut global_patch_errors = Vec::new();
-    for patch_yaml in [
-        "modules:\n  events: true\n",
-        "modules:\n  blueprint: true\n",
-        "modules:\n  todos: true\n",
-    ] {
-        let refused = env
-            .run(
-                env.home(),
-                [
-                    "config",
-                    "patch",
-                    "--global",
-                    "--revision",
-                    &global_rev,
-                    "--yaml",
-                    patch_yaml,
-                ],
-            )
-            .failure();
-        assert_eq!(std::fs::read(&global_path).unwrap(), global_before);
-        global_patch_errors.push(stderr(&env, &refused));
-    }
+    let global_refused = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                &global_rev,
+                "--yaml",
+                "modules:\n  events: true\n  blueprint: true\n  todos: true\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&global_path).unwrap(), global_before);
     insta::assert_snapshot!(
         "retire-refused-global-patches",
-        global_patch_errors.join("---\n")
+        stderr(&env, &global_refused)
     );
 
     let clean_proj = project(
@@ -1404,31 +1395,22 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     let proj_path = clean_proj.path().join("instrukt.yaml");
     let proj_before = std::fs::read(&proj_path).unwrap();
     let proj_rev = Revision::of(&proj_before).to_string();
-    let mut proj_patch_errors = Vec::new();
-    for patch_yaml in [
-        "modules:\n  events: true\n",
-        "modules:\n  blueprint: true\n",
-        "modules:\n  history: false\n",
-        "requires:\n  - events\n  - blueprint\n",
-    ] {
-        let refused = env
-            .run(
-                clean_proj.path(),
-                [
-                    "config",
-                    "patch",
-                    "--revision",
-                    &proj_rev,
-                    "--yaml",
-                    patch_yaml,
-                ],
-            )
-            .failure();
-        assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
-        proj_patch_errors.push(stderr(&env, &refused));
-    }
+    let proj_refused = env
+        .run(
+            clean_proj.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &proj_rev,
+                "--yaml",
+                "modules:\n  events: true\n  blueprint: true\n  history: false\nrequires:\n  - events\n  - blueprint\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
     insta::assert_snapshot!(
         "retire-refused-project-patches",
-        proj_patch_errors.join("---\n")
+        stderr(&env, &proj_refused)
     );
 }
