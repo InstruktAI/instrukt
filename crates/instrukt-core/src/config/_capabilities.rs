@@ -1,0 +1,379 @@
+//! Offline non-secret projection of a committed `company.yaml` for publication
+//! (`project/instrukt/spec/feature/publication/company-plugin`, Company
+//! Capabilities projection).
+//!
+//! Reads only the committed bytes supplied by the caller — never `Home`,
+//! global `instrukt.yaml`, host `agents.yaml`, or `secrets.env` — and exposes
+//! only the whitelisted non-secret capability types so secret references,
+//! transport/session internals, OAuth plumbing, credentials, webhooks, and
+//! profiles cannot cross the configuration-to-publication boundary.
+
+use std::path::Path;
+
+use serde_yaml_ng::{Mapping, Value};
+
+use super::_company_document::COMPANY_DOCUMENT;
+use super::_connectors::ConnectorAdmit;
+use super::_layer::validate_company_structure;
+use super::_migrate::upcycle;
+use super::_schema::LayerKind;
+use crate::ids::{ProjectSlug, RoleName};
+
+/// One live company agent / channel projected from `connectors.<key>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedConnector {
+    pub key: String,
+    pub handle: String,
+    pub kind: String,
+    pub purpose: Option<String>,
+    pub role: RoleName,
+    pub admit: ConnectorAdmit,
+}
+
+/// One connected company service projected from `mcp.<name>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedService {
+    pub name: ProjectSlug,
+    pub url: String,
+    pub description: String,
+}
+
+/// One company person projected from `members.<key>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedPerson {
+    pub key: ProjectSlug,
+    pub name: String,
+    pub email: String,
+}
+
+/// Strictly non-secret capability projection of a committed `company.yaml`,
+/// with every group deterministically sorted by key/name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompanyCapabilities {
+    pub connectors: Vec<ProjectedConnector>,
+    pub services: Vec<ProjectedService>,
+    pub people: Vec<ProjectedPerson>,
+}
+
+impl CompanyCapabilities {
+    /// Whether all three projected capability groups are empty.
+    pub fn is_empty(&self) -> bool {
+        self.connectors.is_empty() && self.services.is_empty() && self.people.is_empty()
+    }
+}
+
+/// Why committed `company.yaml` bytes cannot be projected into capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CompanyCapabilitiesFinding {
+    #[error("missing; every company repository commits a valid `{COMPANY_DOCUMENT}`")]
+    Absent,
+    #[error("not valid UTF-8: {0}")]
+    NotUtf8(String),
+    #[error("not valid YAML: {0}")]
+    InvalidYaml(String),
+    #[error("expected a YAML mapping")]
+    NotAMapping,
+    #[error("`schema_version` is missing or not a positive integer")]
+    UnknownSchema,
+    #[error(
+        "has schema_version {found}, newer than this instrukt supports ({current}); upgrade with `{}`",
+        crate::INSTALLER_COMMAND
+    )]
+    NewerSchema { found: u64, current: u64 },
+    #[error(
+        "has schema_version {found}, older than the {baseline} this instrukt can bring forward"
+    )]
+    UnsupportedSchema { found: u64, baseline: u64 },
+    #[error("{0}")]
+    Invalid(String),
+}
+
+/// Decodes committed `company.yaml` `document` bytes offline without reading
+/// any local machine configuration, `agents.yaml`, or `secrets.env`, and
+/// projects only the authorized non-secret capability fields.
+///
+/// Fails closed on absent bytes, non-UTF-8 or invalid YAML, unsupported or
+/// newer `schema_version`, schema findings (including missing connector
+/// `handle`), company identity mismatch against `expected_company`, or
+/// structurally invalid `profiles`.
+pub fn committed_company_capabilities(
+    document: Option<&[u8]>,
+    expected_company: Option<&ProjectSlug>,
+) -> Result<CompanyCapabilities, CompanyCapabilitiesFinding> {
+    let bytes = document.ok_or(CompanyCapabilitiesFinding::Absent)?;
+    std::str::from_utf8(bytes)
+        .map_err(|error| CompanyCapabilitiesFinding::NotUtf8(error.to_string()))?;
+    let raw: Value = serde_yaml_ng::from_slice(bytes)
+        .map_err(|error| CompanyCapabilitiesFinding::InvalidYaml(error.to_string()))?;
+    let raw = match raw {
+        Value::Null => Value::Mapping(Mapping::new()),
+        Value::Mapping(_) => raw,
+        _ => return Err(CompanyCapabilitiesFinding::NotAMapping),
+    };
+
+    let current = LayerKind::Company.current_schema_version();
+    let baseline = LayerKind::Company.baseline_schema_version();
+    let value = match raw.get("schema_version").and_then(Value::as_u64) {
+        Some(v) if v == current => raw,
+        Some(v) if (1..baseline).contains(&v) => {
+            return Err(CompanyCapabilitiesFinding::UnsupportedSchema { found: v, baseline });
+        }
+        Some(v) if (baseline..current).contains(&v) => upcycle(raw, LayerKind::Company, None),
+        Some(v) if v > current => {
+            return Err(CompanyCapabilitiesFinding::NewerSchema { found: v, current });
+        }
+        _ => return Err(CompanyCapabilitiesFinding::UnknownSchema),
+    };
+
+    let findings =
+        validate_company_structure(Path::new(COMPANY_DOCUMENT), &value, expected_company);
+    if !findings.is_empty() {
+        let joined = findings
+            .into_iter()
+            .map(|finding| format!("{}: {}", finding.key, finding.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(CompanyCapabilitiesFinding::Invalid(joined));
+    }
+
+    let mut connectors: Vec<ProjectedConnector> =
+        super::_company::connectors(value.get("connectors"))
+            .map_err(|error| CompanyCapabilitiesFinding::Invalid(error.to_string()))?
+            .into_iter()
+            .map(|connector| ProjectedConnector {
+                key: connector.key,
+                handle: connector.handle,
+                kind: connector.kind,
+                purpose: connector.purpose,
+                role: connector.role,
+                admit: connector.admit,
+            })
+            .collect();
+    connectors.sort_by(|a, b| a.key.cmp(&b.key));
+
+    let services: Vec<ProjectedService> =
+        super::_mcp::servers(value.get("mcp"), LayerKind::Company)
+            .map_err(|error| CompanyCapabilitiesFinding::Invalid(error.to_string()))?
+            .into_values()
+            .map(|server| ProjectedService {
+                name: server.name,
+                url: server.url,
+                description: server.description,
+            })
+            .collect();
+
+    let mut people: Vec<ProjectedPerson> = super::_company::members(value.get("members"))
+        .map_err(|error| CompanyCapabilitiesFinding::Invalid(error.to_string()))?
+        .iter()
+        .map(|member| ProjectedPerson {
+            key: member.key.clone(),
+            name: member.name.clone(),
+            email: member.email.clone(),
+        })
+        .collect();
+    people.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
+
+    Ok(CompanyCapabilities {
+        connectors,
+        services,
+        people,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::COMPANY_SCHEMA_VERSION;
+
+    fn slug(text: &str) -> ProjectSlug {
+        ProjectSlug::parse(text).unwrap()
+    }
+
+    #[test]
+    fn full_document_projects_sorted_non_secret_capabilities_offline() {
+        crate::config::_connectors::install_fixture();
+        let doc = format!(
+            r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+profiles: [some-host-profile]
+webhooks:
+  erp:
+    secret: '${{ERP_WEBHOOK_SECRET}}'
+connectors:
+  z-coder:
+    kind: slack
+    handle: '@coder'
+    purpose: Engineering and PRs
+    role: company-agent
+    admit: admins_only
+    session_scope: company
+    context_messages: 50
+    app_token: '${{CODER_APP}}'
+    bot_token: '${{CODER_BOT}}'
+  a-frontdesk:
+    kind: slack
+    handle: '@agent'
+    app_token: '${{AGENT_APP}}'
+    bot_token: '${{AGENT_BOT}}'
+mcp:
+  z-erp:
+    url: https://erp.acme.test/mcp
+    description: ERP records
+    speaker_login: sign-in
+    sign_in:
+      client_ref: host-client
+      scopes: [openid]
+  a-crm:
+    url: https://crm.acme.test/mcp
+    description: Customer accounts
+    credential: crm
+    login: '${{CRM_TOKEN}}'
+members:
+  zoe:
+    email: zoe@acme.test
+    credentials:
+      erp: '${{ZOE_ERP}}'
+  alex:
+    name: Alex Rivera
+    email: alex@acme.test
+"#
+        );
+
+        let caps = committed_company_capabilities(Some(doc.as_bytes()), Some(&slug("acme")))
+            .expect("valid committed company.yaml projects offline");
+        assert!(!caps.is_empty());
+
+        assert_eq!(caps.connectors.len(), 2);
+        assert_eq!(caps.connectors[0].key, "a-frontdesk");
+        assert_eq!(caps.connectors[0].handle, "@agent");
+        assert_eq!(caps.connectors[0].purpose, None);
+        assert_eq!(caps.connectors[0].admit, ConnectorAdmit::Members);
+        assert_eq!(caps.connectors[1].key, "z-coder");
+        assert_eq!(caps.connectors[1].handle, "@coder");
+        assert_eq!(
+            caps.connectors[1].purpose.as_deref(),
+            Some("Engineering and PRs")
+        );
+        assert_eq!(caps.connectors[1].admit, ConnectorAdmit::AdminsOnly);
+
+        let service_names: Vec<&str> = caps.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(service_names, ["a-crm", "z-erp"]);
+        assert_eq!(caps.services[0].url, "https://crm.acme.test/mcp");
+        assert_eq!(caps.services[0].description, "Customer accounts");
+
+        let person_keys: Vec<(&str, &str, &str)> = caps
+            .people
+            .iter()
+            .map(|p| (p.key.as_str(), p.name.as_str(), p.email.as_str()))
+            .collect();
+        assert_eq!(
+            person_keys,
+            [
+                ("alex", "Alex Rivera", "alex@acme.test"),
+                ("zoe", "zoe", "zoe@acme.test"),
+            ]
+        );
+    }
+
+    #[test]
+    fn minimal_v8_and_v7_without_connectors_project_empty_capabilities() {
+        let v8 = format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n");
+        let caps =
+            committed_company_capabilities(Some(v8.as_bytes()), Some(&slug("acme"))).unwrap();
+        assert!(caps.is_empty());
+
+        let v7 = "schema_version: 7\ncompany: acme\nmembers:\n  sam:\n    email: sam@acme.test\n";
+        let caps =
+            committed_company_capabilities(Some(v7.as_bytes()), Some(&slug("acme"))).unwrap();
+        assert_eq!(caps.people.len(), 1);
+        assert_eq!(caps.people[0].email, "sam@acme.test");
+    }
+
+    #[test]
+    fn fails_closed_on_absent_malformed_mismatched_invalid_profiles_and_v7_missing_handle() {
+        crate::config::_connectors::install_fixture();
+        assert_eq!(
+            committed_company_capabilities(None, Some(&slug("acme"))),
+            Err(CompanyCapabilitiesFinding::Absent)
+        );
+        assert!(matches!(
+            committed_company_capabilities(Some(&[0xff, 0xfe]), Some(&slug("acme"))),
+            Err(CompanyCapabilitiesFinding::NotUtf8(_))
+        ));
+        assert!(matches!(
+            committed_company_capabilities(Some(b"schema_version: [\n"), Some(&slug("acme"))),
+            Err(CompanyCapabilitiesFinding::InvalidYaml(_))
+        ));
+        assert_eq!(
+            committed_company_capabilities(Some(b"- a\n"), Some(&slug("acme"))),
+            Err(CompanyCapabilitiesFinding::NotAMapping)
+        );
+        assert_eq!(
+            committed_company_capabilities(Some(b"company: acme\n"), Some(&slug("acme"))),
+            Err(CompanyCapabilitiesFinding::UnknownSchema)
+        );
+        assert_eq!(
+            committed_company_capabilities(
+                Some(b"schema_version: 6\ncompany: acme\n"),
+                Some(&slug("acme"))
+            ),
+            Err(CompanyCapabilitiesFinding::UnsupportedSchema {
+                found: 6,
+                baseline: 7
+            })
+        );
+        assert_eq!(
+            committed_company_capabilities(
+                Some(
+                    format!(
+                        "schema_version: {}\ncompany: acme\n",
+                        COMPANY_SCHEMA_VERSION + 1
+                    )
+                    .as_bytes()
+                ),
+                Some(&slug("acme"))
+            ),
+            Err(CompanyCapabilitiesFinding::NewerSchema {
+                found: COMPANY_SCHEMA_VERSION + 1,
+                current: COMPANY_SCHEMA_VERSION
+            })
+        );
+        // Company identity mismatch.
+        assert!(matches!(
+            committed_company_capabilities(
+                Some(
+                    format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: other\n")
+                        .as_bytes()
+                ),
+                Some(&slug("acme"))
+            ),
+            Err(CompanyCapabilitiesFinding::Invalid(_))
+        ));
+        // Empty profiles list or invalid profile name fails offline structural check.
+        assert!(matches!(
+            committed_company_capabilities(
+                Some(
+                    format!(
+                        "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nprofiles: []\n"
+                    )
+                    .as_bytes()
+                ),
+                Some(&slug("acme"))
+            ),
+            Err(CompanyCapabilitiesFinding::Invalid(_))
+        ));
+        assert!(matches!(
+            committed_company_capabilities(
+                Some(format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nprofiles: ['   ']\n").as_bytes()),
+                Some(&slug("acme"))
+            ),
+            Err(CompanyCapabilitiesFinding::Invalid(_))
+        ));
+        // v7 with connector lacking handle fails closed.
+        let v7_connector = "schema_version: 7\ncompany: acme\nconnectors:\n  slack:\n    app_token: '${A}'\n    bot_token: '${B}'\n";
+        assert!(matches!(
+            committed_company_capabilities(Some(v7_connector.as_bytes()), Some(&slug("acme"))),
+            Err(CompanyCapabilitiesFinding::Invalid(ref msg)) if msg.contains("connectors.slack.handle")
+        ));
+    }
+}
