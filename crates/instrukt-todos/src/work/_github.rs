@@ -902,9 +902,7 @@ pub(super) fn log(status: u16, method: &str, path: &str, started: Instant) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tokio::sync::oneshot;
 
     use super::*;
 
@@ -1087,37 +1085,23 @@ mod tests {
         assert!(error.is_reach());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn map_octocrab_error_classifies_reqwest_timeout_for_gate() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (release_tx, release_rx) = oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf).await;
-            let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
-                .await;
-            let _ = release_rx.await;
-        });
-
+        // `Duration::ZERO` expires `reqwest`'s `total_timeout` on the first poll
+        // before `in_flight` socket I/O runs, so no real-clock race is possible.
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
-            request_timeout: Duration::from_millis(50),
+            request_timeout: Duration::ZERO,
             follow_redirects: false,
             ..Default::default()
         })
         .unwrap();
-        let crab = octocrab_builder(&format!("http://{addr}"))
+        let crab = octocrab_builder("http://127.0.0.1:1")
             .unwrap()
             .build_with_reqwest(client)
             .unwrap();
-        let response = crab._get("/slow-body").await.unwrap();
-        let err = crab.body_to_string(response).await.unwrap_err();
-        let _ = release_tx.send(());
-        server.await.unwrap();
+        let err = crab._get("/slow").await.unwrap_err();
 
-        let mapped = map_octocrab_error(err, "GET", "/slow-body", at(NOW), "ghp_secret_tok");
+        let mapped = map_octocrab_error(err, "GET", "/slow", at(NOW), "ghp_secret_tok");
         assert!(matches!(
             classify_for_gate::<()>(mapped),
             instrukt_outside::Tried::Unavailable(
