@@ -215,6 +215,7 @@ entrypoint before candidate verification. Skills and catalog publication remain
 the reviewed CI writer's responsibility under `general/policy/commits`; the
 integrator neither renders nor requires a new skill rendering in its candidate.
 
+<!-- planned-change:company-trusted-pr-auto-integration -->
 A refused or non-reproducible entrypoint leaves the candidate unpromoted under
 the existing remediation routes. For a company home without CI,
 `instrukt docs render --check` on the exact candidate supplies the local
@@ -225,6 +226,26 @@ entrypoint case; changing company source format adds no proposal authority.
 The commit that carries the rendering is covered by reproduction (Review
 coverage of a candidate) and owes no review of its own, as a mechanical change
 owes none (`general/policy/commits`).
+<!-- change:company-trusted-pr-auto-integration -->
+A refused or non-reproducible entrypoint leaves the candidate unpromoted under
+the existing remediation routes. For a company home without CI,
+`instrukt docs render --check` on the exact candidate supplies the local
+rendering evidence. Exact-head independent review and candidate gates apply
+uniformly to every company proposal arriving through `runner.proposal_approved`
+— whether from a recorded local chat-turn proposal or a trusted human GitHub
+author's knowledge-only pull request
+(`project/instrukt/spec/domain/company`,
+`project/instrukt/spec/feature/runner/pull-request-review`). The standing
+integrator remains the sole writer of the company's canonical branch,
+composing the approved head, rendering and checking root `AGENTS.md`,
+verifying CI or the local check, and fast-forwarding the canonical branch;
+instrukt itself never moves the canonical branch directly. Proposal admission
+is the company context's answer (`project/instrukt/spec/domain/company`),
+including its explicit root rendered entrypoint case; changing company source
+format adds no proposal authority. The commit that carries the rendering is
+covered by reproduction (Review coverage of a candidate) and owes no review of
+its own, as a mechanical change owes none (`general/policy/commits`).
+<!-- /planned-change:company-trusted-pr-auto-integration -->
 
 ### Recovery of a red canonical branch
 
