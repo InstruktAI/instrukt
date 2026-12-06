@@ -328,10 +328,8 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         report.finding("earlier registrations", error);
     }
     // Before admission is judged: installation may write the `nats` entry
-    // that event responses need.
-    if !request.conversations {
-        _nats::converge(request, &demand, &mut report);
-    }
+    // that event responses and company connectors need.
+    _nats::converge(request, &demand, &mut report);
     if request.module.is_none() && !request.conversations {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
@@ -542,6 +540,7 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
         if matches!(
             finding.kind,
             FindingKind::EventsNeedTransport
+                | FindingKind::ConnectorsNeedTransport
                 | FindingKind::AutomaticReviewNotReady
                 | FindingKind::TodosNeedScreening
         ) {

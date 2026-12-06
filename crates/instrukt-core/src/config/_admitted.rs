@@ -249,21 +249,34 @@ impl Admitted {
             };
             match admitted {
                 Ok(Some(mut company)) => {
-                    let mut retained = Vec::with_capacity(company.connectors.len());
-                    for connector in company.connectors {
-                        if let Some(finding) = super::_validate::connector_role_procedure_finding(
+                    if !company.connectors.is_empty()
+                        && let Some(finding) = super::_validate::connector_nats_finding(
                             home,
                             &name,
-                            &connector.key,
-                            connector.role.as_str(),
-                            Some(&agents),
-                        ) {
-                            findings.push(finding);
-                        } else {
-                            retained.push(connector);
+                            global_layer.as_ref(),
+                        )
+                    {
+                        company.connectors.clear();
+                        findings.push(finding);
+                    } else {
+                        let mut retained = Vec::with_capacity(company.connectors.len());
+                        for connector in company.connectors {
+                            if let Some(finding) =
+                                super::_validate::connector_role_procedure_finding(
+                                    home,
+                                    &name,
+                                    &connector.key,
+                                    connector.role.as_str(),
+                                    Some(&agents),
+                                )
+                            {
+                                findings.push(finding);
+                            } else {
+                                retained.push(connector);
+                            }
                         }
+                        company.connectors = retained;
                     }
-                    company.connectors = retained;
                     companies.push(company);
                 }
                 Ok(None) => {}
@@ -1148,6 +1161,48 @@ mod tests {
         std::fs::write(&document, "schema_version: [\n").unwrap();
         let served = Configuration::load(&home, Some(&company_dir));
         assert!(served.is_ok_and(|config| config.agents().is_ok()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn admitted_withholds_company_connectors_without_global_nats_leaving_other_state_complete() {
+        use std::os::unix::fs::PermissionsExt as _;
+        crate::config::_connectors::install_fixture();
+        let dir = scratch("company-nats-withhold");
+        let home = Home::at_user_home(dir.clone());
+        let company = ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        let secrets = home.company_secrets_file(&company);
+        std::fs::write(&secrets, "SLACK_APP=xapp-1\nSLACK_BOT=xoxb-1\n").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(
+            company_dir.join(super::super::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    app_token: '${{SLACK_APP}}'\n    bot_token: '${{SLACK_BOT}}'\n",
+                super::super::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete);
+        assert!(
+            candidate
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::ConnectorsNeedTransport && f.key == "connectors"),
+            "expected ConnectorsNeedTransport finding, got: {:?}",
+            candidate.findings
+        );
+        let admitted_company = candidate
+            .generation
+            .company(&company)
+            .expect("company itself remains admitted");
+        assert!(
+            admitted_company.connectors.is_empty(),
+            "connectors must be withheld when global nats is absent"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

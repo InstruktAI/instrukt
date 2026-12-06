@@ -11,7 +11,7 @@ description: The outside gate — internal daemon utility (`instrukt-outside`) t
 ## Purpose
 
 Long-lived daemon loops that talk to external services across repeated passes
-or transports (such as company connectors, the conversation relay, and
+or transports (such as company connectors, the keyed conversation consumer, and
 background runner pollers) use the outside gate to coordinate availability. The
 gate turns what the service said into a judgment — temporarily unavailable or a
 defect — holds shared in-process cooldowns across callers of the same scope or

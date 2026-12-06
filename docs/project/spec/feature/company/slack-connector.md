@@ -233,27 +233,18 @@ conversation.
 
 ### What accompanies an addressed message
 
-The connector reads the earlier messages in the Slack thread, or in the
-channel when the addressed message starts a thread. The conversation keeps
-a durable record of which Slack messages, identified by timestamp, have
-reached the agent as their own turn or as accompanying context.
-
-For each delivery, first attempt or retry, the accompanying context is
-the earlier messages in that range absent from the record. Messages still
-pending as their own turn are excluded so they can take that turn. A
-message that was refused can still accompany an admitted message if the
-agent has never received it. The record is updated in the same transaction
-as the delivery receipt and follows the retention in the state-database
-spec. An attempt with uncertain acceptance keeps its exact framed input
-until reconciled. Once the runtime confirms non-acceptance,
-the next attempt selects context again against the current record.
-
-An addressed message is accompanied by at most `context_messages` messages.
-When its range holds more, the most recent ones accompany it and the
-conversation context says that earlier messages were left out. Slack context is
-read from newest towards oldest, stopping once the eligible selection and
-whether earlier messages were left out are known. The read retains every page
-it already fetched for use if eligibility changes before delivery.
+On each delivery (first attempt or JetStream redelivery), the connector reads
+the earlier messages in the Slack thread, or in the channel when the addressed
+message starts a thread, up to `context_messages` most recent eligible messages
+before the addressed message (and after the prior addressed message in that
+thread where applicable), including the omission note when the range holds
+more. A message that was refused can still accompany an admitted message. No
+per-message context-read receipt table is kept in durable storage
+(`sdlc/policy/state-storage`). Slack context is read from newest towards
+oldest, stopping once the eligible selection and whether earlier messages were
+left out are known. An already-seen earlier message within `context_messages`
+can reappear in accompanying context across out-of-order arrivals, retries, or
+runner restarts.
 
 Each accompanying message carries its speaker, canonical email address
 (lowercased) when Slack's user record supplies one (`None` for the agent's own
@@ -323,32 +314,35 @@ while it was not connected:
   If Slack reports replies without a latest reply time, the connector reads
   those replies within the window. A connection still delivers live messages
   while read-back pages through Slack.
-- A thread Slack reports missing ends its listing. An unavailable channel
-  leaves a saved coverage gap and the scan continues with other channels.
-  Later scans retry that channel, even if Slack omits it from the listing.
-  Repeated unavailability extends a gap only when Slack enumerates the
-  channel for the new scan. A changed channel ID leaves the old ID to
-  expire under its saved window. The gap clears after a complete scan of
-  the channel. Operator status
-  names unresolved gaps and reports spans that age out of the 30-day
-  read-back horizon as possibly missed. Other errors retain the current
-  position for retry.
+- A thread Slack reports missing ends its listing. An unavailable channel or
+  other listing error is reported visibly to the operator and leaves the
+  connector's reconnect watermark unadvanced so a later reconnect scan retries
+  it (with no per-channel gap-repair tables, retired-gap ledgers, or mid-scan
+  page-cursor persistence).
 - A broadcast reply uses its own timestamp and its parent thread, wherever
   Slack lists it. A request the outside gate answers with a wait — Slack's
   retry time, or the pause after Slack could not be reached — waits until the
-  wait's moment and resumes at the same page after a restart. Operator status
-  shows the wait.
-  If Slack has expired the cursor, only that listing starts over within the
-  saved scan window.
-- The window starts where the last completed read-back started, less a margin;
-  with none completed, at the earlier of the time the runner first saw the
-  connector declared and the answering bound back
-  (`project/instrukt/spec/feature/company/conversations`). Only a read-back that completes moves it;
-  a failed, partial or interrupted one reads the same window again.
+  wait's moment; operator status shows the wait. If the runner restarts before
+  the scan completes, the next reconnect scan starts from the unadvanced
+  watermark.
+- The window starts at the connector's minimal saved reconnect watermark in the
+  primary state database, less its overlap margin; when no prior scan has
+  completed, the window starts one answering bound back
+  (`project/instrukt/spec/feature/company/conversations`), with no
+  pre-first-scan lookback beyond the answering bound if a connector's very
+  first scan does not complete within that window. Only a read-back that
+  completes advances the watermark; a failed, partial, or interrupted one leaves
+  the watermark unchanged.
 - Every message read goes through the rules of "What reaches the agent" and "Who
-  is answered". One already retained is skipped by its identity; an addressed one
-  written within the answering bound is admitted like a live one; an older one is
-  not admitted and is named to the operator
+  is answered". Addressed messages written within the answering bound are
+  published onto the runner's NATS JetStream conversation lane under
+  deterministic provider message identities so JetStream native deduplication
+  drops repeats across overlapping or restarted scans; an addressed message
+  older than the answering bound (discovered between a previously saved
+  watermark and the start of the answering bound) is not published for
+  answering and is named to the operator via anomaly notification without
+  maintaining a 30-day persistent missed-message ledger in
+  `instrukt events status`
   (`project/instrukt/spec/feature/company/conversations`).
 - Slack's retention, the app's access and Slack's rate limits are its only
   limits; in a large workspace it runs long, in the background.
@@ -455,8 +449,6 @@ Then the agent receives that message's text with the most recent messages writte
 Given people have been talking in a channel without the agent
 When someone tags the agent for the first time there
 Then the agent receives that message with the most recent messages before it
-When the first context read of a reply fails and its late root reaches the agent before the retry
-Then the retry includes intervening context and does not send the delivered root again
 ```
 
 ### UC-SL4: Talk to the agent directly without tagging it
@@ -527,15 +519,13 @@ remain opaque to runner. No new required scope is introduced.
   record carries no email address remain distinguished by display name or Slack
   ID alone.
 - Slack does not promise the order in which it sends messages. A message that
-  reaches instrukt after a later-written one of its conversation keeps its own
-  turn: before the later one when that has not been delivered yet, after it
-  otherwise. What accompanies the later one was read when it arrived and is
-  not read again, so it can hold the earlier message, which the agent then
-  sees there and as its own turn.
-- An upgraded database can identify previously delivered addressed messages.
-  Accompanying messages delivered before their Slack timestamps were kept can
-  reappear in context. A Slack message can also reappear after its receipt's
-  retention window expires.
+  reaches instrukt after a later-written one of its conversation still gets its
+  own turn, and may also appear in the accompanying context fetched from Slack
+  for the later message.
+- Accompanying context is fetched from Slack up to `context_messages` with no
+  per-message receipt tracking; an earlier message within that window can
+  reappear in accompanying context across retries, out-of-order arrivals, or
+  runner restarts.
 
 ## See Also
 

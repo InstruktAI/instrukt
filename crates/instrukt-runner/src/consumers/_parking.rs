@@ -9,8 +9,116 @@ use serde_json::{Value, json};
 
 use super::_reader::{Exhausted, Reader};
 use super::ConsumerError;
-use crate::events::{DeadLettered, EventRef, ReferenceKind};
-use crate::transport::{EventScope, EventTransport, NatsClient, TransportError, nats};
+use crate::events::{DeadLettered, EmissionContext, EventHomeOwner, EventRef, ReferenceKind};
+use crate::state::RunnerState;
+use crate::transport::{
+    EventScope, EventTransport, NatsClient, TransportCoordinate, TransportError, nats,
+};
+
+/// Parameters for parking one exhausted message onto its endpoint's DLQ stream
+/// and recording the sanitized `instrukt.system.event.dead_lettered` announcement.
+pub(super) struct ParkEntry<'a> {
+    pub state: &'a RunnerState,
+    pub computer: &'a str,
+    pub consumer: &'a str,
+    pub durable: &'a str,
+    pub scope: EventScope,
+    pub coordinate: TransportCoordinate,
+    pub original: Value,
+    pub attempts: u64,
+    pub first_attempt_at: Option<String>,
+    pub failure: &'a str,
+    pub causation_id: Option<String>,
+    pub is_dead_letter_announcement: bool,
+}
+
+/// Shared dead-letter parking for both serialized and keyed consumers.
+/// Retains the original payload inside the host-local DLQ stream while
+/// emitting only coordinates, consumer identity, attempt count, and failure
+/// stage in `instrukt.system.event.dead_lettered` (never conversation text or
+/// credentials).
+pub(super) fn park_record(
+    client: &NatsClient,
+    entry: ParkEntry<'_>,
+    now: Timestamp,
+) -> Result<(), ConsumerError> {
+    let record = json!({
+        "consumer": entry.consumer,
+        "consumer_id": entry.durable,
+        "source": entry.coordinate.source,
+        "original_stream": entry.coordinate.stream,
+        "original_entry_id": entry.coordinate.entry_id,
+        "original_envelope": entry.original,
+        "attempt_count": entry.attempts,
+        "first_attempt_at": entry.first_attempt_at,
+        "last_attempt_at": now.to_string(),
+        "failure": entry.failure,
+    });
+    // One record per reader and message, however many times it is parked.
+    let identity = format!(
+        "park:{}:{}:{}",
+        entry.coordinate.stream, entry.durable, entry.coordinate.entry_id
+    );
+    let parked = client
+        .publish(
+            entry.scope.dead_letter_subject(),
+            nats::message_id(&identity),
+            record.to_string().into_bytes(),
+        )
+        .map_err(TransportError::from)?;
+    if entry.is_dead_letter_announcement {
+        tracing::warn!(
+            event = "dead_letter_announcement_parked",
+            consumer = %entry.consumer,
+            "parking a failed announcement without announcing it again"
+        );
+        return Ok(());
+    }
+    let facts = DeadLettered {
+        attempt_count: entry.attempts.to_string(),
+        consumer: entry.consumer.to_owned(),
+        consumer_id: entry.durable.to_owned(),
+        dlq_destination: entry.scope.dead_letters().into(),
+        failing_stage: entry.failure.split(':').next().unwrap_or("handling").into(),
+        original_entry_id: entry.coordinate.entry_id.clone(),
+        original_stream: entry.coordinate.stream.clone(),
+    };
+    let invalid = |error: &dyn std::fmt::Display| {
+        crate::state::invalid(&std::path::PathBuf::new(), error.to_string())
+    };
+    let context = EmissionContext {
+        source: entry.computer.to_owned(),
+        time: now,
+        project_owner: EventHomeOwner::None,
+        caller_session: None,
+    };
+    let mut announcement = facts.envelope(&context).map_err(|error| invalid(&error))?;
+    // Streams of different servers may use the same sequence.
+    announcement.subject = EventRef::new(
+        ReferenceKind::StreamEntry,
+        &format!(
+            "{}/{}/{}",
+            entry.coordinate.source, entry.coordinate.stream, entry.coordinate.entry_id
+        ),
+    )
+    .map_err(|error| invalid(&error))?;
+    announcement.id = crate::events::occurrence_id(&[
+        "instrukt.system.event.dead_lettered",
+        &entry.coordinate.source,
+        entry.durable,
+        &entry.coordinate.stream,
+        &entry.coordinate.entry_id,
+    ]);
+    announcement.causationid = entry.causation_id;
+    crate::event_log::record(entry.state, &announcement, EventScope::Local, now)?;
+    tracing::warn!(
+        event = "consumer_entry_parked",
+        consumer = %entry.consumer,
+        entry_id = %entry.coordinate.entry_id,
+        dead_letter = parked.sequence
+    );
+    Ok(())
+}
 
 impl Reader<'_> {
     pub fn park(
@@ -27,74 +135,27 @@ impl Reader<'_> {
             (None, Some(payload)) => json!({"raw_payload": payload}),
             (None, None) => Value::Null,
         };
-        let record = json!({
-            "consumer": self.consumer.name, "consumer_id": self.durable(), "source": coordinate.source,
-            "original_stream": coordinate.stream, "original_entry_id": coordinate.entry_id,
-            "original_envelope": original, "attempt_count": exhausted.attempts,
-            "first_attempt_at": exhausted.first_attempt_at, "last_attempt_at": now.to_string(),
-            "failure": exhausted.failure,
-        });
-        // One record per reader and message, however many times it is parked.
-        let identity = format!(
-            "park:{}:{}:{}",
-            coordinate.stream,
-            self.durable(),
-            exhausted.sequence
-        );
-        let parked = client
-            .publish(
-                self.scope.dead_letter_subject(),
-                nats::message_id(&identity),
-                record.to_string().into_bytes(),
-            )
-            .map_err(TransportError::from)?;
-        if exhausted
-            .event
-            .is_some_and(|event| event.event_type == DeadLettered::declaration().name)
-        {
-            tracing::warn!(event = "dead_letter_announcement_parked", consumer = %self.consumer.name, "parking a failed announcement without announcing it again");
-            return Ok(());
-        }
-        let facts = DeadLettered {
-            attempt_count: exhausted.attempts.to_string(),
-            consumer: self.consumer.name.clone(),
-            consumer_id: self.durable(),
-            dlq_destination: self.scope.dead_letters().into(),
-            failing_stage: exhausted
-                .failure
-                .split(':')
-                .next()
-                .unwrap_or("handling")
-                .into(),
-            original_entry_id: coordinate.entry_id.clone(),
-            original_stream: coordinate.stream.clone(),
-        };
-        let invalid = |error: &dyn std::fmt::Display| {
-            crate::state::invalid(&std::path::PathBuf::new(), error.to_string())
-        };
-        let mut announcement = facts
-            .envelope(&self.context(now))
-            .map_err(|error| invalid(&error))?;
-        // Streams of different servers may use the same sequence.
-        announcement.subject = EventRef::new(
-            ReferenceKind::StreamEntry,
-            &format!(
-                "{}/{}/{}",
-                coordinate.source, coordinate.stream, coordinate.entry_id
-            ),
+        let durable = self.durable();
+        park_record(
+            client,
+            ParkEntry {
+                state: &self.runtime.state,
+                computer: &self.runtime.computer,
+                consumer: &self.consumer.name,
+                durable: &durable,
+                scope: self.scope,
+                coordinate,
+                original,
+                attempts: exhausted.attempts,
+                first_attempt_at: exhausted.first_attempt_at.clone(),
+                failure: &exhausted.failure,
+                causation_id: exhausted.event.map(|event| event.id.clone()),
+                is_dead_letter_announcement: exhausted
+                    .event
+                    .is_some_and(|event| event.event_type == DeadLettered::declaration().name),
+            },
+            now,
         )
-        .map_err(|error| invalid(&error))?;
-        announcement.id = crate::events::occurrence_id(&[
-            "instrukt.system.event.dead_lettered",
-            &coordinate.source,
-            &self.durable(),
-            &coordinate.stream,
-            &coordinate.entry_id,
-        ]);
-        announcement.causationid = exhausted.event.map(|event| event.id.clone());
-        crate::event_log::record(&self.runtime.state, &announcement, EventScope::Local, now)?;
-        tracing::warn!(event = "consumer_entry_parked", consumer = %self.consumer.name, entry_id = %coordinate.entry_id, dead_letter = parked.sequence);
-        Ok(())
     }
 }
 

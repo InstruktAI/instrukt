@@ -53,12 +53,15 @@ meaning and the writes of the conversation tables.
   (`project/instrukt/spec/domain/runner`, Runner background state).
 
 
-- **Company curated turn status stays outside it:** curated active-turn status
-  files written by `instrukt company status` live under
-  `state/company-turn-status/`, isolated from `state/writer.lock`
-  (`project/instrukt/spec/domain/company`). Outbound replies execute directly
-  through the connector without a separate outbox database
-  (`sdlc/policy/state-storage`).
+- **Company curated turn status and ephemeral runtime tracking stay outside it:**
+  curated active-turn status files written by `instrukt company status` live
+  under `state/company-turn-status/`, isolated from `state/writer.lock`
+  (`project/instrukt/spec/domain/company`). Inbound message queuing,
+  deduplication, and failed-turn retries live on local NATS JetStream
+  (`INSTRUKT_CONVERSATIONS`), refusal dedupe and outage-notice tracking live
+  ephemerally in runner process memory, outbound replies execute directly
+  through the connector without a separate outbox database, and no
+  `state/connector-read-back.sqlite` store exists (`sdlc/policy/state-storage`).
 
 
 
@@ -1088,17 +1091,24 @@ concurrent newer re-submission is never clobbered.
 
 ### Conversation tables
 
-Owned by the company context and written only through its code, in the
-transactions stated below; no other context reads them, and other contexts
-obtain conversation facts through that context's published contracts
-(`project/instrukt/spec/domain/company`). They keep what conversations through
-connectors keep, under
-`project/instrukt/spec/feature/company/conversations`. A conversation's address
-is `(company, connector, conversation)`.
+Owned by the company context and written only through its code in short
+transactions under `state/writer.lock` strictly outside external network I/O;
+no other context reads them, and other contexts obtain conversation facts
+through that context's published contracts
+(`project/instrukt/spec/domain/company`). Inbound queuing, deduplication, and
+failed-turn retry timing live on the local NATS JetStream conversation stream
+(`INSTRUKT_CONVERSATIONS`,
+`project/instrukt/spec/feature/runner/event-transport`), and refusal dedupe and
+outage-notice intervals live ephemerally in runner process memory. Only the
+four minimal restart-surviving tables below remain in `state/instrukt.db`
+(`sdlc/policy/state-storage`). A conversation's address is
+`(company, connector, conversation)`.
 
-**`connected_conversations`** — one row per conversation session binding. Key:
-the address (`(company, connector, conversation)`, with `conversation = ''` for
-the shared standing session of a `session_scope: company` connector).
+**`connected_conversations`** — authoritative conversation-to-session bindings
+(nature: authoritative operational state; loss cost: orphans active bindings;
+scope: per-home, bounded by active company conversations). Key: the address
+(`(company, connector, conversation)`, with `conversation = ''` for the shared
+standing session of a `session_scope: company` connector).
 
 | Column | Meaning |
 | --- | --- |
@@ -1106,176 +1116,120 @@ the shared standing session of a `session_scope: company` connector).
 | `role` | The role recorded from the connector declaration when the binding was created (default `'company-agent'`); caller assignment lookup reads this column to grant the connector's role. |
 | `session_scope` | `'conversation'` (default) or `'company'`. |
 | `needs_explicit_rollover` | Boolean (`0` or `1`, default `0`). Set to `1` by migration 45 for live pre-upgrade `turn_output` bindings; cleared to `0` atomically once a successor generation carrying the freshly rendered explicit-frontstage opening brief is adopted (either via present-idle rollover or via terminal-presence `Absent`/`Archived` succession). |
-| `opening`, `opening_conversation`, `request` | The addressed message (and its originating conversation when `session_scope = 'company'`) whose delivery starts the session, and the start request captured for that message before the runtime is called. |
+| `turns_pruned` | Boolean (`0` or `1`, default `0`, added by schema migration 51). Set to `1` once retention prunes any settled `conversation_turns` row for this binding so `ColdMembership` returns `Unavailable` rather than falsely returning `NotMember` for a pruned earlier turn. |
+| `opening`, `opening_conversation`, `request` | The addressed message (and its originating conversation when `session_scope = 'company'`) whose delivery starts the session, and the captured opening `RuntimeStart` request (which embeds the framed opening brief/message for idempotent keyed start replay and opening-turn `ColdMembership` attribution). |
 | `session` | The bound session; `NULL` until a start is bound. |
 | `display_title` | Readable title captured for the session. |
 | `failure` | Cause of a live observation failure or a blocked bound session, with its recovery door where applicable. Cleared when work can resume. |
 
-**`conversation_messages`** — one row per addressed message. Key: the address
-and `message`, the connector's identity of that message.
+**`conversation_turns`** — minimal restart-surviving active-turn speaker
+correlation, retry/attempt disambiguation, post-effect reply settlement, and
+cold-history input membership (added by schema migration 51; nature:
+authoritative operational state for unsettled turns (`settled_at IS NULL`) and
+bounded history attribution for settled turns (`settled_at IS NOT NULL`); loss
+cost: breaks cross-process active-speaker resolution, restart turn
+re-attachment, and company cold-history membership; scope: per-home, carrying
+zero raw message body text or credentials; bound & retirement: active unsettled
+rows are bounded by consumer `max_ack_pending` and never pruned by retention;
+settled rows are bounded to 30 days after `settled_at` — exceeding the 7-day
+status failure window — and at most 1,000 settled rows per binding, pruned in
+bounded batches of up to 100 rows per periodic runner maintenance pass oldest
+`settled_at` first while setting `connected_conversations.turns_pruned = 1`,
+and pruned when a connector or company is removed). Key: `(company, connector,
+conversation, message)`.
 
 | Column | Meaning |
 | --- | --- |
-| `sender` | The connector identity of the person who wrote it, stored with the message before it is acknowledged. It decides nothing: admission reads the provider's record for it. |
-| `sender_name`, `sender_email` | The name and email address the provider gave for the sender when the message was admitted: `NULL` until then, and the address `NULL` when the provider gave none. Once written they do not change. |
-| `sender_is_admin`, `is_direct` | Booleans (`0` or `1`) recorded at admission: whether the provider reported the sender as a workspace administrator (`sender_is_admin`) and whether the conversation is a direct message (`is_direct`). Migrated rows default to `0`. Once written they do not change. |
-| `conversation_display` | Optional provider-supplied channel or DM label captured for this message (e.g. `#channel` or `DM with Name`), used to tag turns delivered to a company-scoped shared session. |
-| `thread` | Optional connector-supplied thread identifier when the message belongs to a thread (`NULL` for direct messages or unthreaded conversations). Keeps conversation IDs opaque to the company layer. Migration 35 adds the column. |
-| `written_us`, `written_at` | When it was written: in microseconds, which orders a conversation's messages, and as a timestamp. |
-| `arrived_at` | When it was stored. |
-| `state` | `received` once stored; `refused` once admission refused the sender (`not_own` or `not_admin`); `pending` once the sender is admitted, what accompanies the message is captured and its input is framed; `sent` once the runtime accepted it; `failed` once its turn ended unsuccessfully while retries remain; `answered` once its turn finished with an explicit reply or settled with a terminal standard error reply (`terminal_error_queued_at IS NOT NULL`). |
-| `text` | The message's text as written. |
-| `context_json`, `boundary`, `content` | The captured earlier messages with provider IDs and the context limit, how far an early read was complete, whether more context must be read, the delivery boundary, and the framed input. These fields are null until capture. The framed input is set to the selected context before an attempt and retained through uncertain acceptance. |
-| `context_delivery_ids` | The provider IDs selected for the most recent attempted input. The delivery transaction uses these IDs to write the receipts. |
-| `attempted_at` | When the current attempt began, recorded with the boundary that identifies it before the runtime can accept it. `NULL` before an attempt, after confirmed non-acceptance, or when its turn settles. An acknowledgement applies only while its boundary identifies the outstanding attempt. |
-| `dispatch_command_id` | The durable runtime input command identity for the current attempt (persisted for BOTH opening launches and follow-up sends before execution). Retained while the turn runs (never cleared by mid-turn explicit reply posting) and matched across `state IN ('pending', 'failed', 'sent') AND superseded_at IS NULL` for active-turn speaker correlation; cleared when the turn settles. |
-| `dispatch_write_at` | When writing the first request byte could have begun under the recorded follow-up command ID (set only on follow-up sends, not keyed opening starts, so `SEND_RECONCILE_BOUND` is not mis-armed while pending). Cleared when the attempt settles. |
-| `send_unknown_at` | When an unresolved send stopped blocking later work at `SEND_RECONCILE_BOUND`. The original frame, attempt boundary and time remain for a late match via bounded recent-turn observation. The row is not dispatched again and produces no further waiting indication or notice. A match clears this field. |
-| `retry_at`, `failed_turns` | The next eligible redelivery time on the operator clock and the failed-turn count used for bounded exponential backoff (`project/instrukt/spec/feature/company/conversations`). Upon retry exhaustion without an explicit reply, the row transitions atomically to `state = 'answered'` with `retry_at = NULL`, `terminal_error_queued_at = <now>`, and retained `failure` cause; rows with `terminal_error_queued_at IS NOT NULL` are never rescheduled. |
-| `observed_run_id`, `turn_started_at` | Live runtime run identity and start timestamp observed via `runtime`'s `read_state` once the turn enters execution; `NULL` before execution starts and retained until the turn settles. |
-| `terminal_error_queued_at` | Operator-clock timestamp when a terminal standard member-facing error reply was posted directly through the connector and settled (on bounded retry exhaustion or terminal completion without an explicit reply); `NULL` otherwise. |
-| `turn` | The explicit reply or terminal error turn identifier (`error:<message>`) that settled the message; `NULL` until then. |
-| `failure` | Cause of its last failed capture, delivery, or turn. `NULL` once served cleanly; retained on superseded rows and on rows settled via `terminal_error_queued_at` for operator inspection on `instrukt events status`. |
-| `admitted_at` | When its sender was admitted; `NULL` until then, and for a message admitted before it was recorded. |
-| `admission_position` | Durable sequence assigned at admission. Migration 23 seeds older admitted messages in retained row order. |
-| `superseded_at` | The operator clock time when a later-admitted message from the same sender in the same conversation settles cleanly (`state = 'answered'`, `terminal_error_queued_at IS NULL`, with all answer pieces posted) and supersedes this failed row. `NULL` until then. Terminal-error-settled rows (`terminal_error_queued_at IS NOT NULL`) never supersede earlier `state = 'failed'` messages from the same sender. Supersession closes the interval and removes the row from status and unfinished work while retaining its failure record. |
-| `unavailable_since` | Start of the current interval in which no observable turn does the work this message waits on, `NULL` outside one; started and ended as `project/instrukt/spec/feature/company/conversations` states, for this message only. |
-| `turn_ended_at` | When its turn was observed as ended, recorded before any post of its answer; a post of that answer that fails opens its interval from this time. `NULL` until then. |
+| `dispatch_command_id` | Deterministic runtime input command identity persisted immediately before runtime dispatch (reused on `attempt_status = 'dispatched'` crash/restart redelivery; rotated to a fresh identity on `attempt_status = 'retry_pending'` confirmed failed-turn retry). Matched lock-free by `instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company reply`, and `instrukt company status` against `RuntimeAdapter::read_state`'s `active_turn.input_id`. |
+| `attempt_status` | Lifecycle state of the current attempt: `'dispatched'` (written before `send_input`; redelivery after restart reuses `dispatch_command_id` and re-attaches via `read_state`), `'retry_pending'` (written only once `read_state` confirms the prior turn failed without an explicit reply while retries remain, right before returning delayed `AckKind::Nak`; next JetStream delivery mints a fresh `dispatch_command_id` and `boundary`), or `'settled'` (terminal settlement completed; any duplicate delivery acknowledges immediately). |
+| `retry_count` | Non-negative integer (`DEFAULT 0`) incremented each time a confirmed failed turn transitions to `'retry_pending'` (backfilled from `conversation_messages.failed_turns` by migration 51). Preserves `ColdMembership`'s `complete: input.is_some() && retry_count == 0` check so retried turns whose earlier attempt input was overwritten never misclassify attempt 1 as `NotMember`. |
+| `boundary` | Framing boundary token for the current dispatched attempt, used for stale-acknowledgement rejection and `ColdMembership` verification. |
+| `packet_ref` | Optional compact structural envelope digest (masking out member message text) recorded at dispatch so `ColdMembership` (`history`) verifies addressed human requests without persisting raw message or prompt text in `conversation_turns`. |
+| `sender`, `sender_name`, `sender_email`, `sender_is_admin`, `is_direct` | Admitted speaker identity and channel-type flag (`0` or `1`) read lock-free by separate CLI processes during the active turn. |
+| `observed_run_id` | Live runtime run identity observed via `read_state` once the turn enters execution; `NULL` before execution starts. |
+| `replied_at`, `provider_post_id` | Post-effect explicit reply settlement timestamp and optional provider post id committed by `instrukt company reply` strictly after all pieces succeed directly through the connector. Never cleared by subsequent status reads; keeps active-turn speaker correlation intact until the turn exits. |
+| `settled_at` | Timestamp when the keyed conversation consumer settled the message (`attempt_status = 'settled'`: explicit reply confirmed, idle-without-reply settled, or bounded retries exhausted); `NULL` while in flight. |
+| `failure` | Real cause of an unresolved active or terminal failure surfaced on `instrukt events status` (shown while unsettled or within seven days of `settled_at`); `NULL` when settled cleanly. |
+| `updated_at` | Last modification timestamp on the operator clock. |
 
-Superseded failed rows are retained for at least seven days from
-`superseded_at`, measured on the runner's operator clock. Each conversation
-relay pass prunes at most 100 eligible rows older than that bound, oldest first.
-Only rows in state `failed` with a recorded `superseded_at` are eligible.
+**`connector_watermarks`** — minimal per-connector reconnect watermark (added
+by schema migration 51; nature: operational watermark; loss cost: medium —
+falls back to the bounded answering-window scan relying on JetStream's
+seven-day `duplicate_window`; scope: per-home, strictly one row per declared
+`(company, connector)`, pruned when a connector is removed). Key:
+`(company, connector)`.
 
-Migration 45 drops the retired `source_identity`, `position_json`, `reply_mode`,
-and `turn_update` columns while preserving message states, boundaries, command
-ids, attempts, and failures.
+| Column | Meaning |
+| --- | --- |
+| `watermark_us` | Nullable microsecond timestamp (`INTEGER`) up to which a completed reconnect scan has published addressed messages to `INSTRUKT_CONVERSATIONS`. Left absent (no row) or `NULL` for a brand-new connector until its first reconnect scan completes so its initial scan starts one answering bound back (`UC-CV11`, `UC-CV13`); seeded atomically during upgrade migration 51 for existing upgraded homes. |
+| `failure` | Optional cause of the connector's most recent failed reconnect scan, surfaced on `instrukt events status` and cleared once a scan succeeds. |
+| `updated_at` | Last update timestamp on the operator clock. |
 
-**`conversation_context_receipts`** — the messages the agent has already
-received, with one row per conversation address and provider message ID.
-Each row records the addressed delivery that last carried the message.
-Both the addressed message and its accompanying messages are registered
-in the delivery transaction, including when reconciliation proves
-acceptance. Receipts stay while the carrying delivery is retained. When
-a superseded failed delivery is pruned, its receipts are kept for the
-same seven-day retention window, measured from the operator clock time
-of pruning. The relay prunes at most 100 expired receipts per pass.
-Migration 25 seeds the IDs of already delivered addressed messages.
-Older accompanying messages have no stored provider IDs to recover.
+**`connector_states`** — cross-process connector connection status projection
+(nature: operational status projection; loss cost: low — rewritten by the live
+runner on connect/transition; scope: per-home, strictly one row per declared
+`(company, connector)`, pruned when a connector is removed). Key:
+`(company, connector)`. Columns: `state` (`connecting`, `connected`, `failed`,
+or `stopped`), `failure`, and `updated_at`. Read by `instrukt events status`
+alongside live `state/runner-hosts.json` so hosted connectors report
+`unavailable` with the state-database finding when `state/instrukt.db` is
+unreadable while unhosted connectors remain `stopped`.
 
-**`conversation_answers`** — retained post-effect posting receipts for ordered
-explicit replies (`turn = 'reply:<id>'`, written by `instrukt company reply`
-strictly after `Connector::answer` accepts every piece) and terminal error
-replies (`turn = 'error:<message>'`, written by the conversation relay strictly
-after `Connector::answer` accepts every piece). Key: the address, `turn` and
-`piece`. Columns: `text`, `admission_position`, `source_message` (nullable link
-to the originating `conversation_messages.message` for same-conversation
-addressed-turn replies and terminal errors; `NULL` for direct-operator explicit
-replies and cross-conversation explicit replies under `session_scope: company`),
-`provider_post_id` (optional opaque id returned by the provider; no local id is
-invented when omitted), `posted_at` (always populated from the provider's
-posting time or the observed response time), and retained legacy columns
-`attempted_at` and `failure` (always `NULL` for newly recorded rows). Direct
-outreach (`instrukt company message`) executes directly through the connector
-and writes no `conversation_answers` rows. Pre-effect outbox rows with
-`posted_at IS NULL` are never created or polled for background retry
-(`sdlc/policy/state-storage`).
+**Schema migration 51 (retirement of SQLite inbound queue and read-back store):**
+At the backup-first upgrade boundary
+(`project/instrukt/spec/feature/runner/module-installation`), after the
+pre-migration backup succeeds and strictly **before** running schema migration
+51 on `state/instrukt.db`, `instrukt install` reads `MAX(retained_until)` per
+`(company, connector)` read-only from legacy `state/connector-read-back.sqlite`
+(`scans` table, refusing symlinks; empty map when absent) and passes that
+pre-read map into migration 51. Migration 51 then brings the schema from
+version 50 to version 51 in one atomic transaction under `state/writer.lock`:
 
-Migration preserves text, order, admission associations, failures and confirmed
-posting times, with an unknown provider id for old confirmed pieces. Old reserved
-metadata ids are not provider ids. Unconfirmed pieces, including formerly
-expired uncertain deliveries, become pending; receipt lookup and attempt-window
-fields are retired.
+1. Adds `turns_pruned INTEGER NOT NULL DEFAULT 0` to `connected_conversations`
+   and creates `conversation_turns` and `connector_watermarks`.
+2. Backfills already-dispatched rows (`state IN ('sent', 'answered', 'failed')`
+   carrying `dispatch_command_id` or `boundary`) from `conversation_messages`
+   (joining confirmed `posted_at` / `provider_post_id` from
+   `conversation_answers` where present, computing compact `packet_ref` from
+   `content` + `boundary` before discarding raw text, mapping `state = 'answered'`
+   to `attempt_status = 'settled'`, `state = 'failed'` to
+   `attempt_status = 'retry_pending'`, `state = 'sent'` to
+   `attempt_status = 'dispatched'`, and preserving `failed_turns` as
+   `retry_count`) into `conversation_turns` so historical `ColdMembership`
+   (`history`) and any in-flight turns at upgrade time survive cleanly.
+3. Reconciles and seeds `connector_watermarks` while `conversation_messages` is
+   still intact inside the same transaction: for each `(company, connector)`
+   present in `conversation_messages`, `connector_read_back_seed`, or the
+   pre-read legacy `scans.retained_until` map:
+   - If any unsettled `conversation_messages` row exists
+     (`state IN ('received', 'pending', 'sent', 'failed')` with
+     `superseded_at IS NULL AND send_unknown_at IS NULL`), sets
+     `watermark_us = min(unsettled.written_us)` and **never** advances past it
+     with `scans.retained_until`, so unsettled pre-upgrade messages are
+     recovered on the first post-upgrade scan rather than silently skipped.
+   - Otherwise, if any settled `conversation_messages`, `connector_read_back_seed`,
+     or pre-read `scans.retained_until` value exists, sets
+     `watermark_us = max(max(settled.written_us), coalesce(first_seen, 0), coalesce(retained_until, 0))`,
+     preventing duplicate re-publication of already-answered messages into the
+     fresh `INSTRUKT_CONVERSATIONS` stream.
+   - Otherwise (no prior history), inserts no row so a brand-new connector
+     starts one answering bound back on its first scan.
+4. Drops the seven retired tables: `conversation_messages`,
+   `conversation_context_receipts`, `conversation_answers`,
+   `conversation_refusals`, `conversation_missed_identities`,
+   `connector_read_back_seed`, and `conversation_relay`.
 
-**`conversation_refusals`** — the platform's fixed replies and best-effort
-unavailable-notice attempts (`project/instrukt/spec/feature/company/conversations`).
-Key: the address, `sender` and `reason`: `not_own` for the non-member fixed
-refusal, `not_admin` for the administrator-only fixed refusal, or `unavailable`
-for the person's current conversation outage. Columns:
-`received_at`, `attempted_at`, `replied_at` and `failure`. For an unavailable
-notice, the attempt timestamp is recorded atomically before provider I/O and
-suppresses every further attempt in that outage, regardless of the response.
-Recovery of the person's no-work interval retires that marker. `not_own` rows
-and their reply records remain. Migration preserves old posting/posted attempts
-and known reply times while removing notice phases, reserved post ids, anchors
-and admission coverage; an old unattempted notice remains eligible.
-
-**`connector_states`** — one row per declared connector. Key:
-`(company, connector)`. Columns: `state`, one of `connecting`, `connected`,
-`failed` or `stopped`; `failure`, its cause; `updated_at`.
-
-**`conversation_relay`** — one row: `failure`, the cause while the relay that
-serves conversations is not running or cannot resolve the runtime adapter / run
-a relay pass, `NULL` while healthy; `updated_at`, the start of the current
-failure, kept while the failure persists across retries.
-
-**`connector_read_back_seed`** — migration 26 records the earliest
-retained message time for each existing connector. It supplies a first
-observation when the scan store has none and establishes no scan coverage.
-
-**`state/connector-read-back.sqlite`** — the company conversation core owns
-this store for one home's connectors. Its saved window is authoritative and
-durable when first learned. Losing it can skip an unread question the window
-would have recovered. Provider positions and seen identities record external
-bookkeeping. The store has its own SQLite writer outside live intake. It uses the
-canonical state directory. Status reads existing records without creating
-the store or touching its sidecars.
-
-Each connector keeps one active window with its start and lower bound, the
-provider position, the current fetched page until processed, and the moment
-of any wait the outside gate gave its last read. Restarts resume those records. Only completion advances
-coverage to the window's start less the overlap. Page identities are kept by
-provider channel and message ID. A page with new addressed messages writes
-them in one live-intake transaction. This transaction reconciles previously
-received messages and records missed identities in `conversation_missed_identities`.
-Live intake checks those same identities within its write transaction. The
-first committed decision wins. Already seen page identities skip intake.
-Provider reads run outside intake transactions. Unseen missed identity markers
-older than the reporting period retire on a later intake batch.
-
-A completed scan advances overall coverage while keeping each unavailable
-channel's uncovered span separately. These spans are authoritative, owned by
-the conversation core, and persisted as soon as a channel reports unavailable.
-Losing one can skip unread questions even when the overall cursor survives.
-Later scans retry the saved span, including channels absent from enumeration.
-A retry extends a still-unavailable channel's span only when enumeration
-also establishes that the channel belongs to the new scan.
-
-At runner start and each scan start, the store retires expired prefixes and
-prunes old records across connectors. The horizon is measured from each
-span's own lower bound. Recovery records any expired prefix and clears the
-remaining gap in one transaction. A connector no longer declared retires
-its gaps, scan state and seen identities. Each saved gap has one operator
-report for its expired span. As the expired boundary advances, the same
-report is updated. It remains visible for 30 days after its last advance.
-A channel whose ID changed remains pending under the old ID until its saved
-span expires.
-
-Seen identities retire after 30 days. Missed records within that period keep
-the written time and provider link. They carry no message text. The active
-page holds text only until intake and the scan checkpoint commit.
-
-
-
-A message is stored, with its sender's connector identity, before the
-connector acknowledges it to its provider, so admission is taken up again
-after a restart. A message's `refused` state and the reply owed to its sender
-are written in one transaction.
-Outbound explicit replies and terminal error replies execute directly through
-the connector outside any database lock or transaction; strictly after the
-connector accepts all pieces, a short post-effect local transaction records the
-posting receipts in `conversation_answers` (with `posted_at` populated), settles
-the originating message, closes its no-work interval, and supersedes earlier
-failed turns from the same sender where applicable. These tables hold no
-credential.
-
-**`connector_private_messages`** — the messages a connector posted for one
-person alone, such as a sign-in link
-(`project/instrukt/spec/feature/company/slack-connector`). Key: `(company,
-connector, channel, message)`, the provider's identity of the posted message.
-Column: `posted_at`. These messages, and every message that carries the
-connector's private-message marker whether or not its identity was recorded,
-are left out of every range of accompanying messages.
+Only after migration 51 commits does `instrukt install` delete legacy
+`state/connector-read-back.sqlite` and its sidecars (refusing symlinks); if a
+crash occurs between commit and deletion, a rerun finds `state/instrukt.db`
+already at version 51, does not touch `connector_watermarks`, and finishes
+unlinking the retired file. Private connector notices (such as MCP sign-in DMs)
+are excluded via the connector's native private message metadata
+(`instrukt_private`) without a SQLite table. No conversation table holds any
+credential; `conversation_turns`, `connector_watermarks`, and `connector_states`
+hold zero raw conversation message text (only `connected_conversations.request`
+retains the captured opening `RuntimeStart` brief for keyed start replay and
+opening-turn `ColdMembership`).
 
 ### Retention
 
@@ -1303,14 +1257,26 @@ remain as identity caches, including completed occurrences and standalone runs.
 Local events are retained as operational accounting. Stream retention
 separately bounds replay (`project/instrukt/spec/feature/runner/event-transport`).
 Local history does not backfill a newly created reader.
-Conversation bindings, addressed messages, answer pieces and refusal receipts
-are kept with their text, captured context and framed input after delivery and
-posting; a `failure` cause is the only value cleared, when its operation
-recovers. A signed-in login is kept until it is signed out, removed by the
-operator, refused at renewal or unusable. A closed sign-in loses its code
-verifier, nonce and link at once and its row a day after `closed_at`. A
-retired registration is kept while a login or a sign-in uses it. A
-connector's private message is kept as long as its conversation.
+Conversation bindings (`connected_conversations`) remain while their sessions
+are bound. `conversation_turns` separates active unsettled turns
+(`settled_at IS NULL`, bounded by consumer `max_ack_pending`, never pruned by
+retention) from settled history (`settled_at IS NOT NULL`, carrying zero raw
+message body text): settled rows are retained for 30 days after `settled_at`
+(covering the seven-day terminal failure visibility window on
+`instrukt events status` and periodic `history` extraction) and capped at 1,000
+settled rows per binding; the runner's periodic maintenance pass prunes
+eligible settled rows older than that horizon or exceeding that cap in batches
+of at most 100 rows oldest `settled_at` first, setting
+`connected_conversations.turns_pruned = 1` on affected bindings so
+`ColdMembership` stays fail-safe (`Unavailable`, never false `NotMember`).
+Removing a connector or company retires its settled `conversation_turns`,
+`connector_watermarks`, and `connector_states` rows. `connector_watermarks` and
+`connector_states` are replaced in place per declared connector. A `failure`
+cause is cleared when its operation recovers. A signed-in login is kept until
+it is signed out, removed by the operator, refused at renewal or unusable. A
+closed sign-in loses its code verifier, nonce and link at once and its row a
+day after `closed_at`. A retired registration is kept while a login or a
+sign-in uses it.
 An active `worktree_submissions` row stays only while that ad-hoc worktree
 awaits integration or post-merge reclamation, is replaced in place on
 re-submission, and is deleted once post-merge cleanup settles; historical

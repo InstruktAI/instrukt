@@ -25,24 +25,50 @@ use instrukt_connector::{
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
-use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use instrukt_outside::{Gate, Report};
 use instrukt_runner::keyed;
 use instrukt_runner::runtime::RuntimeAdapter;
-use instrukt_runner::state::{self, RunnerState, StateError};
+use instrukt_runner::state::{RunnerState, StateError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::BuildKind;
 use crate::connector_host::declared_values;
 
-use super::_relay::{settle_failed_messages, split};
 use super::_speaker::{
     ConversationBinding, SpeakerError, conversation_binding, resolve_active_turn_within,
     validate_target_conversation,
 };
-use super::_store::remember_delivery_for;
+use super::_store::{TurnKey, mark_replied};
 use super::ConversationError;
+
+/// Split `text` into parts of at most `limit` characters, changing nothing
+/// in it. While more than `limit` characters remain, a part takes the first
+/// `limit` of them and ends after the last line break among them when that
+/// line break lies after the first half, and after the `limit`th character
+/// otherwise. The remainder is the last part, unchanged; an empty text has
+/// no part.
+pub fn split(text: &str, limit: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while rest.chars().count() > limit {
+        let mut end = 0;
+        let mut after_break = None;
+        for (index, (at, character)) in rest.char_indices().take(limit).enumerate() {
+            end = at + character.len_utf8();
+            if character == '\n' && index >= limit / 2 {
+                after_break = Some(end);
+            }
+        }
+        let at = after_break.unwrap_or(end);
+        parts.push(rest[..at].to_owned());
+        rest = &rest[at..];
+    }
+    if !rest.is_empty() {
+        parts.push(rest.to_owned());
+    }
+    parts
+}
 
 /// Maximum wait budget for live turn correlation during `instrukt company reply`.
 const REPLY_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -222,9 +248,7 @@ struct PostedSettlement<'a> {
     home: &'a Home,
     binding: &'a ConversationBinding,
     target: &'a str,
-    reply_id: &'a str,
     origin: &'a ReplyOrigin,
-    parts: &'a [String],
     receipts: &'a [AnswerReceipt],
     now: Timestamp,
 }
@@ -234,116 +258,38 @@ fn record_posted_reply(settlement: PostedSettlement<'_>) -> Result<(), Conversat
         home,
         binding,
         target,
-        reply_id,
         origin,
-        parts,
         receipts,
         now,
     } = settlement;
-    let source_message = match origin {
-        ReplyOrigin::AddressedTurn { message } => Some(message.as_str()),
-        ReplyOrigin::DirectOrCrossConversation => None,
+    let ReplyOrigin::AddressedTurn { message } = origin else {
+        return Ok(());
     };
-    let settled_at = receipts
+    let replied_at = receipts
         .last()
         .and_then(|receipt| receipt.posted_at)
-        .unwrap_or(now)
-        .to_string();
-    RunnerState::new(home)
-        .write::<_, StateError>(|tx| {
-            let path = state::db_path(tx);
-            let admission_position: i64 = if let Some(source_message) = source_message {
-                tx.query_row(
-                    "SELECT admission_position FROM conversation_messages
-                     WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
-                    params![
-                        binding.company.as_str(),
-                        binding.connector,
-                        target,
-                        source_message
-                    ],
-                    |r| r.get::<_, Option<i64>>(0),
-                )
-                .optional()
-                .map_err(state::sql(&path))?
-                .flatten()
-            } else {
-                None
-            }
-            .unwrap_or_else(|| {
-                tx.query_row(
-                    "SELECT coalesce(MAX(admission_position), 0) FROM conversation_messages
-                     WHERE company=?1 AND connector=?2 AND conversation=?3",
-                    params![binding.company.as_str(), binding.connector, target],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0)
-            });
-
-            for (piece, (part, receipt)) in parts.iter().zip(receipts.iter()).enumerate() {
-                let posted_at = receipt.posted_at.unwrap_or(now).to_string();
-                tx.execute(
-                    "INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,posted_at,provider_post_id,admission_position,source_message)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-                     ON CONFLICT DO NOTHING",
-                    params![
-                        binding.company.as_str(),
-                        binding.connector,
-                        target,
-                        reply_id,
-                        i64::try_from(piece).unwrap_or(i64::MAX),
-                        part,
-                        posted_at,
-                        receipt.message_id,
-                        admission_position,
-                        source_message,
-                    ],
-                )
-                .map_err(state::sql(&path))?;
-            }
-
-            if let Some(source_message) = source_message {
-                remember_delivery_for(
-                    tx,
-                    binding.company.as_str(),
-                    &binding.connector,
-                    target,
-                    source_message,
-                )?;
-                tx.execute(
-                    "UPDATE conversation_messages
-                     SET state='answered',
-                         turn=coalesce(turn,?5),
-                         turn_ended_at=coalesce(turn_ended_at,?6),
-                         retry_at=NULL,
-                         failure=NULL,
-                         attempted_at=NULL,
-                         dispatch_write_at=NULL,
-                         send_unknown_at=NULL,
-                         unavailable_since=NULL
-                     WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4
-                       AND superseded_at IS NULL
-                       AND state IN ('pending','failed','sent','answered')",
-                    params![
-                        binding.company.as_str(),
-                        binding.connector,
-                        target,
-                        source_message,
-                        reply_id,
-                        settled_at,
-                    ],
-                )
-                .map_err(state::sql(&path))?;
-                settle_failed_messages(tx, binding.company.as_str(), &binding.connector, target, now)?;
-            }
-
-            Ok(())
-        })
-        .map_err(|err| {
-            ConversationError::Refused(format!(
-                "reply posted to connector, but local settlement failed: {err}"
-            ))
-        })?;
+        .unwrap_or(now);
+    let provider_post_id = receipts
+        .last()
+        .and_then(|receipt| receipt.message_id.as_deref());
+    let key = TurnKey {
+        company: &binding.company,
+        connector: &binding.connector,
+        conversation: target,
+        message,
+    };
+    mark_replied(
+        &RunnerState::new(home),
+        &key,
+        provider_post_id,
+        replied_at,
+        now,
+    )
+    .map_err(|err| {
+        ConversationError::Refused(format!(
+            "reply posted to connector, but local settlement failed: {err}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -387,9 +333,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         home,
         binding: &binding,
         target: &target,
-        reply_id: &reply_id,
         origin: &origin,
-        parts: &parts,
         receipts: &receipts,
         now,
     })?;
