@@ -93,8 +93,7 @@
       "UC-ED3": 2
     },
     "project/instrukt/spec/feature/runner/event-envelope": {
-      "UC-EE15": 2,
-      "UC-EE4": 3
+      "UC-EE15": 2
     },
     "project/instrukt/spec/feature/runner/event-transport": {
       "UC-ET3": 2,
