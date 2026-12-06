@@ -1454,7 +1454,7 @@ fn global_nats_cluster_admits_tls_first_and_plain_while_refusing_invalid_or_non_
             ["config", "get", "--global", "nats.cluster.url"],
         )
         .success();
-    assert_eq!(stdout(&env, &got_tls).trim(), "tls://nats.example.test:443");
+    insta::assert_snapshot!(stdout(&env, &got_tls).trim(), @"tls://nats.example.test:443");
 
     // Existing plain cluster endpoint continues to be accepted.
     let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
@@ -1479,10 +1479,7 @@ fn global_nats_cluster_admits_tls_first_and_plain_while_refusing_invalid_or_non_
             ["config", "get", "--global", "nats.cluster.url"],
         )
         .success();
-    assert_eq!(
-        stdout(&env, &got_plain).trim(),
-        "nats://cluster.example.test:4222"
-    );
+    insta::assert_snapshot!(stdout(&env, &got_plain).trim(), @"nats://cluster.example.test:4222");
 
     // Omitting `nats.cluster` again keeps single-computer mode valid.
     let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
