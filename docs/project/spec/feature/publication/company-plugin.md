@@ -41,40 +41,19 @@ and its authoring-format
 prerequisite does not expand them into the baseline. The read-knowledge and
 route-work procedures do not require the maintenance manual.
 
-The base's company-specific content stays strictly on the company side of the
-company/platform wall (`general/principle/agent-boundaries`) — naming no
-platform internals, host paths, platform CLI tooling, shared doctrine
-collections, or platform-administration paths — and is partitioned as follows:
-
-- **Read knowledge.** Orients the reader to company-owned sources under
-  `docs/project/` and `docs/project/index.yaml`, grounds answers and action in
-  those documents, and scopes knowledge edits to the company's own repository
-  while treating separate domain skills as operating knowledge to work by.
-- **Route work.** Directs readers to the company's documented live agents,
-  services, and messaging channels under their documented access rules. Keeps
-  in-scope work direct when this session holds access; hands off across
-  responsibility or permission boundaries (or on request) with intent,
-  decisions, and evidence, naming the documented receiver and letting go.
-  States that reading company knowledge grants no tools, relay authority, or
-  software-push authority and forbids imitating another agent.
-- **Maintain knowledge.** Gives the self-service branch-and-PR knowledge-change
-  workflow to any agent with repository access (connected integration, clone,
-  or git worktree): act directly on explicit requests, confirm implicitly
-  surfaced facts in plain business language first, edit only `docs/project/`
-  and `docs/project/index.yaml` (leaving generated `AGENTS.md`, `skills/`,
-  settings, credentials, secrets, and local state untouched), follow automated
-  checks and independent review until green, merge through the review path, and
-  keep repository mechanics out of replies to non-technical people unless
-  asked. Hands over via `company-base/procedure/route-work` when repository
-  access is missing.
-- **Authoring format.** Supplies the compact, self-contained authoring format
-  and quality discipline for `docs/project/` (taxonomy, path-derived ids,
-  frontmatter, selection, internal references, single ownership, earning new
-  docs, present-tense truth, and staying inside company knowledge), with no
-  required read of general or another outside collection. Its source-model
-  lineage is `general/spec/snippet-authoring-schema` and
-  `general/procedure/doc-snippet-authoring`; these platform citations are not
-  dependencies to copy into the published instructions.
+The four base snippets are the single owners of their company-side procedures
+and authoring format (`company-base/procedure/read-knowledge`,
+`company-base/procedure/route-work`,
+`company-base/procedure/maintain-knowledge`, and
+`company-base/spec/authoring-format`); this publication spec contracts only
+their selection, assembly, and boundary invariants
+(`general/principle/intelligence-boundaries`). Every base snippet stays
+strictly on the published-surface side of the company/platform wall
+(`general/principle/agent-boundaries`), remains self-contained within the
+company-base and company-project skill body with no required read of general
+or another outside collection, and keeps platform lineage
+(`general/spec/snippet-authoring-schema`,
+`general/procedure/doc-snippet-authoring`) out of the published instructions.
 
 Ordinary source admission follows `project/instrukt/spec/domain/publication`;
 the base is absent from normal publication and normal baselines. The base
