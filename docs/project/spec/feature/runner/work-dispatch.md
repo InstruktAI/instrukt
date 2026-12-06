@@ -299,7 +299,7 @@ computer's and those of the computers that answer it
 <!-- change:retire-modules-events-toggle -->
 A command of a switched-off module refuses and names the door: `todo` names
 `modules.todos`; `sessions` refuses only when `runner.runtime` is not
-configured, `modules.todos` is off (locally, globally, and across published
+configured, project-only `modules.todos` is off (locally and across published
 projects), and no company home declares a connector, naming `runner.runtime`,
 `modules.todos`, and a company connector. Conversation demand, a company home's
 declared connector (`project/instrukt/spec/feature/company/conversations`),

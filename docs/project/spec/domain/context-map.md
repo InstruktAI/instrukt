@@ -66,9 +66,9 @@ record.
 | Module | Contexts | Availability and dependencies |
 | --- | --- | --- |
 | core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
-| blueprint | blueprint | Switchable; uses core repository information and a graph engine |
-| todos | work, workflow, runner, runtime | Switchable work record and workflow; GitHub and runtime adapter required; runner autostart or manual concerns todos only |
-| history | runner's extraction, retained conversations and merged search; runtime cold text source | On by default; local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, without requiring `runner.runtime` |
+| blueprint | blueprint | Implicit whenever project-only `modules.todos` is active (no separate `modules.blueprint` toggle); uses core repository information and a graph engine |
+| todos | work, workflow, runner, runtime | Project-only switchable work record and workflow (`modules.todos`, default on for adopted repos; implicitly enables blueprint); GitHub and runtime adapter required; runner autostart or manual concerns todos only |
+| history | runner's extraction, retained conversations and merged search; runtime cold text source | Global-only (`modules.history`, default on); local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, without requiring `runner.runtime` |
 | events | runner's event sources, NATS spine, and standing-agent dispatch; runtime | Always active whenever `runner.runtime` is configured (and intake/publication on a receive-only ingress); no module switch; shares the single runner process |
 | conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
 | screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
@@ -117,6 +117,7 @@ Customer / Supplier rows name the supplier first and the customer second.
 The labels follow `sdlc/spec/domain-spec`; direction describes contract use,
 not permission for an upstream module to depend on its consumer.
 
+<!-- planned-change:retire-modules-events-toggle -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
@@ -124,6 +125,15 @@ not permission for an upstream module to depend on its consumer.
 | configuration → repository | Customer / Supplier | Project slug, runtime choice, role/App references and non-bot author settings |
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
 | configuration → blueprint | Customer / Supplier | Module switch and engine selection |
+<!-- change:retire-modules-events-toggle -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
+| configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
+| configuration → repository | Customer / Supplier | Project slug, runtime choice, project-only `modules.todos` switch, role/App references and non-bot author settings |
+| blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
+| configuration → blueprint | Customer / Supplier | Project-only `modules.todos` enablement (implicit blueprint activation) and `blueprint.engine` selection |
+<!-- /planned-change:retire-modules-events-toggle -->
 | configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
 | configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
 | company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
@@ -327,6 +337,7 @@ Machine channel-gated self-update adds these crossings; their contracts are
 | distribution → runner | Published language | Two-channel GitHub Releases asset contract (`stable` immutable SemVer tags and rolling `edge` prerelease with per-target archives and `SHA256SUMS`) and verified binary identity (`instrukt --version`) (`project/instrukt/spec/domain/distribution`, `project/instrukt/spec/feature/distribution/release-installer`) |
 | runner → publication | Customer / Supplier | Local-only, lock-free self-update standing query (`SelfUpdateStanding`: channel, active release, held breaking release, update and assessment standing, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
+<!-- planned-change:retire-modules-events-toggle -->
 Workflow and runner coordinate integration without making the workflow engine
 event-driven: it computes state and emits few events; the runner receives
 external events and wakes agents. GitHub checks guard main; the integrator
@@ -334,6 +345,15 @@ interprets their results. Core does not require blueprint or todos: trace joins
 belong to blueprint. Core declares the todo-existence, flavor-role lookup and
 hook-generation interfaces; the CLI wires work and workflow when todos is
 enabled, and blueprint when blueprint is enabled.
+<!-- change:retire-modules-events-toggle -->
+Workflow and runner coordinate integration without making the workflow engine
+event-driven: it computes state and emits few events; the runner receives
+external events and wakes agents. GitHub checks guard main; the integrator
+interprets their results. Core does not require blueprint or todos: trace joins
+belong to blueprint. Core declares the todo-existence, flavor-role lookup and
+hook-generation interfaces; the CLI wires work, workflow, and blueprint when
+project-only `modules.todos` is enabled.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 GitHub mention routing and safety-screened thread context add these crossings;
 their contracts are `project/instrukt/spec/feature/work/github-record`,
@@ -441,7 +461,7 @@ This map records the relationships across all bounded contexts.
   under the runner event contracts. Reactions activate agents, never script-run
   event actions or event-bound maintenance.
 <!-- change:retire-modules-events-toggle -->
-- One build run covers every module in order — core, blueprint, todos, history — alongside runner-spine events, each with its own acceptance.
+- One build run covers every module in order — core, todos (with implicit blueprint), and history — alongside runner-spine events, each with its own acceptance.
 - Runner-enabled events use tick-read sources and opt-in signed webhook ingress
   under the runner event contracts. Reactions activate agents, never script-run
   event actions or event-bound maintenance.

@@ -289,6 +289,7 @@ But when the machine names its event transport
 Then switching on event responses is accepted
 ```
 <!-- change:retire-modules-events-toggle -->
+### UC-CE5: Switching on event responses asks for the event transport first
 <!-- /planned-change:retire-modules-events-toggle -->
 
 ### UC-CE3: Know whether a module's infrastructure is ready

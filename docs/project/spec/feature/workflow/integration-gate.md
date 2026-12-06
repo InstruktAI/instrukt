@@ -268,6 +268,7 @@ Dependency-branch failure does not imply red main or trigger a revert of main.
 
 ### Mechanical canonical-checkout synchronization
 
+<!-- planned-change:retire-modules-events-toggle -->
 On each tick, before dispatch, the runner observes remote main with Git and
 fetches the observed commits without a GitHub API call. When remote main is
 ahead, it fast-forwards the clean project checkout's local main to that exact
@@ -278,6 +279,20 @@ of the events switch. Equal heads require no merge. Dirty checkouts, a checkout
 on another branch, failed fetches and non-fast-forward history are reported;
 no checkout is forced, switched, stashed or discarded. A later tick retries.
 The integrator promotes remote main; it no longer synchronizes other checkouts.
+<!-- change:retire-modules-events-toggle -->
+On each tick, before dispatch, the runner observes remote main with Git and
+fetches the observed commits without a GitHub API call. When remote main is
+ahead, it fast-forwards the clean project checkout's local main to that exact
+commit with `git merge --ff-only --no-overwrite-ignore`. The existing post-merge
+hook publishes documentation and, whenever `modules.todos` is enabled
+(blueprint implicitly active), hands the revision to blueprint. This runs for
+considered projects whenever `modules.todos` is enabled or the host has
+`runner.runtime` configured. Equal heads require no merge. Dirty checkouts, a
+checkout on another branch, failed fetches and non-fast-forward history are
+reported; no checkout is forced, switched, stashed or discarded. A later tick
+retries. The integrator promotes remote main; it no longer synchronizes other
+checkouts.
+<!-- /planned-change:retire-modules-events-toggle -->
 
 `runner.main_failing` wakes the integrator for revert-first recovery. The
 existing recovery obligation keeps subsequent deliveries from building on the
