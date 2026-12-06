@@ -232,7 +232,7 @@ pub fn patch_company(env: &TestEnv, name: &str, settings: &str) {
 /// The declaration of a Slack connector reading both tokens from the home.
 pub fn slack_settings(members: &str, extra: &str) -> String {
     format!(
-        "{{members: {members}, connectors: {{slack: {{app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'{extra}}}}}}}"
+        "{{members: {members}, connectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'{extra}}}}}}}"
     )
 }
 
@@ -405,7 +405,7 @@ impl Company {
         std::fs::write(
             config,
             format!(
-                "{identity}members: {MEMBERS}\nconnectors: {{slack: {{app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}\n",
+                "{identity}members: {MEMBERS}\nconnectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}\n",
             ),
         ).unwrap();
 

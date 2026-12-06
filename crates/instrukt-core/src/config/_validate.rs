@@ -1013,7 +1013,7 @@ mod tests {
         crate::config::_runtime::install_fixture();
         let company = current_document(
             LayerKind::Company,
-            "company: acme\nconnectors: {slack: {app_token: '${A}', bot_token: '${B}'}}",
+            "company: acme\nconnectors: {slack: {handle: '@agent', app_token: '${A}', bot_token: '${B}'}}",
         );
         let found = |global: &Value| {
             judge(&company, LayerKind::Company, Some(global), None)
@@ -1053,10 +1053,13 @@ mod tests {
             r#"company: acme
 connectors:
   slack:
+    handle: '@agent'
     app_token: '${APP_A}'
     bot_token: '${BOT_A}'
   second:
     kind: slack
+    handle: '@coder'
+    purpose: Coding assistance
     role: company-agent
     admit: admins_only
     session_scope: company
@@ -1068,21 +1071,49 @@ connectors:
         assert!(findings.is_empty(), "{findings:?}");
 
         let parsed = super::super::_company::connectors(valid.get("connectors")).unwrap();
-        assert_eq!(parsed.len(), 2);
-        let first = parsed.iter().find(|c| c.key == "slack").unwrap();
-        assert_eq!(first.kind, "slack");
-        assert_eq!(first.role.as_str(), "company-agent");
-        assert_eq!(first.admit, super::super::ConnectorAdmit::Members);
-        assert_eq!(
-            first.session_scope,
-            super::super::SessionScope::Conversation
-        );
-
-        let second = parsed.iter().find(|c| c.key == "second").unwrap();
-        assert_eq!(second.kind, "slack");
-        assert_eq!(second.role.as_str(), "company-agent");
-        assert_eq!(second.admit, super::super::ConnectorAdmit::AdminsOnly);
-        assert_eq!(second.session_scope, super::super::SessionScope::Company);
+        insta::assert_debug_snapshot!(parsed, @r#"
+        [
+            DeclaredConnector {
+                key: "slack",
+                handle: "@agent",
+                purpose: None,
+                kind: "slack",
+                role: RoleName(
+                    "company-agent",
+                ),
+                admit: Members,
+                session_scope: Conversation,
+                entry: Mapping {
+                    "handle": String("@agent"),
+                    "app_token": String("${APP_A}"),
+                    "bot_token": String("${BOT_A}"),
+                },
+            },
+            DeclaredConnector {
+                key: "second",
+                handle: "@coder",
+                purpose: Some(
+                    "Coding assistance",
+                ),
+                kind: "slack",
+                role: RoleName(
+                    "company-agent",
+                ),
+                admit: AdminsOnly,
+                session_scope: Company,
+                entry: Mapping {
+                    "kind": String("slack"),
+                    "handle": String("@coder"),
+                    "purpose": String("Coding assistance"),
+                    "role": String("company-agent"),
+                    "admit": String("admins_only"),
+                    "session_scope": String("company"),
+                    "app_token": String("${APP_B}"),
+                    "bot_token": String("${BOT_B}"),
+                },
+            },
+        ]
+        "#);
 
         // Unknown kind, invalid admit/session_scope, and retired reply_mode are reported at their paths.
         let invalid = current_document(
@@ -1090,9 +1121,11 @@ connectors:
             r#"company: acme
 connectors:
   unknown-one:
+    handle: '@unknown'
     app_token: '${APP}'
   bad-opts:
     kind: slack
+    handle: '@bad'
     admit: everyone
     session_scope: global
     reply_mode: explicit
@@ -1155,6 +1188,7 @@ company: acme
 connectors:
   second:
     kind: slack
+    handle: '@coder'
     role: nonexistent-role
     app_token: '${{MISSING_APP}}'
     bot_token: '${{MISSING_BOT}}'
@@ -1298,7 +1332,7 @@ connectors:
             ),
         )
         .unwrap();
-        let connector_yaml = "connectors:\n  slack:\n    kind: slack\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n";
+        let connector_yaml = "connectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n";
         let layer = Layer::Company(company.clone());
 
         // `config patch --company` succeeds without global `nats` (deadlock-free onboarding).

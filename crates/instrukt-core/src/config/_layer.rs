@@ -77,12 +77,13 @@ impl Layer {
         }
     }
 
-    /// Whether the machine owns the document: its layer and its company
-    /// homes, which convert only at the upgrade boundary
-    /// (`project/instrukt/spec/feature/configuration/owned-files`). A project
-    /// layer is committed to its repository.
+    /// Whether the machine owns the document: only the global layer converts
+    /// exclusively at the upgrade boundary
+    /// (`project/instrukt/spec/feature/configuration/owned-files`). Both a
+    /// project layer (`instrukt.yaml`) and a company repository's
+    /// `company.yaml` are committed repository documents.
     pub(crate) fn machine_owned(&self) -> bool {
-        matches!(self, Layer::Global | Layer::Company(_))
+        matches!(self, Layer::Global)
     }
 
     /// The command that brings an older document of this layer current:
@@ -714,6 +715,72 @@ pub fn converted_project_layer(
     }
 }
 
+/// Structural validation of a company document without consulting host-local
+/// `agents.yaml`, `secrets.env`, or `mcp_clients`: checks `LayerKind::Company`
+/// schema rules, required `company` (matching `expected_company` when given),
+/// and structural `profiles` rules.
+pub(super) fn validate_company_structure(
+    path: &Path,
+    value: &Value,
+    expected_company: Option<&ProjectSlug>,
+) -> Vec<super::_error::Finding> {
+    let mut found = super::_schema::check(value, LayerKind::Company);
+    match expected_company {
+        Some(expected) => found.extend(super::_validate::company_identity(expected, value)),
+        None if value.get("company").is_none() => found.push(super::_schema::KeyFinding::new(
+            "company",
+            FindingKind::Missing,
+            "missing; a company document names its company (`company: <name>`)",
+        )),
+        None => {}
+    }
+    if let Some(profiles) = value.get("profiles") {
+        super::_company::check_profiles_structure(profiles, &mut found);
+    }
+    found
+        .into_iter()
+        .map(|finding| super::_error::Finding {
+            document: path.to_path_buf(),
+            key: finding.key,
+            kind: finding.kind,
+            message: finding.message,
+        })
+        .collect()
+}
+
+/// The committed company settings document `bytes` of the repository rooted
+/// at `root`, converted to the company document's current schema version and
+/// rendered as [`migrate`] writes it; `None` when it is already current.
+/// Older documents whose converted shape fails structural validation (such as
+/// connectors lacking a required `handle`), as well as newer, unsupported, or
+/// unknown versions, are refused. The pre-commit hook converts the version a
+/// commit is being made from with this.
+pub fn converted_company_document(
+    root: &Path,
+    bytes: &[u8],
+) -> Result<Option<Vec<u8>>, ConfigError> {
+    let path = root.join(_company_document::COMPANY_DOCUMENT);
+    let value = parse(&path, bytes)?;
+    match version(&value, LayerKind::Company) {
+        Version::Current => Ok(None),
+        Version::Newer(found) => Err(ConfigError::NewerSchema {
+            path,
+            found,
+            current: LayerKind::Company.current_schema_version(),
+        }),
+        Version::Unsupported(found) => Err(unsupported(path, found, LayerKind::Company)),
+        Version::Unknown => Err(ConfigError::UnknownSchema { path }),
+        Version::Older(_) => {
+            let migrated = super::_migrate::upcycle(value, LayerKind::Company, None);
+            let findings = validate_company_structure(&path, &migrated, None);
+            if !findings.is_empty() {
+                return Err(ConfigError::Invalid(Findings(findings)));
+            }
+            render(&path, bytes, &migrated).map(Some)
+        }
+    }
+}
+
 /// Who converts a document on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Converter {
@@ -768,6 +835,12 @@ pub(super) fn convert(
                 None
             };
             let migrated = super::_migrate::upcycle(doc.value, layer.kind(), global.as_ref());
+            if let Layer::Company(name) = layer {
+                let findings = validate_company_structure(&path, &migrated, Some(name));
+                if !findings.is_empty() {
+                    return Err(ConfigError::Invalid(Findings(findings)));
+                }
+            }
             let revision = write(&path, &doc.bytes, &migrated)?;
             tracing::debug!(
                 event = "config_migrated",

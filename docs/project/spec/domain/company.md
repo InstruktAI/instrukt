@@ -68,9 +68,9 @@ the host catalog does not traverse remote runtime peer links to read unmounted
 guests. Runner
 owns the history files within that location and the read-only attributed host
 search under `project/instrukt/spec/feature/runner/history`; the catalog grants
-no host-side upgrade, migration or mutation, and both the membership snapshot
-and hosted-home reads refuse behind stores or older company documents rather
-than converting them.
+no host-side upgrade, migration or mutation, reading a valid older committed
+company settings document converted in memory without writing to disk and
+refusing behind stores or unsupported, newer or invalid company documents.
 
 Company membership selects which bound runtime dialogue history can admit;
 it neither selects a retention inventory nor redefines native project
@@ -197,10 +197,11 @@ snapshot, rather than opening conversation tables. This boundary follows
 
 - **Root entity:** One company's named connector declaration of a registered
   kind.
-- **Contains:** Its declared name, its registered kind (defaulting to the name
-  when omitted), its role (default `company-agent`), its admission policy
-  (`members` or `admins_only`), its session scope (`conversation` or `company`),
-  its kind-specific settings, and its connection state.
+- **Contains:** Its declared name, its required non-blank channel `handle`, its
+  optional non-blank plain-language `purpose`, its registered kind (defaulting
+  to the name when omitted), its role (default `company-agent`), its admission
+  policy (`members` or `admins_only`), its session scope (`conversation` or
+  `company`), its kind-specific settings, and its connection state.
 - **Invariants:** A connector carries messages for the one company home that
   declares it; one company home may declare multiple named connectors of the
   same kind with isolated identities and provider rate limits. Explicit

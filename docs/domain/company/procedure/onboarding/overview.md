@@ -131,12 +131,15 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree of the company repository, keeping the serving home on its reviewed
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
-   Record the company's purpose, work, people, area ownership, documented
-   service routes and access rules there. Identify every person and area owner
-   by their canonical email address — recording who owns business operations,
-   HR, accounts, and platform administration — so the company's agent routes
-   requests and escalations directly to the right person without relying on
-   first names or display names. Author company-owned facts and instructions
+   Record the company's purpose, work, each person's business function and area
+   ownership, documented service routes and access rules there. People's names
+   and canonical email addresses come automatically from the computed Company
+   Capabilities directory in committed `company.yaml`; identify every area
+   owner in company knowledge by canonical email address — recording who owns
+   business operations, HR, accounts, and platform administration — so the
+   company's agent routes requests and escalations directly to the right person
+   without duplicating the directory or relying on first names.
+   Author company-owned facts and instructions
    for the local project selection; do not copy shared manuals into it. Apply
    `general/policy/snippet-value-contract`, validate the documents,
    render/check the root entrypoint and commit the reviewed source.
@@ -162,13 +165,17 @@ onboarded company runs step 11, then step 7, then step 10.
      workspace and every token is stored.
    - Declare the connector with `instrukt config patch --company <key>
      --revision <rev>` from the revision `instrukt config get --company <key>
-     --revision` gives. For a Slack connector, the app's bot scopes include
-     `channels:read`, `groups:read` and `im:read`; when you add a scope to an
-     app already installed, the administrator reinstalls it to the workspace
-     and enters the bot token it then issues.
+     --revision` gives, supplying its required channel `handle` (such as
+     `@agent`) and optional plain-language `purpose`. For a Slack connector,
+     the app's bot scopes include `channels:read`, `groups:read` and
+     `im:read`; when you add a scope to an app already installed, the
+     administrator reinstalls it to the workspace and enters the bot token it
+     then issues.
    - Run `instrukt config validate --company <key>`; it names each token that
      is missing or blank, which you have entered and stored, and validate
-     again.
+     again. Once valid, commit `company.yaml` (with `pre-commit`-rendered
+     `AGENTS.md`) and push `main` via normal `git` so the serving checkout
+     returns to clean and CI updates `SKILL.md` on push.
 
    When the company's messaging app has no kind there, the company cannot be
    reached in its messaging yet: report that as unfinished and continue with
@@ -254,14 +261,17 @@ onboarded company runs step 11, then step 7, then step 10.
       messaging workspace; then run step 8 for it. Skip this part when the
       company's knowledge already says so.
     - **The coding assistant's app.** Declare a second connector named
-      `coder`, of the same kind as the company's messaging connector, with
+      `coder`, of the same kind as the company's messaging connector, with a
+      required channel `handle` (such as `@coder`), an optional `purpose`,
       `role: technical-coordinator`, `admit: admins_only` and `session_scope:
       company`, prepared and installed as step 5 does: its own app in the
       company's workspace, set up one action at a time with the workspace's
       administrator, and its own tokens entered in the private secret entry
-      under names of their own. Skip this part when `instrukt config get
-      --company <key> connectors.coder` shows it declared and `instrukt config
-      validate --company <key>` reports nothing for it.
+      under names of their own. After `instrukt config validate --company
+      <key>` passes, commit `company.yaml` (with `pre-commit`-rendered
+      `AGENTS.md`) and push `main` via normal `git`. Skip this part when
+      `instrukt config get --company <key> connectors.coder` shows it declared
+      and `instrukt config validate --company <key>` reports nothing for it.
 
 ## Outputs
 

@@ -13,6 +13,7 @@ mod _agents;
 mod _agents_file;
 mod _autostart;
 mod _backup;
+mod _capabilities;
 mod _channel;
 mod _company;
 mod _company_document;
@@ -63,6 +64,10 @@ pub use _backup::{
     BACKUP_KEY, BackupAdmission, BackupConfig, BackupTime, DEFAULT_BACKUP_KEEP,
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
+pub use _capabilities::{
+    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedPerson,
+    ProjectedService, committed_company_capabilities,
+};
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
 pub use _company::{Member, Members};
 pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
@@ -82,18 +87,20 @@ pub use _github_org::{GITHUB_ORG_KEY, admit_github_org};
 pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
     CompanyNameError, IdentityFinding, catalog_owner, company_identity,
+    company_key_from_repository,
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
-    bring_current, converted_project_layer, document_lock_path, init, inspect_layer, migrate,
-    parse_patch, patch, review_switch, review_target, revision, unloadable_machine_layer,
+    bring_current, converted_company_document, converted_project_layer, document_lock_path, init,
+    inspect_layer, migrate, parse_patch, patch, review_switch, review_target, revision,
+    unloadable_machine_layer,
 };
 pub use _llm::{
     DEFAULT_LLM_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig,
     MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, validate_todos_screening,
     withholds_llm, withholds_todos,
 };
-pub use _machine::{MachineMigration, PendingDocument, Uninspected, machine_migration};
+pub use _machine::{MachineMigration, PendingDocument, machine_migration};
 pub use _mcp::{
     McpClient, McpServer, McpSignIn, SignInClient, SignInIdentity, SpeakerLogin,
     admitted_address as mcp_address_admitted,
