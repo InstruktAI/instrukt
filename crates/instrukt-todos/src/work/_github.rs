@@ -9,7 +9,6 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SECONDARY_WAIT_SECONDS: i64 = 60;
 pub(super) const MAX_PAGES: usize = 500;
 
@@ -513,16 +512,27 @@ fn classify_for_gate<T>(error: GitHubError) -> instrukt_outside::Tried<T, GitHub
     }
 }
 
-pub(super) fn octocrab_builder(
-    base_uri: &str,
-) -> octocrab::Result<
-    octocrab::OctocrabBuilder<
-        octocrab::NoSvc,
-        octocrab::DefaultOctocrabBuilderConfig,
-        octocrab::NoAuth,
-        octocrab::NotLayerReady,
-    >,
-> {
+pub(super) type BaseOctocrabBuilder = octocrab::OctocrabBuilder<
+    octocrab::NoSvc,
+    octocrab::DefaultOctocrabBuilderConfig,
+    octocrab::NoAuth,
+    octocrab::NotLayerReady,
+>;
+
+pub(super) enum OctocrabBuildError {
+    InvalidBaseUri(String),
+    Transport(String),
+}
+
+impl OctocrabBuildError {
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::InvalidBaseUri(message) | Self::Transport(message) => message,
+        }
+    }
+}
+
+fn octocrab_builder(base_uri: &str) -> octocrab::Result<BaseOctocrabBuilder> {
     // octocrab already sends `X-GitHub-Api-Version: 2022-11-28` via its built-in
     // request headers; appending another via `add_header` creates a duplicate
     // comma-joined header that GitHub rejects with 400 Bad Request.
@@ -530,9 +540,6 @@ pub(super) fn octocrab_builder(
         .base_uri(base_uri)
         .map(|builder| {
             builder
-                .set_connect_timeout(Some(CONNECT_TIMEOUT))
-                .set_read_timeout(Some(REQUEST_TIMEOUT))
-                .set_write_timeout(Some(REQUEST_TIMEOUT))
                 .add_header(http::header::USER_AGENT, "instrukt".to_owned())
                 .add_header(
                     http::header::ACCEPT,
@@ -541,21 +548,34 @@ pub(super) fn octocrab_builder(
         })
 }
 
-fn build_octocrab(base_uri: &str, token: &str) -> Result<octocrab::Octocrab, GitHubError> {
+pub(super) fn build_octocrab_with(
+    base_uri: &str,
+    configure: impl FnOnce(BaseOctocrabBuilder) -> BaseOctocrabBuilder,
+) -> Result<octocrab::Octocrab, OctocrabBuildError> {
     let rt = instrukt_outside::runtime::runtime()
-        .map_err(|err| GitHubError::Unreachable(err.to_string()))?;
+        .map_err(|err| OctocrabBuildError::Transport(err.to_string()))?;
     let _guard = rt.enter();
-    let mut builder =
-        octocrab_builder(base_uri).map_err(|err| GitHubError::Unreachable(err.to_string()))?;
-    if !token.is_empty() {
-        if http::HeaderValue::from_str(&format!("Bearer {token}")).is_err() {
-            return Err(GitHubError::Unauthorized { status: 401 });
-        }
-        builder = builder.personal_token(token.to_owned());
+    let builder = octocrab_builder(base_uri)
+        .map_err(|err| OctocrabBuildError::InvalidBaseUri(err.to_string()))?;
+    let client = instrukt_outside::http::shared_no_redirect_client()
+        .map_err(|err| OctocrabBuildError::Transport(err.to_string()))?;
+    configure(builder)
+        .build_with_reqwest(client)
+        .map_err(|err| OctocrabBuildError::Transport(err.to_string()))
+}
+
+fn build_octocrab(base_uri: &str, token: &str) -> Result<octocrab::Octocrab, GitHubError> {
+    if !token.is_empty() && http::HeaderValue::from_str(&format!("Bearer {token}")).is_err() {
+        return Err(GitHubError::Unauthorized { status: 401 });
     }
-    builder
-        .build()
-        .map_err(|err| GitHubError::Unreachable(err.to_string()))
+    build_octocrab_with(base_uri, |builder| {
+        if token.is_empty() {
+            builder
+        } else {
+            builder.personal_token(token.to_owned())
+        }
+    })
+    .map_err(|err| GitHubError::Unreachable(err.into_message()))
 }
 
 pub(super) fn if_none_match_header(value: &str) -> Option<http::HeaderMap> {
@@ -629,6 +649,39 @@ fn map_octocrab_error(
         octocrab::Error::InvalidUtf8 { source, .. } => GitHubError::Decode {
             path: path.to_owned(),
             message: source.to_string(),
+        },
+        octocrab::Error::Reqwest { source, .. } => {
+            if source.is_timeout() {
+                GitHubError::Unreachable("request timed out".to_owned())
+            } else {
+                GitHubError::Unreachable(redact(&source.without_url().to_string(), token))
+            }
+        }
+        octocrab::Error::Service { source, .. } => match source.downcast::<octocrab::Error>() {
+            Ok(inner) => map_octocrab_error(*inner, method, path, now, token),
+            Err(source) => {
+                let mut current: Option<&(dyn std::error::Error + 'static)> = Some(source.as_ref());
+                while let Some(err) = current {
+                    if let Some(octocrab::Error::Reqwest {
+                        source: req_err, ..
+                    }) = err.downcast_ref::<octocrab::Error>()
+                    {
+                        if req_err.is_timeout() {
+                            return GitHubError::Unreachable("request timed out".to_owned());
+                        }
+                        let mut message = req_err.to_string();
+                        if let Some(url) = req_err.url() {
+                            message = message.replace(
+                                url.as_str(),
+                                &instrukt_outside::http::redact_url(url.as_str()),
+                            );
+                        }
+                        return GitHubError::Unreachable(redact(&message, token));
+                    }
+                    current = err.source();
+                }
+                GitHubError::Unreachable(redact(&source.to_string(), token))
+            }
         },
         other => GitHubError::Unreachable(redact(&other.to_string(), token)),
     }
@@ -849,6 +902,9 @@ pub(super) fn log(status: u16, method: &str, path: &str, started: Instant) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
 
     use super::*;
 
@@ -1029,5 +1085,76 @@ mod tests {
             scoped().app_failure(instrukt_core::github::AppError::RateLimited { until: None });
         assert!(matches!(error, GitHubError::App(_)));
         assert!(error.is_reach());
+    }
+
+    #[tokio::test]
+    async fn map_octocrab_error_classifies_reqwest_timeout_for_gate() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                .await;
+            let _ = release_rx.await;
+        });
+
+        let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
+            request_timeout: Duration::from_millis(50),
+            follow_redirects: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let crab = octocrab_builder(&format!("http://{addr}"))
+            .unwrap()
+            .build_with_reqwest(client)
+            .unwrap();
+        let response = crab._get("/slow-body").await.unwrap();
+        let err = crab.body_to_string(response).await.unwrap_err();
+        let _ = release_tx.send(());
+        server.await.unwrap();
+
+        let mapped = map_octocrab_error(err, "GET", "/slow-body", at(NOW), "ghp_secret_tok");
+        assert!(matches!(
+            classify_for_gate::<()>(mapped),
+            instrukt_outside::Tried::Unavailable(
+                instrukt_outside::Unavailable {
+                    reason: instrukt_outside::Reason::TimedOut,
+                    ..
+                },
+                _,
+            )
+        ));
+    }
+
+    #[tokio::test]
+    async fn map_octocrab_error_scrubs_url_and_redacts_token_on_reqwest_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let token = "ghp_secret_tok";
+        let client = instrukt_outside::http::shared_no_redirect_client().unwrap();
+        let crab = octocrab_builder(&format!("http://{addr}"))
+            .unwrap()
+            .build_with_reqwest(client)
+            .unwrap();
+        let err = crab
+            ._get(format!("/repos/o/r?access_token={token}"))
+            .await
+            .unwrap_err();
+
+        let mapped = map_octocrab_error(err, "GET", "/repos/o/r", at(NOW), token);
+        match mapped {
+            GitHubError::Unreachable(message) => {
+                assert!(!message.is_empty());
+                assert!(!message.contains(token));
+                assert!(!message.contains("access_token="));
+            }
+            other => panic!("expected Unreachable, got {other:?}"),
+        }
     }
 }
