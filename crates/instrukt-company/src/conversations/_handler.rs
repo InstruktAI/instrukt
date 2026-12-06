@@ -29,7 +29,7 @@ use super::_intake::InboundConversationMessage;
 use super::_outbound::{post_direct_pieces, split};
 use super::_store::{
     AttemptStatus, Conversation, TurnKey, TurnRecord, binding_key_for, clear_rejected_dispatch,
-    delete_undispatched_turn, ensure_binding, load_turn, lock, record_waiting_failure,
+    delete_undispatched_turn, ensure_binding, load_turn, lock, micros, record_waiting_failure,
     set_binding_failure,
 };
 use super::_turns::{STANDARD_ERROR_REPLY, find_recent_turn, matches_active};
@@ -717,6 +717,11 @@ impl KeyedHandler for ConversationHandler {
             scope,
         )
         .map_err(|err| err.to_string())
+    }
+
+    fn order_key(&self, payload: &[u8]) -> Option<i64> {
+        let wire: InboundConversationMessage = serde_json::from_slice(payload).ok()?;
+        Some(micros(wire.incoming.written_at))
     }
 
     fn handle(
