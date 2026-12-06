@@ -747,7 +747,7 @@ pub fn serve(home: &Home, current: &Current) {
 }
 
 /// The generation served for `home` in this process, if any.
-pub(super) fn served(home: &Home) -> Option<Arc<Admitted>> {
+pub fn served(home: &Home) -> Option<Arc<Admitted>> {
     let served = match SERVED.read() {
         Ok(served) => served,
         Err(poisoned) => poisoned.into_inner(),

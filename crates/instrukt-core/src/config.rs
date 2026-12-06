@@ -56,7 +56,7 @@ pub use _agents_file::{agents_revision, agents_value, patch_agents};
 
 pub use _admitted::{
     AdmissionError, Admitted, AdmittedCompany, AdmittedProject, AdmittedSecrets, Candidate,
-    Current, Offer, serve,
+    Current, Offer, serve, served,
 };
 pub use _autostart::{AutostartConfig, AutostartPhase, AutostartPhaseConfig};
 pub use _backup::{
