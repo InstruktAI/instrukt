@@ -84,6 +84,7 @@ can reopen that binding and take up a local unassigned claim. New placement
 requires native placement evidence. A claim held by a different session or
 computer refuses entry.
 
+<!-- planned-change:hitl-irreversibility-gate -->
 `instrukt todo update <slug> --hold --reason <reason>` sets a hold with its
 source, causal reason, time and recording session. A missing or blank reason
 is refused. Placing a second hold on an already-held todo is refused without
@@ -97,6 +98,25 @@ the current preparation and releases the todo's active execution claim so work
 stops cleanly; releasing that hold (via `--release` or removing the GitHub
 `on-hold` label) records release evidence for that preparation so build may
 proceed. `instrukt todo show` exposes the hold's reason and source.
+<!-- change:hitl-irreversibility-gate -->
+`instrukt todo update <slug> --hold --reason <reason>` sets a hold with its
+source, causal reason, time and recording session. A missing or blank reason
+is refused. Placing a second hold on an already-held todo is refused without
+pointing callers at release and leaves the recorded hold intact (hold reasons
+stay immutable under `sdlc/policy/todo-creation-discipline`).
+An automatic hold records the cause that produced it, such as a
+failed task, unresolved diagnosis, or completed preparation with
+`runner.autostart.work` disabled for the todo's kind (`project/instrukt/spec/feature/runner/work-dispatch`).
+An automatic build-entry hold is placed only when required human preparation
+approvals (PRD approval and, when enabled and classified irreversible,
+irreversibility sign-off) are already satisfied, so a todo waiting on a human
+approval gate is not prematurely placed on `on-hold`. An automatic build-entry
+hold also records a build-entry hold stamp bound to the current preparation and
+releases the todo's active execution claim so work stops cleanly; releasing that
+hold (via `--release` or removing the GitHub `on-hold` label) records release
+evidence for that preparation so build may proceed. `instrukt todo show` exposes
+the hold's reason and source.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 `instrukt todo create <slug> <content> --kind <kind> --hold --reason <reason>`
 places the same manual hold as the todo is created, in the creation's one
