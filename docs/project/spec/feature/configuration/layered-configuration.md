@@ -377,6 +377,19 @@ are not configured: a project layer that still declares `approvals` has an
 unknown-key finding at `approvals`. Credentials remain references and expanded
 values are masked in reads and findings.
 
+<!-- planned:secure-remote-nats-cluster -->
+The global messaging declaration also admits an explicit TLS-first cluster
+endpoint for connecting to a remote cluster server behind TLS termination,
+while continuing to accept existing plain cluster declarations and
+single-computer declarations with no cluster endpoint. The local server
+remains loopback-only and plain, and messaging settings remain global-only.
+A malformed, credential-bearing, or unsupported cluster endpoint declaration,
+or any messaging declaration in a project layer or company home, is a
+validation finding that `config validate` reports and `config patch` refuses
+without disclosing secret values (`sdlc/principle/design-fundamentals`, Fail
+Fast).
+<!-- /planned:secure-remote-nats-cluster -->
+
 While `runner.runtime` is configured (or the computer is a receive-only ingress)
 and the machine layer has no `nats` declaration yet, `config validate` and
 `config patch` permit recording desired `runner.runtime` configuration before
@@ -908,6 +921,18 @@ Then configuration validation reports an unknown key and configuration writes re
 And when a current-schema global configuration declares modules.todos or a current-schema project configuration declares modules.history
 Then configuration validation reports not permitted in layer and configuration writes refuse it
 ```
+
+<!-- planned:secure-remote-nats-cluster -->
+### UC-CL17: Declare an explicit TLS-first remote cluster messaging endpoint globally
+
+```gherkin
+Given an operator configures a computer's global messaging settings for a remote cluster server behind TLS termination
+When the operator declares an explicit TLS-first cluster endpoint and validates or writes the global configuration
+Then configuration accepts the declaration while continuing to accept existing plain cluster declarations and single-computer setups without a cluster endpoint
+But when a project layer or company home declares messaging settings, or the global cluster endpoint declaration is malformed, carries embedded credentials, or requests an unsupported transport
+Then validation reports the offending setting and configuration writes refuse it
+```
+<!-- /planned:secure-remote-nats-cluster -->
 
 ## Known caveats
 
