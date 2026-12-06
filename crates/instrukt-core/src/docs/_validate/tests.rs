@@ -585,3 +585,17 @@ fn pending_companion_adding_role_to_project_procedure_validates_against_declared
     .unwrap();
     assert_eq!(codes(&checked.findings), [FindingCode::RoleUndeclared]);
 }
+
+#[test]
+fn project_position_cannot_publish_a_platform_responsibility() {
+    let c = corpus(&[(
+        "docs/project/procedure/invalid.md",
+        &procedure("role: responder\nsubscriptions: ['*']\nsubscription_home: platform\n"),
+    )]);
+    let found = run(&c, &CoreWiring::default(), &[]);
+    assert_eq!(codes(&found), [FindingCode::SubscriptionReachInvalid]);
+    assert_eq!(
+        found[0].path,
+        Path::new("docs/project/procedure/invalid.md")
+    );
+}

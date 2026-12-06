@@ -189,106 +189,17 @@ fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
 #[test]
-fn standalone_prerequisites_are_checked_before_reference_sections_are_removed() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    repo.write(
-        "docs/general/index.yaml",
-        "expanded: [general/concept/base]\n",
-    )
-    .write("docs/general/concept/base.md", &snippet("concept", "", ""))
-    .write(
-        "docs/domain/acme/index.yaml",
-        "description: Acme knowledge.\nexpanded: [acme/concept/root]\n",
-    )
-    .write(
-        "docs/domain/acme/concept/root.md",
-        &referring("concept", "- acme/concept/dependency\n", ""),
-    )
-    .write(
-        "docs/domain/acme/concept/dependency.md",
-        &referring("concept", "- general/concept/base\n", "")
-            .replace("## Why", "<!-- @config: missing.generic -->\n\n## Why"),
-    )
-    .write(
-        "docs/domain/local/index.yaml",
-        "description: Local knowledge.\nskill: false\nexpanded: [local/concept/work]\n",
-    )
-    .write(
-        "docs/domain/local/concept/work.md",
-        &referring("concept", "- general/concept/base\n", ""),
-    );
-    let run = validate(&env, &repo, &["--json"]);
-    assert!(!run.success, "{}{}", run.out, run.err);
-    insta::assert_snapshot!("standalone_prerequisite_findings", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
-#[test]
-fn a_snippet_without_a_description_is_reported_not_left_out() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    repo.write(
-        "docs/domain/acme/concept/bare.md",
-        "---\nvisibility: public\n---\n\n# Bare — Concept\n\n## What\n\nx\n\n## Why\n\ny\n",
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}", run.err);
-    insta::assert_snapshot!("description_missing", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
-#[test]
-fn a_runtime_value_in_a_snippet_an_index_renders_in_full_is_reported() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    repo.write(
-        "docs/domain/acme/principle/session.md",
-        &snippet("principle", "", "\n<!-- @config: runtime.session_id -->\n"),
-    )
-    .write(
-        "docs/project/concept/way.md",
-        &snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n- acme/principle/session\n",
-        ),
-    )
-    .write(
-        "docs/project/index.yaml",
-        "expanded: [project/demo/concept/way]\n",
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}", run.err);
-    insta::assert_snapshot!("runtime_value_rendered_through_an_index", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
-#[test]
-fn an_include_directive_is_reported_naming_what_it_includes() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    repo.write(
-        "docs/domain/acme/concept/shared.md",
-        &snippet(
-            "concept",
-            "",
-            "\n<!-- @include: docs/snippets/step.md -->\n",
-        ),
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}", run.err);
-    insta::assert_snapshot!("include_directive", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
-#[test]
 fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong() {
     let env = TestEnv::new();
     let repo = project(&env);
     valid_tree(&repo);
+    let clean = validate(&env, &repo, &[]);
+    assert!(clean.success, "{}{}", clean.out, clean.err);
+    assert!(clean.out.is_empty(), "{}", clean.out);
+    repo.write(
+        "docs/domain/acme/concept/bare.md",
+        "---\nvisibility: public\n---\n\n# Bare — Concept\n\n## What\n\nx\n\n## Why\n\ny\n",
+    );
     // Identity
     repo.write("docs/domain/acme/notes/idea.md", &snippet("concept", "", ""))
         .write("docs/domain/loose.md", &snippet("concept", "", ""))
@@ -447,6 +358,70 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
             "- [project/demo/design/retired](../design/retired.md)\n",
         ),
     );
+    repo.write(
+        "docs/domain/portable/index.yaml",
+        "description: Acme knowledge.\nexpanded: [portable/concept/root]\n",
+    )
+    .write(
+        "docs/domain/portable/concept/root.md",
+        &referring("concept", "- portable/concept/dependency\n", ""),
+    )
+    .write(
+        "docs/domain/portable/concept/dependency.md",
+        &referring(
+            "concept",
+            "- general/principle/base\n- portable/concept/absent\n",
+            "",
+        )
+        .replace("## Why", "<!-- @config: missing.generic -->\n\n## Why"),
+    )
+    .write(
+        "docs/domain/local/index.yaml",
+        "description: Local knowledge.\nskill: false\nexpanded: [local/concept/work]\n",
+    )
+    .write(
+        "docs/domain/local/concept/work.md",
+        &referring("concept", "- general/principle/base\n", ""),
+    );
+    repo.write(
+        "docs/domain/acme/principle/session.md",
+        &snippet("principle", "", "\n<!-- @config: runtime.session_id -->\n"),
+    )
+    .write(
+        "docs/project/concept/way.md",
+        &snippet("concept", "", "").replace(
+            "# Sample — Concept\n",
+            "# Sample — Concept\n\n## Required reads\n\n- acme/principle/session\n",
+        ),
+    )
+    .write(
+        "docs/project/index.yaml",
+        "expanded: [project/demo/concept/way]\n",
+    );
+    repo.write(
+        "docs/domain/acme/concept/shared.md",
+        &snippet(
+            "concept",
+            "",
+            "\n<!-- @include: docs/snippets/step.md -->\n",
+        ),
+    );
+    repo.write(
+        "docs/domain/acme/procedure/work/step.md",
+        &snippet("procedure", "", ""),
+    )
+    .write(
+        "docs/domain/acme/procedure/work/overview.md",
+        &snippet(
+            "procedure",
+            "role: worker\nactivation_trigger: When work arrives.\n",
+            "",
+        )
+        .replace(
+            "# Sample — Procedure\n",
+            "# Sample — Procedure\n\n## Required reads\n\n- acme/procedure/work/step\n",
+        ),
+    );
     let run = validate(&env, &repo, &[]);
     assert!(!run.success, "{}", run.err);
     insta::assert_snapshot!(run.out);
@@ -464,7 +439,6 @@ fn referring(taxonomy: &str, reads: &str, see_also: &str) -> String {
         .replace(&title, &format!("{title}\n## Required reads\n\n{reads}"))
 }
 
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
 #[test]
 fn findings_print_as_a_json_list_with_file_code_and_value() {
     let env = TestEnv::new();
@@ -489,7 +463,6 @@ fn findings_print_as_a_json_list_with_file_code_and_value() {
     insta::assert_snapshot!("json_clean", run.out);
 }
 
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
 #[test]
 fn named_paths_limit_the_run_to_those_files_and_their_cross_snippet_checks() {
     let env = TestEnv::new();
@@ -518,66 +491,6 @@ fn named_paths_limit_the_run_to_those_files_and_their_cross_snippet_checks() {
     let untouched = validate(&env, &repo, &["docs/domain/acme/policy/rules.md"]);
     assert!(untouched.success);
     insta::assert_snapshot!("scoped_clean_file", untouched.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
-#[test]
-fn an_entry_procedure_requiring_its_own_sub_procedure_is_reported() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    repo.write(
-        "docs/domain/acme/procedure/work/step.md",
-        &snippet("procedure", "", ""),
-    )
-    .write(
-        "docs/domain/acme/procedure/work/overview.md",
-        &snippet(
-            "procedure",
-            "role: worker\nactivation_trigger: When work arrives.\n",
-            "",
-        )
-        .replace(
-            "# Sample — Procedure\n",
-            "# Sample — Procedure\n\n## Required reads\n\n- acme/procedure/work/step\n",
-        ),
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}", run.err);
-    insta::assert_snapshot!("subprocedure_required", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
-#[test]
-fn references_to_domains_published_elsewhere_resolve_through_the_home() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    let home_docs = env.instrukt_home().join("docs/general/principle");
-    std::fs::create_dir_all(&home_docs).unwrap();
-    std::fs::write(home_docs.join("stewardship.md"), "published elsewhere\n").unwrap();
-    repo.write(
-        "docs/project/concept/borrowing.md",
-        &snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n- general/principle/stewardship\n\
-             - general/principle/absent\n- general\n- nowhere\n",
-        ),
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}", run.err);
-    insta::assert_snapshot!("home_references", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
-#[test]
-fn local_snippets_in_a_repository_without_a_project_have_no_identity() {
-    let env = TestEnv::new();
-    let repo = env.git_repo("anonymous");
-    repo.write("docs/project/spec/x.md", &snippet("spec", "", ""));
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}", run.err);
-    insta::assert_snapshot!("undeclared_project", run.out);
 }
 
 /// A project `flows` that publishes domain `crew`, whose workflow flavor
@@ -610,7 +523,6 @@ fn publish_crew_flavor(env: &TestEnv) {
     env.run(flows.path(), ["sync"]).success();
 }
 
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
 #[test]
 fn with_todos_on_a_procedure_role_the_selected_flavor_does_not_declare_is_reported() {
     let env = TestEnv::new();

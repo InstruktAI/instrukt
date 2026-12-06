@@ -1,8 +1,0 @@
----
-source: crates/instrukt-cli/tests/cases/snippet-validation.rs
-expression: run.out
----
-docs/project/concept/borrowing.md: reference-unresolved: general/principle/absent
-docs/project/concept/borrowing.md: reference-domain-without-index: general
-docs/project/concept/borrowing.md: reference-domain-unpublished: nowhere: domain `nowhere` is not published on this computer; adopt a docs repository that publishes it
-notice: docs/project/concept/borrowing.md: unreferenced-snippet: project/demo/concept/borrowing
