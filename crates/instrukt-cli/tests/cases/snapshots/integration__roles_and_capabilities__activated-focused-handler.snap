@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
-assertion_line: 367
 expression: h.help()
 ---
 Context engineering for coding agents
@@ -11,6 +10,8 @@ Commands:
   status     Read computer/repository setup, adoption and publication before changing instrukt
   bugs       Park, inspect and remove known-issue dispositions for the log bug hunter
   agents     Configured profiles and expiring profile/model availability
+  company    List companies on this computer, and send replies, outreach, and progress updates for
+             company conversations
   config     Read, edit, initialize and validate `instrukt.yaml`
   docs       Validate, list and read documentation snippets
   workspace  Create, discover and continue scoped living workspaces
