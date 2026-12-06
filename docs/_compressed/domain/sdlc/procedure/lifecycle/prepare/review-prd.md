@@ -1,5 +1,5 @@
 ---
-source_sha256: 26a3828e932798b890b2fb9a33d5ae84f8b898cd43dae06748ed6da3932e7b10
+source_sha256: 7668ed09c6157ca6b45ec6845a75a374625278a1f3d4e1214116757d621540ed
 model: gemini-4-neon
 ---
 - goal = trustworthy `prd` product contract ready for human approval; judge approval carry; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
@@ -22,6 +22,7 @@ model: gemini-4-neon
 - MUST treat plausible omission as finding only when existing authority entails it; desirable addition requiring new product/business judgment = open human decision, not missing requirement.
 - MUST adjacent context deficiency -> dependency | separately scoped proposal | human-owned boundary decision, never requirement to absorb adjacent behavior.
 - NEVER demand discarded-idea ledger or reconstruct drafting transcript; retained choices justify themselves, independent re-derivation covers omissions.
+- MUST for repository todos independently judge whether PRD outcome crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or contradicted classification -> record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly (no PRD edit); classified PRD omitting one-way door, mitigation factors or rollback/recovery posture -> finding (`general/policy/leadership`).
 ## 5. Separation
 - MUST write findings citing violated preparation contract and what intake must reconsider; never rewrite PRD, decide product intent or convert evidence to requirements.
 ## 6. Approval carry

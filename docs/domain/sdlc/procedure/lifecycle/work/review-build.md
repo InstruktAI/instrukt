@@ -143,6 +143,10 @@ For this invocation:
 - Builder entries in `quality-checklist` direct attention but never
   substitute for independent review of the diff.
 
+<!-- planned:hitl-irreversibility-gate -->
+- **Post-build irreversibility check (repository todos):** Verify that the committed diff implements the prepared mitigation and rollback/recovery safeguards for classified todos, and check whether the implementation introduced a previously unseen one-way door (`general/principle/intelligence-boundaries`). When the diff crosses an unclassified one-way door, record `instrukt todo stamp {slug} --irreversible true --reason "<one-way door>"` directly so the opt-in sign-off gate stops hand-off until human sign-off (`general/policy/leadership`), and file findings when mitigation or rollback coverage is missing.
+<!-- /planned:hitl-irreversibility-gate -->
+
 ### 4. Persist the build-review result
 
 Write the complete findings to:
@@ -161,7 +165,11 @@ State the summary and verdict in your own turn output. The orchestrator reads
 `review-findings` and its bound stamp from the record. A reply or ended turn
 establishes no completion without both. Conversation access, when needed, uses
 the configured runtime conversation read instruction.
+<!-- planned-change:hitl-irreversibility-gate -->
 The reviewer writes no other artifact and makes no source change.
+<!-- change:hitl-irreversibility-gate -->
+The reviewer writes no other artifact, makes no source change, and records no other stamp beyond the verdict and any warranted `--irreversible` classification.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 ## Outputs
 

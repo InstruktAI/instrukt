@@ -1,6 +1,6 @@
 ---
-source_sha256: a9b07877e7e536185ffefcdc0bbe079db8dd08059cb066236f45d4c9f43d19f9
-model: gpt-6.2-astra
+source_sha256: d62066ad0e994253ce0ce44fab92696899e67237abbfdfbc1df99de229e53c8b
+model: gemini-4-neon
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and situation-specific shaping, preparation quality not DoD lane.
@@ -88,8 +88,9 @@ model: gpt-6.2-astra
 - MUST check code quality against conventions and tests against standards; every fallback justified by UX necessity, judge substitute on primary failure/bad input not labels ("hardening", "graceful degradation", "defensive default", "safety net", "best-effort recovery", "tolerant parsing").
 - MUST reject regex/classifier/scorer/auto-fixer on free text per `general/principle/intelligence-boundaries`: hardcoded vocabulary, meaningfulness word counts, `is_*`/`should_*` natural language predicates, rubric auto-rewriters, tests/replays/scores on docs/prompts/skills by code or staged agent sessions; if correct briefing makes task unnecessary, belongs in briefing not plan; Critical.
 - MUST classify all violations per `sdlc/procedure/lifecycle/review`.
+- MUST for repository todos independently judge whether grounded change path crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or inaccurate classification -> record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly; classified plan omitting concrete mitigation steps or rollback/recovery procedures -> finding (`general/policy/leadership`).
 ### 8. Preserve reviewer separation
-- NEVER edit plan, upstream prepare artifacts, snippets, code/tests/config/generated files; only writes complete `plan-review-findings` each pass and `plan_review` stamp.
+- NEVER edit plan, upstream prepare artifacts, snippets, code/tests/config/generated files; only writes complete `plan-review-findings` each pass, `plan_review` stamp, and an attributed `--irreversible` classification stamp when warranted by the review.
 - MUST record localized defect -> `needs_work`; drafter corrects, `todo-orchestrator` routes findings/re-review from factual ledger.
 ### 8a. Forbidden reviewer moves
 - severity/verdict arithmetic = `sdlc/procedure/lifecycle/review`, no added tiers.

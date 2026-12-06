@@ -1,6 +1,6 @@
 ---
-source_sha256: 53628d43aed1921a8f6cd08c30954d2358f66a9a40748cac16e57a53f6fbbd06
-model: gpt-6.2-astra
+source_sha256: f11c136543b9aaf15cdd0f232ca4c452f9e1aab591f987a7f641f9c093d3fec1
+model: gemini-4-neon
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
 
@@ -103,6 +103,7 @@ model: gpt-6.2-astra
 - MUST exactly one machine-readable ` ```referenced-paths ` fenced block in plan body, all expected create/modify paths one per line; anticipates, not builder allowlist; sole code-drift surface fact provider reads, prose paths not drift contract (`sdlc/policy/preparation-artifact-quality`).
 - MUST structural ratchet (`sdlc/policy/definition-of-done`) on step 2c change path: preparatory deepening meeting all five (behavior-preserving, owner-local, contract-preserving, one coherent reviewable commit, within cost cap) -> own task before behavioral task, anchored to deepened module (`sdlc/policy/substrate-anchoring`, `sdlc/principle/module-depth`); otherwise record candidate/reason for deferral processing; debt path with neither incomplete.
 - MUST verify tasks vs step 1 domain specs; nonexistent API/wrong schema field/path defective; rule in caller/adapter/runner/scheduler/shared utility/current file without established context ownership defective even correct layer.
+- MUST for repository todos (NEVER `kind: task`) re-evaluate irreversibility against grounded blast radius and concrete file/storage/contract changes (`general/principle/intelligence-boundaries`), record/update via `instrukt todo stamp {slug} --irreversible <true|false> --reason "<grounded basis>"`; classified irreversible -> include explicit mitigation steps, pre-change safeguards and concrete rollback/recovery procedures in plan (`general/policy/leadership`).
 
 ### 3b. Intelligence boundary
 

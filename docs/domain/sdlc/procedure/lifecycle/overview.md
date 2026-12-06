@@ -44,10 +44,21 @@ table.
    an approval or a `pass` recorded by the orchestrator or any writer is
    refused. Only the standing `integrator` writes `main`, and only for that
    handed-off SHA once its CI is green.
+<!-- planned-change:hitl-irreversibility-gate -->
 3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
    finalization) and the task plan (required before `task-runner` executes a
    `task` todo). Each approval is a person's decision.
+<!-- change:hitl-irreversibility-gate -->
+3. **Human-owned approval gates:** a human approves the PRD (required for
+   `feature` todos and any todo carrying a `prd` artifact before build or
+   finalization), the task plan (required before `task-runner` executes a
+   `task` todo), and — when `workflow.irreversible_sign_off` is enabled for the
+   project and a repository todo is classified irreversible — the todo's current
+   preparation before `--build-started` and `--finalize-ready` (never carried).
+   Each approval is a person's decision (`general/policy/leadership`,
+   `general/principle/trust-and-guardrails`).
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 ### Composable Primitives & Prose Routing
 
@@ -147,6 +158,7 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
 
 ### Waiting & Re-Dispatch Discipline
 
+<!-- planned-change:hitl-irreversibility-gate -->
 The runner suppresses unmentioned re-dispatch for unclaimed active todos while
 waiting on human approval of the PRD or the task plan, and suppresses all
 re-dispatch while a `--finalize-ready` handoff stands for `integrate`. When an
@@ -157,12 +169,32 @@ on anything else (a human clarification, external input, or a peer reply), keep
 the claim on your live session or place an explicit hold
 (`instrukt todo update <slug> --hold --reason "..."`) so the runner does not
 re-dispatch a fresh turn on every tick.
+<!-- change:hitl-irreversibility-gate -->
+The runner suppresses unmentioned re-dispatch for unclaimed active todos while
+waiting on human approval of the PRD, the task plan, or an irreversibility
+sign-off (once preparation is ready for build or after post-build-start
+classification), and suppresses all re-dispatch while a `--finalize-ready`
+handoff stands for `integrate`. When `gates.irreversibility_sign_off` is
+pending at build entry or hand-off, present the one-way door, mitigation
+factors, and rollback/recovery analysis clearly to the human, release your
+claim with `instrukt todo update <slug> --unclaim`, and stop — the runner wakes
+you automatically once sign-off arrives (in conversation, via a GitHub mention,
+or through a project owner's one-click removal of `needs-sign-off` on GitHub).
+When an admitted GitHub mention arrives for a bound orchestrator waiting at a
+human approval gate, the runner re-claims the todo, reuses or rolls over the
+orchestrator, and delivers that mention in its own isolated turn. When waiting
+on anything else (a human clarification, external input, or a peer reply), keep
+the claim on your live session or place an explicit hold
+(`instrukt todo update <slug> --hold --reason "..."`) so the runner does not
+re-dispatch a fresh turn on every tick.
+<!-- /planned-change:hitl-irreversibility-gate -->
 While `<slug>/work` sits idle — its candidate handed to `integrate`, the todo
 parked or held, or its work gone back to preparation — the runner reclaims the
 build output there; remove none of it yourself
 (`general/policy/shared-machine-resources`). A worktree still in its rounds of
 building, reviewing and fixing keeps its output.
 
+<!-- planned-change:hitl-irreversibility-gate -->
 An approval stamp (`--prd-approved`, `--task-approved`) records the human's
 decision as state. When the human approves in your own local conversation
 (outside a GitHub-mention turn), record it with `--by human --session` naming
@@ -172,6 +204,20 @@ this conversation:
   continue immediately — do not wait for the runner.
 - **Task (`--task-approved`):** `kind: task` has no `<slug>/work`; leave the
   claim released for scheduled `task-runner` dispatch.
+<!-- change:hitl-irreversibility-gate -->
+An approval stamp (`--prd-approved`, `--task-approved`,
+`--irreversible-sign-off`) records the human's decision as state. When the
+human approves or signs off in your own local conversation (outside a
+GitHub-mention turn), record it with `--by human --session` naming this
+conversation:
+- **Repository work (`--prd-approved`, `--irreversible-sign-off`):** inspect
+  `instrukt todo show <slug>`; if `runner.autostart.work` placed an automatic
+  build-entry hold after sign-off, stop cleanly — otherwise reclaim your claim
+  with `instrukt todo work <slug>` from `<slug>/work` (or keep it if still
+  held) and continue immediately — do not wait for the runner.
+- **Task (`--task-approved`):** `kind: task` has no `<slug>/work`; leave the
+  claim released for scheduled `task-runner` dispatch.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 ### Handling GitHub mentions
 
@@ -184,6 +230,7 @@ When a `[GitHub Mention]` turn arrives (optionally preceded by an
   change requests against the factual ledger (`instrukt todo show {slug}`), act
   within this procedure, and answer on GitHub where the person wrote using
   `instrukt todo reply {slug} --comment <comment-key> --body "<reply>"`.
+<!-- planned-change:hitl-irreversibility-gate -->
 - Before recording a gate decision from GitHub, verify that the addressed
   comment is owner-only (`owners_only=true` in the `[GitHub Mention]` header)
   and concerns the gate's current evidence digest; record via
@@ -205,6 +252,31 @@ When a `[GitHub Mention]` turn arrives (optionally preceded by an
   `instrukt todo update {slug} --unclaim` so the todo rests cleanly for the
   human or scheduled `task-runner` dispatch; after recording `--prd-approved`
   on repository work, continue immediately.
+<!-- change:hitl-irreversibility-gate -->
+- Before recording a gate decision from GitHub, verify that the addressed
+  comment is owner-only (`owners_only=true` in the `[GitHub Mention]` header)
+  and concerns the gate's current evidence digest; record via
+  `instrukt todo stamp {slug} --prd-approved|--task-approved|--irreversible-sign-off --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`
+  or `instrukt todo stamp {slug} --request-changes <prd|task|irreversibility> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`.
+  If the triggering or cited comment was edited after delivery (or a cited
+  earlier comment was not delivered in this turn's context), `todo stamp`
+  refuses without committing and prints the current admitted text (both the
+  triggering and cited texts when citing an earlier comment) with its
+  `--comment-digest <prefix>`: re-interpret those current words fresh, and
+  re-run with `--comment-digest <prefix>` only if the current text still states
+  that decision. Never record a decision from unaddressed context, a non-owner
+  comment, or stale evidence — reply on GitHub explaining why instead.
+- Never use `--by human` or `--carry-from` during a GitHub-mention turn
+  (GitHub-mention input cannot satisfy `Human statement in a session`; code
+  refuses both).
+- After answering a mention while a human approval gate remains open (or after
+  recording `--task-approved` on a `kind: task` todo), release the claim with
+  `instrukt todo update {slug} --unclaim` so the todo rests cleanly for the
+  human or scheduled `task-runner` dispatch; after recording `--prd-approved`
+  or `--irreversible-sign-off` on repository work, inspect
+  `instrukt todo show {slug}` — stop cleanly if `runner.autostart.work` placed
+  an automatic build-entry hold, otherwise continue immediately.
+<!-- /planned-change:hitl-irreversibility-gate -->
 
 When preparation completes (or build entry is attempted) while
 `runner.autostart.work` is disabled for the todo's kind, `instrukt` places an

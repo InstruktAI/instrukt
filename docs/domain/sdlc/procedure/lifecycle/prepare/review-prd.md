@@ -91,6 +91,11 @@ implementation mechanism, and concrete proof to downstream phases.
    demand a ledger of discarded ideas or reconstruct the drafting transcript;
    retained choices must justify themselves, and independent re-derivation
    covers omissions.
+
+<!-- planned:hitl-irreversibility-gate -->
+   **Irreversibility check (repository todos).** Independently judge whether the PRD's outcome crosses a one-way door whose harm reverting a commit cannot undo (`general/principle/intelligence-boundaries`). When the recorded classification is missing or contradicted by the PRD, record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly (reviewers hold stamp capability without editing the PRD), and file a finding when a classified PRD omits the one-way door, mitigation factors, or rollback/recovery posture (`general/policy/leadership`).
+<!-- /planned:hitl-irreversibility-gate -->
+
 5. Preserve reviewer separation. Write findings; do not rewrite the PRD,
    decide product intent, or turn evidence into requirements. Every finding
    cites the preparation contract it violates and states what the intake pass
