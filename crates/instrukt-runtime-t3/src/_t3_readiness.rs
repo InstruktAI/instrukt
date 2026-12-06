@@ -1705,6 +1705,31 @@ mod tests {
             "checkedAt":"2026-11-19T10:00:00.000Z","models":[]})
     }
 
+    #[test]
+    fn incomplete_claude_auth_probe_is_unavailable() {
+        let mut facts = provider("claudeAgent", "claudeAgent", true);
+        facts["status"] = json!("warning");
+        let snapshot =
+            serde_json::from_value(json!({"providers": [facts], "settings": {}})).unwrap();
+        assert!(
+            super::translate(snapshot).providers[0]
+                .unavailable_reason
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn ready_codex_with_unknown_openai_auth_is_available() {
+        let facts = provider("codex", "codex", true);
+        let snapshot =
+            serde_json::from_value(json!({"providers": [facts], "settings": {}})).unwrap();
+        assert!(
+            super::translate(snapshot).providers[0]
+                .unavailable_reason
+                .is_none()
+        );
+    }
+
     fn variable(name: &str, value: &str) -> serde_json::Value {
         json!({"name":name,"value":value,"sensitive":false})
     }
