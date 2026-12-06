@@ -498,3 +498,65 @@ impl Walk<'_> {
         self.order.push(id.clone());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn concept(path: &str, reads: &str) -> SourceFile {
+        SourceFile {
+            path: path.to_owned(),
+            text: format!(
+                "---\ndescription: A concept.\n---\n# Example — Concept\n\n## Required reads\n\n{reads}\n## What\n\n## Why\n"
+            ),
+        }
+    }
+
+    #[test]
+    fn company_closure_reports_invalid_prerequisites_in_both_source_layers() {
+        let base_path = "docs/domain/crew/concept/dependency.md";
+        let project_path = "docs/project/concept/dependency.md";
+        let base = DomainBody::parse(
+            DomainName::parse("crew").unwrap(),
+            Some("description: Crew knowledge.\n"),
+            None,
+            vec![concept(base_path, "- general/concept/outside\n")],
+        )
+        .unwrap();
+        let company = CompanyBody::parse(
+            base,
+            ProjectSlug::parse("demo").unwrap(),
+            Some("expanded: [project/demo/concept/root]\n"),
+            None,
+            vec![
+                concept(
+                    "docs/project/concept/root.md",
+                    "- project/demo/concept/dependency\n",
+                ),
+                concept(
+                    project_path,
+                    "- crew/concept/dependency\n- project/demo/concept/absent\n",
+                ),
+            ],
+        )
+        .unwrap();
+        let body = StandaloneBody::Company(Box::new(company));
+        let values = SkillValues::shipped().unwrap();
+        let Err(findings) = admit_standalone(&StandaloneRequest {
+            body: &body,
+            values: &values,
+        }) else {
+            panic!("invalid prerequisites were admitted");
+        };
+        assert_eq!(
+            findings
+                .iter()
+                .map(|f| (f.code, f.path.as_path()))
+                .collect::<Vec<_>>(),
+            [
+                (FindingCode::SkillReference, Path::new(base_path)),
+                (FindingCode::SkillReference, Path::new(project_path)),
+            ]
+        );
+    }
+}
