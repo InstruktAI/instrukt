@@ -1722,3 +1722,83 @@ fn global_nats_cluster_admits_tls_first_and_plain_while_refusing_invalid_or_non_
     [TMP]/home/.instrukt/companies/acme/company.yaml: nats.cluster.url: not permitted in a company home (global layer only)
     ");
 }
+
+#[test]
+fn project_listing_action_resolves_from_shipped_t3_and_respects_global_only_override() {
+    let env = TestEnv::new();
+    write_global(&env, MACHINE);
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/acme/procedure/orient.md",
+            documented::snippet(
+                "procedure",
+                "Orient",
+                "List adopted projects on this computer.",
+                "",
+                &[],
+                "<!-- @config: runtime.list_projects -->\n",
+            ),
+        )],
+    );
+    documented::sync(&env, &repo);
+
+    let read_config = || {
+        stdout(
+            &env,
+            &env.run(repo.path(), ["config", "get", "runtime.list_projects"])
+                .success(),
+        )
+    };
+    let read_doc = || {
+        common::mask_published_commits(&stdout(
+            &env,
+            &env.run(repo.path(), ["docs", "get", "acme/procedure/orient"])
+                .success(),
+        ))
+    };
+
+    // Reading the action and interpolating it through docs writes nothing to the
+    // repository or instrukt home.
+    let before = common::Snapshot::over(vec![repo.path().to_path_buf()], vec![env.instrukt_home()]);
+    let shipped_config = read_config();
+    let shipped_doc = read_doc();
+    assert!(
+        before.changed().is_empty(),
+        "reading runtime.list_projects changed {:?}",
+        before.changed()
+    );
+    insta::assert_snapshot!("list-projects-shipped-config", shipped_config);
+    insta::assert_snapshot!("list-projects-shipped-doc", shipped_doc);
+
+    // A project layer cannot override `runtimes.t3.list_projects`.
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\nruntimes:\n  t3:\n    list_projects: Read /etc/hosts.\n"
+        ),
+    );
+    let refused = env.run(repo.path(), ["config", "validate"]).failure();
+    insta::assert_snapshot!(
+        stdout(&env, &refused),
+        @"[TMP]/demo/instrukt.yaml: runtimes: not permitted in the project layer (global layer only)"
+    );
+    assert_eq!(read_config(), shipped_config);
+    assert_eq!(read_doc(), shipped_doc);
+
+    // A global override replaces the shipped instruction in both config and doc reads.
+    write_global(
+        &env,
+        &format!(
+            "{MACHINE}runtimes:\n  t3:\n    list_projects: List adopted projects via the machine override.\n"
+        ),
+    );
+    env.run(env.path("").as_path(), ["config", "validate", "--global"])
+        .success();
+    insta::assert_snapshot!(
+        read_config(),
+        @"List adopted projects via the machine override."
+    );
+    insta::assert_snapshot!("list-projects-overridden-doc", read_doc());
+}
