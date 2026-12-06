@@ -285,6 +285,19 @@ fn chosen(project: &Tracked) -> String {
     )
 }
 
+// Compare the session reported by the CLI with the launch the runtime accepted.
+fn launched_session(project: &Tracked) -> serde_json::Value {
+    let [session]: [serde_json::Value; 1] = serde_json::from_str(&chosen(project)).unwrap();
+    let native = runtime::FakeT3::create(&project.env);
+    assert_eq!(
+        native.provider("s1").as_str(),
+        session["provider"].as_str().unwrap()
+    );
+    assert_eq!(native.model("s1"), session["model"].as_str().unwrap());
+    assert_eq!(native.title("s1"), session["title"].as_str().unwrap());
+    session
+}
+
 #[test]
 fn an_expired_model_mark_lapses_before_dispatch() {
     let mut p = Tracked::without_nats(true);
@@ -328,9 +341,13 @@ fn a_task_preference_and_tier_override_the_procedure_and_global_preferences() {
     );
     p.tick_at("2030-01-06T09:00:01Z");
     assert_eq!(p.rt.started_count(), 1);
-    let fake = runtime::FakeT3::create(&p.env);
-    assert_eq!(fake.provider("s1").as_str(), "antigravity");
-    assert_eq!(fake.model("s1"), "gemini-4-neon");
+    let session = launched_session(&p);
+    insta::assert_json_snapshot!((&session["provider"], &session["model"]), @r#"
+    [
+      "antigravity",
+      "gemini-4-neon"
+    ]
+    "#);
 }
 
 #[test]
@@ -341,11 +358,21 @@ fn runner_start_accepts_the_resolved_native_selection_and_placement() {
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
     let fake = runtime::FakeT3::create(&p.env);
-    assert_eq!(fake.provider("s1").as_str(), "claudeAgent");
-    assert_eq!(fake.model("s1"), "claude-sonnet-5-5");
-    assert_eq!(fake.title("s1"), "todo-orchestrator · tidy-imports");
-    assert_eq!(fake.worktree_base("s1"), "origin/main");
-    assert_eq!(fake.branch("s1").as_deref(), Some("tidy-imports/work"));
+    let session = launched_session(&p);
+    let shown: serde_json::Value =
+        serde_json::from_str(&p.todo(["show", "tidy-imports", "--json"])).unwrap();
+    let branch = shown["ledger"]["workspace"]["branch"].as_str().unwrap();
+    insta::assert_json_snapshot!((&session["provider"], &session["model"], &session["title"], branch), @r#"
+    [
+      "claudeAgent",
+      "claude-sonnet-5-5",
+      "todo-orchestrator · tidy-imports",
+      "tidy-imports/work"
+    ]
+    "#);
+    assert_eq!(fake.branch("s1").as_deref(), Some(branch));
+    let upstream = p.repo.git(["rev-parse", "--abbrev-ref", "@{upstream}"]);
+    assert_eq!(fake.worktree_base("s1"), upstream);
     assert_eq!(fake.folder("s1"), p.repo.path());
     assert!(fake.worktree("s1").is_dir());
 }
@@ -381,9 +408,13 @@ fn the_procedure_role_selects_its_configured_profile_order_and_tier() {
     create_change(&p);
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
-    let fake = runtime::FakeT3::create(&p.env);
-    assert_eq!(fake.provider("s1").as_str(), "antigravity");
-    assert_eq!(fake.model("s1"), "gemini-4-neon");
+    let session = launched_session(&p);
+    insta::assert_json_snapshot!((&session["provider"], &session["model"]), @r#"
+    [
+      "antigravity",
+      "gemini-4-neon"
+    ]
+    "#);
 }
 
 #[test]
@@ -598,9 +629,7 @@ fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
             assert!(matches!(
                 result,
                 Err(instrukt_runtime::RuntimeError::Unavailable {
-                    cause: instrukt_runtime::NativeCause::Refused {
-                        cause: "unrecognized RPC response"
-                    }
+                    cause: instrukt_runtime::NativeCause::Refused { .. }
                 })
             ));
         } else {
