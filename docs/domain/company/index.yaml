@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
+description: Hosting, migrating, onboarding, and connecting services for companies
+skill: false
+compression: everything
+expanded: []
+listed:
+  - company/procedure/onboarding/service-connection
+  - company/procedure/onboarding/services/overview

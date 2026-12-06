@@ -246,7 +246,7 @@ fn declared(pending: bool) -> instrukt_core::index::GlobalIndex {
         ""
     };
     serde_yaml_ng::from_str(&format!(
-        "schema_version: 3\nsnippets:\n- id: general/procedure/company-assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: general\n  path: general/procedure/company-assistance.md\n  source_project: demo\n  role: company-agent\n{delivered_by}"
+        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n{delivered_by}"
     ))
     .unwrap()
 }
@@ -291,8 +291,8 @@ fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_as
         None,
         [
             instrukt_core::docs::SourceFile {
-                path: "docs/general/procedure/company-assistance.md".to_owned(),
-                text: include_str!("../../../../docs/general/procedure/company-assistance.md")
+                path: "docs/domain/company/procedure/assistance.md".to_owned(),
+                text: include_str!("../../../../docs/domain/company/procedure/assistance.md")
                     .to_owned(),
             },
             instrukt_core::docs::SourceFile {

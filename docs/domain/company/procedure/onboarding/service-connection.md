@@ -7,9 +7,9 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/commits](../../../policy/commits.md)
-- [general/policy/snippet-value-contract](../../../policy/snippet-value-contract.md)
-- [general/policy/onboarding](../../../policy/onboarding.md)
+- [general/policy/commits](../../../../general/policy/commits.md)
+- [general/policy/snippet-value-contract](../../../../general/policy/snippet-value-contract.md)
+- [general/policy/onboarding](../../../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -63,9 +63,9 @@ repository.
    `instrukt docs render --check`, and commit the change in that worktree.
    Write no address, login or connection state into them: the company's agent
    works from these documents and from what `instrukt mcp list` shows it
-   (`general/procedure/company-assistance`).
+   (`company/procedure/assistance`).
 3. **Discover each service's remote MCP server and auth mode.**
-   - Check `general/procedure/company/onboarding/services/overview`: when a
+   - Check `company/procedure/onboarding/services/overview`: when a
      guide exists for the service, read it alongside this procedure for the
      service's endpoint convention, OAuth client settings, and one-time vendor
      administrator handoffs.
@@ -96,7 +96,7 @@ repository.
          return address via `instrukt mcp clients`, register that return
          address at the vendor (applying any vendor-specific client settings in
          the service's guide under
-         `general/procedure/company/onboarding/services/overview`), and
+         `company/procedure/onboarding/services/overview`), and
          then reference it via `sign_in.client_ref`. As a company agent in an
          admin DM, do not invent secrets or touch global config — tell the
          admin cleanly that the platform operator must register a host OAuth
@@ -157,7 +157,7 @@ repository.
      redirected stdin; never ask for secrets in conversation, commit them, or
      print them (`sdlc/policy/security-awareness`).
    - **Vendor-specific admin approval:** where a service has a guide under
-     `general/procedure/company/onboarding/services/overview`, complete any
+     `company/procedure/onboarding/services/overview`, complete any
      one-time vendor administrator approval it names (such as trusting a shared
      OAuth Client ID in the company's workspace admin console) so people do not
      hit unverified-app or policy blocks on their one-time sign-in.
@@ -221,5 +221,5 @@ repository.
 
 ## See Also
 
-- [general/procedure/company/onboarding/overview](overview.md)
-- [general/procedure/company/onboarding/services/overview](services/overview.md)
+- [company/procedure/onboarding/overview](overview.md)
+- [company/procedure/onboarding/services/overview](services/overview.md)
