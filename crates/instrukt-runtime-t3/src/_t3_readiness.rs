@@ -1705,6 +1705,23 @@ mod tests {
             "checkedAt":"2026-11-19T10:00:00.000Z","models":[]})
     }
 
+    #[test]
+    fn incomplete_claude_auth_probe_is_unavailable() {
+        let mut facts = provider("claudeAgent", "claudeAgent", true);
+        facts["status"] = json!("warning");
+        let facts = serde_json::from_value(facts).unwrap();
+        assert_eq!(
+            super::unavailable(&facts).as_deref(),
+            Some("Claude authentication probe failed or incomplete")
+        );
+    }
+
+    #[test]
+    fn ready_codex_with_unknown_openai_auth_is_available() {
+        let facts = serde_json::from_value(provider("codex", "codex", true)).unwrap();
+        assert_eq!(super::unavailable(&facts), None);
+    }
+
     fn variable(name: &str, value: &str) -> serde_json::Value {
         json!({"name":name,"value":value,"sensitive":false})
     }
