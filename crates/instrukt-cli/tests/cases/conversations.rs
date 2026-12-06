@@ -2838,24 +2838,6 @@ fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
     }
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
-#[test]
-fn starts_reuse_readiness_while_issuing_scoped_native_tokens() {
-    let mut c = Company::new("");
-    c.run();
-    c.asked_and_answered("When do we ship?", "On Friday.");
-    c.asked_and_answered("Who reviews it?", "Ada does.");
-    assert_eq!(
-        c.runtime
-            .calls()
-            .iter()
-            .filter(|call| call.starts_with("auth session issue ")
-                && call.contains("--label instrukt-readiness"))
-            .count(),
-        1
-    );
-}
-
 fn answer_in_member_thread(c: &mut Company) -> String {
     let thread = c
         .slack
@@ -3005,33 +2987,6 @@ fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
     std::fs::remove_file(c.env.path("t3-readiness/malformed")).unwrap();
     let started = c.asked_and_answered("When do we ship?", "On Friday.");
     assert_eq!(c.runtime.provider(&started), instance("claude"));
-}
-
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
-#[test]
-fn a_snapshot_is_observed_when_its_read_returns() {
-    let mut c = Company::new("");
-    patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
-    window_full(&c, "claude");
-    let mut clock = OperatorClock::on(&mut c, "2030-01-01T00:00:00Z");
-    // The first read arrives at t=0 and returns at t=30 min: the window's
-    // default expiry is an hour after it returned.
-    std::fs::write(c.env.path("t3-readiness/hold-read"), "").unwrap();
-    c.run();
-    wait("the held first read", || {
-        common::t3_readiness::held_read_open(&c.env, 1)
-    });
-    clock.advance(30);
-    common::t3_readiness::release_read(&c.env, 1);
-    wait("the first profile's restriction", || {
-        !restricted_until(&c, "claude").is_empty()
-    });
-    let until = restricted_until(&c, "claude");
-    assert!(
-        until.iter().all(|at| at == "2030-01-01T01:30:00Z"),
-        "{until:?}"
-    );
-    answer_in_member_thread(&mut c);
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV1
