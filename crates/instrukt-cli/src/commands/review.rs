@@ -180,8 +180,7 @@ fn record(args: RecordArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         caller: caller(ctx, &config)?,
     };
     let clock = ctx.clock.clone();
-    let env = crate::wiring::environment(ctx)?;
-    let recorded = review::record(&ctx.home, &env, &project, &request, None, &|| clock.now())?;
+    let recorded = review::record(&ctx.home, &project, &request, &|| clock.now())?;
     ctx.out.line(&format!(
         "recorded {} version {}: {} {} {}",
         recorded.head,
