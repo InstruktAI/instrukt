@@ -1414,3 +1414,314 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         stderr(&env, &proj_refused)
     );
 }
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL17
+#[test]
+fn global_nats_cluster_admits_tls_first_and_plain_while_refusing_invalid_or_non_global() {
+    let env = TestEnv::new();
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    write_global(
+        &env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+        ),
+    );
+
+    // 1. Single-computer global setup omitting `nats.cluster` validates cleanly at schema_version 13.
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+
+    // Explicit TLS-first cluster endpoint is accepted on both atomic patch and validate.
+    let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let got_tls = env
+        .run(
+            env.home(),
+            ["config", "get", "--global", "nats.cluster.url"],
+        )
+        .success();
+    assert_eq!(stdout(&env, &got_tls).trim(), "tls://nats.example.test:443");
+
+    // Existing plain cluster endpoint continues to be accepted.
+    let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "nats:\n  cluster:\n    url: nats://cluster.example.test:4222\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let got_plain = env
+        .run(
+            env.home(),
+            ["config", "get", "--global", "nats.cluster.url"],
+        )
+        .success();
+    assert_eq!(
+        stdout(&env, &got_plain).trim(),
+        "nats://cluster.example.test:4222"
+    );
+
+    // Omitting `nats.cluster` again keeps single-computer mode valid.
+    let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            "nats:\n  cluster: null\n",
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+
+    // 2. Global schema for `nats.cluster.url` publishes the updated pattern and description.
+    let schema_out = env
+        .run(
+            env.home(),
+            ["config", "schema", "--global", "nats.cluster.url", "--json"],
+        )
+        .success();
+    let schema_json: serde_json::Value =
+        serde_json::from_slice(&schema_out.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(schema_json, @r#"
+    {
+      "type": "string",
+      "pattern": "^(?:nats|tls)://(?:[^/@:?#\\[\\]\\\\<>^|\\s\\u0000-\\u001F\\u007F-\\u009F]+|\\[(?:(?:[0-9A-Fa-f]{1,4}:){6}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|::(?:[0-9A-Fa-f]{1,4}:){5}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){4}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:)?[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){3}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,2}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){2}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,3}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}:(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}|(?:(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})?::)\\]):(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$",
+      "description": "The shared cluster NATS server address: plain `nats://<host>:<port>` or explicit TLS-first `tls://<host>:<port>` (with certificate and hostname verification and no downgrade), without credentials, path, query, or fragment."
+    }
+    "#);
+
+    // 3. Refusals on global `nats.local.url` and `nats.cluster.url` via both atomic patch
+    //    (file left byte-identical) and validate, without echoing credentials or rejected values.
+    let valid_global_bytes = std::fs::read(&global_path).unwrap();
+    let valid_rev = Revision::of(&valid_global_bytes).to_string();
+    let mut refusal_transcript = String::new();
+    let invalid_global_cases = [
+        (
+            "local-tls",
+            "nats:\n  local:\n    url: tls://127.0.0.1:4222\n",
+        ),
+        (
+            "missing-port",
+            "nats:\n  cluster:\n    url: tls://nats.example.test\n",
+        ),
+        (
+            "zero-port",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:0\n",
+        ),
+        (
+            "path",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443/path\n",
+        ),
+        (
+            "query",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443?k=v\n",
+        ),
+        (
+            "fragment",
+            "nats:\n  cluster:\n    url: tls://nats.example.test:443#frag\n",
+        ),
+        (
+            "https-scheme",
+            "nats:\n  cluster:\n    url: https://nats.example.test:443\n",
+        ),
+        (
+            "credentials",
+            "nats:\n  cluster:\n    url: tls://user:supersecret@nats.example.test:443\n",
+        ),
+    ];
+    for (label, patch_yaml) in invalid_global_cases {
+        let patch_fail = env
+            .run(
+                env.home(),
+                [
+                    "config",
+                    "patch",
+                    "--global",
+                    "--revision",
+                    &valid_rev,
+                    "--yaml",
+                    patch_yaml,
+                ],
+            )
+            .failure();
+        assert_eq!(
+            std::fs::read(&global_path).unwrap(),
+            valid_global_bytes,
+            "refused patch ({label}) must leave global instrukt.yaml byte-identical"
+        );
+        write_global(
+            &env,
+            &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{patch_yaml}"),
+        );
+        let validate_fail = env
+            .run(env.home(), ["config", "validate", "--global"])
+            .failure();
+        std::fs::write(&global_path, &valid_global_bytes).unwrap();
+        refusal_transcript.push_str(&format!(
+            "=== {label} ===\npatch:\n{}validate:\n{}",
+            stderr(&env, &patch_fail),
+            stdout(&env, &validate_fail)
+        ));
+    }
+
+    // 4. `nats` is refused in project layers and company homes on both patch and validate.
+    let repo = project(
+        &env,
+        "app",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\nmodules: {{todos: false}}\n"
+        ),
+    );
+    let proj_path = repo.path().join("instrukt.yaml");
+    let proj_before = std::fs::read(&proj_path).unwrap();
+    let proj_rev = Revision::of(&proj_before).to_string();
+    let proj_patch_fail = env
+        .run(
+            repo.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &proj_rev,
+                "--yaml",
+                "nats:\n  cluster:\n    url: tls://nats.example.test:443\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&proj_path).unwrap(), proj_before);
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\nmodules: {{todos: false}}\nnats:\n  cluster:\n    url: tls://nats.example.test:443\n"
+        ),
+    );
+    let proj_val_fail = env.run(repo.path(), ["config", "validate"]).failure();
+    refusal_transcript.push_str(&format!(
+        "=== project-layer ===\npatch:\n{}validate:\n{}",
+        stderr(&env, &proj_patch_fail),
+        stdout(&env, &proj_val_fail)
+    ));
+
+    env.run(env.home(), ["config", "init", "--company", "acme"])
+        .success();
+    let company_path = env.instrukt_home().join("companies/acme/company.yaml");
+    let company_before = std::fs::read(&company_path).unwrap();
+    let company_rev = Revision::of(&company_before).to_string();
+    let company_patch_fail = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--company",
+                "acme",
+                "--revision",
+                &company_rev,
+                "--yaml",
+                "nats:\n  cluster:\n    url: tls://nats.example.test:443\n",
+            ],
+        )
+        .failure();
+    assert_eq!(std::fs::read(&company_path).unwrap(), company_before);
+    let mut company_with_nats = String::from_utf8(company_before.clone()).unwrap();
+    company_with_nats.push_str("nats:\n  cluster:\n    url: tls://nats.example.test:443\n");
+    std::fs::write(&company_path, company_with_nats).unwrap();
+    let company_val_fail = env
+        .run(env.home(), ["config", "validate", "--company", "acme"])
+        .failure();
+    refusal_transcript.push_str(&format!(
+        "=== company-home ===\npatch:\n{}validate:\n{}",
+        stderr(&env, &company_patch_fail),
+        stdout(&env, &company_val_fail)
+    ));
+
+    insta::assert_snapshot!(refusal_transcript, @"
+    === local-tls ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.local.url: expected nats://127.0.0.1:<port>
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.local.url: expected nats://127.0.0.1:<port>
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === missing-port ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === zero-port ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === path ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === query ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === fragment ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === https-scheme ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === credentials ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    validate:
+    [TMP]/home/.instrukt/instrukt.yaml: nats.cluster.url: expected nats://<host>:<port> or tls://<host>:<port> without credentials, path, query, or fragment
+    [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+    === project-layer ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/app/instrukt.yaml: nats.cluster.url: not permitted in the project layer (global layer only)
+    validate:
+    [TMP]/app/instrukt.yaml: nats.cluster.url: not permitted in the project layer (global layer only)
+    === company-home ===
+    patch:
+    instrukt: refused; nothing was written: [TMP]/home/.instrukt/companies/acme/company.yaml: nats.cluster.url: not permitted in a company home (global layer only)
+    validate:
+    [TMP]/home/.instrukt/companies/acme/company.yaml: nats.cluster.url: not permitted in a company home (global layer only)
+    ");
+}
