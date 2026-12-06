@@ -24,6 +24,10 @@ runtime:
     If no scheduler is available, report that prerequisite.
   look_around: >-
     Discover conversations in the supplied scope through the available conversation tools.
+  list_projects: >-
+    List the projects registered on this computer through the available runtime tools,
+    keeping only adopted instrukt repositories with their root paths and project slugs;
+    write nothing and query no other computer.
   steer: >-
     Deliver the supplied direction through the target's supported input boundary.
     Report when the target can only queue it for a later turn.
