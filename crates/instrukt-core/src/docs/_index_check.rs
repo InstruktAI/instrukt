@@ -146,6 +146,10 @@ pub(super) trait Snippets {
     /// required reads, each bare-domain read standing for that domain's
     /// `expanded` set with its closure.
     fn closure(&mut self, id: &SnippetId) -> Result<BTreeSet<SnippetId>, DocsError>;
+    /// The lens through which snippet versions are read.
+    fn lens(&self) -> super::Lens<'_> {
+        super::Lens::Current
+    }
 }
 
 /// The existing index admission rules over checkout facts already read by a
@@ -191,6 +195,10 @@ struct CheckoutSnippets<'a> {
 }
 
 impl Snippets for CheckoutSnippets<'_> {
+    fn lens(&self) -> super::Lens<'_> {
+        self.lens
+    }
+
     fn pending(&self, id: &SnippetId) -> Option<bool> {
         let snippet = self.corpus.snippet(id)?;
         match snippet.view(self.lens) {
@@ -393,6 +401,29 @@ impl Index<'_, '_> {
             );
         }
         for id in &listed {
+            if let Some(super::View::Visible { version, .. }) = self
+                .corpus
+                .snippet(id)
+                .map(|snippet| snippet.view(snippets.lens()))
+            {
+                let entry = &version.frontmatter().entry;
+                if entry.activation_trigger.is_some() {
+                    self.finding(
+                        FindingCode::IndexListedTriggered,
+                        format!(
+                            "listed: {id} declares activation_trigger and renders automatically under Triggered procedures; remove it from listed"
+                        ),
+                    );
+                }
+                if !entry.subscriptions.is_empty() {
+                    self.finding(
+                        FindingCode::IndexListedSubscribed,
+                        format!(
+                            "listed: {id} declares subscriptions and is runner-activated via Configured Responsibilities; remove it from listed"
+                        ),
+                    );
+                }
+            }
             for root in &expanded {
                 if root == id || snippets.closure(root)?.contains(id) {
                     self.finding(
@@ -510,6 +541,32 @@ pub(super) fn shown_value(value: &serde_yaml_ng::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docs::{Lens, SourceFile};
+    use crate::ids::TodoSlug;
+
+    fn procedure_source(path: &str, frontmatter: &str) -> SourceFile {
+        SourceFile {
+            path: path.to_owned(),
+            text: format!(
+                "---\ndescription: A procedure.\n{frontmatter}---\n\n# Sample — Procedure\n\n## Goal\n\nDo work.\n"
+            ),
+        }
+    }
+
+    fn domain_findings(
+        sources: Vec<SourceFile>,
+        index_yaml: &str,
+        lens: Lens<'_>,
+    ) -> Vec<FindingCode> {
+        let corpus = Corpus::from_sources(None, None, sources);
+        let position = Position::Domain(DomainName::parse("acme").unwrap());
+        let indexes = BTreeMap::new();
+        position_index_findings_in_lens(&corpus, &position, index_yaml, &indexes, lens)
+            .unwrap()
+            .into_iter()
+            .map(|finding| finding.code)
+            .collect()
+    }
 
     #[test]
     fn an_index_belongs_to_the_position_at_whose_root_it_sits() {
@@ -544,5 +601,88 @@ mod tests {
                 .contains(&"description")
         );
         assert!(!allowed_keys(&Position::General).contains(&"description"));
+    }
+
+    #[test]
+    fn listed_rejects_procedures_declaring_activation_trigger_or_subscriptions() {
+        let index = "description: Acme.\nlisted: [acme/procedure/run]\n";
+
+        let triggered = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "activation_trigger: When work starts.\n",
+            )],
+            index,
+            Lens::Current,
+        );
+        assert_eq!(triggered, [FindingCode::IndexListedTriggered]);
+
+        let subscribed = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "role: runner\nsubscription_home: project\nsubscriptions: ['acme.events.*']\n",
+            )],
+            index,
+            Lens::Current,
+        );
+        assert_eq!(subscribed, [FindingCode::IndexListedSubscribed]);
+
+        let both = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "role: runner\nactivation_trigger: When work starts.\nsubscriptions: ['acme.events.*']\n",
+            )],
+            index,
+            Lens::Current,
+        );
+        assert_eq!(
+            both,
+            [
+                FindingCode::IndexListedTriggered,
+                FindingCode::IndexListedSubscribed,
+            ]
+        );
+    }
+
+    #[test]
+    fn listed_allows_role_only_procedures_and_expanded_allows_triggered_procedures() {
+        let role_only = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/worker.md",
+                "role: worker\n",
+            )],
+            "description: Acme.\nlisted: [acme/procedure/worker]\n",
+            Lens::Current,
+        );
+        assert_eq!(role_only, []);
+
+        let expanded_triggered = domain_findings(
+            vec![procedure_source(
+                "docs/domain/acme/procedure/run.md",
+                "activation_trigger: When work starts.\n",
+            )],
+            "description: Acme.\nexpanded: [acme/procedure/run]\n",
+            Lens::Current,
+        );
+        assert_eq!(expanded_triggered, []);
+    }
+
+    #[test]
+    fn target_lens_companion_adding_activation_trigger_is_rejected_in_listed() {
+        let slug = TodoSlug::parse("add-trigger").unwrap();
+        let sources = vec![
+            procedure_source("docs/domain/acme/procedure/run.md", "role: worker\n"),
+            procedure_source(
+                "docs/domain/acme/procedure/run.add-trigger.md",
+                "role: worker\nactivation_trigger: When work starts.\n",
+            ),
+        ];
+        let index = "description: Acme.\nlisted: [acme/procedure/run]\n";
+
+        assert_eq!(domain_findings(sources.clone(), index, Lens::Current), []);
+        assert_eq!(
+            domain_findings(sources, index, Lens::Target(&slug)),
+            [FindingCode::IndexListedTriggered]
+        );
     }
 }

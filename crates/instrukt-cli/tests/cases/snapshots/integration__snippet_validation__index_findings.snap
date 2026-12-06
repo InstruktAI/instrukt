@@ -7,6 +7,8 @@ docs/domain/acme/index.yaml: index-shape-invalid: compression: - baseline is not
 docs/domain/acme/index.yaml: index-shape-invalid: skill: not a boolean
 docs/domain/acme/index.yaml: index-description-missing: description
 docs/domain/acme/index.yaml: index-id-foreign: expanded: general/policy/top is not of docs/domain/acme/
+docs/domain/acme/index.yaml: index-listed-triggered: listed: acme/procedure/work/overview declares activation_trigger and renders automatically under Triggered procedures; remove it from listed
+docs/domain/acme/index.yaml: index-listed-subscribed: listed: acme/procedure/listen declares subscriptions and is runner-activated via Configured Responsibilities; remove it from listed
 docs/domain/acme/policy/index.yaml: index-nested
 docs/domain/invalid-skill/index.yaml: index-shape-invalid: skill: not a boolean
 docs/general/index.yaml: index-key-not-allowed: bundles
@@ -24,8 +26,6 @@ docs/project/index.yaml: index-key-not-allowed: skill
 docs/project/index.yaml: index-shape-invalid: compression: broad is not a compression scope
 docs/project/index.yaml: index-shape-invalid: expanded: not a list of ids
 notice: docs/domain/acme/policy/rules.md: unreferenced-snippet: acme/policy/rules
-notice: docs/domain/acme/procedure/listen.md: unreferenced-snippet: acme/procedure/listen
-notice: docs/domain/acme/procedure/work/overview.md: unreferenced-snippet: acme/procedure/work/overview
 notice: docs/general/policy/top.md: unreferenced-snippet: general/policy/top
 notice: docs/project/adr/0049-choice.md: unreferenced-snippet: project/demo/adr/0049-choice
 notice: docs/project/design/retired.md: unreferenced-snippet: project/demo/design/retired
