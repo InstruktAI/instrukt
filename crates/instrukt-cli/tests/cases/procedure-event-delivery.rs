@@ -1622,12 +1622,8 @@ fn checkout_free_platform_standing_activates_in_home_platform_dir_and_excludes_r
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED17
-#[test]
-fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_replay_and_rejection()
-{
+fn pending_mention_pair() -> (crate::fixtures::flavor::Tracked, u64, u64) {
     use crate::fixtures::flavor::{REPOSITORY, Tracked};
-    use instrukt_core::state_db::rusqlite::Connection;
 
     let project = Tracked::new(true);
     project.todo([
@@ -1641,7 +1637,6 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
     // First tick dispatches the orchestrator `s1` and reflects the issue.
     project.tick();
     assert_eq!(project.rt.started_count(), 1);
-    let native_s1 = project.rt.native_id("s1");
     let issue_num = project.github.issues(REPOSITORY)[0]["number"]
         .as_u64()
         .unwrap();
@@ -1657,8 +1652,7 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         "Prior collaborator context before the mention.",
     );
 
-    // Seed two collaborator mentions + one regular `recovery` notification on `s1`,
-    // and make the first send lose its acknowledgment (uncertain send).
+    // Two admitted mentions share the thread but must not share a turn.
     project.github.seed_comment(
         REPOSITORY,
         issue_num,
@@ -1673,6 +1667,17 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         "OWNER",
         "@instruktai-author second mention body",
     );
+    (project, issue_num, m2_comment_id)
+}
+
+// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED17
+#[test]
+fn github_mention_delivery_isolates_envelopes_and_preserves_identity_across_retry_and_replay() {
+    use crate::fixtures::flavor::REPOSITORY;
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let (project, _issue_num, m2_comment_id) = pending_mention_pair();
+    let native_s1 = project.rt.native_id("s1");
     let github_base = project.github.url();
     let redact_delivered_mention = |raw: &str| -> String {
         let boundary = instrukt_runner::github_mention::extract_boundary(raw)
@@ -1767,7 +1772,7 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         .unwrap();
     assert_eq!(m2_pending, 1);
 
-    // (c) Uncertain-send retry reuses the IDENTICAL persisted `dispatch_command_id` and `selected_content`.
+    // Uncertain-send retry reuses the IDENTICAL persisted `dispatch_command_id` and `selected_content`.
     project.tick();
     let (m1_after_retry_state, m1_after_retry_cmd, m1_after_retry_content): (String, String, String) = db
         .query_row(
@@ -1797,21 +1802,8 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         redact_delivered_mention(&m1_delivered_text)
     );
 
-    // (f) F-1: Edit mention 2 on GitHub WHILE it is still `pending` behind mention 1;
-    // delayed delivery must refresh and deliver the current edited text, not the stale snapshot!
-    project.github.edit_comment(
-        REPOSITORY,
-        m2_comment_id,
-        "@instruktai-author second mention EDITED while pending",
-    );
-
-    // Let mention 1 enter `run_A`, and arm `reject-next-command` so mention 2 (selected
-    // immediately after mention 1 enters) exercises `CommandPreviouslyRejected` first!
+    // The next mention can take the waiting slot only after mention 1 enters.
     project.rt.consume("s1");
-    project
-        .rt
-        .fake()
-        .flag(&format!("{native_s1}.reject-next-command"), true);
     project.tick();
     let run_a: String = db
         .query_row(
@@ -1821,67 +1813,30 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         )
         .unwrap();
     assert!(!run_a.is_empty());
-
-    // (e) `CommandPreviouslyRejected`: mention 2 was selected and rejected on its first
-    // receipt (`reject-next-command` stored a rejected receipt and returned lost ack).
-    let (m2_id, m2_cmd_1, m2_content_1): (String, String, String) = db
+    let (m2_id, m2_cmd_2, m2_content): (String, String, String) = db
         .query_row(
-            "SELECT input_id, dispatch_command_id, selected_content
-             FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1",
+            "SELECT input_id, dispatch_command_id, selected_content FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1 AND state='accepted'",
             [&native_s1],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    let m2_boundary_1 = instrukt_runner::github_mention::extract_boundary(&m2_content_1)
+    assert_ne!(m2_id, m1_id);
+    let m2_boundary_2 = instrukt_runner::github_mention::extract_boundary(&m2_content)
         .unwrap()
         .to_owned();
-
-    // Next tick retries `m2_cmd_1` → T3 returns PREVIOUSLY_REJECTED → runner refreshes & rotates cmd + boundary!
-    project.tick();
-    let (m2_state_after_reject, m2_cmd_2, m2_content_2): (String, String, String) = db
-        .query_row(
-            "SELECT state, dispatch_command_id, selected_content
-             FROM runtime_inputs WHERE session=?1 AND input_id=?2",
-            [&native_s1, &m2_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(m2_state_after_reject, "selected");
-    assert_ne!(
-        m2_cmd_2, m2_cmd_1,
-        "CommandPreviouslyRejected must rotate dispatch_command_id"
-    );
-    let m2_boundary_2 = instrukt_runner::github_mention::extract_boundary(&m2_content_2)
-        .unwrap()
-        .to_owned();
-    assert_ne!(
-        m2_boundary_2, m2_boundary_1,
-        "CommandPreviouslyRejected must rotate envelope boundary"
-    );
-
-    // Following tick sends with rotated `m2_cmd_2` and succeeds!
-    project.tick();
-    let m2_final_state: String = db
-        .query_row(
-            "SELECT state FROM runtime_inputs WHERE session=?1 AND input_id=?2",
-            [&native_s1, &m2_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(m2_final_state, "accepted");
     let m2_delivered_text = read_t3_messages()
         .into_iter()
         .find(|m| m["id"].as_str() == Some(m2_cmd_2.as_str()))
-        .expect("m2 must land in T3 under its rotated dispatch_command_id")["text"]
+        .unwrap()["text"]
         .as_str()
         .unwrap()
         .to_owned();
     insta::assert_snapshot!(
-        "ped17-mention-2-edited-while-pending",
+        "ped17-mention-2-delivered",
         redact_delivered_mention(&m2_delivered_text)
     );
 
-    // Let mention 2 enter `run_B`, edit mention 2 AGAIN before replay (`F-1`), then interrupt `run_B`!
+    // Let mention 2 enter its own run, then edit it before interrupted replay.
     project.rt.consume("s1");
     project.tick();
     let run_b: String = db
@@ -1892,6 +1847,7 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         )
         .unwrap();
     assert!(!run_b.is_empty());
+    assert_ne!(run_a, run_b);
 
     project.github.edit_comment(
         REPOSITORY,
@@ -1899,7 +1855,7 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         "@instruktai-author second mention EDITED before interrupted replay",
     );
 
-    // (d) Interrupted-turn replay: fail the send before reaching T3 so we verify BOTH
+    // Interrupted-turn replay: fail the send before reaching T3 so we verify BOTH
     // fresh dispatch_command_id + rotated boundary + refreshed text AND observation.reference == replayed_run rejection.
     project.rt.set_status("s1", "interrupted");
     project.rt.fake().flag("send-failure", true);
@@ -1978,13 +1934,144 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         redact_delivered_mention(replayed_msg["text"].as_str().unwrap())
     );
 
-    // (g) F-1 withdrawal while pending: handle removed before delayed delivery closes
+    project.rt.consume("s1");
+    project.tick();
+    let (state, entered_run): (String, String) = db
+        .query_row(
+            "SELECT state, entered_run FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "entered");
+    assert_ne!(entered_run, run_b);
+}
+
+#[test]
+fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_inputs() {
+    use crate::fixtures::flavor::REPOSITORY;
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let (project, issue_num, m2_comment_id) = pending_mention_pair();
+    let native_s1 = project.rt.native_id("s1");
+    let github_base = project.github.url();
+    let redact_delivered_mention = |raw: &str| -> String {
+        let boundary = instrukt_runner::github_mention::extract_boundary(raw)
+            .expect("delivered mention must end on a random hex boundary token");
+        raw.replace(boundary, "<boundary>")
+            .replace(&github_base, "http://github.test")
+    };
+    let read_t3_messages = || -> Vec<serde_json::Value> {
+        let t: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json"))).unwrap(),
+        )
+        .unwrap();
+        t["messages"].as_array().cloned().unwrap_or_default()
+    };
+    let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+    project.tick();
+    let m1_id: String = db
+        .query_row(
+            "SELECT input_id FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1 AND state='accepted'",
+            [&native_s1],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    // Edit mention 2 on GitHub WHILE it is still `pending` behind mention 1;
+    // delayed delivery must refresh and deliver the current edited text, not the stale snapshot!
+    project.github.edit_comment(
+        REPOSITORY,
+        m2_comment_id,
+        "@instruktai-author second mention EDITED while pending",
+    );
+
+    // Let mention 1 enter `run_A`, and arm `reject-next-command` so mention 2 (selected
+    // immediately after mention 1 enters) exercises `CommandPreviouslyRejected` first!
+    project.rt.consume("s1");
+    project
+        .rt
+        .fake()
+        .flag(&format!("{native_s1}.reject-next-command"), true);
+    project.tick();
+    let run_a: String = db
+        .query_row(
+            "SELECT entered_run FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m1_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!run_a.is_empty());
+
+    // `CommandPreviouslyRejected`: mention 2 was selected and rejected on its first
+    // receipt (`reject-next-command` stored a rejected receipt and returned lost ack).
+    let (m2_id, m2_cmd_1, m2_content_1): (String, String, String) = db
+        .query_row(
+            "SELECT input_id, dispatch_command_id, selected_content
+             FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1",
+            [&native_s1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    insta::assert_snapshot!(
+        "ped17-mention-2-edited-while-pending",
+        redact_delivered_mention(&m2_content_1)
+    );
+    let m2_boundary_1 = instrukt_runner::github_mention::extract_boundary(&m2_content_1)
+        .unwrap()
+        .to_owned();
+
+    // Next tick retries `m2_cmd_1` → T3 returns PREVIOUSLY_REJECTED → runner refreshes & rotates cmd + boundary!
+    project.tick();
+    let (m2_state_after_reject, m2_cmd_2, m2_content_2): (String, String, String) = db
+        .query_row(
+            "SELECT state, dispatch_command_id, selected_content
+             FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(m2_state_after_reject, "selected");
+    assert_ne!(
+        m2_cmd_2, m2_cmd_1,
+        "CommandPreviouslyRejected must rotate dispatch_command_id"
+    );
+    let m2_boundary_2 = instrukt_runner::github_mention::extract_boundary(&m2_content_2)
+        .unwrap()
+        .to_owned();
+    assert_ne!(
+        m2_boundary_2, m2_boundary_1,
+        "CommandPreviouslyRejected must rotate envelope boundary"
+    );
+
+    // Following tick sends with rotated `m2_cmd_2` and succeeds!
+    project.tick();
+    let m2_final_state: String = db
+        .query_row(
+            "SELECT state FROM runtime_inputs WHERE session=?1 AND input_id=?2",
+            [&native_s1, &m2_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(m2_final_state, "accepted");
+    let m2_delivered_text = read_t3_messages()
+        .into_iter()
+        .find(|m| m["id"].as_str() == Some(m2_cmd_2.as_str()))
+        .expect("m2 must land in T3 under its rotated dispatch_command_id")["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(m2_delivered_text, m2_content_2);
+    assert_eq!(
+        redact_delivered_mention(&m2_delivered_text),
+        redact_delivered_mention(&m2_content_1)
+    );
+
+    // Withdrawal while pending: handle removed before delayed delivery closes
     // the retained row as `failed` without directing the agent.
-    // Drain the replayed turn and any recovery nudge queued during the interrupted tick.
-    for _ in 0..3 {
-        project.rt.consume("s1");
-        project.tick();
-    }
+    // Drain the accepted second mention before admitting the next pair.
+    project.rt.consume("s1");
+    project.tick();
     let _m3_id = project.github.seed_comment(
         REPOSITORY,
         issue_num,
@@ -2036,7 +2123,7 @@ fn github_mention_delivery_isolates_envelopes_reuses_uncertain_id_rotates_on_rep
         "withdrawn pending mention must not deliver to the runtime"
     );
 
-    // (h) F-2: Todo placed on `--hold` while its live orchestrator holds the claim
+    // Todo placed on `--hold` while its live orchestrator holds the claim
     // must NOT receive a queued pending mention when the waiting slot clears!
     let _m5_id = project.github.seed_comment(
         REPOSITORY,
