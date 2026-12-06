@@ -1,9 +1,10 @@
 ---
 source_sha256: 8bf490d06ad9ddceb9229e3ad4f51b29f43fa6c8790a48bfe6741eee69f34a6a
-model: gpt-6.2-sol
+model: gpt-6.2-astra
 ---
 - MUST default to human-readable prose in observable agent exchanges -- observability and intervention.
-- compression = only information changing receiver's next action; MAY enable only with explicit human authorization for specific exchange | verified agent-only channel no human observer where economy genuinely outweighs legibility.
+- compression = only information changing receiver's next action.
+- MAY enable compression only with explicit human authorization for specific exchange | agent-only channel with no human observer where economy genuinely outweighs legibility.
 - MUST reliably reconstruct meaning; NEVER sacrifice clarity for shortest message; correction loops | human asks what's happening -> expand immediately and stay expanded.
 - NEVER emit acknowledgment-only, echo or pure narration regardless of register.
 - protocol levels/markers/rules = Agent Shorthand spec.
