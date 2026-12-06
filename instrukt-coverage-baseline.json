@@ -14,7 +14,7 @@
       "UC-BN2": 3
     },
     "project/instrukt/spec/feature/company/conversations": {
-      "UC-CV1": 11
+      "UC-CV1": 9
     },
     "project/instrukt/spec/feature/configuration/configuration-editing": {
       "UC-CE1": 5,
