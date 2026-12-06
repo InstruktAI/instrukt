@@ -838,6 +838,11 @@ pub(crate) fn effective_value(
     if let Some(project) = project {
         overlay(&mut value, &_schema::defaults(LayerKind::Project));
         overlay(&mut value, &_schema::permitted(project, LayerKind::Project));
+    } else if let Some(modules) = value.get_mut("modules").and_then(Value::as_mapping_mut) {
+        // Outside an adopted project, `modules.todos` is effectively off so
+        // unadopted / global-only reads and general docs `@config: modules.todos`
+        // resolve cleanly to `false` rather than missing-key errors.
+        modules.insert(Value::String("todos".into()), Value::Bool(false));
     }
     Ok(value)
 }
@@ -1000,6 +1005,23 @@ mod tests {
             None,
         );
         assert!(!cfg.module_enabled(Module::Todos).unwrap());
+    }
+
+    #[test]
+    fn unadopted_and_global_only_reads_resolve_modules_todos_to_false() {
+        let cfg = config(
+            &format!("schema_version: {}\n", super::super::GLOBAL_SCHEMA_VERSION),
+            None,
+        );
+        assert_eq!(
+            cfg.get(Some("modules.todos"), &Env::default()).unwrap(),
+            Value::Bool(false)
+        );
+        let offline = OfflineDefaults::from_project_bytes(None).unwrap();
+        assert_eq!(
+            offline.get(Some("modules.todos"), &Env::default()).unwrap(),
+            Value::Bool(false)
+        );
     }
 
     #[test]
