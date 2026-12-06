@@ -138,6 +138,7 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
     scope (with its full prose written to `skills/<x>/references/<path>.md` and
     referenced from its unit heading), or in full prose inside `SKILL.md`
     otherwise (`project/instrukt/spec/feature/publication/compressed-units`).
+<!-- planned-change:reject-activated-procedures-in-index-listed -->
   - Every other selected own document — `listed` entries, every delivered
     procedure of the domain carrying `activation_trigger` (whether named in
     `index.yaml` or discovered in the domain's procedures), and their
@@ -151,6 +152,21 @@ domain's `index.yaml` and delivered domain documents, with these domain rules:
     full in `SKILL.md`) by its `references/<path>.md` path with its
     `when: <trigger>` cue (matching `project/instrukt/spec/feature/publication/agent-entrypoints`
     without duplicating a procedure listed in both).
+<!-- change:reject-activated-procedures-in-index-listed -->
+  - Every other selected own document — `listed` entries, every delivered
+    procedure of the domain carrying `activation_trigger` (discovered in the
+    domain's procedures), and their transitive own required reads not already
+    held in full in prose inside `SKILL.md` — is written 1-to-1 to
+    `skills/<x>/references/<path>.md`, where `<path>` is the document's path
+    within the domain (for example `erpnext/procedure/prove-native-effect` maps
+    to `references/procedure/prove-native-effect.md`).
+  - `SKILL.md` lists each `listed` document by its `references/<path>.md` path
+    and description, and lists each triggered procedure (not already held in
+    full in `SKILL.md`) by its `references/<path>.md` path with its
+    `when: <trigger>` cue (matching `project/instrukt/spec/feature/publication/agent-entrypoints`;
+    position-index validation rejects triggered procedures in `listed` under
+    `project/instrukt/spec/feature/docs/position-index`).
+<!-- /planned-change:reject-activated-procedures-in-index-listed -->
   - Local-runner event subscriptions (`subscriptions`) are excluded from
     domain skills; no Configured Responsibilities section is emitted
     (`project/instrukt/spec/domain/runner`).

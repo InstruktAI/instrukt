@@ -274,6 +274,9 @@ index or schema file, and never a finding of validation.
   - Every id it names is a delivered snippet of its own position, `general`'s
     index included.
   - No `listed` id is already in the closure of `expanded`.
+<!-- planned:reject-activated-procedures-in-index-listed -->
+  - No `listed` id names a procedure declaring `activation_trigger` or `subscriptions`.
+<!-- /planned:reject-activated-procedures-in-index-listed -->
   - One per position; never nested.
 - **Identifier:** its position.
 - **Lifecycle:** authored with the position; absent for a domain that chooses

@@ -104,6 +104,10 @@ names the `index.yaml`, the key and the offending value.
 | an index names an id of another position, `general`'s among them |
 | an `agents` key has invalid provider-name syntax; `index-agent-invalid` explains the syntax |
 | a `listed` id is already in the closure of `expanded`; the finding names the `expanded` id whose closure carries it |
+<!-- planned:reject-activated-procedures-in-index-listed -->
+| a `listed` id names a procedure declaring `activation_trigger`; `index-listed-triggered` directs removing it from `listed` because it renders automatically under Triggered procedures |
+| a `listed` id names a procedure declaring `subscriptions`; `index-listed-subscribed` directs removing it from `listed` because subscribed procedures are runner-activated and surfaced under Configured Responsibilities |
+<!-- /planned:reject-activated-procedures-in-index-listed -->
 | an `index.yaml` sits anywhere but a position's root |
 
 ### Notices
@@ -117,6 +121,7 @@ A notice is reported with its file and code and never fails the run.
 
 ## Use cases
 
+<!-- planned-change:reject-activated-procedures-in-index-listed -->
 ### UC-PI1: A publisher learns what their index cannot say before publishing
 
 ```gherkin
@@ -129,6 +134,21 @@ And a listed snippet that the expanded snippets already bring in is reported, na
 And an index outside every position root is reported with its path
 And the run reports failure while any of these remains
 ```
+<!-- change:reject-activated-procedures-in-index-listed -->
+### UC-PI1: A publisher learns what their index cannot say before publishing
+
+```gherkin
+Given a developer has written the index of a position they publish in a project or company repository
+When they validate the project's documentation
+Then every key the position does not allow, every id that names no delivered snippet, every malformed provider name, and every unrecognized compression scope is reported with the index and the offending value
+And an id of another position is reported, whichever position's index names it, `general`'s included
+And a domain's index without a description is reported
+And a listed snippet that the expanded snippets already bring in is reported, naming the expanded snippet that brings it
+And a listed procedure declaring `activation_trigger` or `subscriptions` is reported, naming the index, `listed`, and the offending procedure
+And an index outside every position root is reported with its path
+And the run reports failure while any of these remains
+```
+<!-- /planned-change:reject-activated-procedures-in-index-listed -->
 
 ### UC-PI2: A publisher is told a domain has no index
 
