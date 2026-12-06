@@ -30,7 +30,7 @@ Keep every position's ambient set (`index.yaml` selections and procedure `activa
 
 4. **Earn every `activation_trigger`.** Give a procedure an `activation_trigger` only when an agent must recognize on its own that the procedure applies from what a user asks or from a situation it meets. Every trigger adds an ambient line to every session that loads its position (`general/policy/snippet-value-contract`), so it names that exact moment and nothing wider. A procedure reached only through a workflow, a dispatcher, or another procedure is reached through that starter and carries no `activation_trigger`.
 
-5. **Renew units and verify ambient budget.** Adding or promoting a snippet into an ambient set requires independent review (`general/policy/documentation-discipline`). Run `instrukt docs validate`, `instrukt docs units`, `instrukt docs budget`, and `instrukt docs render --check` before committing.
+5. **Renew units and verify ambient budget.** Adding or promoting a snippet into an ambient set requires independent review (`general/policy/documentation-discipline`). Run `instrukt docs validate`, `instrukt docs units`, `instrukt docs budget`, and a read-only check through `instrukt docs render` (see its built-in help for check mode) before committing.
 
 ## Outputs
 

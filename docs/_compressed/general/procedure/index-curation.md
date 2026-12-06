@@ -1,5 +1,5 @@
 ---
-source_sha256: a6e00078a1eadd1202ecefa35f1632266ff4c171656dd2b344e1821bfe383ab1
+source_sha256: c89c3a27fe5ece5f4255f7699a2801a21618a73b9079bf34cf93b5715edf8288
 model: antigravity
 ---
 - goal = keep every position's ambient set (`index.yaml` selections and `activation_trigger` cues) minimal (`general/policy/snippet-value-contract`).
@@ -12,5 +12,5 @@ model: antigravity
 2. project baselines (`docs/project/index.yaml`) = `expanded` for what every agent landing in repo needs every run; `listed` only for extension-point fills and rare ambient pointers; leave rest out for `instrukt docs index`; rendering owned by `general/policy/agent-artifact-governance`.
 3. project extension points = if general procedure must vary per project, declare fixed name and purpose in general procedure (single owner), carry no project-specific content, instruct reading fill (`general/policy/referencing-doc-snippets`), report when absent; project fill uses declared name and is listed in `docs/project/index.yaml` (`listed` if only that procedure needs, `expanded` only if all agents every run).
 4. `activation_trigger` = add ONLY when agent must self-recognize procedure from user intent or situation; names that exact moment and nothing wider; NEVER for procedures reached only via workflow, dispatcher or another procedure.
-5. ambient additions/promotions require independent review (`general/policy/documentation-discipline`); MUST run `instrukt docs validate`, `instrukt docs units`, `instrukt docs budget`, `instrukt docs render --check` before commit.
+5. ambient additions/promotions require independent review (`general/policy/documentation-discipline`); MUST run `instrukt docs validate`, `instrukt docs units`, `instrukt docs budget`, and read-only check mode of `instrukt docs render` (see its help) before commit.
 - recovery = on closure overlap or budget overrun, demote non-ambient entries out of `index.yaml` or tighten triggers before committing.
