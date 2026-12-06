@@ -157,16 +157,15 @@ struct Expansion {
 }
 
 impl Expansion {
-    /// The ids rendered in full or listed so far: a triggered procedure
-    /// among them is not listed again.
-    fn shown<'s>(&'s self, listed: &'s [Listing]) -> BTreeSet<&'s SnippetId> {
+    /// The ids rendered in full so far: a triggered procedure among them is
+    /// not listed again.
+    fn shown(&self) -> BTreeSet<&SnippetId> {
         self.order
             .iter()
             .filter_map(|entry| match entry {
                 Entry::InFull(snippet) => Some(&snippet.id),
                 Entry::Named(_) => None,
             })
-            .chain(listed.iter().map(|l| &l.id))
             .collect()
     }
 }
@@ -237,7 +236,7 @@ impl Rendering<'_> {
             self.expand(index.expanded(), file, &mut expansion)?;
             listed = self.listings(index.listed(), file, &mut expansion)?;
         }
-        let shown: BTreeSet<SnippetId> = expansion.shown(&listed).into_iter().cloned().collect();
+        let shown: BTreeSet<SnippetId> = expansion.shown().into_iter().cloned().collect();
         let triggered = self.triggered(|e| global_of(e, &general), &shown);
         // A global file heads its listing lines with their command
         // (`project/instrukt/spec/feature/publication/agent-entrypoints`).
@@ -328,7 +327,7 @@ impl Rendering<'_> {
         let index_file = "docs/project/index.yaml";
         self.expand(project_index.expanded(), index_file, &mut expansion)?;
         let listed = self.listings(project_index.listed(), index_file, &mut expansion)?;
-        let shown: BTreeSet<SnippetId> = expansion.shown(&listed).into_iter().cloned().collect();
+        let shown: BTreeSet<SnippetId> = expansion.shown().into_iter().cloned().collect();
         let triggered = self.triggered(|e| self.local(e), &shown);
         let units = expansion.units > 0;
         let mut blocks = Vec::new();
