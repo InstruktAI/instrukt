@@ -1,6 +1,6 @@
 ---
-source_sha256: 77c2341cac96d4e9399f190ddaa7fa62ebc9475dcc84013efda4e835998f29ec
-model: gpt-6.2-sol
+source_sha256: b49075f31ce572a36a22d26ad0502aff6f8decdf0dca43e3c947a97edaea2ab1
+model: gpt-6.2-astra
 ---
 ## Referencing upstream intent
 
@@ -113,7 +113,7 @@ model: gpt-6.2-sol
 
 ## Delivery and review awareness
 
-- PRD owns observable outcomes; architecture owns technical reconciliation; MUST plan name delivering task per outcome and architecture constraint, concrete deliverable each task; unless project opts out under `sdlc/policy/testing`, name scenario-bound test for task binding scenario under project testing contract.
+- PRD owns observable outcomes; architecture owns technical reconciliation; MUST plan name delivering task per outcome and architecture constraint, concrete deliverable each task; unless project opts out under `sdlc/policy/testing`, name scenario-bound test for task delivering scenario; internal change -> admitted owner-level proof or why no additional test warranted.
 - NEVER preparation prescribe log records/runtime delivery evidence (runtime log judgment integrator after activation); PRD mechanism-free no DoD-implications block.
 - MUST changed operation caller waits on -> plan state per caller what waits for, shared resources operation holds and who else holds them, whether outcome arrives within deadline (`sdlc/policy/code-quality-practices`, Concurrency); plan review check before build, build review check code against it.
 - MUST plan state and review verify task composition on shared surface; any two tasks changing | newly calling same function/predicate/record read together in applied order: after both land each still meets scenario.
