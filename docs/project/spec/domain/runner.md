@@ -363,10 +363,9 @@ The pre-deletion behavioral-extraction answer is supplied through the separate
 retention handoff below; retention owns neither its collector nor its stores.
 
 The runner also owns encrypted home backup and guarded restore for a computer's
-instrukt home (`project/instrukt/spec/feature/runner/home-backup`), distinct
-from company's single-company container export and import
-(`project/instrukt/spec/domain/company`,
-`project/instrukt/spec/feature/company/company-containers`). It does not own
+instrukt home (`project/instrukt/spec/feature/runner/home-backup`), which also
+carries `~/.instrukt/` when moving a single-company guest between host boxes
+(`project/instrukt/design/architecture/company-hosting`). It does not own
 global `backup` configuration schema or entry validation (configuration), workspace lifecycle
 or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
 `instrukt status` rendering (publication).

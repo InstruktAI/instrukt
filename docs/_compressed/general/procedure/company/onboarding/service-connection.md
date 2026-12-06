@@ -1,11 +1,11 @@
 ---
-source_sha256: c8e0851cdb16eacc1a2251da3016b1a868613d53c6d596b842419603735bbd20
-model: gpt-6.2-sol
+source_sha256: e3d0f558f3ca9e9d12649f3d9c6fc7ef1004ad631d2ee472f2169181f548762c
+model: gemini-4-neon
 ---
 ## Required reads
-- [general/policy/commits](../../policy/commits.md)
-- [general/policy/snippet-value-contract](../../policy/snippet-value-contract.md)
-- [general/policy/onboarding](../../policy/onboarding.md)
+- [general/policy/commits](../../../policy/commits.md)
+- [general/policy/snippet-value-contract](../../../policy/snippet-value-contract.md)
+- [general/policy/onboarding](../../../policy/onboarding.md)
 ## Scope and preconditions
 - goal = company agent reaches each service with remote MCP server; company documents name services and uses.
 - eligible callers = platform operator agent on host outside company-agent session (initial onboarding | maintenance, full `--company <name>`, global `mcp_clients`, `instrukt secrets` access, operator at hand for host/secret commands outside any session) | company agent answering verified workspace admin in DM with platform-framed envelope `admin=true` and `direct=true`.
@@ -20,13 +20,13 @@ model: gpt-6.2-sol
 - MUST write services and uses under `docs/` in separate worktree, serving home checkout stays on reviewed default branch (`general/policy/commits`); follow `general/policy/snippet-value-contract` (self-contained current truth, present tense, no history); run `instrukt docs render` / `instrukt docs render --check`, commit there.
 - NEVER write address, login or connection state in docs; company agent uses docs and `instrukt mcp list` (`general/procedure/company-assistance`).
 3. Discover remote server and auth mode
-- MUST check `general/procedure/company-onboarding/services/overview`; read existing service guide alongside procedure for endpoint convention, OAuth client settings, one-time vendor admin handoffs.
+- MUST check `general/procedure/company/onboarding/services/overview`; read existing service guide alongside procedure for endpoint convention, OAuth client settings, one-time vendor admin handoffs.
 - MUST use Official MCP Registry (`https://registry.modelcontextprotocol.io/v0.1/servers`) and current vendor docs to find official remote Streamable HTTP MCP URL; registry discovery lead only, never substitutes vendor docs (`general/principle/grounding`); no remote server -> note why not directly connectable and continue.
 - MUST run `instrukt mcp discover <url> --json` against remote URL, probe RFC 9728 / RFC 8414 / OIDC metadata live.
 - Bucket A (`registration_supported: true`) = Dynamic Client Registration; MUST declare `speaker_login: sign-in` without client entry.
 - Bucket B (`registration_supported: false`) = pre-registered OAuth client; MUST run `instrukt mcp clients --json` for shared global `mcp_clients.<name>` whose pinned `issuer` exactly matches authorization server in `discover`'s `authorization_servers`, never vendor name alone.
 - MUST on exact match reference `sign_in.client_ref: <name>` -- inherit verified host client without vendor registration.
-- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer`, `id`, optional `secret` referencing `~/.instrukt/secrets.env`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `general/procedure/company-onboarding/services/overview`, references via `sign_in.client_ref`.
+- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer`, `id`, optional `secret` referencing `~/.instrukt/secrets.env`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `general/procedure/company/onboarding/services/overview`, references via `sign_in.client_ref`.
 - MUST company agent in admin DM on no match tell admin operator must register host OAuth client once for authorization server before attachment; NEVER invent secrets or touch global config.
 - missing `iss_parameter_supported` = explicit acceptance of `sign_in.accept_return_without_issuer: true` required.
 - `openid_provider: false` requires `sign_in.identity` (platform operator only); MUST admin DM stop before patch and tell admin operator must connect because operator-trusted identity endpoint required.
@@ -46,7 +46,7 @@ model: gpt-6.2-sol
 - MUST apply `instrukt config patch --company <name> --revision <rev>`; declare exposure `accept_return_without_issuer: true` only after operator/admin informed of exposure accepts it (`general/policy/leadership`).
 7. Complete one-time vendor admin approval and secrets
 - MUST operator only store host/company values via `instrukt secrets set` (without `--company` for host `mcp_clients`, with `--company <name>` for company-only) from `--from-file` or redirected stdin; NEVER ask in conversation, commit or print (`sdlc/policy/security-awareness`).
-- MUST complete any one-time vendor admin approval named in service guide under `general/procedure/company-onboarding/services/overview` -- avoid unverified-app/policy blocks on one-time sign-in.
+- MUST complete any one-time vendor admin approval named in service guide under `general/procedure/company/onboarding/services/overview` -- avoid unverified-app/policy blocks on one-time sign-in.
 8. Validate home
 - MUST run `instrukt config validate --company <name>` -- this computer's own config and secrets only, never another computer.
 9. Prove

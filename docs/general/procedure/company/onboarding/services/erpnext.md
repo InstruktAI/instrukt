@@ -7,19 +7,19 @@ visibility: public
 
 ## Required reads
 
-- [general/procedure/company-onboarding/services/overview](overview.md)
+- [general/procedure/company/onboarding/services/overview](overview.md)
 
 ## Goal
 
 Connect a company's ERPNext site into the company's `mcp` declarations through
-`general/procedure/company-onboarding/service-connection` so every person in the
+`general/procedure/company/onboarding/service-connection` so every person in the
 company operates ERPNext under their own ERPNext login (`speaker_login:
 sign-in`) matching their canonical email address.
 
 ## Preconditions
 
 - The preconditions of
-  `general/procedure/company-onboarding/service-connection` hold (platform
+  `general/procedure/company/onboarding/service-connection` hold (platform
   operator session, or verified company administrator direct message).
 - The company's ERPNext site runs Frappe v16 or later with the built-in MCP
   server enabled (`System Settings > AI Agents > Enable MCP`, per [Frappe's MCP
@@ -48,9 +48,9 @@ sign-in`) matching their canonical email address.
    across companies. Run discovery (`instrukt mcp discover`), ingress
    verification, `speaker_login: sign-in` declaration, validation,
    company-knowledge recording, and proof through
-   `general/procedure/company-onboarding/service-connection`.
+   `general/procedure/company/onboarding/service-connection`.
 3. **Verify per-person role enforcement on proof.** During proof under
-   `general/procedure/company-onboarding/service-connection`, each person signs
+   `general/procedure/company/onboarding/service-connection`, each person signs
    in with the ERPNext user account matching their canonical messaging workspace
    email; the site's MCP server applies that user's ERPNext permissions on every
    tool call ([Frappe's MCP
@@ -85,13 +85,13 @@ sign-in`) matching their canonical email address.
   ([Frappe's MCP
   guide](https://docs.frappe.io/framework/guides-integration/mcp)). If they
   signed in under a different ERPNext account, end their sign-in per
-  `general/procedure/company-onboarding/service-connection`
+  `general/procedure/company/onboarding/service-connection`
   (`instrukt mcp sign-out`) so their next request signs in under the matching
   email.
 
 ## See Also
 
-- [general/procedure/company-onboarding/overview](../overview.md)
-- [general/procedure/company-onboarding/service-connection](../service-connection.md)
+- [general/procedure/company/onboarding/overview](../overview.md)
+- [general/procedure/company/onboarding/service-connection](../service-connection.md)
 - https://docs.frappe.io/framework/guides-integration/mcp
 - https://docs.frappe.io/framework/oauth2

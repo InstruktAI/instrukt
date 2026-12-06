@@ -7,12 +7,12 @@ visibility: public
 
 ## Required reads
 
-- [general/procedure/company-onboarding/services/overview](overview.md)
+- [general/procedure/company/onboarding/services/overview](overview.md)
 
 ## Goal
 
 Connect a company's Google Drive over MCP through
-`general/procedure/company-onboarding/service-connection` so every person in the
+`general/procedure/company/onboarding/service-connection` so every person in the
 company reaches Drive under their own Google Workspace account
 (`speaker_login: sign-in`), matching the canonical email address their messaging
 workspace shows for them.
@@ -20,7 +20,7 @@ workspace shows for them.
 ## Preconditions
 
 - The preconditions of
-  `general/procedure/company-onboarding/service-connection` hold (platform
+  `general/procedure/company/onboarding/service-connection` hold (platform
   operator session, or verified company administrator direct message).
 - Each person who will use Google Drive through the company's agent holds a
   Google Workspace account under the canonical email address shown in their
@@ -32,7 +32,7 @@ workspace shows for them.
 
 1. **Apply the Google Auth Platform AI-agent setting during client
    registration.** Follow
-   `general/procedure/company-onboarding/service-connection` to resolve Google
+   `general/procedure/company/onboarding/service-connection` to resolve Google
    Drive's remote Streamable HTTP MCP URL, probe it with `instrukt mcp discover`,
    and attach or register the host OAuth client. When the platform operator
    creates or updates the Google OAuth client in `Google Auth Platform >
@@ -55,7 +55,7 @@ workspace shows for them.
    ingress checks, `speaker_login: sign-in` declaration, validation,
    company-knowledge recording (including any company document-mapping
    conventions), and proof through
-   `general/procedure/company-onboarding/service-connection`. Each person's
+   `general/procedure/company/onboarding/service-connection`. Each person's
    Drive visibility and write access inherit their Google Workspace account's
    permissions and data governance controls ([Google's Drive MCP configuration
    guide](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)).
@@ -85,7 +85,7 @@ workspace shows for them.
   Drive MCP configuration
   guide](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)).
 - **A person signed in with the wrong Google account.** End their sign-in per
-  `general/procedure/company-onboarding/service-connection`
+  `general/procedure/company/onboarding/service-connection`
   (`instrukt mcp sign-out`) and have them sign in again with the Google
   Workspace account matching their canonical messaging workspace email.
 - **A person can sign in but cannot view or write a folder.** Google Drive
@@ -94,7 +94,7 @@ workspace shows for them.
 
 ## See Also
 
-- [general/procedure/company-onboarding/overview](../overview.md)
-- [general/procedure/company-onboarding/service-connection](../service-connection.md)
+- [general/procedure/company/onboarding/overview](../overview.md)
+- [general/procedure/company/onboarding/service-connection](../service-connection.md)
 - https://developers.google.com/workspace/drive/api/guides/configure-mcp-server
 - https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data

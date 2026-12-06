@@ -57,10 +57,9 @@ concrete runtime adapter, `instrukt-runtime-t3` first (holding the T3 adapter,
 `instrukt-runner` (the runner context, shared by `todos`, `events` and
 `history`, owning keyed start/rollover orchestration and `SessionsError`),
 `instrukt-todos`, `instrukt-company` (the company context's conversation core,
-direct outbound replies and outreach, curated status, and connector host; the
-company bounded
-context also owns the two-tier company-hosting contract in
-`project/instrukt/spec/feature/company/company-containers`),
+direct outbound replies and outreach, curated status, and connector host;
+per-company OS isolation lives at the host-box virtualization layer under
+`project/instrukt/design/architecture/company-hosting`),
 `instrukt-screening` (the screening context), `instrukt-connector` (the
 connector interface and each kind's declaration data), one crate per connector, `instrukt-connector-slack` first, and
 `instrukt-outside`, the outside gate
@@ -157,8 +156,10 @@ unreadable-state errors so publication never reads runner's private state path;
 `instrukt-runner` implements it and `instrukt-cli` wires it, preserving one-way
 `instrukt-runner` → `instrukt-core`. Core's `state_db` infrastructure layer
 also exposes a reusable SQLite online-backup and consistency-verification
-primitive shared by runner's home backup and single-company export
-(`project/instrukt/spec/feature/company/company-containers`).
+primitive consumed by runner's home backup
+(`project/instrukt/spec/feature/runner/home-backup`), which also carries
+`~/.instrukt/` when moving a single-company guest between host boxes
+(`project/instrukt/design/architecture/company-hosting`).
 
 Core likewise declares the local-only, lock-free self-update standing query
 interface (`SelfUpdateStanding`) consumed by publication's `instrukt status`

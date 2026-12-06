@@ -1,6 +1,6 @@
 ---
-source_sha256: ce8038d57944750fcc568fd02f3bc0718bee667feb12a3e4e4c6f60b206812a3
-model: gpt-6.2-sol
+source_sha256: c07feb7cfa55e34bcf1f1bfe4098d6b23c7df1240a8dced342945a3ea1376383
+model: gemini-4-neon
 ---
 - Required reads = [general/policy/agent-facing-text](../policy/agent-facing-text.md), [general/policy/documentation-discipline](../policy/documentation-discipline.md), [general/principle/documentation-first-development](../principle/documentation-first-development.md), [general/policy/snippet-value-contract](../policy/snippet-value-contract.md), [general/spec/snippet-authoring-schema](../spec/snippet-authoring-schema.md).
 - preconditions = authority step 0; taxonomy/schema references and target folder/position step 1 | company repository available for worktree authoring.
@@ -57,7 +57,7 @@ model: gpt-6.2-sol
 14. MUST every normative rule reason one hop names invariant/failure not restatement: `principle`/`policy` Rationale or inline clause; `concept` Why; `adr` decision-record sections; `procedure`/`spec`/`design` no reasoning section -> cite principle/policy/ADR only, no inline rationale (`general/policy/snippet-value-contract`); why-less deletion candidate, new one reviewer finding, retrofit progressively on touch never campaign.
 15. MUST current-state specs/procedures/principles no reasoning logs; ADR only real contestable decision, default none, consult `general/policy/adr-discipline`.
 16. MUST every changed region incl pending block before commit apply `general/policy/snippet-value-contract` anti-patterns: value/path/filename/example/rule/scenario owned by code/config/schema/snippet -> owner name/id; never consumer restatement of another context decision; check every citation touched or not, fix failures (`general/policy/referencing-doc-snippets`).
-17. MUST compose entry procedures by standing role: root frontmatter `role`, `subscriptions` | `activation_trigger` (`general/spec/snippet-authoring-schema`); name responsible role first; existing role -> new event/trigger route in sole entry declaring role and all events/routes; no role -> new entry declares own.
+17. MUST compose launch-root procedures by launch role: launch-root frontmatter `role` and `subscriptions` marks dispatched/connected/subscribed sessions (`general/spec/snippet-authoring-schema`); name responsible standing/dispatched role first; existing role -> new event/trigger route in sole entry declaring role and all events/routes; no role -> new launch-root entry declares own; on-demand activatable procedure carries `activation_trigger` without `role`, adding `role` only when also dispatched/connected as launch root.
 - MUST before subscriptions read published responsibilities/events, ask if another procedure same home type answers and intended; each answering procedure starts own agent.
 - MUST large handling -> sub-procedure in entry group folder, no root frontmatter; entry route instruct read by ID only on route, never Required reads (inlined every activation); shared handling stays Required read -- one role context, event handling awareness on arrival (`general/principle/priming`).
 18. company knowledge = ordinary project position selected by id/index, validated `instrukt docs validate` (`general/spec/snippet-authoring-schema`); skill body step 5 reference boundary; MUST updates separate worktree serving checkout reviewed default branch, committed head independently reviewed before default integration (`general/policy/commits`, `general/policy/documentation-discipline`).

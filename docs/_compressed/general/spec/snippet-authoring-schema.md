@@ -1,6 +1,6 @@
 ---
-source_sha256: 68e5617822027a95abae5a2d8a3e7b4ce1f3a74bf9f5322592025fa174f3a0d1
-model: gpt-6.2-sol
+source_sha256: 4406e00696aae48f32b53446406508d3b32303a6a214974e2b4575c916b85733
+model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
 ## Positions and identity
@@ -34,7 +34,7 @@ model: gpt-6.2-sol
 - `subscriptions` = procedure-only nonempty event type patterns activating via runner's frontmatter resolution; exact name | whole-segment prefix followed by `.*` | `*`; reject others; never both subscriptions and activation_trigger -- startup responsibility; supporting knowledge neither; subscribed never listed triggered; reject non-procedure/both.
 - `role` = procedure-only launch root role (dispatcher/subscription); required on workflow-dispatched procedures; subscribed omission -> effective `event-handler`; unknown mapping uses `default` retaining explicit name; single key in `~/.instrukt/agents.yaml` for class, scoped capability bundles, model, optional GitHub App identity.
 - MUST interpret entry declarations only as launch root, never on reading dependencies/hats/supporting knowledge; workflow role-list membership checked only workflow-dispatched procedures; subscribed role independent of todos; reject role on non-procedure.
-- root frontmatter = `role`, `subscriptions`, `activation_trigger`, marks session entry; none -> supporting knowledge | sub-procedure inside headed group; entry heads group whose `overview` it is; variant requiring shared `overview` heads nothing.
+- launch-root frontmatter = `role` and `subscriptions` (dispatched/connected/subscribed sessions, `role` unique across corpus); `activation_trigger` = on-demand awareness cue pulled into existing session, no `role` unless also dispatched/connected as launch root; any of the three marks entry procedure; none -> supporting knowledge | sub-procedure inside headed group; entry heads group whose `overview` it is; variant requiring shared `overview` heads nothing.
 - validation = all procedures in project + published docs incl pending; reject duplicate `role` values and entry's Required reads naming root-frontmatter-free procedure within its headed group; findings name involved procedures -- cross-delivery composition (`general/procedure/doc-snippet-authoring`, `general/principle/priming`).
 - `parameters` = procedure-only ordered launch args beside `role`; each `name`, optional boolean `required` default `false`; at most one last `rest: true` takes untokenized remainder verbatim.
 - launch = whitespace tokenize one token per positional in order; absent required -> refuse before session; absent optional absent; surplus without rest -> refuse; no parameters -> refuse any args; declarations supply no defaults/invented values (`sdlc/principle/design-fundamentals`, Fail Fast).
