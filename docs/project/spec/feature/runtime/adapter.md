@@ -85,8 +85,8 @@ its features require.
 | Workspace isolation (`create_worktree`, `attach_worktree`) | Creates a managed worktree on a specified remote base and branch, attaches a session to a verified existing linked worktree (for an initial launch or a successor), and exposes typed native delegation capability metadata (`project/instrukt/spec/feature/workflow/workflow-definition`). |
 | Cold text source | Optional non-live read-only source of conversation text, structured human-authorship/automation provenance and content-freshness evidence, with opaque incremental positions. It excludes operational payloads and automated relay/delegation notifications. Vendor discovery and evidence translation stay in the adapter; dialogue admission and durable capture belong to `project/instrukt/spec/feature/runner/history`. |
 | Thread retention / purge | Optional non-live inventory and guarded deletion of finished threads, including exposed child and automated threads. Neutral observations carry finishing time, latest activity, quietness, pin state, structured provenance, live-parent dependence and content freshness. The adapter identifies the native affected set, rechecks observations before mutation, and distinguishes confirmed deletion, already absent, changed, unsupported and failed outcomes. Runner owns retention selection and history owns durable capture (`project/instrukt/spec/feature/runner/thread-retention`, `project/instrukt/spec/feature/runner/history`). |
-| Multi-account provider isolation | Optional ability to host multiple isolated model-provider accounts on one computer so Tier-1 shared-host companies run on their own subscriptions (`project/instrukt/spec/feature/company/company-containers`). |
-| Remote peer-linking | Optional ability for an operator's host runtime to link into an isolated Tier-2 company container's runtime over a private authenticated network boundary, and optionally allow a technical company owner to link their own client account scoped strictly to that container (`project/instrukt/spec/feature/company/company-containers`). |
+| Multi-account provider isolation | Optional ability to host multiple isolated model-provider accounts on one shared host so co-located companies run on their own subscriptions (`project/instrukt/spec/feature/configuration/company-homes`). |
+| Remote peer-linking | Optional ability for an operator's runtime to link into an isolated per-company Linux guest's runtime over a private authenticated network boundary, and optionally allow a technical company owner to link their own client account scoped strictly to that guest (`project/instrukt/design/architecture/company-hosting`). |
 | Notification (`notify`) | Optional runtime-native notification accepting a session or work-item reference and deep link (`project/instrukt/spec/feature/runner/anomaly-notification`). |
 | Conversation link (`link`) | Optional sharing of human clarifications between linked conversations, identified as the human's words. |
 
@@ -101,7 +101,6 @@ capability catalog consumed by higher-level bounded contexts; user-facing goals
 that exercise these operations live in the consuming feature specifications
 (`project/instrukt/spec/feature/runner/session-continuity`,
 `project/instrukt/spec/feature/company/conversations`,
-`project/instrukt/spec/feature/company/company-containers`,
 `project/instrukt/spec/feature/runner/history`,
 `project/instrukt/spec/feature/runner/thread-retention`,
 `project/instrukt/spec/feature/runner/requested-review`, and
@@ -121,7 +120,7 @@ that exercise these operations live in the consuming feature specifications
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/feature/runner/session-continuity](../runner/session-continuity.md)
 - [project/instrukt/spec/feature/company/conversations](../company/conversations.md)
-- [project/instrukt/spec/feature/company/company-containers](../company/company-containers.md)
+- [project/instrukt/design/architecture/company-hosting](../../../design/architecture/company-hosting.md)
 - [project/instrukt/spec/feature/runner/procedure-event-delivery](../runner/procedure-event-delivery.md)
 - [project/instrukt/spec/feature/runner/history](../runner/history.md)
 - [project/instrukt/spec/feature/runner/thread-retention](../runner/thread-retention.md)

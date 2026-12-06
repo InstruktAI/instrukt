@@ -26,10 +26,10 @@ and changes nothing on GitHub. Nothing about a company is customised: two
 companies' homes differ only where each company's identity enters them. A
 company's repository is also a project like any other adopted on the computer,
 one whose documentation is the company's knowledge alone, so everything an
-adopted project receives works for it from the moment its home exists. A
-company home starts on Tier 1 (shared host with per-company BYOS profiles) and
-can promote to Tier 2 (isolated container) under
-`project/instrukt/spec/feature/company/company-containers`.
+adopted project receives works for it from the moment its home exists. For
+hard OS, filesystem, and credential isolation between companies, each company
+runs in its own isolated Linux guest on a host box under
+`project/instrukt/design/architecture/company-hosting`.
 
 ## Canonical fields
 
@@ -237,11 +237,13 @@ profiles: [sunfield-claude, sunfield-codex]
 `profiles` is an ordered list of profile names the machine's `agents.yaml`
 declares. Every session that runs in the company's home is started on that
 order in place of the machine-wide one, under the selection rule of
-`project/instrukt/spec/feature/configuration/agent-selection`. On a Tier-1
-shared host, `profiles` binds a company home to its own BYOS provider account
-through the runtime's optional multi-account provider isolation capability
-(`project/instrukt/spec/feature/company/company-containers`,
-`project/instrukt/spec/feature/runtime/adapter`). A company home declares no
+`project/instrukt/spec/feature/configuration/agent-selection`. On a shared host,
+`profiles` binds a company home to its own BYOS provider account through the
+runtime's optional multi-account provider isolation capability
+(`project/instrukt/spec/feature/runtime/adapter`); inside a dedicated
+per-company Linux guest (`project/instrukt/design/architecture/company-hosting`),
+the guest's own `agents.yaml` and provider logins belong exclusively to that
+company. A company home declares no
 profile, provider instance, or credential of its own. A name the machine's
 `agents.yaml` does not declare is a validation finding naming the company and
 the profile; an empty list is a finding naming the company. A home without
@@ -323,18 +325,17 @@ And nothing of the repository on GitHub is changed
   is.
 - A home folder that exists is never adopted: a home made by hand, or one that
   is not a checkout, stays as it is.
-- Tier-1 company homes on one computer are separate folders of one
-  operating-system user, with per-company BYOS account isolation via
-  `profiles`. Hard OS and filesystem confinement between companies belongs to
-  Tier-2 isolated containers
-  (`project/instrukt/spec/feature/company/company-containers`), not the
-  folders.
+- Multiple company homes on one shared OS user have folder separation only,
+  with per-company BYOS account selection via `profiles`. Hard OS and
+  filesystem confinement between companies belongs to per-company isolated
+  Linux guests (`project/instrukt/design/architecture/company-hosting`), not
+  the folders.
 - There are no person homes.
 
 ## See Also
 
 - [project/instrukt/spec/domain/configuration](../../domain/configuration.md)
-- [project/instrukt/spec/feature/company/company-containers](../company/company-containers.md)
+- [project/instrukt/design/architecture/company-hosting](../../../design/architecture/company-hosting.md)
 - [project/instrukt/spec/feature/configuration/layered-configuration](layered-configuration.md)
 - [project/instrukt/spec/feature/configuration/owned-files](owned-files.md)
 - [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](../runner/inbound-webhook-endpoint-framework.md)

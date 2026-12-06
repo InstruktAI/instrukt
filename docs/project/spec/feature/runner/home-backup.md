@@ -20,9 +20,10 @@ notification when backups fail or go stale through
 a stopped home or an alternate directory with full database integrity
 verification.
 
-Home backup protects the host's instrukt home as a whole; exporting and
-importing one isolated company container remains owned by
-`project/instrukt/spec/feature/company/company-containers`.
+Home backup protects a computer's or isolated company guest's instrukt home as
+a whole, and serves as the `~/.instrukt/` transfer mechanism when moving a
+company guest between host boxes
+(`project/instrukt/design/architecture/company-hosting`).
 
 ## Canonical fields
 
@@ -343,5 +344,5 @@ And the other computer's generations are untouched
 - [project/instrukt/spec/feature/configuration/roles-and-capabilities](../configuration/roles-and-capabilities.md)
 - [project/instrukt/spec/feature/runner/module-installation](module-installation.md)
 - [project/instrukt/spec/feature/runner/anomaly-notification](anomaly-notification.md)
-- [project/instrukt/spec/feature/company/company-containers](../company/company-containers.md)
+- [project/instrukt/design/architecture/company-hosting](../../../design/architecture/company-hosting.md)
 - [project/instrukt/spec/feature/publication/instrukt-status](../publication/instrukt-status.md)

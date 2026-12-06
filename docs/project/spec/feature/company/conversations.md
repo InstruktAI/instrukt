@@ -812,11 +812,12 @@ Then the command is refused naming the unresolved target and nothing is posted
   this contract does not provide.
 - Everyone the connector's provider knows as one of the company's own is
   served alike.
-- On Tier 1 (shared host), a conversation session runs in its company's home
-  with per-company BYOS profiles; on Tier 2 (isolated container), it runs in
-  its company's container and reads what that container holds, the home's
-  secrets file among it, and nothing of another company or the host
-  (`project/instrukt/spec/feature/company/company-containers`). Neither tier is
+- When multiple companies share one host OS user, each conversation session runs
+  in its company's home with folder separation only; hard OS and filesystem
+  confinement between companies comes from hosting each company in its own
+  isolated Linux guest (`project/instrukt/design/architecture/company-hosting`),
+  where the session reads what that company's guest holds (its secrets file
+  among it) and nothing of another company or the host. Neither mode is
   confinement enough for an agent that answers people outside the company, and
   no such agent exists here.
 
@@ -825,7 +826,7 @@ Then the command is refused naming the unresolved target and nothing is posted
 - [project/instrukt/spec/domain/company](../../domain/company.md)
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/feature/company/slack-connector](slack-connector.md)
-- [project/instrukt/spec/feature/company/company-containers](company-containers.md)
+- [project/instrukt/design/architecture/company-hosting](../../../design/architecture/company-hosting.md)
 - [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runner/session-continuity](../runner/session-continuity.md)
 - [project/instrukt/spec/feature/runner/mcp-access](../runner/mcp-access.md)

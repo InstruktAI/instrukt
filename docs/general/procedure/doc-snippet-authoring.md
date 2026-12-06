@@ -1,5 +1,5 @@
 ---
-activation_trigger: 'First considering creating/changing/retiring a snippet under `docs/general/`, `docs/domain/<name>/`, `docs/project/` (incl. companions); not README/website prose.'
+activation_trigger: 'Creating, changing, or retiring a snippet under `docs/general/`, `docs/domain/`, or `docs/project/` (incl. companions); not README/website prose.'
 description: 'Check readiness/authority, then author or retire snippets.'
 visibility: public
 ---
@@ -261,15 +261,7 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     changed as well, touched or not, and fix the citations that fail: the
     reviewer checks them all (`general/policy/referencing-doc-snippets`).
 
-17. **Compose procedures by standing role.** A procedure a session is started
-    into carries root frontmatter — `role`, `subscriptions`,
-    or `activation_trigger` (`general/spec/snippet-authoring-schema`).
-    Before authoring one, name the standing role whose responsibility the new
-    work is. When a role already carries it, the new event or trigger becomes a
-    route in that role's entry procedure: the entry procedure declares every
-    event its role answers, routes each one to the step that handles it, and
-    is the only procedure declaring that role. When no role carries it, the new
-    entry procedure declares a role of its own.
+17. **Compose procedures by launch role and activation.** Launch-root frontmatter — `role` and `subscriptions` — marks a procedure a session is dispatched, connected, or subscribed into (`general/spec/snippet-authoring-schema`). Before authoring a launch-root procedure, name the standing or dispatched role whose responsibility the new work is. When a role already carries it, the new event or trigger becomes a route in that role's entry procedure: the entry procedure declares every event its role answers, routes each one to the step that handles it, and is the only procedure declaring that role. When no role carries it, the new launch-root procedure declares a role of its own. An on-demand activatable procedure carries `activation_trigger` without `role`, adding `role` only when a dispatcher or connector also launches sessions into it.
 
     Before a procedure declares `subscriptions`, read the published
     responsibilities, which are listed with the events they answer, and ask:
