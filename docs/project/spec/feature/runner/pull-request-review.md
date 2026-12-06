@@ -294,15 +294,14 @@ admitted proposal is the company context's answer
   The pull request is then reviewed as every eligible pull request is.
 - **Handoff.** For each open eligible pull request (non-draft, in-repository,
   not owned by a todo), the runner classifies its author under the trusted
-  author rules above as either a configured App bot or a trusted human GitHub
-  author (repository owner, organization member, or collaborator; never a bot)
-  and asks company whether the current head is an admitted proposal for that
-  admission source (`project/instrukt/spec/domain/company`): configured App
-  bot pull requests require recorded local administrator proposals, while
-  trusted human GitHub author pull requests are admitted on their non-empty
-  canonical diff and strict company-knowledge path guard. When company admits
-  the head and work answers that it holds a current approving verdict covering
-  the canonical branch, instrukt emits `runner.proposal_approved`, waking the
+  author rules above as either a configured App bot (mapped to company's
+  recorded local proposal source) or a trusted human GitHub author
+  (repository owner, organization member, or collaborator; never a bot;
+  mapped to company's trusted human pull-request source) and asks company
+  whether the current head is an admitted proposal for that source
+  (`project/instrukt/spec/domain/company`). When company admits the head and
+  work answers that it holds a current approving verdict covering the
+  canonical branch, instrukt emits `runner.proposal_approved`, waking the
   company's standing integrator to integrate that exact head. No person merges
   it: the integrator is the one writer of the company's default branch
   (`general/policy/commits`).

@@ -232,8 +232,7 @@ the existing remediation routes. For a company home without CI,
 `instrukt docs render --check` on the exact candidate supplies the local
 rendering evidence. Exact-head independent review and candidate gates apply
 uniformly to every company proposal arriving through `runner.proposal_approved`
-— whether from a recorded local chat-turn proposal or a trusted human GitHub
-author's knowledge-only pull request
+— whether from a recorded local proposal or a trusted human pull request
 (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/runner/pull-request-review`). The standing
 integrator remains the sole writer of the company's canonical branch,
