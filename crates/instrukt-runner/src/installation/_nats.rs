@@ -45,8 +45,8 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
         )?;
         match !demand.events.is_empty() && matches!(request.module, None | Some(Module::Events)) {
             false => Ok(()),
-            true if request.check => readers(request, report),
-            true => crate::consumers::prepare_installation(request.home),
+            true if request.check => readers(request, true, false, report),
+            true => crate::consumers::prepare_installation(request.home, true, false),
         }
     })();
     if let Err(error) = result {
@@ -140,9 +140,14 @@ fn ensure(
 
 /// Reports each of this computer's readers that is missing or cannot be
 /// read on its endpoint.
-fn readers(request: &Request<'_>, report: &mut Report) -> anyhow::Result<()> {
+fn readers(
+    request: &Request<'_>,
+    events: bool,
+    conversations: bool,
+    report: &mut Report,
+) -> anyhow::Result<()> {
     let config = Configuration::load_global(request.home)?;
-    let (_, findings) = crate::consumers::inspect(request.home, &config)?;
+    let (_, findings) = crate::consumers::inspect(request.home, &config, events, conversations)?;
     for finding in findings {
         report.finding(ResourceKind::Nats, anyhow::anyhow!(finding));
     }

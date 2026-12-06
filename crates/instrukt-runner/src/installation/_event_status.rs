@@ -250,7 +250,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let readers = if demand.events.is_empty() || !configured {
         vec![]
     } else {
-        let (readers, findings) = crate::consumers::inspect(request.home, &config)
+        let (readers, findings) = crate::consumers::inspect(request.home, &config, true, false)
             .map_err(|e| inspection_error("messaging endpoints", e))?;
         for finding in findings {
             report.finding("NATS", finding);
