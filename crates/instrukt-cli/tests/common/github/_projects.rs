@@ -39,6 +39,23 @@ impl Project {
         }
     }
 
+    /// The built-in Updated field exists before custom fields are created.
+    pub(super) fn updated_field_id(&self) -> u64 {
+        field_database_id(&self.id)
+    }
+
+    fn field_details(&self) -> Vec<Value> {
+        let mut fields = self
+            .fields
+            .iter()
+            .map(ProjectField::json)
+            .collect::<Vec<_>>();
+        fields.push(
+            json!({"name":"Updated","dataType":"UPDATED","databaseId":self.updated_field_id()}),
+        );
+        fields
+    }
+
     /// Stores a new view as GitHub numbers it: one past the highest number
     /// the project's views hold. Returns the stored view.
     pub(super) fn add_view(
@@ -48,6 +65,7 @@ impl Project {
         layout: Value,
         filter: &str,
         vertical_group_by: Value,
+        sort_by: Value,
     ) -> Value {
         let number = self
             .views
@@ -56,7 +74,7 @@ impl Project {
             .max()
             .unwrap_or(0)
             + 1;
-        let view = json!({"id":id,"node_id":format!("PVTV_{id}"),"number":number,"name":name,"layout":layout,"filter":filter,"vertical_group_by":vertical_group_by});
+        let view = json!({"id":id,"node_id":format!("PVTV_{id}"),"number":number,"name":name,"layout":layout,"filter":filter,"vertical_group_by":vertical_group_by,"sort_by":sort_by});
         self.views.push(view.clone());
         view
     }
@@ -231,7 +249,14 @@ impl FakeGitHub {
                 field_database_id(&project.fields.iter().find(|f| f.name == *name).unwrap().id)
             })
             .collect::<Vec<_>>();
-        project.add_view(id, json!(name), json!(layout), filter, json!(fields));
+        project.add_view(
+            id,
+            json!(name),
+            json!(layout),
+            filter,
+            json!(fields),
+            json!([]),
+        );
     }
     pub fn edit_project_view(&self, owner: &str, number: u64, name: &str, patch: &Value) {
         let mut state = self.lock();
@@ -272,10 +297,7 @@ impl FakeGitHub {
             .iter()
             .find(|p| p.owner == owner && p.number == number)
             .unwrap()
-            .fields
-            .iter()
-            .map(ProjectField::json)
-            .collect()
+            .field_details()
     }
     pub fn drift_project_option(&self, owner: &str, number: u64, name: &str) {
         let mut state = self.lock();
@@ -511,25 +533,6 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             json!({"data":{"repositoryOwner":{"projectV2":{"id":project.id,"views":{"nodes":nodes,"pageInfo":{"hasNextPage":more,"endCursor":(offset+100).to_string()}}}}}}),
         );
     }
-    if query.contains("createProjectV2View(") {
-        let id = state.next_id();
-        let Some(project) = state
-            .projects
-            .iter_mut()
-            .find(|p| p.id == vars["project"].as_str().unwrap())
-        else {
-            return graphql_error("no such project");
-        };
-        let layout = if vars["layout"] == "BOARD_LAYOUT" {
-            "board"
-        } else {
-            "table"
-        };
-        let view = project.add_view(id, vars["name"].clone(), json!(layout), "", json!([]));
-        return Reply::ok(
-            json!({"data":{"createProjectV2View":{"projectV2View":{"id":view["node_id"]}}}}),
-        );
-    }
     if query.contains("updateProjectV2View(") {
         let Some(view) = state
             .projects
@@ -577,9 +580,7 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .map(|p| {
-                json!({"id": p.id, "fields": {"nodes": p.fields.iter().map(ProjectField::json).collect::<Vec<_>>()}})
-            });
+            .map(|p| json!({"id": p.id, "fields": {"nodes": p.field_details()}}));
         return Reply::ok(json!({"data": {"repositoryOwner": {"projectV2": project}}}));
     }
     if query.contains("createProjectV2Field") {

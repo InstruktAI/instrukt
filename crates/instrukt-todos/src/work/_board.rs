@@ -33,6 +33,7 @@ const RESOLVE: &str = "query($owner: String!, $number: Int!) {
         id
         fields(first: 100) {
           nodes {
+            ... on ProjectV2Field { databaseId dataType }
             ... on ProjectV2SingleSelectField { id databaseId name options { id name color description } }
           }
         }
@@ -102,9 +103,6 @@ const VIEWS: &str = "query($owner:String!,$number:Int!,$after:String) {
     } pageInfo { hasNextPage endCursor } }
   } } }
 }";
-const CREATE_VIEW: &str = "mutation($project:ID!,$name:String!,$layout:ProjectV2ViewLayout!) {
-  createProjectV2View(input:{projectId:$project,name:$name,layout:$layout}) {projectV2View{id}}
-}";
 const UPDATE_VIEW: &str = "mutation($view:ID!,$layout:ProjectV2ViewLayout!,$filter:String!) {
   updateProjectV2View(input:{viewId:$view,layout:$layout,filter:$filter}) {projectV2View{id}}
 }";
@@ -125,6 +123,7 @@ struct Targets {
     project: String,
     status: Value,
     needs: Value,
+    updated_id: Option<u64>,
     /// Whether resolving the fields created one or changed its options: the
     /// values cards held for them may be gone.
     repaired: bool,
@@ -195,10 +194,15 @@ fn targets(gh: &GitHub, board: &BoardRef) -> Result<Targets, GitHubError> {
         .ok_or_else(|| unreadable("missing project fields"))?;
     let (status, status_repaired) = field(gh, id, fields, OwnedField::RecordStatus)?;
     let (needs, needs_repaired) = field(gh, id, fields, OwnedField::NeedsYou)?;
+    let updated_id = fields
+        .iter()
+        .find(|field| field["dataType"] == "UPDATED")
+        .and_then(|field| field["databaseId"].as_u64());
     Ok(Targets {
         project: id.into(),
         status,
         needs,
+        updated_id,
         repaired: status_repaired || needs_repaired,
     })
 }
@@ -258,23 +262,33 @@ impl OwnedView {
         board: &BoardRef,
         targets: &Targets,
     ) -> Result<String, GitHubError> {
-        match self {
-            Self::Board => {
-                let database_id=targets.status["databaseId"].as_u64().ok_or_else(||unreadable("Record status has no REST field id; update GitHub's Projects API capability"))?;
-                let created=gh.post_api(&format!("/orgs/{}/projectsV2/{}/views",board.owner,board.number),&json!({"name":self.name(),"layout":"board","filter":self.filter(),"vertical_group_by":[database_id]}))?;
-                created["node_id"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| unreadable("created Board view has no node id"))
-            }
-            Self::NeedsYou => gh.graphql(
-                CREATE_VIEW,
-                &json!({"project":targets.project,"name":self.name(),"layout":self.layout()}),
-            )?["createProjectV2View"]["projectV2View"]["id"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| unreadable("created view has no node id")),
+        let layout = match self {
+            Self::Board => "board",
+            Self::NeedsYou => "table",
+        };
+        let mut input = json!({"name":self.name(),"layout":layout,"filter":self.filter()});
+        if let Self::Board = self {
+            let database_id = targets.status["databaseId"].as_u64().ok_or_else(|| {
+                unreadable(
+                    "Record status has no REST field id; update GitHub's Projects API capability",
+                )
+            })?;
+            input["vertical_group_by"] = json!([database_id]);
         }
+        if let Some(updated_id) = targets.updated_id {
+            input["sort_by"] = json!([[updated_id, "desc"]]);
+        } else {
+            tracing::warn!(owner = %board.owner, number = board.number, view = self.name(),
+                "GitHub project has no Updated field id; creating view without default sorting");
+        }
+        let created = gh.post_api(
+            &format!("/orgs/{}/projectsV2/{}/views", board.owner, board.number),
+            &input,
+        )?;
+        created["node_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| unreadable("created view has no node id"))
     }
 }
 #[derive(Clone, Copy)]
@@ -342,7 +356,7 @@ pub(crate) fn configure(gh: &GitHub, board: &BoardRef) -> Result<(), GitHubError
         };
         let layout = kind.layout();
         let filter = kind.filter();
-        if matching.is_none_or(|view| {
+        if matching.is_some_and(|view| {
             view["layout"] != layout || view["filter"].as_str().unwrap_or("") != filter
         }) {
             gh.graphql(
