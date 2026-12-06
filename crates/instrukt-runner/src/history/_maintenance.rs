@@ -367,9 +367,9 @@ pub(super) fn ingest(
 pub(super) mod tests {
     use super::*;
     use crate::interfaces::{
-        ColdMembership, CompanyError, CompanyPorts, CompanyRelayPass, CompanyStart,
-        CompanySupervision, HistoryScope, Membership, MembershipRevision, ProposalStoreCondition,
-        UnestablishedProposal,
+        ColdMembership, CompanyError, CompanyPorts, CompanyStart, CompanySupervision,
+        ConversationConsumerContext, HistoryScope, Membership, MembershipRevision,
+        ProposalStoreCondition, UnestablishedProposal,
     };
     use crate::runtime::{
         Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
@@ -640,21 +640,12 @@ pub(super) mod tests {
             Err(CompanyError("unused".into()))
         }
 
-        fn relay(
+        fn conversation_handler(
             &self,
-            _home: &Home,
-            _admitted: &instrukt_core::config::Admitted,
-            _adapter: Arc<dyn RuntimeAdapter>,
-            _pass: CompanyRelayPass,
-        ) -> Result<(), CompanyError> {
-            Ok(())
+            _ctx: ConversationConsumerContext,
+        ) -> Result<Arc<dyn crate::consumers::KeyedHandler>, CompanyError> {
+            Err(CompanyError("unused".into()))
         }
-
-        fn outstanding(&self, _home: &Home) -> Result<bool, CompanyError> {
-            Ok(false)
-        }
-
-        fn relay_state(&self, _home: &Home, _failure: Option<&str>) {}
 
         fn status(
             &self,
