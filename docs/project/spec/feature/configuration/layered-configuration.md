@@ -814,9 +814,11 @@ state nor runtime content. Only the global schema advances for this setting
 change; project and company documents retain their own versions.
 
 <!-- planned:retire-modules-events-toggle -->
-The global (`12 -> 13`) and project (`7 -> 8`) schemas' forward conversion
-consolidates and cleans `modules.*` in one step without error, preserving every
-other setting:
+The global and project schemas' forward conversion (version constants owned by
+`GLOBAL_SCHEMA_VERSION` and `PROJECT_SCHEMA_VERSION` in
+`crates/instrukt-core/src/config/_schema.rs`, with forward conversion steps in
+`crates/instrukt-core/src/config/_migrate.rs`) consolidates and cleans
+`modules.*` in one step without error, preserving every other setting:
 
 - Global migration strips `modules.events`, `modules.blueprint`, and
   `modules.todos` (whether `true` or `false`), preserving `modules.history` and
@@ -825,11 +827,11 @@ other setting:
   `modules.history` (whether `true` or `false`) and any `events` or `blueprint`
   entries under `requires`, preserving `modules.todos` and pruning an emptied
   `modules` mapping or `requires` list.
-- On current schemas (global `13`, project `8`), retired `modules.events` and
-  `modules.blueprint` fail validation as unknown keys (`requires` entries
-  naming them fail as invalid values), global `modules.todos` fails as not
-  permitted in the global layer, and project `modules.history` fails as not
-  permitted in the project layer.
+- On current global and project schemas, retired `modules.events` and
+  `modules.blueprint` fail validation and atomic configuration writes as unknown
+  keys (`requires` entries naming them fail as invalid values), global
+  `modules.todos` fails as not permitted in the global layer, and project
+  `modules.history` fails as not permitted in the project layer.
 <!-- /planned:retire-modules-events-toggle -->
 
 ### Environment
