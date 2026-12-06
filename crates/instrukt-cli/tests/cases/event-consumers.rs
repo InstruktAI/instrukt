@@ -711,3 +711,199 @@ fn docs_get_reports_why_a_requested_published_entry_was_dropped() {
         "{error}"
     );
 }
+
+// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC14
+#[test]
+fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_yields_on_backoff() {
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use instrukt_core::config::Configuration;
+    use instrukt_core::home::Home;
+    use instrukt_runner::consumers::{
+        DeliveryMode, KeyedConsumerConfig, KeyedConsumerRuntime, KeyedDelivery, KeyedHandler,
+        KeyedOutcome,
+    };
+    use instrukt_runner::state::RunnerState;
+    use instrukt_runner::transport::{CONVERSATIONS_SUBJECT, EventTransport};
+    use tokio::sync::{Notify, watch};
+
+    struct TestKeyedHandler {
+        events: Arc<Mutex<Vec<(String, String, u64)>>>,
+        gates: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+        entered: Arc<Mutex<Vec<String>>>,
+        retry_once_id: String,
+        retried: Arc<Mutex<bool>>,
+    }
+
+    impl KeyedHandler for TestKeyedHandler {
+        fn key(&self, payload: &[u8]) -> Result<String, String> {
+            let value: serde_json::Value =
+                serde_json::from_slice(payload).map_err(|err| err.to_string())?;
+            value["key"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "missing key".to_owned())
+        }
+
+        fn handle(
+            &self,
+            delivery: KeyedDelivery,
+            _shutdown: watch::Receiver<bool>,
+        ) -> Pin<Box<dyn Future<Output = KeyedOutcome> + Send + '_>> {
+            Box::pin(async move {
+                let value: serde_json::Value = serde_json::from_slice(&delivery.payload).unwrap();
+                let key = value["key"].as_str().unwrap().to_owned();
+                let id = value["id"].as_str().unwrap().to_owned();
+                self.entered.lock().unwrap().push(id.clone());
+                let gate = self.gates.lock().unwrap().get(&id).cloned();
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push((key, id.clone(), delivery.delivered));
+                if id == self.retry_once_id {
+                    let mut retried = self.retried.lock().unwrap();
+                    if !*retried {
+                        *retried = true;
+                        return KeyedOutcome::RetryAfter(Duration::from_millis(600));
+                    }
+                }
+                KeyedOutcome::Ack
+            })
+        }
+
+        fn on_exhausted(&self, _payload: &[u8], _failure: &str) {}
+    }
+
+    let env = common::TestEnv::new();
+    let server = NatsServer::new();
+    let home = Home::at_user_home(env.home().into());
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    let nats_decl = server.declaration(&env, None);
+    std::fs::write(
+        home.root().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let cfg = Configuration::load(&home, None).unwrap();
+    let mut config = KeyedConsumerConfig::conversations();
+    assert!(matches!(config.mode(), DeliveryMode::Keyed { .. }));
+    config.ack_wait = Duration::from_secs(3);
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let entered = Arc::new(Mutex::new(Vec::new()));
+    let gate_a1 = Arc::new(Notify::new());
+    let mut gates = HashMap::new();
+    gates.insert("a1".to_owned(), Arc::clone(&gate_a1));
+    let handler: Arc<dyn KeyedHandler> = Arc::new(TestKeyedHandler {
+        events: Arc::clone(&events),
+        gates: Arc::new(Mutex::new(gates)),
+        entered: Arc::clone(&entered),
+        retry_once_id: "a3".to_owned(),
+        retried: Arc::new(Mutex::new(false)),
+    });
+
+    let transport = Arc::new(EventTransport::from_config(&cfg).unwrap());
+    let consumer = KeyedConsumerRuntime::new(
+        RunnerState::new(&home),
+        transport,
+        "test-computer",
+        config,
+        handler,
+    )
+    .unwrap();
+    consumer.prepare().unwrap();
+    let handle = consumer.start(Arc::new(jiff::Timestamp::now)).unwrap();
+
+    let publish = |id: &str, key: &str| {
+        let payload = serde_json::json!({ "id": id, "key": key }).to_string();
+        server.publish(CONVERSATIONS_SUBJECT, id, payload.as_bytes());
+    };
+
+    // 1. Slow key A (a1) does not block distinct key B (b1), while same-key a2
+    // waits in FIFO order without burning max_deliver.
+    publish("a1", "key-a");
+    common::wait_until("a1 enters handler", Duration::from_secs(10), || {
+        entered.lock().unwrap().iter().any(|id| id == "a1")
+    });
+    publish("a2", "key-a");
+    publish("b1", "key-b");
+    common::wait_until(
+        "b1 completes while a1 is blocked",
+        Duration::from_secs(10),
+        || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(k, id, _)| k == "key-b" && id == "b1")
+        },
+    );
+    assert!(
+        !entered.lock().unwrap().iter().any(|id| id == "a2"),
+        "a2 must stay queued behind active a1 on key-a"
+    );
+
+    gate_a1.notify_one();
+    common::wait_until(
+        "a1 and a2 settle in FIFO order",
+        Duration::from_secs(10),
+        || events.lock().unwrap().iter().any(|(_, id, _)| id == "a2"),
+    );
+    {
+        let log = events.lock().unwrap();
+        let pos_a1 = log.iter().position(|(_, id, _)| id == "a1").unwrap();
+        let pos_a2 = log.iter().position(|(_, id, _)| id == "a2").unwrap();
+        assert!(pos_a1 < pos_a2, "a1 must finish before a2: {log:?}");
+        assert_eq!(
+            log[pos_a2].2, 1,
+            "queued a2 must not burn delivery attempts while waiting on key-a"
+        );
+    }
+
+    // 2. When a3 enters delayed RetryAfter backoff, key-a's slot releases
+    // immediately so newer ready a4 completes ahead of a3's redelivery.
+    publish("a3", "key-a");
+    common::wait_until(
+        "a3 completes its first attempt into RetryAfter",
+        Duration::from_secs(10),
+        || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, id, d)| id == "a3" && *d == 1)
+        },
+    );
+    publish("a4", "key-a");
+    common::wait_until(
+        "a4 completes and a3 succeeds on redelivery",
+        Duration::from_secs(10),
+        || {
+            let log = events.lock().unwrap();
+            log.iter().any(|(_, id, _)| id == "a4")
+                && log.iter().any(|(_, id, d)| id == "a3" && *d == 2)
+        },
+    );
+    let log = events.lock().unwrap();
+    let pos_a4 = log.iter().position(|(_, id, _)| id == "a4").unwrap();
+    let pos_a3_retry = log
+        .iter()
+        .position(|(_, id, d)| id == "a3" && *d == 2)
+        .unwrap();
+    assert!(
+        pos_a4 < pos_a3_retry,
+        "newer ready a4 must proceed ahead of a3's delayed retry: {log:?}"
+    );
+    drop(log);
+    handle.stop_for_handover();
+}

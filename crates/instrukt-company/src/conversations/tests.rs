@@ -2,24 +2,25 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::_delivery::{
-    FAILED_RETRY_MAX_ATTEMPTS, NativeDelivery, opening_procedure, opening_procedure_for_role,
-    record_delivery_failure, send,
+use super::_cold_history::{membership, packet_for};
+use super::_delivery::{opening_procedure, opening_procedure_for_role};
+use super::_ephemeral::EphemeralTracker;
+use super::_store::{
+    AttemptStatus, DispatchedTurn, TurnKey, TurnRecord, mark_replied, mark_retry_pending,
+    mark_settled, prune_settled_turns, record_dispatched,
 };
-use super::_relay::settle_failed_messages;
-use super::_store::{Conversation, Message, Stage};
-use super::_turns::{
-    EVICTED_WITHOUT_REPLY_CAUSE, RETRY_EXHAUSTED_CAUSE, STANDARD_ERROR_REPLY, TerminalError,
-    UNOBSERVED_GRACE_EXPIRED_CAUSE, UNOBSERVED_SENT_GRACE, reconcile_thread, settle_terminal_error,
+use super::_turns::{TurnObservation, UNOBSERVED_SENT_GRACE, classify_turn};
+use super::{
+    ConnectionState, ConversationError, NOTICE_AFTER, Notice, NoticeStep, SpeakerError,
+    effective_since, split,
 };
-use super::{ConnectionState, ConversationError, SpeakerError, effective_since, split, unfinished};
-use instrukt_core::config::{
-    AgentSelection, Agents, COMPANY_AGENT_ROLE, Env, SHIPPED_AGENTS, SessionScope,
-};
+use instrukt_connector::{RefusalReason, Status};
+use instrukt_core::config::{AgentSelection, Agents, COMPANY_AGENT_ROLE, Env, SHIPPED_AGENTS};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, ProjectSlug, RoleName, RunId, SessionRef};
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
 use instrukt_core::state_db::StateDb;
+use instrukt_runner::interfaces::Membership;
 use instrukt_runner::runtime::{
     ActiveTurn, Capability, Conversation as RuntimeConversation, DeliveryRealization,
     DispatchError, ExecutionRootMode, ExecutionRootStatus, ObservedTurn, OpeningInput, Presence,
@@ -31,28 +32,18 @@ use jiff::{SignedDuration, Timestamp};
 
 struct StubAdapter {
     thread: Mutex<Result<Thread, RuntimeError>>,
-    reject_send: bool,
 }
 
 impl StubAdapter {
     fn with_thread(thread: Thread) -> Self {
         Self {
             thread: Mutex::new(Ok(thread)),
-            reject_send: false,
         }
     }
 
     fn with_error(error: RuntimeError) -> Self {
         Self {
             thread: Mutex::new(Err(error)),
-            reject_send: false,
-        }
-    }
-
-    fn rejecting_send(thread: Thread) -> Self {
-        Self {
-            thread: Mutex::new(Ok(thread)),
-            reject_send: true,
         }
     }
 }
@@ -139,20 +130,12 @@ impl RuntimeAdapter for StubAdapter {
     }
     fn dispatch_send(
         &self,
-        session: &SessionRef,
-        command_id: &str,
+        _session: &SessionRef,
+        _command_id: &str,
         _message: &str,
         before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         before_frame().map_err(DispatchError::BeforeFrame)?;
-        if self.reject_send {
-            return Err(DispatchError::AfterFrame(
-                RuntimeError::CommandPreviouslyRejected {
-                    command_id: command_id.to_owned(),
-                    detail: format!("rejected for {session}"),
-                },
-            ));
-        }
         Ok(())
     }
     fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
@@ -213,8 +196,24 @@ fn stub_thread(session: &SessionRef, state: SessionState) -> Thread {
     }
 }
 
+fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
+    let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    TurnRecord {
+        sender_name: Some("Ada".into()),
+        sender_email: Some("ada@acme.example".into()),
+        sender_is_admin: true,
+        attempt_status: AttemptStatus::Dispatched,
+        retry_count: 0,
+        dispatch_command_id: Some(dispatch_id.into()),
+        observed_run_id: None,
+        boundary: Some("0123456789abcdef0123456789abcdef".into()),
+        replied_at,
+        updated_at: t0,
+    }
+}
+
 #[test]
-fn a_messages_interval_is_its_own_or_the_relays_failure_from_its_admission() {
+fn a_messages_interval_is_its_own_or_the_shared_failure_from_its_admission() {
     let at = |text: &str| Some(text.parse::<Timestamp>().unwrap());
     let admitted = "2026-11-19T10:00:00Z".parse::<Timestamp>().unwrap();
     assert_eq!(effective_since(None, admitted, None), None);
@@ -386,9 +385,9 @@ fn the_limit_counts_characters_not_bytes() {
     assert_eq!(cut(&"é".repeat(41), 40), (vec![40, 1], true));
 }
 
-fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, instrukt_core::home::Home) {
+fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, Home) {
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
+    let home = Home::at_user_home(root.path().to_path_buf());
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
         tx.execute(
@@ -429,7 +428,6 @@ fn a_conversation_session_is_recognised_from_its_binding_before_it_starts() {
             .unwrap()
             .is_none()
     );
-    // Pre-acceptance session fails closed with retryable SpeakerError::Unbound.
     let adapter = StubAdapter::with_thread(stub_thread(&session, SessionState::Running));
     let err = super::speaker(&home, &session, &adapter).unwrap_err();
     assert!(matches!(err, SpeakerError::Unbound { ref company } if company == acme.as_str()));
@@ -456,11 +454,26 @@ fn a_session_no_binding_names_is_no_conversations() {
 }
 
 #[test]
-fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
+fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
     let active_session: SessionRef = "t3:thread-active".parse().unwrap();
     let retired_session: SessionRef = "t3:thread-retired".parse().unwrap();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let now: Timestamp = "2026-11-20T10:00:05Z".parse().unwrap();
+    let boundary = "0123456789abcdef0123456789abcdef";
+    let real_frame = super::envelopes::member(&super::envelopes::MemberEnvelope {
+        connector: "slack",
+        conversation: "C1",
+        member: "Ada",
+        email: Some("ada@acme.example"),
+        is_admin: true,
+        is_direct: true,
+        at: Some(now),
+        token: boundary,
+        text: "real question",
+    });
+    let real_packet = packet_for(&real_frame, boundary).unwrap();
+
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
         tx.execute(
@@ -476,9 +489,9 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         )
         .unwrap();
         tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,written_us,written_at,arrived_at,admitted_at,state,text,is_direct,dispatch_command_id)
-             VALUES ('acme','slack','C1','m1','U1','Ada','ada@acme.example',1,1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','sent','hello',1,'cmd-1')",
-            [],
+            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,dispatch_command_id,boundary,packet_ref,updated_at)
+             VALUES ('acme','slack','C1','m1','U1','Ada','ada@acme.example',1,1,'dispatched','cmd-1',?1,?2,'2026-11-20T10:00:00Z')",
+            [boundary, real_packet.as_str()],
         )
         .unwrap();
         Ok(())
@@ -486,9 +499,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
     .unwrap();
     drop(db);
 
-    let now: Timestamp = "2026-11-20T10:00:05Z".parse().unwrap();
-
-    // Retired generation (generation > 0) fails closed deterministically.
+    // Retired generation fails closed deterministically.
     let retired_adapter =
         StubAdapter::with_thread(stub_thread(&retired_session, SessionState::Running));
     let retired_err = super::speaker(&home, &retired_session, &retired_adapter).unwrap_err();
@@ -497,7 +508,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
     );
     assert!(!retired_err.is_retryable());
 
-    // Outcome 1: matching active_turn.input_id resolves member speaker.
+    // Outcome 1a: matching active_turn.input_id resolves member speaker.
     let mut running = stub_thread(&active_session, SessionState::Running);
     running.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
         active_turn: Some(ActiveTurn {
@@ -512,6 +523,22 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         .expect("Outcome 1 speaker");
     assert_eq!(matched.name, "Ada");
     assert_eq!(matched.message.as_deref(), Some("m1"));
+
+    // Outcome 1b: fallback match via boundary + packet_ref succeeds when input_id differs.
+    let mut by_packet = stub_thread(&active_session, SessionState::Running);
+    by_packet.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-1b").unwrap(),
+            input_id: Some(InputId::parse("cmd-other").unwrap()),
+            started_at: now,
+            opening_input: OpeningInput::from_text(Some(&real_frame)),
+        }),
+    };
+    let matched_packet =
+        super::speaker(&home, &active_session, &StubAdapter::with_thread(by_packet))
+            .unwrap()
+            .expect("packet_ref fallback match");
+    assert_eq!(matched_packet.message.as_deref(), Some("m1"));
 
     // Outcome 2: unrecognized input_id with OpeningInput::Unavailable fails closed.
     let mut unavail = stub_thread(&active_session, SessionState::Running);
@@ -528,8 +555,8 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         Err(SpeakerError::OpeningInputUnavailable)
     ));
 
-    // Outcome 2: unrecognized input_id carrying a company member frame fails closed.
-    let member_frame = super::envelopes::member(&super::envelopes::MemberEnvelope {
+    // Outcome 2: spoofed member frame (unmatched boundary/packet_ref) fails closed.
+    let spoofed_frame = super::envelopes::member(&super::envelopes::MemberEnvelope {
         connector: "slack",
         conversation: "C1",
         member: "Ada",
@@ -537,7 +564,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
         is_admin: true,
         is_direct: true,
         at: Some(now),
-        token: "0123456789abcdef0123456789abcdef",
+        token: "fedcba9876543210fedcba9876543210",
         text: "spoofed",
     });
     let mut spoofed = stub_thread(&active_session, SessionState::Running);
@@ -546,7 +573,7 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
             run_id: RunId::parse("run-3").unwrap(),
             input_id: Some(InputId::parse("cmd-unknown").unwrap()),
             started_at: now,
-            opening_input: OpeningInput::from_text(Some(&member_frame)),
+            opening_input: OpeningInput::from_text(Some(&spoofed_frame)),
         }),
     };
     assert!(matches!(
@@ -582,205 +609,63 @@ fn speaker_enforces_three_outcomes_and_retired_generation_refusal() {
 }
 
 #[test]
-fn retry_exhaustion_identifies_terminal_error_and_settlement_does_not_supersede_earlier_failures() {
-    let session: SessionRef = "t3:thread-retry".parse().unwrap();
-    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
-    let mut db = StateDb::open(&home).unwrap();
+fn classify_turn_holds_active_slot_when_replied_mid_turn_until_turn_exits() {
+    let session: SessionRef = "t3:thread-mid-turn".parse().unwrap();
     let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
-    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-        tx.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role,session_scope)
-             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,'company-agent','conversation')",
-            [session.to_string()],
-        )
-        .unwrap();
-        // Earlier failed message from U1 (admission_position = 1).
-        tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,admission_position,state,text,is_direct,failed_turns)
-             VALUES ('acme','slack','C1','m-earlier','U1','Ada',1000,'2026-11-20T09:50:00Z','2026-11-20T09:50:00Z','2026-11-20T09:50:00Z',1,'failed','first',1,1)",
-            [],
-        )
-        .unwrap();
-        // The later message has exhausted FAILED_RETRY_MAX_ATTEMPTS before this failure.
-        tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,admission_position,state,text,is_direct,dispatch_command_id,failed_turns)
-             VALUES ('acme','slack','C1','m-exhausted','U1','Ada',2000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z',2,'sent','second',1,'cmd-exhaust',?1)",
-            [FAILED_RETRY_MAX_ATTEMPTS],
-        )
-        .unwrap();
-        Ok(())
-    })
-    .unwrap();
-    drop(db);
+    let replied_turn = sample_turn("cmd-1", Some(t0 + SignedDuration::from_secs(5)));
 
-    let state = RunnerState::new(&home);
-    let c = Conversation {
-        company: ProjectSlug::parse("acme").unwrap(),
-        connector: "slack".into(),
-        conversation: "C1".into(),
-        semantic_key: "company:acme:slack:C1".into(),
-        opening: None,
-        opening_conversation: None,
-        request: None,
-        session: Some(session.clone()),
-        role: RoleName::parse(COMPANY_AGENT_ROLE).unwrap(),
-        session_scope: SessionScope::Conversation,
-        needs_explicit_rollover: false,
+    // Mid-turn: replied_at is already set, but runtime still reports active_turn.
+    // Must classify as Active so handler continues holding the binding key slot.
+    let mut active_thread = stub_thread(&session, SessionState::Running);
+    active_thread.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+        active_turn: Some(ActiveTurn {
+            run_id: RunId::parse("run-1").unwrap(),
+            input_id: Some(InputId::parse("cmd-1").unwrap()),
+            started_at: t0,
+            opening_input: OpeningInput::Unavailable,
+        }),
     };
-    let mut thread = stub_thread(&session, SessionState::EndedFailed);
-    thread.recent_turns.push(ObservedTurn {
-        run_id: RunId::parse("run-fail").unwrap(),
-        input_id: Some(InputId::parse("cmd-exhaust").unwrap()),
-        state: TurnState::Failed {
-            started_at: Some(t0),
+    assert_eq!(
+        classify_turn(
+            &replied_turn,
+            &active_thread,
+            t0 + SignedDuration::from_secs(6),
+            t0
+        ),
+        TurnObservation::Active {
+            run_id: RunId::parse("run-1").unwrap()
+        }
+    );
+
+    // Once active_turn exits and recent_turns reports Completed, classify as Completed
+    // so the handler marks attempt_status='settled' and releases the key slot.
+    let mut done_thread = stub_thread(&session, SessionState::InputReady);
+    done_thread.recent_turns.push(ObservedTurn {
+        run_id: RunId::parse("run-1").unwrap(),
+        input_id: Some(InputId::parse("cmd-1").unwrap()),
+        state: TurnState::Completed {
+            started_at: t0,
             completed_at: t0 + SignedDuration::from_secs(10),
         },
     });
-    let outcome =
-        reconcile_thread(&state, &c, &thread, t0 + SignedDuration::from_secs(15)).unwrap();
-    let expected = TerminalError {
-        conversation: "C1".into(),
-        message: "m-exhausted".into(),
-        cause: RETRY_EXHAUSTED_CAUSE,
-    };
-    assert_eq!(outcome.terminal_errors, vec![expected.clone()]);
-
-    // No pre-effect row is written into conversation_answers before connector posting,
-    // and m-exhausted remains unfinished until post-effect settlement runs.
-    let pre_effect_rows: i64 = state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT count(*) FROM conversation_answers WHERE company='acme' AND connector='slack' AND conversation='C1'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(instrukt_runner::state::sql(path))
-        })
-        .unwrap()
-        .unwrap();
-    assert_eq!(pre_effect_rows, 0);
-    assert!(
-        super::unfinished(&home, &c.company, &c.connector)
-            .unwrap()
-            .iter()
-            .any(|message| message.message == "m-exhausted")
+    assert_eq!(
+        classify_turn(
+            &replied_turn,
+            &done_thread,
+            t0 + SignedDuration::from_secs(12),
+            t0
+        ),
+        TurnObservation::Completed
     );
-
-    // Post-effect settlement records the posted receipt, clears unfinished(), and
-    // settle_failed_messages must NOT supersede m-earlier.
-    let parts = vec![STANDARD_ERROR_REPLY.to_owned()];
-    let receipts = vec![instrukt_connector::AnswerReceipt {
-        message_id: Some("1700000001.000200".into()),
-        posted_at: Some(t0 + SignedDuration::from_secs(20)),
-    }];
-    assert!(
-        settle_terminal_error(
-            &state,
-            &c,
-            &expected,
-            &parts,
-            &receipts,
-            t0 + SignedDuration::from_secs(20),
-        )
-        .unwrap()
-    );
-
-    let (answer_turn, answer_text, source_msg, posted_at): (
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-    ) = state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT turn,text,source_message,posted_at FROM conversation_answers WHERE company='acme' AND connector='slack' AND conversation='C1'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .map_err(instrukt_runner::state::sql(path))
-        })
-        .unwrap()
-        .unwrap();
-    assert_eq!(answer_turn, "error:m-exhausted");
-    assert_eq!(answer_text, STANDARD_ERROR_REPLY);
-    assert_eq!(source_msg.as_deref(), Some("m-exhausted"));
-    assert!(posted_at.is_some());
-
-    state
-        .write::<_, instrukt_runner::state::StateError>(|tx| {
-            settle_failed_messages(
-                tx,
-                "acme",
-                "slack",
-                "C1",
-                t0 + SignedDuration::from_secs(60),
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    assert!(
-        !super::unfinished(&home, &c.company, &c.connector)
-            .unwrap()
-            .iter()
-            .any(|message| message.message == "m-exhausted")
-    );
-
-    let earlier_superseded: Option<String> = state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT superseded_at FROM conversation_messages WHERE message='m-earlier'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(instrukt_runner::state::sql(path))
-        })
-        .unwrap()
-        .flatten();
-    assert!(earlier_superseded.is_none());
 }
 
 #[test]
-fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
+fn classify_turn_handles_eviction_and_unobserved_grace_without_deadlocking() {
     let session: SessionRef = "t3:thread-evict".parse().unwrap();
-    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
-    let mut db = StateDb::open(&home).unwrap();
     let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
-    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-        tx.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role,session_scope)
-             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,'company-agent','conversation')",
-            [session.to_string()],
-        )
-        .unwrap();
-        tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,attempted_at,admission_position,state,text,is_direct,dispatch_command_id)
-             VALUES ('acme','slack','C1','m-evict','U1','Ada',1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z',?1,1,'sent','hi',1,'cmd-evict')",
-            [t0.to_string()],
-        )
-        .unwrap();
-        Ok(())
-    })
-    .unwrap();
-    drop(db);
+    let turn = sample_turn("cmd-evict", None);
 
-    let state = RunnerState::new(&home);
-    let c = Conversation {
-        company: ProjectSlug::parse("acme").unwrap(),
-        connector: "slack".into(),
-        conversation: "C1".into(),
-        semantic_key: "company:acme:slack:C1".into(),
-        opening: None,
-        opening_conversation: None,
-        request: None,
-        session: Some(session.clone()),
-        role: RoleName::parse(COMPANY_AGENT_ROLE).unwrap(),
-        session_scope: SessionScope::Conversation,
-        needs_explicit_rollover: false,
-    };
-
-    // 10 newer turns in recent_turns all started after attempted_at -> immediate window-eviction escalation.
+    // Full 10-entry recent_turns window strictly newer than attempt_started -> Evicted.
     let mut thread = stub_thread(&session, SessionState::InputReady);
     for i in 1..=10 {
         let ts = t0 + SignedDuration::from_secs(i * 5);
@@ -793,103 +678,99 @@ fn lead1_window_eviction_and_unobserved_grace_escalate_without_deadlocking() {
             },
         });
     }
-    let outcome =
-        reconcile_thread(&state, &c, &thread, t0 + SignedDuration::from_secs(60)).unwrap();
-    let evict_err = TerminalError {
-        conversation: "C1".into(),
-        message: "m-evict".into(),
-        cause: EVICTED_WITHOUT_REPLY_CAUSE,
-    };
-    assert_eq!(outcome.terminal_errors, vec![evict_err.clone()]);
-    assert!(
-        settle_terminal_error(
-            &state,
-            &c,
-            &evict_err,
-            &[STANDARD_ERROR_REPLY.to_owned()],
-            &[instrukt_connector::AnswerReceipt {
-                message_id: Some("1700000001.000201".into()),
-                posted_at: Some(t0 + SignedDuration::from_secs(60)),
-            }],
-            t0 + SignedDuration::from_secs(60),
-        )
-        .unwrap()
+    assert_eq!(
+        classify_turn(&turn, &thread, t0 + SignedDuration::from_secs(60), t0),
+        TurnObservation::Evicted
     );
 
-    // Unobserved Sent message with empty recent_turns stays in flight before UNOBSERVED_SENT_GRACE
-    // and escalates once the grace deadline passes while InputReady.
-    state
-        .write::<_, instrukt_runner::state::StateError>(|tx| {
-            tx.execute(
-                "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,attempted_at,admission_position,state,text,is_direct,dispatch_command_id)
-                 VALUES ('acme','slack','C1','m-grace','U1','Ada',2000,'2026-11-20T10:05:00Z','2026-11-20T10:05:00Z','2026-11-20T10:05:00Z',?1,2,'sent','hi2',1,'cmd-grace')",
-                [(t0 + SignedDuration::from_mins(5)).to_string()],
-            )
-            .unwrap();
-            Ok(())
-        })
-        .unwrap();
-    let empty_idle = stub_thread(&session, SessionState::InputReady);
-    let before = reconcile_thread(
-        &state,
-        &c,
-        &empty_idle,
-        t0 + SignedDuration::from_mins(5) + SignedDuration::from_secs(30),
-    )
-    .unwrap();
-    assert!(before.terminal_errors.is_empty());
-
-    let after = reconcile_thread(
-        &state,
-        &c,
-        &empty_idle,
-        t0 + SignedDuration::from_mins(5) + UNOBSERVED_SENT_GRACE,
-    )
-    .unwrap();
+    // Empty idle thread stays PreStart before UNOBSERVED_SENT_GRACE, then escalates.
+    let idle = stub_thread(&session, SessionState::InputReady);
     assert_eq!(
-        after.terminal_errors,
-        vec![TerminalError {
-            conversation: "C1".into(),
-            message: "m-grace".into(),
-            cause: UNOBSERVED_GRACE_EXPIRED_CAUSE,
-        }]
+        classify_turn(&turn, &idle, t0 + SignedDuration::from_secs(30), t0),
+        TurnObservation::PreStart
+    );
+    assert_eq!(
+        classify_turn(&turn, &idle, t0 + UNOBSERVED_SENT_GRACE, t0),
+        TurnObservation::UnobservedGraceExpired
     );
 }
 
 #[test]
-fn lead5_multi_reply_source_message_joins_and_replay_clear_rejected_send() {
-    let session: SessionRef = "t3:thread-lead5".parse().unwrap();
+fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(root.path().to_path_buf());
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let acme = ProjectSlug::parse("acme").unwrap();
     let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let tracker = EphemeralTracker::new();
+
+    // Refusal dedupe: first attempt claims, repeats suppressed, different reason/sender separate.
+    assert!(tracker.claim_refusal(&acme, "slack", "C1", "U1", RefusalReason::NotOwn));
+    assert!(!tracker.claim_refusal(&acme, "slack", "C1", "U1", RefusalReason::NotOwn));
+    assert!(tracker.claim_refusal(&acme, "slack", "C1", "U1", RefusalReason::NotAdmin));
+
+    // Healthy admitted message shows Working and earns no notice past NOTICE_AFTER.
+    tracker.register_admitted(&acme, "slack", "C1", "m1", "USTEVEN", t0);
+    let shown = tracker.unfinished_for(&home, &acme, "slack");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].status, Status::Working);
+    assert!(
+        tracker
+            .due_notices(&acme, "slack", t0 + NOTICE_AFTER)
+            .is_empty()
+    );
+
+    // Opening outage interval transitions status to Unavailable and fires one notice after 1m.
+    let t_fail = t0 + SignedDuration::from_secs(10);
+    tracker.mark_unavailable(&acme, "slack", "C1", "m1", t_fail);
+    assert_eq!(
+        tracker.unfinished_for(&home, &acme, "slack")[0].status,
+        Status::Unavailable
+    );
+    let due = tracker.due_notices(&acme, "slack", t_fail + NOTICE_AFTER);
+    assert_eq!(
+        due,
+        vec![Notice {
+            conversation: "C1".into(),
+            sender: "USTEVEN".into(),
+        }]
+    );
+    assert_eq!(
+        tracker.claim_notice(&acme, "slack", &due[0], t_fail + NOTICE_AFTER),
+        NoticeStep::Post
+    );
+    assert_eq!(
+        tracker.claim_notice(&acme, "slack", &due[0], t_fail + NOTICE_AFTER),
+        NoticeStep::Cancelled
+    );
+
+    // Recovery clears outage and rearms notice for a subsequent outage.
+    tracker.clear_unavailable(&acme, "slack", "C1", "m1");
+    let t_fail2 = t_fail + SignedDuration::from_mins(5);
+    tracker.mark_unavailable(&acme, "slack", "C1", "m1", t_fail2);
+    let due2 = tracker.due_notices(&acme, "slack", t_fail2 + NOTICE_AFTER);
+    assert_eq!(due2.len(), 1);
+    assert_eq!(
+        tracker.claim_notice(&acme, "slack", &due2[0], t_fail2 + NOTICE_AFTER),
+        NoticeStep::Post
+    );
+}
+
+#[test]
+fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unsettled() {
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let now: Timestamp = "2026-12-25T10:00:00Z".parse().unwrap();
+    let old = now - SignedDuration::from_hours(40 * 24);
+    let recent = now - SignedDuration::from_hours(2 * 24);
+
+    let state = RunnerState::new(&home);
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
         tx.execute(
             "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role,session_scope)
-             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,'company-agent','conversation')",
-            [session.to_string()],
-        )
-        .unwrap();
-        // Answered message m1 with a legacy unposted conversation_answers row left
-        // over from before outbox retirement must NOT re-enter unfinished().
-        tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,state,text,is_direct,turn)
-             VALUES ('acme','slack','C1','m1','U1','Ada',1000,'2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','2026-11-20T10:00:00Z','answered','hi',1,'reply:second')",
+             VALUES ('acme','slack','C1','company:acme:slack:C1','t3:s1','company-agent','conversation')",
             [],
-        )
-        .unwrap();
-        tx.execute(
-            "INSERT INTO conversation_answers(company,connector,conversation,turn,piece,text,admission_position,source_message,posted_at)
-             VALUES ('acme','slack','C1','reply:first',0,'part 1',1,'m1',NULL),
-                    ('acme','slack','C1','reply:second',0,'part 2',1,'m1','2026-11-20T10:01:00Z')",
-            [],
-        )
-        .unwrap();
-        // Pending message m2 in replay branch whose prior dispatch_write_at is older than SEND_RECONCILE_BOUND.
-        tx.execute(
-            "INSERT INTO conversation_messages(company,connector,conversation,message,sender,sender_name,written_us,written_at,arrived_at,admitted_at,attempted_at,dispatch_command_id,dispatch_write_at,boundary,content,state,text,is_direct)
-             VALUES ('acme','slack','C1','m2','U1','Ada',2000,'2026-11-20T10:02:00Z','2026-11-20T10:02:00Z','2026-11-20T10:02:00Z',?1,'cmd-replay',?1,'bnd-2','framed','pending','hi2',1)",
-            [t0.to_string()],
         )
         .unwrap();
         Ok(())
@@ -897,69 +778,245 @@ fn lead5_multi_reply_source_message_joins_and_replay_clear_rejected_send() {
     .unwrap();
     drop(db);
 
-    // An answered message does not re-enter unfinished() even if a legacy posted_at IS NULL row exists.
-    let acme = ProjectSlug::parse("acme").unwrap();
-    let pending = unfinished(&home, &acme, "slack").unwrap();
-    assert!(!pending.iter().any(|u| u.message == "m1"));
+    // Insert 120 old settled turns, 1 recent settled turn, and 1 unsettled old turn.
+    for i in 0..120 {
+        let msg = format!("m-old-{i:03}");
+        let ts = old + SignedDuration::from_secs(i);
+        let key = TurnKey {
+            company: &acme,
+            connector: "slack",
+            conversation: "C1",
+            message: &msg,
+        };
+        record_dispatched(
+            &state,
+            &DispatchedTurn {
+                key: key.clone(),
+                sender: "U1",
+                sender_name: "Ada",
+                sender_email: None,
+                sender_is_admin: false,
+                is_direct: false,
+                dispatch_command_id: Some(&format!("cmd-old-{i:03}")),
+                boundary: "0123456789abcdef0123456789abcdef",
+                packet_ref: None,
+                now: ts,
+            },
+        )
+        .unwrap();
+        mark_settled(&state, &key, None, ts).unwrap();
+    }
+    let recent_key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m-recent",
+    };
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: recent_key.clone(),
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: false,
+            dispatch_command_id: Some("cmd-recent"),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref: None,
+            now: recent,
+        },
+    )
+    .unwrap();
+    mark_settled(&state, &recent_key, None, recent).unwrap();
 
-    // Lead 5: replay branch encountering CommandPreviouslyRejected calls clear_rejected_send and
-    // clears in-memory attempted/dispatch_write_at so record_delivery_failure does NOT mark send_unknown.
-    let state = RunnerState::new(&home);
-    let c = Conversation {
-        company: acme,
-        connector: "slack".into(),
-        conversation: "C1".into(),
-        semantic_key: "company:acme:slack:C1".into(),
-        opening: None,
-        opening_conversation: None,
-        request: None,
-        session: Some(session.clone()),
-        role: RoleName::parse(COMPANY_AGENT_ROLE).unwrap(),
-        session_scope: SessionScope::Conversation,
-        needs_explicit_rollover: false,
+    let unsettled_key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m-unsettled",
     };
-    let mut msg = Message {
-        conversation: "C1".into(),
-        message: "m2".into(),
-        stage: Stage::Pending,
-        boundary: Some("bnd-2".into()),
-        content: Some("framed".into()),
-        attempted: Some(t0),
-        failure: None,
-        retry_at: None,
-        failed_turns: 0,
-        send_unknown: false,
-        dispatch_id: Some("cmd-replay".into()),
-        dispatch_write_at: Some(t0),
-        observed_run_id: None,
-        terminal_error_queued_at: None,
-    };
-    let late = t0 + SignedDuration::from_mins(10);
-    let clock = || late;
-    let delivery = NativeDelivery {
-        home: &home,
-        clock: &clock,
-    };
-    let adapter = StubAdapter::rejecting_send(stub_thread(&session, SessionState::InputReady));
-    let err = send(&adapter, &state, &c, &session, &mut msg, &delivery);
-    assert!(err.is_err());
-    assert!(msg.dispatch_write_at.is_none());
-    assert!(msg.attempted.is_none());
-    record_delivery_failure(&adapter, &state, &c, &msg, &clock, &err).unwrap();
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: unsettled_key,
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: false,
+            dispatch_command_id: Some("cmd-unsettled"),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref: None,
+            now: old,
+        },
+    )
+    .unwrap();
 
-    let (send_unknown_at, dispatch_id): (Option<String>, Option<String>) = state
+    // First pass deletes a bounded batch of 100 and marks turns_pruned = 1.
+    let first_deleted = prune_settled_turns(&home, now).unwrap();
+    assert_eq!(first_deleted, 100);
+    let turns_pruned: i32 = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT send_unknown_at, dispatch_command_id FROM conversation_messages WHERE message='m2'",
+                "SELECT turns_pruned FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='C1'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .map_err(instrukt_runner::state::sql(path))
         })
         .unwrap()
         .unwrap();
-    assert!(send_unknown_at.is_none());
-    assert!(dispatch_id.is_none());
+    assert_eq!(turns_pruned, 1);
+
+    // Second pass deletes the remaining 20 old settled rows and preserves recent + unsettled.
+    let second_deleted = prune_settled_turns(&home, now).unwrap();
+    assert_eq!(second_deleted, 20);
+    let remaining: Vec<String> = state
+        .read(|conn, path| {
+            let mut stmt = conn
+                .prepare("SELECT message FROM conversation_turns ORDER BY message")
+                .map_err(instrukt_runner::state::sql(path))?;
+            stmt.query_map([], |r| r.get(0))
+                .map_err(instrukt_runner::state::sql(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(instrukt_runner::state::sql(path))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(remaining, vec!["m-recent", "m-unsettled"]);
+}
+
+#[test]
+fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let company_dir = root.path().join("acme");
+    instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
+    instrukt_core::fsx::write(
+        company_dir.join("company.yaml"),
+        "schema_version: 1\ncompany: acme\n",
+    )
+    .unwrap();
+    let home = Home::at_user_home(company_dir);
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let session: SessionRef = "t3:s-cold".parse().unwrap();
+    let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+
+    let state = RunnerState::new(&home);
+    let mut db = StateDb::open(&home).unwrap();
+    let start_req = serde_json::to_string(&RuntimeStart {
+        preferences: Vec::new(),
+        selection: None,
+        selection_evidence: None,
+        checkout: std::path::PathBuf::from("/tmp/acme"),
+        title: "Acme".into(),
+        key: "company:acme:slack:C1".into(),
+        brief: "hi".into(),
+        worktree: None,
+        launch_modes: None,
+        native_launch: Some(instrukt_runner::runtime::NativeLaunch {
+            project_id: "proj-1".into(),
+            thread_id: "s-cold".into(),
+            command_id: "cmd-open".into(),
+            existing_worktree: None,
+        }),
+        profiles: Default::default(),
+    })
+    .unwrap();
+    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+        tx.execute(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,request,session,role,session_scope,turns_pruned)
+             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,?2,'company-agent','conversation',0)",
+            [start_req.as_str(), &session.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    let key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m1",
+    };
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: key.clone(),
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: false,
+            dispatch_command_id: Some("cmd-1"),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref: Some("pkt-1"),
+            now,
+        },
+    )
+    .unwrap();
+
+    // Complete binding with retry_count == 0 and turns_pruned == 0: known is Confirmed, unknown is NotMember.
+    let snap = membership(&home).unwrap();
+    assert_eq!(
+        snap.input(&session, Some(&InputId::parse("cmd-1").unwrap()), None),
+        Membership::Confirmed
+    );
+    assert_eq!(
+        snap.input(
+            &session,
+            Some(&InputId::parse("cmd-unknown").unwrap()),
+            None
+        ),
+        Membership::NotMember
+    );
+
+    // After a retry (retry_count > 0), unknown input becomes Unavailable while known stays Confirmed.
+    mark_retry_pending(&state, &key, "failed", now).unwrap();
+    let snap_retry = membership(&home).unwrap();
+    assert_eq!(
+        snap_retry.input(&session, Some(&InputId::parse("cmd-1").unwrap()), None),
+        Membership::Confirmed
+    );
+    assert_eq!(
+        snap_retry.input(
+            &session,
+            Some(&InputId::parse("cmd-unknown").unwrap()),
+            None
+        ),
+        Membership::Unavailable
+    );
+
+    // Reset retry_count to 0 and mark replied + turns_pruned = 1: unknown input stays Unavailable.
+    mark_replied(&state, &key, Some("post-1"), now, now).unwrap();
+    state
+        .write::<_, instrukt_runner::state::StateError>(|tx| {
+            tx.execute("UPDATE conversation_turns SET retry_count=0", [])
+                .map_err(instrukt_runner::state::sql(
+                    &instrukt_runner::state::db_path(tx),
+                ))?;
+            tx.execute("UPDATE connected_conversations SET turns_pruned=1", [])
+                .map_err(instrukt_runner::state::sql(
+                    &instrukt_runner::state::db_path(tx),
+                ))?;
+            Ok(())
+        })
+        .unwrap();
+    let snap_pruned = membership(&home).unwrap();
+    assert_eq!(
+        snap_pruned.input(&session, Some(&InputId::parse("cmd-1").unwrap()), None),
+        Membership::Confirmed
+    );
+    assert_eq!(
+        snap_pruned.input(
+            &session,
+            Some(&InputId::parse("cmd-unknown").unwrap()),
+            None
+        ),
+        Membership::Unavailable
+    );
 }
 
 #[test]
@@ -972,14 +1029,11 @@ fn stored_states_read_back_as_their_variants() {
     ] {
         assert_eq!(ConnectionState::parse(state.as_str()), Some(state));
     }
-    for stage in [
-        Stage::Received,
-        Stage::Refused,
-        Stage::Pending,
-        Stage::Sent,
-        Stage::Failed,
-        Stage::Answered,
+    for status in [
+        AttemptStatus::Dispatched,
+        AttemptStatus::RetryPending,
+        AttemptStatus::Settled,
     ] {
-        assert_eq!(Stage::parse(stage.as_str()), Some(stage));
+        assert_eq!(AttemptStatus::parse(status.as_str()), Some(status));
     }
 }

@@ -4,6 +4,7 @@
 //! repeat dropping. A reaction is acknowledged after it succeeds.
 
 mod _activation;
+mod _conversation_host;
 mod _keyed;
 mod _parking;
 mod _reader;
@@ -24,6 +25,7 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
 pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
+pub(crate) use _conversation_host::{ConversationConsumerHost, LiveConversationPublisher};
 pub use _keyed::{
     CONVERSATION_MAX_ACK_PENDING, CONVERSATION_MAX_DELIVER, DeliveryMode, KeyedConsumerConfig,
     KeyedConsumerRuntime, KeyedDelivery, KeyedHandler, KeyedOutcome, KeyedWorkers,

@@ -4,14 +4,20 @@
 //! never edited once shipped. Tables and columns are the `state-database`
 //! spec's.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use rusqlite::{OptionalExtension, params};
+
+use super::StateMigrationContext;
 
 /// One migration: a script, or a step that looks at the database first.
 pub enum Migration {
     Sql(&'static str),
     Step(fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<()>),
+    StepWithContext(
+        fn(&rusqlite::Transaction<'_>, &StateMigrationContext<'_>) -> rusqlite::Result<()>,
+    ),
 }
 
 /// A store's schema: the script that creates an empty store at the
@@ -64,6 +70,7 @@ pub(super) const SCHEMA: Schema = Schema {
         ),
         Migration::Step(migrate_v49_github_mentions),
         Migration::Step(consolidate_review_schema),
+        Migration::StepWithContext(migrate_v51_company_inbound_nats),
     ],
 };
 
@@ -349,4 +356,286 @@ fn consolidate_review_schema(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result
     )?;
 
     Ok(())
+}
+
+/// Version 51: retire the bespoke SQLite inbound conversation queue, relay,
+/// refusal/outage ledgers, context receipts, and read-back seed tables in
+/// favor of `INSTRUKT_CONVERSATIONS` on local NATS JetStream, keeping only
+/// `connected_conversations` (with `turns_pruned`), `conversation_turns`,
+/// `connector_watermarks`, and `connector_states`.
+fn migrate_v51_company_inbound_nats(
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &StateMigrationContext<'_>,
+) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
+         CREATE TABLE conversation_turns (
+             company             TEXT NOT NULL,
+             connector           TEXT NOT NULL,
+             conversation        TEXT NOT NULL,
+             message             TEXT NOT NULL,
+             dispatch_command_id TEXT,
+             attempt_status      TEXT NOT NULL CHECK (attempt_status IN ('dispatched', 'retry_pending', 'settled')),
+             retry_count         INTEGER NOT NULL DEFAULT 0,
+             boundary            TEXT,
+             packet_ref          TEXT,
+             sender              TEXT,
+             sender_name         TEXT,
+             sender_email        TEXT,
+             sender_is_admin     INTEGER NOT NULL DEFAULT 0,
+             is_direct           INTEGER NOT NULL DEFAULT 0,
+             observed_run_id     TEXT,
+             replied_at          TEXT,
+             provider_post_id    TEXT,
+             settled_at          TEXT,
+             failure             TEXT,
+             updated_at          TEXT NOT NULL,
+             PRIMARY KEY (company, connector, conversation, message)
+         );
+         CREATE INDEX conversation_turns_dispatch
+             ON conversation_turns (company, connector, dispatch_command_id)
+             WHERE dispatch_command_id IS NOT NULL;
+         CREATE INDEX conversation_turns_settled
+             ON conversation_turns (settled_at)
+             WHERE settled_at IS NOT NULL;
+         CREATE TABLE connector_watermarks (
+             company      TEXT NOT NULL,
+             connector    TEXT NOT NULL,
+             watermark_us INTEGER,
+             failure      TEXT,
+             updated_at   TEXT NOT NULL,
+             PRIMARY KEY (company, connector)
+         );",
+    )?;
+
+    struct LegacyDispatchedRow {
+        company: String,
+        connector: String,
+        conversation: String,
+        message: String,
+        dispatch_command_id: Option<String>,
+        state: String,
+        failed_turns: i64,
+        boundary: Option<String>,
+        content: Option<String>,
+        sender: Option<String>,
+        sender_name: Option<String>,
+        sender_email: Option<String>,
+        sender_is_admin: i64,
+        is_direct: i64,
+        observed_run_id: Option<String>,
+        turn: Option<String>,
+        turn_ended_at: Option<String>,
+        attempted_at: Option<String>,
+        arrived_at: String,
+        failure: Option<String>,
+    }
+
+    let dispatched_rows: Vec<LegacyDispatchedRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT company, connector, conversation, message, dispatch_command_id, state,
+                    failed_turns, boundary, content, sender, sender_name, sender_email,
+                    sender_is_admin, is_direct, observed_run_id, turn, turn_ended_at,
+                    attempted_at, arrived_at, failure
+             FROM conversation_messages
+             WHERE state IN ('sent', 'answered', 'failed')
+               AND (dispatch_command_id IS NOT NULL OR boundary IS NOT NULL)",
+        )?;
+        stmt.query_map([], |row| {
+            Ok(LegacyDispatchedRow {
+                company: row.get(0)?,
+                connector: row.get(1)?,
+                conversation: row.get(2)?,
+                message: row.get(3)?,
+                dispatch_command_id: row.get(4)?,
+                state: row.get(5)?,
+                failed_turns: row.get(6)?,
+                boundary: row.get(7)?,
+                content: row.get(8)?,
+                sender: row.get(9)?,
+                sender_name: row.get(10)?,
+                sender_email: row.get(11)?,
+                sender_is_admin: row.get(12)?,
+                is_direct: row.get(13)?,
+                observed_run_id: row.get(14)?,
+                turn: row.get(15)?,
+                turn_ended_at: row.get(16)?,
+                attempted_at: row.get(17)?,
+                arrived_at: row.get(18)?,
+                failure: row.get(19)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    {
+        let mut find_answer = tx.prepare(
+            "SELECT posted_at, provider_post_id
+             FROM conversation_answers
+             WHERE company = ?1
+               AND connector = ?2
+               AND conversation = ?3
+               AND posted_at IS NOT NULL
+               AND (source_message = ?4 OR (source_message IS NULL AND ?5 IS NOT NULL AND turn = ?5))
+             ORDER BY posted_at DESC, piece DESC
+             LIMIT 1",
+        )?;
+        let mut insert_turn = tx.prepare(
+            "INSERT INTO conversation_turns (
+                 company, connector, conversation, message, dispatch_command_id,
+                 attempt_status, retry_count, boundary, packet_ref,
+                 sender, sender_name, sender_email, sender_is_admin, is_direct,
+                 observed_run_id, replied_at, provider_post_id, settled_at,
+                 failure, updated_at
+             ) VALUES (
+                 ?1, ?2, ?3, ?4, ?5,
+                 ?6, ?7, ?8, ?9,
+                 ?10, ?11, ?12, ?13, ?14,
+                 ?15, ?16, ?17, ?18,
+                 ?19, ?20
+             )",
+        )?;
+        for row in dispatched_rows {
+            let answer: Option<(String, Option<String>)> = find_answer
+                .query_row(
+                    params![
+                        row.company,
+                        row.connector,
+                        row.conversation,
+                        row.message,
+                        row.turn,
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let (replied_at, provider_post_id) = match answer {
+                Some((posted_at, post_id)) => (Some(posted_at), post_id),
+                None => (None, None),
+            };
+            let attempt_status = match row.state.as_str() {
+                "answered" => "settled",
+                "failed" => "retry_pending",
+                _ => "dispatched",
+            };
+            let packet_ref = match (
+                row.content.as_deref(),
+                row.boundary.as_deref(),
+                ctx.packet_ref,
+            ) {
+                (Some(content), Some(boundary), Some(compute)) => compute(content, boundary),
+                _ => None,
+            };
+            let updated_at = row
+                .turn_ended_at
+                .or_else(|| replied_at.clone())
+                .or(row.attempted_at)
+                .unwrap_or(row.arrived_at);
+            let settled_at = (attempt_status == "settled").then(|| updated_at.clone());
+            insert_turn.execute(params![
+                row.company,
+                row.connector,
+                row.conversation,
+                row.message,
+                row.dispatch_command_id,
+                attempt_status,
+                row.failed_turns,
+                row.boundary,
+                packet_ref,
+                row.sender,
+                row.sender_name,
+                row.sender_email,
+                row.sender_is_admin,
+                row.is_direct,
+                row.observed_run_id,
+                replied_at,
+                provider_post_id,
+                settled_at,
+                row.failure,
+                updated_at,
+            ])?;
+        }
+    }
+
+    let mut connectors: BTreeSet<(String, String)> = BTreeSet::new();
+    for query in [
+        "SELECT DISTINCT company, connector FROM conversation_messages",
+        "SELECT DISTINCT company, connector FROM connector_read_back_seed",
+    ] {
+        let mut stmt = tx.prepare(query)?;
+        let pairs = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        connectors.extend(pairs);
+    }
+    connectors.extend(ctx.legacy_read_back_watermarks.keys().cloned());
+
+    let now = jiff::Timestamp::now().to_string();
+    for (company, connector) in connectors {
+        let min_unsettled: Option<i64> = tx.query_row(
+            "SELECT MIN(written_us)
+             FROM conversation_messages
+             WHERE company = ?1
+               AND connector = ?2
+               AND state IN ('received', 'pending', 'sent', 'failed')
+               AND superseded_at IS NULL
+               AND send_unknown_at IS NULL",
+            params![company, connector],
+            |row| row.get(0),
+        )?;
+        let watermark = if let Some(unsettled_us) = min_unsettled {
+            Some(unsettled_us)
+        } else {
+            let max_settled: Option<i64> = tx.query_row(
+                "SELECT MAX(written_us)
+                 FROM conversation_messages
+                 WHERE company = ?1
+                   AND connector = ?2",
+                params![company, connector],
+                |row| row.get(0),
+            )?;
+            let first_seen: Option<i64> = tx
+                .query_row(
+                    "SELECT first_seen
+                     FROM connector_read_back_seed
+                     WHERE company = ?1
+                       AND connector = ?2",
+                    params![company, connector],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let retained_until = ctx
+                .legacy_read_back_watermarks
+                .get(&(company.clone(), connector.clone()))
+                .copied();
+            if max_settled.is_some() || first_seen.is_some() || retained_until.is_some() {
+                Some(
+                    max_settled
+                        .unwrap_or(0)
+                        .max(first_seen.unwrap_or(0))
+                        .max(retained_until.unwrap_or(0)),
+                )
+            } else {
+                None
+            }
+        };
+        if let Some(watermark_us) = watermark {
+            tx.execute(
+                "INSERT INTO connector_watermarks (company, connector, watermark_us, failure, updated_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4)",
+                params![company, connector, watermark_us, now],
+            )?;
+        }
+    }
+
+    tx.execute_batch(
+        "DROP TABLE conversation_messages;
+         DROP TABLE conversation_context_receipts;
+         DROP TABLE conversation_answers;
+         DROP TABLE conversation_refusals;
+         DROP TABLE conversation_missed_identities;
+         DROP TABLE connector_read_back_seed;
+         DROP TABLE conversation_relay;",
+    )
 }

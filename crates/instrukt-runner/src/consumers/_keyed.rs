@@ -93,6 +93,12 @@ pub struct KeyedConsumerConfig {
     pub max_ack_pending: i64,
     pub max_deliver: u32,
     pub ack_wait: Duration,
+    /// When `true` (`INSTRUKT_NOW=@<path>` controlled clock), delayed retries
+    /// release their key slot immediately and wait for the runner's controlled
+    /// clock to reach `now + delay` under `AckKind::Progress` before sending
+    /// the JetStream `Nak`. Production runs leave this `false` and use native
+    /// JetStream `AckKind::Nak(Some(delay))` directly.
+    pub controlled_clock: bool,
 }
 
 impl KeyedConsumerConfig {
@@ -104,6 +110,7 @@ impl KeyedConsumerConfig {
             max_ack_pending: CONVERSATION_MAX_ACK_PENDING,
             max_deliver: CONVERSATION_MAX_DELIVER,
             ack_wait: STALE_PENDING,
+            controlled_clock: false,
         }
     }
 
@@ -559,23 +566,24 @@ impl KeyedConsumerRuntime {
                 delivered: item.delivered,
                 published: item.published,
             };
-            let outcome = std::panic::AssertUnwindSafe(runtime.handler.handle(delivery, shutdown))
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|panic| {
-                    let cause = panic
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                        .or_else(|| panic.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "no message".to_owned());
-                    KeyedOutcome::DeadLetter {
-                        failure: format!("handler panicked: {cause}"),
-                    }
-                });
+            let handler_shutdown = shutdown.clone();
+            let outcome =
+                std::panic::AssertUnwindSafe(runtime.handler.handle(delivery, handler_shutdown))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|panic| {
+                        let cause = panic
+                            .downcast_ref::<&str>()
+                            .map(|text| (*text).to_owned())
+                            .or_else(|| panic.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "no message".to_owned());
+                        KeyedOutcome::DeadLetter {
+                            failure: format!("handler panicked: {cause}"),
+                        }
+                    });
             runtime
-                .settle_outcome(&client, &clock, &item, outcome)
+                .settle_outcome(&client, &clock, item, outcome, shutdown)
                 .await;
-            drop(item);
             let _ = done_tx.send(CompletedKey { key, token });
         });
     }
@@ -584,8 +592,9 @@ impl KeyedConsumerRuntime {
         &self,
         client: &NatsClient,
         clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
-        item: &InFlightMessage,
+        item: InFlightMessage,
         outcome: KeyedOutcome,
+        mut shutdown: watch::Receiver<bool>,
     ) {
         match outcome {
             KeyedOutcome::Ack => {
@@ -602,7 +611,37 @@ impl KeyedConsumerRuntime {
                         delivered = item.delivered,
                         delay_ms = delay.as_millis() as u64
                     );
-                    if let Err(error) = item.message.ack_with(AckKind::Nak(Some(delay))).await {
+                    if self.config.controlled_clock && !delay.is_zero() {
+                        let target = clock()
+                            + jiff::SignedDuration::try_from(delay)
+                                .unwrap_or(jiff::SignedDuration::MAX);
+                        let clock = Arc::clone(clock);
+                        let name = self.config.name.clone();
+                        tokio::spawn(async move {
+                            while clock() < target {
+                                tokio::select! {
+                                    biased;
+                                    res = shutdown.changed() => {
+                                        if res.is_err() || *shutdown.borrow() {
+                                            break;
+                                        }
+                                    }
+                                    () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                                }
+                            }
+                            let nak = if clock() >= target {
+                                AckKind::Nak(Some(Duration::ZERO))
+                            } else {
+                                AckKind::Nak(Some(Duration::from_millis(250)))
+                            };
+                            if let Err(error) = item.message.ack_with(nak).await {
+                                tracing::warn!(event = "keyed_nak_failed", consumer = %name, sequence = item.sequence, %error);
+                            }
+                            drop(item);
+                        });
+                    } else if let Err(error) =
+                        item.message.ack_with(AckKind::Nak(Some(delay))).await
+                    {
                         tracing::warn!(event = "keyed_nak_failed", consumer = %self.config.name, sequence = item.sequence, %error);
                     }
                 } else {

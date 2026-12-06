@@ -1,6 +1,7 @@
-//! Slack history traversal with a restartable, depth-first page position.
+//! Slack history traversal for reconnect watermark read-back
+//! (`project/instrukt/spec/feature/company/slack-connector`).
 use super::{Incoming, Me, Slack, SlackError, newly_written, own_message, ts_micros, ts_time};
-use instrukt_connector::{ReadBackCoverage, ReadBackError, ReadBackGap, ReadBackPage};
+use instrukt_connector::{ReadBackError, ReadBackPage};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,32 +18,12 @@ enum Listing {
         direct: bool,
         parent: String,
     },
-    Complete(String),
-}
-
-impl Listing {
-    fn channel(&self) -> Option<(&str, bool)> {
-        match self {
-            Self::Channels => None,
-            Self::History { channel, direct }
-            | Self::Replies {
-                channel, direct, ..
-            } => Some((channel, *direct)),
-            Self::Complete(channel) => Some((channel, false)),
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Request {
     listing: Listing,
     cursor: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    recovery: Option<ReadBackGap>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    skip_channels: Vec<String>,
-    #[serde(default)]
-    expected: bool,
 }
 
 impl Request {
@@ -50,28 +31,8 @@ impl Request {
         Self {
             listing,
             cursor: String::new(),
-            recovery: None,
-            skip_channels: Vec::new(),
-            expected: false,
         }
     }
-}
-
-fn starting_requests(gaps: &[ReadBackGap]) -> Vec<Request> {
-    let mut channels = Request::new(Listing::Channels);
-    channels.skip_channels = gaps.iter().map(|gap| gap.channel.clone()).collect();
-    let mut pending = Vec::new();
-    for gap in gaps.iter().rev() {
-        pending.push(Request::new(Listing::Complete(gap.channel.clone())));
-        let mut request = Request::new(Listing::History {
-            channel: gap.channel.clone(),
-            direct: gap.direct,
-        });
-        request.recovery = Some(gap.clone());
-        pending.push(request);
-    }
-    pending.push(channels);
-    pending
 }
 
 impl Slack {
@@ -79,24 +40,14 @@ impl Slack {
         &self,
         from: Timestamp,
         position: Option<String>,
-        gaps: &[ReadBackGap],
     ) -> Result<ReadBackPage, ReadBackError> {
         let mut pending: Vec<Request> = match position {
             Some(position) => serde_json::from_str(&position).map_err(failed)?,
-            None => starting_requests(gaps),
+            None => vec![Request::new(Listing::Channels)],
         };
         let request = pending
             .pop()
             .ok_or_else(|| failed("empty Slack read-back position"))?;
-        if let Listing::Complete(channel) = &request.listing {
-            return Ok(ReadBackPage {
-                next: continuation(&pending)?,
-                coverage: Some(ReadBackCoverage::ChannelCovered(channel.clone())),
-                ..ReadBackPage::default()
-            });
-        }
-        let from = request.recovery.as_ref().map_or(from, |gap| gap.from);
-        let window_started = request.recovery.as_ref().map(|gap| gap.window_started);
         let oldest = format!(
             "{}.{:06}",
             from.as_second(),
@@ -125,7 +76,6 @@ impl Slack {
                     ("inclusive", "true"),
                 ],
             ),
-            Listing::Complete(_) => return Err(failed("invalid completion request")),
         };
         form.push(("limit", "200"));
         if !request.cursor.is_empty() {
@@ -136,8 +86,6 @@ impl Slack {
             Err(SlackError::Api { cause, .. })
                 if !request.cursor.is_empty() && cause == "invalid_cursor" =>
             {
-                // Slack can expire a cursor while the runner is absent. Only
-                // that listing starts over; the saved scan window still holds.
                 form.pop();
                 self.api.read(method, &form).await
             }
@@ -145,29 +93,11 @@ impl Slack {
         };
         let body = match body {
             Err(SlackError::Api { cause, .. })
-                if cause == "channel_not_found" && request.listing.channel().is_some() =>
-            {
-                let (channel, direct) = request
-                    .listing
-                    .channel()
-                    .ok_or_else(|| failed("missing channel in read-back request"))?;
-                pending.retain(|next| next.listing.channel().is_none_or(|(id, _)| id != channel));
-                return Ok(ReadBackPage {
-                    coverage: Some(ReadBackCoverage::ChannelUnavailable {
-                        channel: channel.to_owned(),
-                        direct,
-                        expected: request.recovery.is_none() || request.expected,
-                    }),
-                    next: continuation(&pending)?,
-                    ..ReadBackPage::default()
-                });
-            }
-            Err(SlackError::Api { cause, .. })
                 if method == "conversations.replies" && cause == "thread_not_found" =>
             {
                 return Ok(ReadBackPage {
+                    items: Vec::new(),
                     next: continuation(&pending)?,
-                    ..ReadBackPage::default()
                 });
             }
             result => result.map_err(web_error)?,
@@ -193,18 +123,10 @@ impl Slack {
             match &request.listing {
                 Listing::Channels => {
                     let id = field(item, "id")?;
-                    if request.skip_channels.iter().any(|channel| channel == id) {
-                        for retry in pending.iter_mut().filter(|next| {
-                            next.recovery.as_ref().is_some_and(|gap| gap.channel == id)
-                        }) {
-                            retry.expected = true;
-                        }
-                    } else {
-                        children.push(Listing::History {
-                            channel: id.to_owned(),
-                            direct: item["is_im"].as_bool().unwrap_or(false),
-                        });
-                    }
+                    children.push(Listing::History {
+                        channel: id.to_owned(),
+                        direct: item["is_im"].as_bool().unwrap_or(false),
+                    });
                 }
                 Listing::History { channel, direct } => {
                     if let Some(message) =
@@ -253,27 +175,18 @@ impl Slack {
                         items.push(message);
                     }
                 }
-                Listing::Complete(_) => return Err(failed("invalid completion page")),
             }
         }
-        let recovery = request.recovery.clone();
-        let expected = request.expected;
         if !next.is_empty() {
             pending.push(Request {
                 cursor: next.to_owned(),
                 ..request
             });
         }
-        pending.extend(children.into_iter().rev().map(|listing| Request {
-            recovery: recovery.clone(),
-            expected,
-            ..Request::new(listing)
-        }));
+        pending.extend(children.into_iter().rev().map(Request::new));
         Ok(ReadBackPage {
             items,
             next: continuation(&pending)?,
-            window_started,
-            coverage: None,
         })
     }
 }
@@ -361,4 +274,19 @@ fn recover(
         },
         format!("https://app.slack.com/archives/{channel}/p{timestamp}"),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_not_found_maps_to_visible_read_back_error() {
+        let err = web_error(SlackError::Api {
+            method: "conversations.history".into(),
+            cause: "channel_not_found".into(),
+        });
+        assert!(err.wait.is_none());
+        assert!(err.cause.contains("channel_not_found"));
+    }
 }

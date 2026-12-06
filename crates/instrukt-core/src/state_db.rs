@@ -27,7 +27,7 @@ mod _backup;
 mod _schema;
 mod _snapshot;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -229,6 +229,23 @@ impl From<StoreError> for StateDbError {
             },
         }
     }
+}
+
+/// Callback computing compact `packet_ref` from `(content, boundary)` during
+/// schema v51 backfill without inverting crate dependencies.
+pub type PacketRefFn<'a> = dyn Fn(&str, &str) -> Option<String> + Sync + 'a;
+
+/// Context supplied at the upgrade boundary to schema migrations that reconcile
+/// pre-read state or call bounded-context helpers without inverting crate
+/// dependencies.
+#[derive(Default)]
+pub struct StateMigrationContext<'a> {
+    /// Pre-read `MAX(retained_until)` per `(company, connector)` from legacy
+    /// `state/connector-read-back.sqlite` before migration v51 runs.
+    pub legacy_read_back_watermarks: BTreeMap<(String, String), i64>,
+    /// Optional function computing compact `packet_ref` from `(content, boundary)`
+    /// when backfilling pre-v51 `conversation_messages` into `conversation_turns`.
+    pub packet_ref: Option<&'a PacketRefFn<'a>>,
 }
 
 /// One SQLite store reached through this module: its file, how its writers
@@ -519,16 +536,29 @@ impl StoreDb {
     /// opened under its lock instead, which rolls the journal back, and is
     /// refused there.
     pub fn open(store: &Store) -> Result<Self, StoreError> {
-        Self::open_with(store, Behind::Refuse)
+        Self::open_with(store, Behind::Refuse, &StateMigrationContext::default())
     }
 
     /// Takes the store's lock, opens its file and applies every pending
     /// migration: the upgrade boundary's open.
     pub fn open_migrating(store: &Store) -> Result<Self, StoreError> {
-        Self::open_with(store, Behind::Admit)
+        Self::open_migrating_with(store, &StateMigrationContext::default())
     }
 
-    fn open_with(store: &Store, behind: Behind) -> Result<Self, StoreError> {
+    /// Takes the store's lock, opens its file and applies every pending
+    /// migration with caller-supplied upgrade context.
+    pub fn open_migrating_with(
+        store: &Store,
+        ctx: &StateMigrationContext<'_>,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(store, Behind::Admit, ctx)
+    }
+
+    fn open_with(
+        store: &Store,
+        behind: Behind,
+        ctx: &StateMigrationContext<'_>,
+    ) -> Result<Self, StoreError> {
         // A store this build refuses is refused before its lock is waited
         // for, which an earlier release's running process may hold, also
         // when this process has already opened it, as caller resolution
@@ -570,7 +600,7 @@ impl StoreDb {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
-        migrate_store(&mut conn, store)?;
+        migrate_store(&mut conn, store, ctx)?;
         Ok(Self {
             conn,
             path,
@@ -757,7 +787,11 @@ fn stored_version(conn: &Connection, store: &'static str, path: &Path) -> Result
 /// current; or applies each of `store`'s migrations past the stored version,
 /// each in its own transaction that sets `user_version` too. Each change is
 /// recorded.
-fn migrate_store(conn: &mut Connection, store: &Store) -> Result<(), StoreError> {
+fn migrate_store(
+    conn: &mut Connection,
+    store: &Store,
+    ctx: &StateMigrationContext<'_>,
+) -> Result<(), StoreError> {
     let path = &store.file;
     let sql = StoreError::sqlite(store.name, path);
     let found = stored_version(conn, store.name, path)?;
@@ -790,6 +824,7 @@ fn migrate_store(conn: &mut Connection, store: &Store) -> Result<(), StoreError>
             match migration {
                 Migration::Sql(script) => tx.execute_batch(script),
                 Migration::Step(step) => step(&tx),
+                Migration::StepWithContext(step) => step(&tx, ctx),
             }
             .map_err(&sql)?;
         }
@@ -817,11 +852,20 @@ fn user_version(conn: &Connection, path: &Path) -> Result<u32, StateDbError> {
 /// Applies the state database's pending migrations, for its migration tests.
 #[cfg(test)]
 fn migrate(conn: &mut Connection, path: &Path) -> Result<(), StateDbError> {
+    migrate_with(conn, path, &StateMigrationContext::default())
+}
+
+#[cfg(test)]
+fn migrate_with(
+    conn: &mut Connection,
+    path: &Path,
+    ctx: &StateMigrationContext<'_>,
+) -> Result<(), StateDbError> {
     let store = Store {
         file: path.to_path_buf(),
         ..Store::state(&Home::at_user_home(PathBuf::from("/")))
     };
-    Ok(migrate_store(conn, &store)?)
+    Ok(migrate_store(conn, &store, ctx)?)
 }
 
 /// Inspect an existing SQLite store; the connection permits queries only.
@@ -959,7 +1003,10 @@ mod tests {
         .unwrap();
 
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
 
         // `source_comment_key` backfilled for GitHub rows and NULL for local rows.
         let keys: Vec<(u64, Option<String>, String)> = {
@@ -1107,6 +1154,9 @@ mod tests {
             match _schema::SCHEMA.migrations[3] {
                 Migration::Sql(script) => tx.execute_batch(script).unwrap(),
                 Migration::Step(step) => step(&tx).unwrap(),
+                Migration::StepWithContext(step) => {
+                    step(&tx, &StateMigrationContext::default()).unwrap()
+                }
             }
             tx.pragma_update(None, "user_version", 49).unwrap();
             tx.execute(
@@ -1119,7 +1169,10 @@ mod tests {
         }
 
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
 
         let review_asks_exists: u64 = conn
             .query_row(
@@ -1246,7 +1299,10 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
 
         migrate(&mut conn, Path::new(":memory:")).unwrap();
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 50);
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
 
         let retired_left: u64 = conn
             .query_row(
@@ -1394,6 +1450,265 @@ mod tests {
 
         // s-pure-retired: gone.
         assert!(read_session("s-pure-retired").is_empty());
+    }
+
+    /// A database brought cleanly to version 50, ready for v50 -> v51 golden
+    /// fixture migration tests.
+    fn at_version_50() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(_schema::SCHEMA.create).unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if target_version > 50 {
+                    break;
+                }
+                match migration {
+                    Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                    Migration::Step(step) => step(&tx).unwrap(),
+                    Migration::StepWithContext(step) => {
+                        step(&tx, &StateMigrationContext::default()).unwrap()
+                    }
+                }
+            }
+            tx.pragma_update(None, "user_version", 50).unwrap();
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_51_backfills_turns_reconciles_watermarks_and_drops_retired_tables() {
+        let mut conn = at_version_50();
+        conn.execute_batch(
+            "INSERT INTO connected_conversations (company, connector, conversation, semantic_key, session)
+             VALUES ('acme', 'slack', 'C1', 'instrukt:conversation:acme:slack:C1', 't3:s1');
+
+             -- Connector 1 (acme/slack): has unsettled received (written_us=200) + pending (written_us=300)
+             -- alongside settled answered (written_us=100) and dispatched sent/failed rows, plus a newer
+             -- legacy retained_until (900). Watermark must stay at min(unsettled) = 200.
+             INSERT INTO conversation_messages (
+                 company, connector, conversation, message, sender, sender_name, sender_email,
+                 sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text,
+                 boundary, content, attempted_at, turn, turn_ended_at, dispatch_command_id,
+                 observed_run_id, failed_turns, failure
+             ) VALUES
+                 ('acme', 'slack', 'C1', 'm-ans', 'U1', 'Alice', 'alice@acme.test',
+                  1, 0, 100, '2026-01-01T00:00:00.000100Z', '2026-01-01T00:00:00Z', 'answered', 'secret body 1',
+                  'bnd-1', 'framed-1', '2026-01-01T00:00:01Z', 'turn-1', '2026-01-01T00:00:05Z', 'cmd-1',
+                  'run-1', 0, NULL),
+                 ('acme', 'slack', 'C1', 'm-recv', 'U1', NULL, NULL,
+                  0, 0, 200, '2026-01-01T00:00:00.000200Z', '2026-01-01T00:00:01Z', 'received', 'secret body 2',
+                  NULL, NULL, NULL, NULL, NULL, NULL,
+                  NULL, 0, NULL),
+                 ('acme', 'slack', 'C1', 'm-sent', 'U2', 'Bob', 'bob@acme.test',
+                  0, 1, 300, '2026-01-01T00:00:00.000300Z', '2026-01-01T00:00:02Z', 'sent', 'secret body 3',
+                  'bnd-3', 'framed-3', '2026-01-01T00:00:03Z', NULL, NULL, 'cmd-3',
+                  'run-3', 0, NULL),
+                 ('acme', 'slack', 'C1', 'm-fail', 'U2', 'Bob', 'bob@acme.test',
+                  0, 0, 400, '2026-01-01T00:00:00.000400Z', '2026-01-01T00:00:04Z', 'failed', 'secret body 4',
+                  'bnd-4', 'framed-4', '2026-01-01T00:00:05Z', NULL, NULL, 'cmd-4',
+                  NULL, 2, 'turn failed');
+
+             INSERT INTO conversation_answers (
+                 company, connector, conversation, turn, piece, text, posted_at, provider_post_id, source_message
+             ) VALUES
+                 ('acme', 'slack', 'C1', 'turn-1', 0, 'answer 1', '2026-01-01T00:00:04Z', 'ts-101', 'm-ans');
+
+             -- Connector 2 (beta/slack): settled-only messages (max written_us=500), superseded failed row (written_us=1200),
+             -- seed first_seen=450, and legacy retained_until=1500 -> watermark must be max(1200, 450, 1500) = 1500.
+             INSERT INTO conversation_messages (
+                 company, connector, conversation, message, written_us, written_at, arrived_at, state, text, superseded_at
+             ) VALUES
+                 ('beta', 'slack', 'C2', 'b1', 500, '2026-01-01T00:00:00.000500Z', '2026-01-01T00:00:01Z', 'answered', 'body', NULL),
+                 ('beta', 'slack', 'C2', 'b2', 1200, '2026-01-01T00:00:00.001200Z', '2026-01-01T00:00:02Z', 'failed', 'body', '2026-01-01T00:00:03Z');
+             INSERT INTO connector_read_back_seed (company, connector, first_seen)
+             VALUES ('beta', 'slack', 450),
+                    ('gamma', 'slack', 777);
+
+             INSERT INTO conversation_relay (id, failure, updated_at) VALUES (1, 'old relay err', '2026-01-01T00:00:00Z');
+             INSERT INTO conversation_refusals (company, connector, conversation, sender, reason, received_at)
+             VALUES ('acme', 'slack', 'C1', 'U9', 'not_own', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+
+        let mut legacy_watermarks = BTreeMap::new();
+        legacy_watermarks.insert(("acme".to_owned(), "slack".to_owned()), 900);
+        legacy_watermarks.insert(("beta".to_owned(), "slack".to_owned()), 1500);
+        legacy_watermarks.insert(("delta".to_owned(), "slack".to_owned()), 2222);
+
+        let compute_packet_ref = |content: &str, boundary: &str| -> Option<String> {
+            Some(format!("pkt:{boundary}:{}", content.len()))
+        };
+        let ctx = StateMigrationContext {
+            legacy_read_back_watermarks: legacy_watermarks,
+            packet_ref: Some(&compute_packet_ref),
+        };
+
+        migrate_with(&mut conn, Path::new(":memory:"), &ctx).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // connected_conversations.turns_pruned defaults to 0.
+        let turns_pruned: i64 = conn
+            .query_row(
+                "SELECT turns_pruned FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='C1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(turns_pruned, 0);
+
+        // All 7 retired tables are gone.
+        let retired_left: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+                    'conversation_messages',
+                    'conversation_context_receipts',
+                    'conversation_answers',
+                    'conversation_refusals',
+                    'conversation_missed_identities',
+                    'connector_read_back_seed',
+                    'conversation_relay'
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_left, 0);
+
+        // Watermarks reconciled accurately:
+        // - acme/slack pinned at min(unsettled) = 200 despite legacy retained_until = 900
+        // - beta/slack seeded at max(1200, 450, 1500) = 1500
+        // - gamma/slack seeded from connector_read_back_seed = 777
+        // - delta/slack seeded from legacy_read_back_watermarks = 2222
+        let watermarks: Vec<(String, String, Option<i64>)> = conn
+            .prepare("SELECT company, connector, watermark_us FROM connector_watermarks ORDER BY company, connector")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            watermarks,
+            vec![
+                ("acme".to_owned(), "slack".to_owned(), Some(200)),
+                ("beta".to_owned(), "slack".to_owned(), Some(1500)),
+                ("delta".to_owned(), "slack".to_owned(), Some(2222)),
+                ("gamma".to_owned(), "slack".to_owned(), Some(777)),
+            ]
+        );
+
+        // Dispatched/answered/failed rows backfilled into conversation_turns (un-dispatched m-recv omitted).
+        #[derive(Debug, PartialEq, Eq)]
+        struct TurnRow {
+            message: String,
+            dispatch_command_id: Option<String>,
+            attempt_status: String,
+            retry_count: i64,
+            packet_ref: Option<String>,
+            replied_at: Option<String>,
+            provider_post_id: Option<String>,
+            settled_at: Option<String>,
+            failure: Option<String>,
+        }
+        let turns: Vec<TurnRow> = conn
+            .prepare(
+                "SELECT message, dispatch_command_id, attempt_status, retry_count, packet_ref,
+                        replied_at, provider_post_id, settled_at, failure
+                 FROM conversation_turns
+                 WHERE company='acme' AND connector='slack' AND conversation='C1'
+                 ORDER BY message",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok(TurnRow {
+                    message: r.get(0)?,
+                    dispatch_command_id: r.get(1)?,
+                    attempt_status: r.get(2)?,
+                    retry_count: r.get(3)?,
+                    packet_ref: r.get(4)?,
+                    replied_at: r.get(5)?,
+                    provider_post_id: r.get(6)?,
+                    settled_at: r.get(7)?,
+                    failure: r.get(8)?,
+                })
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            turns,
+            vec![
+                TurnRow {
+                    message: "m-ans".to_owned(),
+                    dispatch_command_id: Some("cmd-1".to_owned()),
+                    attempt_status: "settled".to_owned(),
+                    retry_count: 0,
+                    packet_ref: Some("pkt:bnd-1:8".to_owned()),
+                    replied_at: Some("2026-01-01T00:00:04Z".to_owned()),
+                    provider_post_id: Some("ts-101".to_owned()),
+                    settled_at: Some("2026-01-01T00:00:05Z".to_owned()),
+                    failure: None,
+                },
+                TurnRow {
+                    message: "m-fail".to_owned(),
+                    dispatch_command_id: Some("cmd-4".to_owned()),
+                    attempt_status: "retry_pending".to_owned(),
+                    retry_count: 2,
+                    packet_ref: Some("pkt:bnd-4:8".to_owned()),
+                    replied_at: None,
+                    provider_post_id: None,
+                    settled_at: None,
+                    failure: Some("turn failed".to_owned()),
+                },
+                TurnRow {
+                    message: "m-sent".to_owned(),
+                    dispatch_command_id: Some("cmd-3".to_owned()),
+                    attempt_status: "dispatched".to_owned(),
+                    retry_count: 0,
+                    packet_ref: Some("pkt:bnd-3:8".to_owned()),
+                    replied_at: None,
+                    provider_post_id: None,
+                    settled_at: None,
+                    failure: None,
+                },
+            ]
+        );
+
+        // Idempotent re-open at v51 does not error or disturb watermarks.
+        migrate_with(
+            &mut conn,
+            Path::new(":memory:"),
+            &StateMigrationContext::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+    }
+
+    #[test]
+    fn version_51_leaves_brand_new_connector_absent_from_watermarks() {
+        let mut conn = at_version_50();
+        migrate_with(
+            &mut conn,
+            Path::new(":memory:"),
+            &StateMigrationContext::default(),
+        )
+        .unwrap();
+        let count: u64 = conn
+            .query_row("SELECT count(*) FROM connector_watermarks", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]

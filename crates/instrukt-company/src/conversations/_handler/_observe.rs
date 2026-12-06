@@ -1,0 +1,290 @@
+//! Live turn-exit observation and terminal error settlement for
+//! [`super::ConversationHandler`].
+use std::sync::Arc;
+use std::time::Instant;
+
+use instrukt_connector::Incoming;
+use instrukt_core::config::Admitted;
+use instrukt_runner::consumers::{CONVERSATION_MAX_DELIVER, KeyedDelivery, KeyedOutcome};
+use instrukt_runner::runtime::Presence;
+use instrukt_runner::state::RunnerState;
+use tokio::sync::watch;
+
+use super::super::_delivery::{presence_finding_text, retry_delay};
+use super::super::_outbound::split;
+use super::super::_store::{
+    AttemptStatus, Conversation, TurnKey, TurnRecord, clear_rejected_dispatch, load_turn,
+    mark_retry_pending, mark_settled, record_observed_run, reread, set_binding_failure,
+    upsert_settled_terminal_error,
+};
+use super::super::_turns::{
+    EVICTED_WITHOUT_REPLY_CAUSE, FAILED_TURN_CAUSE, IDLE_WITHOUT_REPLY_CAUSE,
+    RETRY_EXHAUSTED_CAUSE, STANDARD_ERROR_REPLY, TurnObservation, UNOBSERVED_GRACE_EXPIRED_CAUSE,
+    classify_turn,
+};
+use super::super::{ConversationError, LOG_TARGET};
+use super::{ConversationHandler, ObserveOutcome, RETRY_POLL, TURN_POLL, sleep_or_stop};
+
+impl ConversationHandler {
+    pub(super) fn settle_if_replied(
+        &self,
+        state: &RunnerState,
+        k: &TurnKey<'_>,
+        fallback: &TurnRecord,
+    ) -> bool {
+        let latest = load_turn(state, k)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| fallback.clone());
+        if latest.replied_at.is_some() {
+            let _ = mark_settled(state, k, None, self.now());
+            self.clear_ephemeral(k);
+            return true;
+        }
+        false
+    }
+
+    pub(super) async fn observe_until_exit(
+        &self,
+        delivery: &KeyedDelivery,
+        mut binding: Conversation,
+        incoming: &Incoming,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> ObserveOutcome {
+        let state = RunnerState::new(&self.home);
+        let (company, connector) = (binding.company.clone(), binding.connector.clone());
+        let k = TurnKey {
+            company: &company,
+            connector: &connector,
+            conversation: &incoming.conversation,
+            message: &incoming.message,
+        };
+        let attempt_started = self.now();
+
+        loop {
+            if *shutdown.borrow() {
+                return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+            }
+            let Some(turn) = (match load_turn(&state, &k) {
+                Ok(turn) => turn,
+                Err(_) => {
+                    if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
+                        return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+                    }
+                    continue;
+                }
+            }) else {
+                self.clear_ephemeral(&k);
+                return ObserveOutcome::Finish(KeyedOutcome::Ack);
+            };
+            if turn.attempt_status == AttemptStatus::Settled {
+                self.clear_ephemeral(&k);
+                return ObserveOutcome::Finish(KeyedOutcome::Ack);
+            }
+            if turn.replied_at.is_some() {
+                self.ephemeral
+                    .clear_unavailable(k.company, k.connector, k.conversation, k.message);
+            }
+            if let Ok(Some(refreshed)) = reread(&state, &binding) {
+                binding = refreshed;
+            }
+            let Some(session) = binding.session.clone() else {
+                return ObserveOutcome::Redispatch;
+            };
+            let admitted_gen = self.current.get();
+            let adapter = match self.adapter(&admitted_gen) {
+                Ok(adapter) => adapter,
+                Err(error) => {
+                    if self
+                        .pause_binding_outage(
+                            &state,
+                            &binding,
+                            &k,
+                            &error.to_string(),
+                            TURN_POLL,
+                            shutdown,
+                        )
+                        .await
+                    {
+                        return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+                    }
+                    continue;
+                }
+            };
+            let (adapter_read, session_read) = (Arc::clone(&adapter), session.clone());
+            let thread = match tokio::task::spawn_blocking(move || {
+                adapter_read.read_state(&session_read)
+            })
+            .await
+            {
+                Ok(Ok(thread)) => thread,
+                Ok(Err(error)) => {
+                    let cause = adapter
+                        .diagnostic("conversation turn observation", &error)
+                        .to_string();
+                    tracing::warn!(target: LOG_TARGET, event = "conversation_turn_unobserved", company = %company, connector = %connector, key = %binding.semantic_key, error = %cause);
+                    if self
+                        .pause_binding_outage(&state, &binding, &k, &cause, TURN_POLL, shutdown)
+                        .await
+                    {
+                        return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+                    }
+                    continue;
+                }
+                Err(_) => return ObserveOutcome::Finish(KeyedOutcome::Interrupted),
+            };
+
+            if thread.presence() != Presence::Present {
+                if self.settle_if_replied(&state, &k, &turn) {
+                    return ObserveOutcome::Finish(KeyedOutcome::Ack);
+                }
+                if matches!(thread.presence(), Presence::Archived | Presence::Absent) {
+                    self.trigger_succession((*admitted_gen).clone(), adapter, binding.clone())
+                        .await;
+                    let _ = clear_rejected_dispatch(
+                        &state,
+                        &k,
+                        "re-delivering after session succession",
+                        self.now(),
+                    );
+                    return ObserveOutcome::Redispatch;
+                }
+                let finding = presence_finding_text(
+                    &self.home,
+                    adapter.as_ref(),
+                    &binding.semantic_key,
+                    &session,
+                    thread.presence(),
+                );
+                if self
+                    .pause_binding_outage(&state, &binding, &k, &finding, RETRY_POLL, shutdown)
+                    .await
+                {
+                    return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+                }
+                continue;
+            }
+
+            let _ = set_binding_failure(&state, &binding, None);
+            let now = self.now();
+            match classify_turn(&turn, &thread, now, attempt_started) {
+                TurnObservation::Active { run_id } => {
+                    if turn.observed_run_id.as_deref() != Some(run_id.as_str()) {
+                        let _ = record_observed_run(&state, &k, run_id.as_str(), now);
+                    }
+                    self.attach_active(
+                        &k,
+                        &binding.conversation,
+                        &session,
+                        turn.dispatch_command_id.as_deref(),
+                    );
+                    if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
+                        return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+                    }
+                }
+                TurnObservation::PreStart => {
+                    if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
+                        return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+                    }
+                }
+                obs @ (TurnObservation::Completed
+                | TurnObservation::Evicted
+                | TurnObservation::UnobservedGraceExpired) => {
+                    if self.settle_if_replied(&state, &k, &turn) {
+                        return ObserveOutcome::Finish(KeyedOutcome::Ack);
+                    }
+                    let cause = match obs {
+                        TurnObservation::Completed => IDLE_WITHOUT_REPLY_CAUSE,
+                        TurnObservation::Evicted => EVICTED_WITHOUT_REPLY_CAUSE,
+                        _ => UNOBSERVED_GRACE_EXPIRED_CAUSE,
+                    };
+                    self.settle_terminal_failure(&binding, &k, incoming, cause)
+                        .await;
+                    return ObserveOutcome::Finish(KeyedOutcome::Ack);
+                }
+                TurnObservation::Failed => {
+                    if self.settle_if_replied(&state, &k, &turn) {
+                        return ObserveOutcome::Finish(KeyedOutcome::Ack);
+                    }
+                    if delivery.delivered < u64::from(CONVERSATION_MAX_DELIVER) {
+                        let delay = retry_delay(turn.retry_count);
+                        let _ = mark_retry_pending(&state, &k, FAILED_TURN_CAUSE, self.now());
+                        self.mark_outage(&k);
+                        return ObserveOutcome::Finish(KeyedOutcome::RetryAfter(delay));
+                    }
+                    let failure = self
+                        .settle_terminal_failure(&binding, &k, incoming, RETRY_EXHAUSTED_CAUSE)
+                        .await;
+                    return ObserveOutcome::Finish(KeyedOutcome::DeadLetter { failure });
+                }
+            }
+        }
+    }
+
+    pub(super) fn finish_terminal_settlement(
+        &self,
+        admitted: &Admitted,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        reference: &str,
+        cause: &str,
+        post_err: Option<ConversationError>,
+    ) -> String {
+        let now = self.now();
+        let recorded = match post_err {
+            Some(err) => {
+                tracing::warn!(target: LOG_TARGET, event = "conversation_error_reply_failed", company = %k.company, connector = k.connector, conversation = k.conversation, message = k.message, error = %err);
+                format!("{cause}; standard error reply failed: {err}")
+            }
+            None => cause.to_owned(),
+        };
+        let state = RunnerState::new(&self.home);
+        let settled = upsert_settled_terminal_error(
+            &state,
+            k,
+            &incoming.sender,
+            incoming.is_direct,
+            &recorded,
+            now,
+        )
+        .unwrap_or(false);
+        self.clear_ephemeral(k);
+        if settled
+            && self
+                .ephemeral
+                .claim_anomaly(k.company, k.connector, k.conversation, k.message)
+        {
+            instrukt_runner::anomaly::notify(admitted.global(), &self.env, reference, None);
+        }
+        recorded
+    }
+
+    pub(super) async fn settle_terminal_failure(
+        &self,
+        binding: &Conversation,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        cause: &str,
+    ) -> String {
+        let reference = binding
+            .session
+            .as_ref()
+            .map_or_else(|| binding.semantic_key.clone(), ToString::to_string);
+        let admitted = self.current.get();
+        let post_err = match self.connectors.open(&admitted, k.company, k.connector) {
+            Ok(connector) => {
+                let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
+                let mut err = None;
+                for part in &parts {
+                    if let Err(e) = connector.answer(k.conversation, part).await {
+                        err = Some(ConversationError::Refused(e.cause));
+                        break;
+                    }
+                }
+                err
+            }
+            Err(error) => Some(ConversationError::from(error)),
+        };
+        self.finish_terminal_settlement(&admitted, k, incoming, &reference, cause, post_err)
+    }
+}

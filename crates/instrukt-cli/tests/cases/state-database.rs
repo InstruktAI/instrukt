@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 50);
+    assert_eq!(current, 51);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,17 +359,23 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 through v49 to v50: a pre-v49 reader
-    // refuses with `instrukt install`, and the upgrade boundary migrates
-    // `stamps.source_comment` -> `source_comment_key`, drops `inbound_commands`
-    // and `comments_since`, adds `runtime_inputs.dispatch_command_id` +
-    // `runtime_inputs_github_mention_id`, creates `github_mention_cursors`,
-    // drops `review_asks`, and creates the 4 consolidated review tables +
-    // `events_name_project` directly in `state/instrukt.db`.
+    // Golden forward migration from v48 through v49, v50, and v51: a pre-v49
+    // reader refuses with `instrukt install`, and the upgrade boundary runs the
+    // full chain through schema v51 (also dropping retired conversation tables).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS review_versions;
+        "DROP TABLE IF EXISTS conversation_turns;
+         DROP TABLE IF EXISTS connector_watermarks;
+         ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
+         CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
+         CREATE TABLE conversation_answers (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, piece INTEGER NOT NULL, source_message TEXT, posted_at TEXT, provider_post_id TEXT, PRIMARY KEY (company, connector, conversation, turn, piece));
+         CREATE TABLE conversation_refusals (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_context_receipts (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_relay (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_missed_identities (id INTEGER PRIMARY KEY);
+         CREATE TABLE connector_read_back_seed (company TEXT NOT NULL, connector TEXT NOT NULL, first_seen INTEGER, PRIMARY KEY (company, connector));
+         DROP TABLE IF EXISTS review_versions;
          DROP TABLE IF EXISTS review_settlements;
          DROP TABLE IF EXISTS review_exemptions;
          DROP TABLE IF EXISTS review_derived_approvals;
@@ -397,7 +403,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        50
+        51
     );
     assert_eq!(
         db.query_row(
@@ -483,6 +489,139 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         !env.instrukt_home().join("state/effect-intents.db").exists(),
         "effect-intents.db must not be created"
     );
+
+    // Golden forward migration v50 -> v51 through the real upgrade boundary:
+    // preserves unsettled cutoffs, seeds settled watermarks from legacy
+    // `state/connector-read-back.sqlite`, backfills `conversation_turns`,
+    // drops the 7 retired conversation tables, unlinks regular legacy files
+    // post-commit, and refuses symlinked legacy files.
+    drop(db);
+    let legacy_rb = state.join("connector-read-back.sqlite");
+    let legacy_rb_wal = state.join("connector-read-back.sqlite-wal");
+    {
+        let rb = Connection::open(&legacy_rb).unwrap();
+        rb.execute_batch(
+            "CREATE TABLE scans(company TEXT NOT NULL, connector TEXT NOT NULL, retained_until INTEGER, PRIMARY KEY(company, connector));
+             INSERT INTO scans VALUES ('acme', 'settled-conn', 1700000000000000);
+             INSERT INTO scans VALUES ('acme', 'unsettled-conn', 1700000000000000);
+             INSERT INTO scans VALUES ('acme', 'never-scanned', NULL);",
+        )
+        .unwrap();
+    }
+    std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
+    let db = Connection::open(&file).unwrap();
+    db.execute_batch(
+        "DROP TABLE IF EXISTS conversation_turns;
+         DROP TABLE IF EXISTS connector_watermarks;
+         ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
+         CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
+         CREATE TABLE conversation_answers (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, piece INTEGER NOT NULL, source_message TEXT, posted_at TEXT, provider_post_id TEXT, PRIMARY KEY (company, connector, conversation, turn, piece));
+         CREATE TABLE conversation_refusals (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_context_receipts (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_relay (id INTEGER PRIMARY KEY);
+         CREATE TABLE conversation_missed_identities (id INTEGER PRIMARY KEY);
+         CREATE TABLE connector_read_back_seed (company TEXT NOT NULL, connector TEXT NOT NULL, first_seen INTEGER, PRIMARY KEY (company, connector));
+         INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, boundary, dispatch_command_id, failed_turns)
+         VALUES ('acme', 'settled-conn', 'D1', 'm1', 'USTEVEN', 'Steven', 'steven@example.com', 1, 1, 1699999000000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'answered', 'Done', 'b1', 'cmd-1', 0);
+         INSERT INTO conversation_answers(company, connector, conversation, turn, piece, source_message, posted_at, provider_post_id) VALUES ('acme', 'settled-conn', 'D1', 't1', 0, 'm1', '2026-11-18T00:01:00Z', 'p1');
+         INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, failed_turns)
+         VALUES ('acme', 'unsettled-conn', 'D2', 'm2', 'USTEVEN', 'Steven', 'steven@example.com', 0, 1, 1699999500000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'pending', 'Still waiting', 1);
+         PRAGMA user_version=50;",
+    )
+    .unwrap();
+    drop(db);
+    let refused_v50 = project.todo(["list"]).failure();
+    insta::assert_snapshot!(
+        shown(&String::from_utf8_lossy(&refused_v50.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 50, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
+    );
+    // Symlinked legacy connector-read-back.sqlite is refused during v50->v51
+    // pre-migration read without touching target.
+    let outside_target = env.path("outside-read-back-target");
+    std::fs::write(&outside_target, "do not touch").unwrap();
+    let saved_rb = env.path("saved-connector-read-back.sqlite");
+    std::fs::rename(&legacy_rb, &saved_rb).unwrap();
+    std::os::unix::fs::symlink(&outside_target, &legacy_rb).unwrap();
+    env.upgrade().failure();
+    assert_eq!(
+        std::fs::read_to_string(&outside_target).unwrap(),
+        "do not touch"
+    );
+    std::fs::remove_file(&legacy_rb).unwrap();
+    std::fs::rename(&saved_rb, &legacy_rb).unwrap();
+
+    env.upgrade().success();
+    assert!(
+        !legacy_rb.exists(),
+        "legacy connector-read-back.sqlite must be unlinked post-commit"
+    );
+    assert!(
+        !legacy_rb_wal.exists(),
+        "legacy connector-read-back.sqlite-wal must be unlinked post-commit"
+    );
+    let db = Connection::open(&file).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        51
+    );
+    for retired in [
+        "conversation_messages",
+        "conversation_answers",
+        "conversation_refusals",
+        "conversation_context_receipts",
+        "conversation_relay",
+        "conversation_missed_identities",
+        "connector_read_back_seed",
+    ] {
+        let present: u32 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [retired],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(present, 0, "v51 must drop retired table {retired}");
+    }
+    let settled_wm: Option<i64> = db
+        .query_row(
+            "SELECT watermark_us FROM connector_watermarks WHERE company='acme' AND connector='settled-conn'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(settled_wm, Some(1_700_000_000_000_000));
+    let unsettled_wm: Option<i64> = db
+        .query_row(
+            "SELECT watermark_us FROM connector_watermarks WHERE company='acme' AND connector='unsettled-conn'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        unsettled_wm,
+        Some(1_699_999_500_000_000),
+        "unsettled connector watermark must clamp to oldest unsettled written_us"
+    );
+    let backfilled_status: String = db
+        .query_row(
+            "SELECT attempt_status FROM conversation_turns WHERE company='acme' AND connector='settled-conn' AND message='m1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(backfilled_status, "settled");
+
+    // Once already at v51, post-upgrade satellite cleanup skips symlinks
+    // without touching their targets.
+    std::os::unix::fs::symlink(&outside_target, &legacy_rb).unwrap();
+    env.upgrade().success();
+    assert_eq!(
+        std::fs::read_to_string(&outside_target).unwrap(),
+        "do not touch"
+    );
+    assert!(std::fs::symlink_metadata(&legacy_rb).is_ok());
+    std::fs::remove_file(&legacy_rb).unwrap();
 
     // A database from a newer release is reported with the installer
     // command, configuration still shown, and a write against it refused.

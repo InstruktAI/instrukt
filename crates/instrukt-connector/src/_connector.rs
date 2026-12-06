@@ -8,10 +8,9 @@ use tokio::sync::watch;
 
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
-    Admission, AnswerError, AnswerReceipt, Captured, ConnectorError, ContextSnapshot,
-    DirectMessageError, DirectMessageReceipt, Incoming, Limits, Place, ReachableTargets,
-    ReadBackError, ReadBackGap, ReadBackPage, RefusalReason, ResolvedTarget, Status, TargetError,
-    TargetSpec,
+    Admission, AnswerError, AnswerReceipt, Captured, ConnectorError, DirectMessageError,
+    DirectMessageReceipt, Incoming, Limits, Place, ReachableTargets, ReadBackError, ReadBackPage,
+    RefusalReason, ResolvedTarget, Status, TargetError, TargetSpec,
 };
 
 /// The host's side of [`Connector::listen`].
@@ -43,27 +42,23 @@ pub trait Connector: Send + Sync {
         inbox: Arc<dyn Inbox>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<(), ConnectorError>;
-    /// Fetch one page, resuming a continuation retained by the host.
+    /// Fetch one page of history from `from`, advancing in-memory via `position`.
     async fn read_back_page(
         &self,
         _from: Timestamp,
         _position: Option<String>,
-        _gaps: &[ReadBackGap],
     ) -> Result<ReadBackPage, ReadBackError> {
         Ok(ReadBackPage::default())
     }
     /// Whether `sender`, a provider identity, is one of the company's own.
     async fn admit(&self, sender: &str) -> Admission;
     /// The addressed message `message` of `conversation` as the agent reads
-    /// it and the earlier messages in its provider's context range.
-    /// Publish the complete selection with cached names before optional enrichment.
+    /// it and the eligible earlier messages in its provider's context range.
     async fn capture(
         &self,
         conversation: &str,
         message: &str,
         text: &str,
-        excluded: &std::collections::HashSet<String>,
-        readable: &(dyn Fn(ContextSnapshot) + Send + Sync),
     ) -> Result<Captured, ConnectorError>;
     /// Post one answer piece, returning the provider's optional id and posting time.
     async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError>;
