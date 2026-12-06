@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/snippet-validation.rs
-assertion_line: 427
+assertion_line: 431
 expression: run.out
 ---
 docs/domain/acme/baseline-progressive.md: baseline-line-invalid: not a reference
@@ -44,6 +44,7 @@ docs/project/adr/0002-pending.md: pending-carrier-on-adr: delivered_by
 docs/project/adr/0002-pending.md: pending-carrier-on-adr: planned
 docs/project/baseline.md: baseline-out-of-order: ~/.instrukt/docs/acme/principle/care.md
 docs/project/baseline.md: baseline-already-carried: ~/.instrukt/docs/acme/principle/care.md
+docs/project/concept/dependency.md: skill-reference-invalid: acme/principle/session: missing or outside the declared body; dependency chain: project/demo/concept/way -> project/demo/concept/dependency
 docs/project/concept/elsewhere.md: reference-direction-invalid: project/other/design/shape: project references only its own project, general and domains
 docs/project/spec/pending.Not_A_Slug.md: pending-slug-invalid: Not_A_Slug
 docs/project/spec/pending.md: pending-delivered-by-invalid: []
