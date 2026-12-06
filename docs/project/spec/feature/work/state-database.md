@@ -793,6 +793,7 @@ activation waits on an unresolved manual reservation; it never adopts its unknow
 session or initiates a competing generation. These record-only reservations
 are distinct from instrukt-owned `runtime_starts`.
 
+<!-- planned-change:native-subthread-commit-review -->
 **`runtime_inputs`** — durable inputs to a native target session, shared across
 procedure events (including NATS-delivered `runner.review_recorded` and
 `runner.review_decision_needed` events), approvals, GitHub todo mentions
@@ -848,6 +849,62 @@ Only-at-entry selection rechecks idleness before handover. Runtime calls run
 outside transactions; the fixed target and selected input commit before send.
 A lost acknowledgement can repeat input and remains distinguishable from
 confirmed acceptance. Domain completion is not an input state.
+<!-- change:native-subthread-commit-review -->
+**`runtime_inputs`** — durable inputs to a native target session, shared across
+procedure events (including NATS-delivered `runner.review_decision_needed`
+events), approvals, GitHub todo mentions (`kind = 'github_mention'`), and
+runner-owned recovery inputs. Key: `(runtime, session, input_id)`. Retains
+intent (`asap` or `entry`), entry kind (`event`, `approval`, `github_mention`,
+or `recovery`), source and arrival timestamps, ordered item references and
+immutable selected content, pending/selected/accepted/entered/failed outcome,
+`dispatch_command_id` (indexed nullable column added by schema migration v49
+and populated for `github_mention` deliveries: reused across uncertain-send
+retries for runtime receipt deduplication, freshly minted and persisted
+alongside a rotated envelope boundary token in `selected_content` on
+interrupted-turn replays and on runtime-reported previously-rejected command
+identities so the runtime accepts the new turn and observation never
+false-matches the prior interrupted run, correlating 1-to-1 with the runtime's
+observed active-turn input identity for turn-provenance checks, while
+`input_id` = `github-mention:<todo_id>:<comment_key>` and `assignment` carry
+immutable mention provenance metadata; partial index
+`runtime_inputs_github_mention_id` on `(input_id) WHERE kind = 'github_mention'`
+added by v49 supports lock-free cross-session waking deduplication
+(`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`) and
+lock-free earlier-cited mention admission
+(`state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`)
+without any separate per-comment receipt table), native message identity when
+available, acceptance and entry evidence with its runtime source and
+observation time, and last failure. Each item retains its own source identity;
+event entries are always supplied as a bounded ordered batch (while each
+`github_mention` entry is delivered alone as a single-entry turn). One waiting
+accepted message per target is permitted. A selected or uncertain send reserves
+that slot too, so concurrent senders cannot exceed it. New items stay pending;
+verified consumption normally clears the slot. Evidence retains the runtime
+capability, native reference, source and observation time; unknown/unsupported
+evidence leaves the slot occupied, rather than fabricating a transcript or run
+id, until `INPUT_WAIT_BOUND`: then the input is `unconfirmed` (outcome unknown,
+never sent again) and the slot is released. An item larger than the delivery
+limit on its own is `set_aside` and later items proceed. Session-addressed
+`event` inputs with no standing responsibility (`NOT EXISTS` in
+`standing_deliveries`) are batched separately from standing/approval inputs:
+when their target session is confirmed `gone` or succeeded by a new generation,
+waiting (`selected` or `accepted`) batches close as `unconfirmed` (`waiting=0`)
+and ungrouped `pending` rows close as `set_aside` (with digest compaction),
+surfacing under `set_aside` / `input_findings` in `instrukt events status`. The
+runner compacts set-aside payloads and mirrored standing envelopes to a digest
+as soon as it records that disposition. Identity and failure metadata suppress
+replay for seven days (`SET_ASIDE_RETENTION`) from the input's arrival or the
+activation's acceptance. On a wake after the bound, the runner settles any
+dependent standing or approval record before retiring the input and its
+set-aside mirrors in the same transaction. An input with an unsettled reference
+is retained. Status reports the retained count and up to
+`SET_ASIDE_STATUS_LIMIT` recent set-aside findings. Wake requests coalesce per
+target.
+Only-at-entry selection rechecks idleness before handover. Runtime calls run
+outside transactions; the fixed target and selected input commit before send.
+A lost acknowledgement can repeat input and remains distinguishable from
+confirmed acceptance. Domain completion is not an input state.
+<!-- /planned-change:native-subthread-commit-review -->
 
 Native children have no observation/parent-wake table. `session_bindings`
 retains reservation, native child identity, role/workspace facts and release

@@ -430,6 +430,7 @@ owning design snippet or decision record is declared.
   them when it admits a head verdict.
 
 
+<!-- planned-change:native-subthread-commit-review -->
 - **Work → runner (requested review)** — customer-supplier. Work answers
   whether a commit's head verdict stands here (with its current version number
   and recording session) or was handed off, which pinned base it admits the
@@ -439,6 +440,8 @@ owning design snippet or decision record is declared.
   (`project/instrukt/spec/feature/runner/requested-review`). Work persists
   verdicts in `state/instrukt.db` and appends `runner.review_recorded` to
   `events` in the same transaction.
+<!-- change:native-subthread-commit-review -->
+<!-- /planned-change:native-subthread-commit-review -->
 - **Work → runner (knowledge proposals)** — customer-supplier. Through its
   GitHub boundary work answers the readiness of the proposal pull-request
   credential and whether any pull request has a commit as its head, and opens

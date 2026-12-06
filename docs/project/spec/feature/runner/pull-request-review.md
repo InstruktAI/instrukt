@@ -237,6 +237,7 @@ the next tick derives again, and the sessions left unanswered are reported to
 the operator through `instrukt events status`
 (`project/instrukt/design/architecture/outside-gate`).
 
+<!-- planned-change:native-subthread-commit-review -->
 **Asking an author.** For each `(commit, session)` workflow names to be asked,
 the runner appends `runner.review_decision_needed` to `state/instrukt.db`'s
 event log with occurrence identity `(runner.review_decision_needed, project,
@@ -247,6 +248,20 @@ event`) with fixed guidance naming `general/policy/commits`,
 `instrukt review exempt --commit <commit> --basis <basis>`, and
 `instrukt review start`. No `review_asks` table or `review_ask` input kind
 exists.
+<!-- change:native-subthread-commit-review -->
+**Asking an author.** For each `(commit, session)` workflow names to be asked,
+the runner appends `runner.review_decision_needed` to `state/instrukt.db`'s
+event log with occurrence identity `(runner.review_decision_needed, project,
+commit, session)`, so each authoring session is asked once per commit without a
+separate attempt table. The runner's retained NATS `review-delivery` consumer
+delivers the event envelope to `session` through `runtime_inputs` (`kind:
+event`) with fixed guidance naming `general/policy/commits`,
+`instrukt review exempt --commit <commit> --basis <basis>`, and delegating an
+independent `commit-reviewer` child sub-thread under
+`general/procedure/repository-authoring` (which records its verdict via
+`instrukt review record`). No `review_asks` table or `review_ask` input kind
+exists.
+<!-- /planned-change:native-subthread-commit-review -->
 
 **Telling the integrator.** For a held candidate the runner emits
 `runner.candidate_held` (`project/instrukt/spec/domain/runner`) once every

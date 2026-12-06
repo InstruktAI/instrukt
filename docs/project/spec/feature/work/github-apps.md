@@ -210,6 +210,7 @@ history.
 A head verdict's versions are numbered from one in the order they are
 recorded, and `instrukt review show` names each by its number.
 
+<!-- planned-change:native-subthread-commit-review -->
 The session that recorded the current version of a commit's verdict that
 stands here is that commit's reviewer of record. Work answers it with the
 commit's verdict, and `instrukt review show` names it. A verdict this computer
@@ -223,6 +224,16 @@ revision whose verdict equals the current one is admitted on the same terms as
 one that changes it (Admission of review evidence, Settlement). A reviewer
 records each dispute it judges as a revision
 (`sdlc/procedure/lifecycle/work/review-commits`).
+<!-- change:native-subthread-commit-review -->
+The session that recorded the current version of a commit's verdict that
+stands here is that commit's reviewer of record. Work answers it with the
+commit's verdict, and `instrukt review show` names it. A verdict this computer
+handed off or set aside has no reviewer of record here. A revision whose
+verdict equals the current one is admitted on the same terms as one that
+changes it (Admission of review evidence, Settlement). A reviewer records each
+dispute it judges as a revision
+(`sdlc/procedure/lifecycle/work/review-commits`).
+<!-- /planned-change:native-subthread-commit-review -->
 
 A verdict and an exemption are separate facts of a commit. Recording, importing
 or publishing one never replaces, hides or retires the other, and work's answer

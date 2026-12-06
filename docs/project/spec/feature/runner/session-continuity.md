@@ -29,6 +29,7 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 `runner.runtime` is selected and validated belongs to
 `project/instrukt/spec/feature/configuration/layered-configuration`):
 
+<!-- planned-change:native-subthread-commit-review -->
 | Runner feature | Required runtime capabilities |
 | --- | --- |
 | Standing agents (`runner.runtime` configured) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
@@ -43,6 +44,16 @@ Requested review also uses `caller_identity` when available, to record the
 session that asks (without refusing a caller that resolves to none), and native
 input delivery (`send`), to return each verdict recorded for the head to that
 session (`project/instrukt/spec/feature/runner/requested-review`).
+<!-- change:native-subthread-commit-review -->
+| Runner feature | Required runtime capabilities |
+| --- | --- |
+| Standing agents (`runner.runtime` configured) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
+| Todo pickup (`modules.todos`) | Keyed `start`, `send`, `read_state`, `caller_identity`, and the workspace capabilities declared by the workflow's typed `requires` (`project/instrukt/spec/feature/workflow/workflow-definition`). |
+| Recurring tasks (within `modules.todos`) | Keyed `start`, `read_state`, and start/recovery evidence. |
+| History extraction (`modules.history`) | Optional cold text source (`project/instrukt/spec/feature/runner/history`); an unsupported runtime reports extraction unavailable without blocking configuration. |
+| Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
+| Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
+<!-- /planned-change:native-subthread-commit-review -->
 
 Submitted ad-hoc worktree reclamation consumes `runtime`'s declared optional
 `worktree_activity` capability (`Capability::WorktreeActivity`,

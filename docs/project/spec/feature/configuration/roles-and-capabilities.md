@@ -126,6 +126,7 @@ with a clean tree is decided by
 `project/instrukt/spec/feature/runner/worktree-submission` and
 `project/instrukt/spec/domain/runner`, which bind every caller alike.
 
+<!-- planned-change:native-subthread-commit-review -->
 `instrukt review start` asks for a requested review
 (`project/instrukt/spec/feature/runner/requested-review`) and is
 `assignment-write`, addressing the project the caller stands in: it records an
@@ -136,6 +137,8 @@ them, are refused it. The requested reviewer it starts or wakes resolves to the
 `commit-reviewer` role, the project and its placement from the latest open or
 accepted ask recorded under its start key in the runner's requested-review
 record, and its `stamp` grant at `own` reaches that project's review evidence.
+<!-- change:native-subthread-commit-review -->
+<!-- /planned-change:native-subthread-commit-review -->
 
 `instrukt init --company <key>` belongs to the Repository family: it is
 `repository-write`, and its object is the company's home, a machine-wide

@@ -105,6 +105,7 @@ and stamps; workflow owns authorization and derived workflow state.
   instrukt's own initiative, answered by a standing reviewer
   (`project/instrukt/spec/feature/runner/pull-request-review`).
 
+<!-- planned-change:native-subthread-commit-review -->
 **Requested review**
 : An independent review of an exact committed worktree head that an authoring
   session asks for with `instrukt review start`, naming coordinates only; the
@@ -114,6 +115,8 @@ and stamps; workflow owns authorization and derived workflow state.
   activating the standing `commit-reviewer`, and delivers
   `runner.review_recorded` via NATS back to the asking session
   (`project/instrukt/spec/feature/runner/requested-review`).
+<!-- change:native-subthread-commit-review -->
+<!-- /planned-change:native-subthread-commit-review -->
 
 **Author ask**
 : The runner's event `runner.review_decision_needed` to the authoring session
@@ -236,6 +239,7 @@ and stamps; workflow owns authorization and derived workflow state.
   dispatch decisions are the runner's own; a runtime's task, schedule or event
   features are not used, and no live runner path reads a runtime's private
   database.
+<!-- planned-change:native-subthread-commit-review -->
 - **Published contracts:** `instrukt run`, `instrukt tick`, the runtime-neutral
   operational `instrukt sessions list` surface,
   `instrukt history extract|search|show`,
@@ -249,6 +253,21 @@ and stamps; workflow owns authorization and derived workflow state.
   locking; the hosting and the conversation assignment lookup that the company
   context implements and the CLI wires. Every operational sessions command
   accepts `--json`.
+<!-- change:native-subthread-commit-review -->
+- **Published contracts:** `instrukt run`, `instrukt tick`, the runtime-neutral
+  operational `instrukt sessions list` surface,
+  `instrukt history extract|search|show`,
+  `instrukt ticks status`, `instrukt mcp list|list-tools|call|sign-out`,
+  `instrukt backup run|list|restore`,
+  `instrukt fleet members`, `instrukt fleet check-removal`, the local-only
+  home backup standing query (core-declared, CLI-wired for publication), the
+  sign-in return path, and wake-up, runner-service, and daily home backup timer
+  registration by `instrukt install`; instrukt-owned start semantic-key
+  discovery, keyed-start and present-idle rollover orchestration, and database
+  locking; the hosting and the conversation assignment lookup that the company
+  context implements and the CLI wires. Every operational sessions command
+  accepts `--json`.
+<!-- /planned-change:native-subthread-commit-review -->
   Agents use configured native operations in their own conversation and
   record native child attempts through work. The adapter starts only without
   an agent or for an explicit native-capability gap. Native delegation returns
@@ -1552,6 +1571,7 @@ readers: it waits up to one second for the previous readers to stop, records
 worker failure while they have not, and keeps other wake-up work running until a
 later wake replaces them.
 
+<!-- planned-change:native-subthread-commit-review -->
 | Aspect | Declaration |
 | --- | --- |
 | Nature | Authoritative for `since` (when the active failure streak began) and current operational status of each worker. |
@@ -1562,6 +1582,18 @@ later wake replaces them.
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
 | Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
+<!-- change:native-subthread-commit-review -->
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative for `since` (when the active failure streak began) and current operational status of each worker. |
+| Owner | The runner; each worker owns its own file (`state/runner-workers/<id>.json` or `state/computer-fleet.json`). |
+| Loss cost | Nothing beyond resetting `since`: the next failing pass records the failure again; no work, intent or external effect is lost. |
+| Medium | One atomic JSON state file per worker under `state/runner-workers/` (and `state/computer-fleet.json`), written via temp-file + fsync + rename. |
+| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts, under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access); readers take no lock; none acquires `state/writer.lock`. |
+| Scope | One home (`~/.instrukt`). |
+| Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
+| Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
+<!-- /planned-change:native-subthread-commit-review -->
 
 The run loop keeps its last skipped wake in `state/runner-skipped-wake.json`
 (`{at, cause}`) and its last configuration admission outcome in
@@ -1647,6 +1679,7 @@ in data.
 | --- | --- | --- | --- | --- |
 | `runner.review_needed` | On a project that opted in to automatic review, a commit is owed a review and has no live request: it is the current head of an eligible pull request with no recognised verdict, or workflow finds that the active integration candidate owes one | Project, the exact commit, the pinned base commit its review starts from, and the request's number for that commit; for a pull request also its number, head branch and base branch | Project, commit, request number | The procedure subscribed to it under its own published declaration; the runner guarantees the subject, the data and the placement (`project/instrukt/spec/feature/runner/pull-request-review`) |
 
+<!-- planned-change:native-subthread-commit-review -->
 `runner.review_requested`, `runner.review_recorded`, and
 `runner.review_decision_needed` are occurrences on the runner's NATS event
 spine:
@@ -1656,6 +1689,14 @@ spine:
 | `runner.review_requested` | `instrukt review start` admits coordinates for a one-off worktree review, re-review, or dispute | Project, kind (`review`, `re_review`, `dispute`), worktree, branch, head, base, report, optional `prior_report`, optional `disposition`, sources, optional asker, optional `routing_subject`, optional `challenged_version`, optional `prior_report_digest`, optional `disposition_digest` | Project, head, kind, canonical coordinates, challenged verdict version, and prior-report / disposition digests | Standing `commit-reviewer` (`sdlc/procedure/lifecycle/work/review-commits`) keyed by subject (`repository_ref:<project>/refs/heads/<branch>`, or the continuing reviewer's existing standing responsibility subject across branch changes) |
 | `runner.review_recorded` | `instrukt review record` commits a verdict version into `state/instrukt.db` (appended in the same transaction) | Project, head, base, verdict, version, report digest, reviewer, recorded timestamp | Project, head, version, report digest | Retained NATS `review-delivery` consumer (delivering to asking sessions) and any subscribed standing procedure |
 | `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
+<!-- change:native-subthread-commit-review -->
+`runner.review_decision_needed` is an occurrence on the runner's NATS event
+spine:
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
+<!-- /planned-change:native-subthread-commit-review -->
 
 `runner.candidate_held` is an occurrence with the integration branch,
 `repository_ref:<project>/origin/integrate`, as its subject.
@@ -1789,8 +1830,11 @@ reference.
   — have trusted authors' pull-request heads reviewed independently without anyone asking.
 
 
+<!-- planned-change:native-subthread-commit-review -->
 - **Requested review** — [project/instrukt/spec/feature/runner/requested-review](../feature/runner/requested-review.md)
   — have an exact committed worktree head reviewed independently on an assignment instrukt rendered from its coordinates.
+<!-- change:native-subthread-commit-review -->
+<!-- /planned-change:native-subthread-commit-review -->
 
 
 - **Event facts and producer declarations** — `project/instrukt/spec/feature/runner/event-envelope`.
@@ -1888,6 +1932,7 @@ integrator with `runner.candidate_held`
 (`project/instrukt/spec/domain/context-map`).
 
 
+<!-- planned-change:native-subthread-commit-review -->
 For a requested review the runner asks work whether the head's verdict stands
 here, with the session that recorded its current version, or was handed off,
 with the export that handed it off, for the pinned base work admits its
@@ -1899,6 +1944,8 @@ start key, or wakes the existing reviewer of record under its start key; work
 admits that reviewer's verdict like any other and hands each version it records
 to the runner, which queues a verdict notice for each session that asked
 (`project/instrukt/spec/feature/runner/requested-review`).
+<!-- change:native-subthread-commit-review -->
+<!-- /planned-change:native-subthread-commit-review -->
 
 
 The event-source boundary and S3 storage adapter form runner's
