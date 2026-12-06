@@ -1770,19 +1770,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyper-timeout"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0"
-dependencies = [
- "hyper",
- "hyper-util",
- "pin-project-lite",
- "tokio",
- "tower-service",
-]
-
-[[package]]
 name = "hyper-util"
 version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2366,6 +2353,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "http",
+ "insta",
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runner",
@@ -2902,7 +2890,6 @@ dependencies = [
  "http-serde",
  "hyper",
  "hyper-rustls",
- "hyper-timeout",
  "hyper-util",
  "jsonwebtoken 10.4.0",
  "percent-encoding",
@@ -2916,7 +2903,6 @@ dependencies = [
  "serde_urlencoded",
  "sha2 0.10.9",
  "snafu",
- "tokio",
  "tower",
  "tower-http",
  "tracing",

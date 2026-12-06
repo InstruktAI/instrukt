@@ -332,10 +332,8 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         report.finding("earlier registrations", error);
     }
     // Before admission is judged: installation may write the `nats` entry
-    // that event responses need.
-    if request.scope != InstallScope::Conversations {
-        _nats::converge(request, &demand, &mut report);
-    }
+    // that event responses and company connectors need.
+    _nats::converge(request, &demand, &mut report);
     if request.scope == InstallScope::All {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
@@ -544,7 +542,9 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
         let label = format!("{} `{}`", finding.document.display(), finding.key);
         if matches!(
             finding.kind,
-            FindingKind::AutomaticReviewNotReady | FindingKind::TodosNeedScreening
+            FindingKind::ConnectorsNeedTransport
+                | FindingKind::AutomaticReviewNotReady
+                | FindingKind::TodosNeedScreening
         ) {
             report.finding(label, &finding.message);
         } else if instrukt_core::config::withholds_thread_retention(finding) {

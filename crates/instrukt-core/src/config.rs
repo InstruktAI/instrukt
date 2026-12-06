@@ -119,7 +119,8 @@ pub use _schema::{
 pub use _skill_values::SkillValues;
 pub use _thread_retention::withholds_thread_retention;
 pub use _validate::{
-    connector_procedure_finding, connector_role_procedure_finding, validate, validate_local,
+    connector_nats_finding, connector_procedure_finding, connector_role_procedure_finding,
+    validate, validate_local,
 };
 pub use _webhooks::{
     Ingress, SigningSecrets, WebhookProtocol, WebhookSource, WebhookSources, ingress_url_admitted,

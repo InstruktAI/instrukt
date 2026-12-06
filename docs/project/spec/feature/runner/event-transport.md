@@ -33,10 +33,16 @@ unreachable keeps its stream and reader positions; it never causes silent
 rerouting. Each endpoint is reached on its own: one that cannot be reached
 leaves the other's readers, publication and unrelated local work running.
 
-Each endpoint carries its own event stream: `INSTRUKT_LOCAL` on the local
-endpoint and `INSTRUKT_EVENTS` on the cluster endpoint. Both live on one server
+Each endpoint carries its own domain event stream: `INSTRUKT_LOCAL`
+(`instrukt.local.events`) on the local endpoint and `INSTRUKT_EVENTS`
+(`instrukt.cluster.events`) on the cluster endpoint. Both live on one server
 when the endpoints share it; each stream is still read once per logical
-consumer.
+consumer. When any company home declares a connector, the local endpoint also
+carries a dedicated conversation stream, `INSTRUKT_CONVERSATIONS`
+(`instrukt.local.conversations`), structurally isolated from the domain event
+streams so company conversation traffic never enters `INSTRUKT_LOCAL`,
+`INSTRUKT_EVENTS`, or the SQLite `events` table, and never shares retention
+capacity with domain events.
 
 ### Coordinates, order and reader lifetime
 
@@ -144,6 +150,48 @@ still holds are remembered. A retained local row extends neither window. A
 message discarded before a reader reached it is a recorded loss, never a
 successful effect (`project/instrukt/spec/feature/runner/event-consumers`).
 Ingress claims share the cluster stream's duplicate window.
+
+### Local conversation stream (`INSTRUKT_CONVERSATIONS`)
+
+Company inbound messages use a dedicated file-backed JetStream stream
+`INSTRUKT_CONVERSATIONS` on the local NATS endpoint alone (never on the cluster
+endpoint). Whenever any company home declares a connector — even when
+`modules.events` is off — local NATS provisioning prepares
+`INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`, `INSTRUKT_ADVISORIES`, and the
+`company-conversations` consumer:
+
+- **Subject and isolation:** Single subject `instrukt.local.conversations`,
+  disjoint from `instrukt.local.events` and `instrukt.cluster.events`. Event
+  consumers (`procedure-activation`, `review-delivery`) attach only to domain
+  event streams and structurally never receive conversation messages.
+- **Retention and deduplication:** Limits retention capped at 10,000 messages
+  with `allow_direct: true` and a seven-day `duplicate_window` (matching
+  `INSTRUKT_LOCAL` and exceeding the connector reconnect scan's answering
+  window). Thin connectors publish each raw addressed provider message before
+  acknowledging the provider, setting `Nats-Msg-Id` deterministically from
+  `(company, connector, conversation, message)` as a NUL-separated SHA-256
+  digest (`conv:<sha256>`), so live deliveries and reconnect scans deduplicate
+  natively at the stream boundary without a SQLite inbox or context-receipt
+  table.
+- **Consumption and dead letters:** Only long-lived `instrukt run` attaches the
+  durable keyed-concurrency pull consumer `company-conversations` to
+  `INSTRUKT_CONVERSATIONS` (`instrukt tick` never reads it). Bounded retries
+  and delayed negative acknowledgements live on JetStream
+  (`project/instrukt/spec/feature/runner/event-consumers`). When retries
+  exhaust, `company-conversations` parks the exhausted entry onto the
+  local-only `INSTRUKT_LOCAL_DLQ` under the standard dead-letter record
+  contract of `project/instrukt/spec/feature/runner/event-consumers` (retaining
+  the original stream payload inside the host-local dead-letter stream, with
+  `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>` captured by
+  `INSTRUKT_ADVISORIES` for crash recovery). Operator inspection summaries
+  (`instrukt events dead-letters`, `instrukt events status`), anomaly
+  notifications (`runner.notify`), and the `instrukt.system.event.dead_lettered`
+  announcement in `events` carry only stream coordinates, consumer identity,
+  attempt counts, and sanitized failure causes — never conversation message
+  text or credentials.
+- **Status inspection:** `instrukt events status` inspects the local NATS
+  endpoint and the `company-conversations` consumer whenever any company home
+  declares a connector, even when `modules.events` is off.
 
 ## Use cases
 

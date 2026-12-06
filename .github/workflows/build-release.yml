@@ -39,9 +39,12 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-latest
-          - target: x86_64-unknown-linux-gnu
+          # Installed updaters use the original Linux archive names.
+          - target: x86_64-unknown-linux-musl
+            archive_target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-          - target: aarch64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-musl
+            archive_target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     steps:
@@ -51,8 +54,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ matrix.target }}
+      - name: Refresh Linux package index
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq
+      - name: Install native musl compiler
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y musl-tools
       - name: build
         env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           # crates/instrukt-cli/build.rs compiles it into instrukt --version.
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
           # Marks a CI release build, the only build that may use a live
@@ -62,7 +75,8 @@ jobs:
       - name: package
         env:
           RELEASE_LABEL: ${{ inputs.release_label }}
-        run: scripts/package-release.sh "$RELEASE_LABEL" ${{ matrix.target }}
+          ARCHIVE_TARGET: ${{ matrix.archive_target || matrix.target }}
+        run: scripts/package-release.sh "$RELEASE_LABEL" "$ARCHIVE_TARGET" ${{ matrix.target }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: instrukt-${{ matrix.target }}

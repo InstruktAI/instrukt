@@ -20,25 +20,14 @@ pub struct Earlier {
     pub text: String,
 }
 
-/// Earlier messages available at capture and their delivery limit. The
-/// conversation core applies the limit after excluding known deliveries.
+/// Earlier messages available at capture and their delivery limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Accompanying {
     pub messages: Vec<Earlier>,
-    /// The connector's delivery limit. Older captures were trimmed already.
+    /// The connector's delivery limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     pub left_out: bool,
-    /// Older pages were left unread because the selection was known.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stopped_early: bool,
-    /// A reply range is complete from this timestamp. Older pages already
-    /// fetched may be retained even though they do not prove coverage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub complete_from: Option<Timestamp>,
-    /// Delivery needs a fresh read because eligibility changed after a short read.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub refresh: bool,
 }
 
 /// What a connector supplies for one message addressed to the agent, as it
@@ -64,35 +53,12 @@ pub struct Incoming {
     pub thread: Option<String>,
 }
 
-/// A provider page and the continuation for the next request.
+/// A provider page and the in-memory continuation for the next request within
+/// one reconnect scan pass.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ReadBackPage {
     pub items: Vec<(Incoming, String)>,
     pub next: Option<String>,
-    #[serde(default)]
-    pub coverage: Option<ReadBackCoverage>,
-    #[serde(default)]
-    pub window_started: Option<Timestamp>,
-}
-
-/// An unavailable channel and the original window still owed to it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadBackGap {
-    pub channel: String,
-    pub direct: bool,
-    pub from: Timestamp,
-    pub window_started: Timestamp,
-}
-
-/// A change in coverage for one channel.
-#[derive(Debug, Serialize, Deserialize)]
-pub enum ReadBackCoverage {
-    ChannelUnavailable {
-        channel: String,
-        direct: bool,
-        expected: bool,
-    },
-    ChannelCovered(String),
 }
 
 /// Why a page could not be read; `wait` is the outside gate's wait when the
@@ -237,10 +203,6 @@ pub struct Captured {
     pub text: String,
     pub accompanying: Accompanying,
 }
-
-/// Render context already read, using the names available at delivery.
-/// This snapshot performs no provider I/O.
-pub type ContextSnapshot = Box<dyn FnOnce() -> Captured + Send>;
 
 /// What a connector declares about its channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

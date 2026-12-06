@@ -1,12 +1,12 @@
 ---
 source: crates/instrukt-cli/tests/cases/github-record.rs
-expression: normalize_show(&show_before_tamper)
+expression: "fx.normalize_show(&native_s1, &show_before_tamper)"
 ---
 gr8-todo · feature · active
 identity: <id 1>
 record status: active
 created: <time> by Test Developer
-revision: 9
+revision: 8
 intent:
   Exercise owner-only GitHub gate decisions.
 reflection: pending: not yet reflected
@@ -27,8 +27,7 @@ artifacts:
     <digest 3> by Test Developer at <time>
 stamps:
   #4 <time> prd_review verdict approve — target <digest 2>, report <digest 3> — by Test Developer, eval <digest 4>
-  #5 <time> changes requested on prd: @instruktai-author Please tighten section 2 before approval. — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1028, writers admin_user — by @admin_user (issue-comment:1028), eval <digest 4>
-  #6 <time> prd approved by a human — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1032, writers listed_approver — words: @instruktai-author Wait, hold off — actually PRD approved after confirming section 2! — by @listed_approver (issue-comment:1032), eval <digest 4>
+  #5 <time> prd approved by a human — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1016, writers listed_approver — words: @instruktai-author Wait, hold off — actually PRD approved after confirming section 2! — by @listed_approver (issue-comment:1016), eval <digest 4>
 workspace:
   branch: gr8-todo/work
   worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)

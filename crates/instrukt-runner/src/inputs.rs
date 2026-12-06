@@ -1031,7 +1031,8 @@ pub(crate) fn pump_all(
     now: Timestamp,
 ) -> Result<(), SessionsError> {
     let state = RunnerState::new(invocation.home());
-    let sessions=state.read(|conn,path| {let mut q=conn.prepare("SELECT DISTINCT runtime || ':' || session FROM runtime_inputs WHERE state IN ('pending','selected','accepted') OR (state='entered' AND watch_run=1)").map_err(state::sql(path))?;q.query_map([],|r|r.get::<_,String>(0)).map_err(state::sql(path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(path))})?.unwrap_or_default();
+    let allow_mentions = gate.is_some();
+    let sessions=state.read(|conn,path| {let mut q=conn.prepare("SELECT DISTINCT runtime || ':' || session FROM runtime_inputs WHERE (state IN ('pending','selected','accepted') OR (state='entered' AND watch_run=1)) AND (?1 OR kind != 'github_mention')").map_err(state::sql(path))?;q.query_map([allow_mentions],|r|r.get::<_,String>(0)).map_err(state::sql(path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(path))})?.unwrap_or_default();
     for session in sessions {
         let session =
             SessionRef::parse(&session).map_err(|e| SessionsError::Refused(e.to_string()))?;
@@ -1807,6 +1808,78 @@ mod tests {
         assert_eq!(
             row_state(&state, &session, "rec-keep"),
             Some((InputOutcome::Pending, false))
+        );
+    }
+
+    #[test]
+    fn pump_all_without_gate_skips_github_mention_only_sessions_and_pumps_approvals() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let state = RunnerState::new(&home);
+        let mention_session = SessionRef::parse("t3:mention-only").unwrap();
+        let approval_session = SessionRef::parse("t3:approval-session").unwrap();
+        let now = ts("2026-11-27T10:00:00Z");
+
+        state
+            .write::<_, StateError>(|tx| {
+                retain(
+                    tx,
+                    &mention_session,
+                    &Entry {
+                        id: "gm-1",
+                        kind: InputKind::GitHubMention,
+                        assignment: None,
+                        source_at: None,
+                        arrived_at: now,
+                        intent: Intent::Asap,
+                        content: r#"{"mention":true}"#,
+                    },
+                )?;
+                tx.execute(
+                    "UPDATE runtime_inputs SET state='accepted',waiting=1,group_id='gm-1',selected_content='mention',accepted_at=?2 WHERE input_id=?1",
+                    params!["gm-1", now.to_string()],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                tx.execute(
+                    "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, claim_session, sequence) \
+                     VALUES ('todo-1', 'demo', 'demo-todo', 'feature', 'active', ?1, 'human', 1, 'latest', ?2, 1)",
+                    params![now.to_string(), approval_session.to_string()],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                tx.execute(
+                    "INSERT INTO approval_attention (todo_id, decision_sequence, content, target, input_id, state) \
+                     VALUES ('todo-1', 1, '{\"approval\":true}', ?1, 'ap-1', 'pending')",
+                    params![approval_session.to_string()],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                retain(
+                    tx,
+                    &approval_session,
+                    &Entry {
+                        id: "ap-1",
+                        kind: InputKind::Approval,
+                        assignment: None,
+                        source_at: None,
+                        arrived_at: now,
+                        intent: Intent::Asap,
+                        content: r#"{"approval":true}"#,
+                    },
+                )
+            })
+            .unwrap();
+
+        let invocation =
+            RuntimeInvocation::acquire(&home, std::time::Duration::from_secs(5)).unwrap();
+        let adapter = StubAdapter::new(SessionState::InputReady, Ok(InputState::Consumed));
+        pump_all(&invocation, &adapter, None, None, now).unwrap();
+
+        assert_eq!(
+            row_state(&state, &mention_session, "gm-1"),
+            Some((InputOutcome::Accepted, true))
+        );
+        assert_eq!(
+            row_state(&state, &approval_session, "ap-1"),
+            Some((InputOutcome::Accepted, true))
         );
     }
 }

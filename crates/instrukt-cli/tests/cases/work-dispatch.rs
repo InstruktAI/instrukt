@@ -168,11 +168,22 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     assert!(rt.calls().is_empty(), "{:?}", rt.calls());
 
     // A company declaring a connector: the runner runs with work tracking
-    // and event responses off; a tick still serves only those two and keeps
-    // refusing.
+    // and event responses off (given global local NATS transport); a tick
+    // still serves only those two and keeps refusing.
+    let _nats = crate::common::nats::NatsServer::new();
     let slack = crate::fixtures::slack::FakeSlack::start();
     env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
     let _source = crate::fixtures::history::T3Store::create(&env);
+    let nats_decl = _nats.declaration(&env, None);
+    let global_cfg = env.instrukt_home().join("instrukt.yaml");
+    std::fs::write(
+        &global_cfg,
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n{nats_decl}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
     crate::fixtures::conversing::company_home(
         &env,
         "acme",
@@ -201,6 +212,8 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
 #[test]
 fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     let mut env = TestEnv::new();
+    let _nats = crate::common::nats::NatsServer::new();
+    let nats_decl = _nats.declaration(&env, None);
     let slack = crate::fixtures::slack::FakeSlack::start();
     env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
     let _source = crate::fixtures::history::T3Store::create(&env);
@@ -210,7 +223,7 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{history: false}}\n",
+            "schema_version: {}\nmodules: {{history: false}}\n{nats_decl}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

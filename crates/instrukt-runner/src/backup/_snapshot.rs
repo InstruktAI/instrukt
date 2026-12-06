@@ -315,6 +315,7 @@ const EXCLUDED_STATE_FILES: &[&str] = &[
     "backup-staleness-notified.json",
     "self-update.json",
     "company-replies.db",
+    "connector-read-back.sqlite",
 ];
 
 const INCLUDED_STATE_FILES: &[&str] = &["machine-id", "agents-deployment.json"];
@@ -596,5 +597,38 @@ mod tests {
                 .any(|p| p.to_string_lossy().contains("self-update"))
         );
         assert!(!archived.iter().any(|p| p.starts_with("platform")));
+    }
+
+    #[test]
+    fn collect_excludes_retired_connector_read_back_sqlite() {
+        let (_dir, home) = make_home();
+        std::fs::write(
+            home.state_dir().join("connector-read-back.sqlite"),
+            b"legacy",
+        )
+        .unwrap();
+        std::fs::write(
+            home.state_dir().join("connector-read-back.sqlite-wal"),
+            b"wal",
+        )
+        .unwrap();
+        std::fs::write(home.state_dir().join("machine-id"), b"0123456789abcdef\n").unwrap();
+
+        let plan = collect(&home).unwrap();
+        let archived: Vec<&Path> = plan
+            .entries
+            .iter()
+            .map(|e| match e {
+                SnapshotEntry::File { archive_path, .. }
+                | SnapshotEntry::Database { archive_path, .. } => archive_path.as_path(),
+            })
+            .collect();
+        assert!(archived.contains(&Path::new("state/machine-id")));
+        assert!(
+            !archived
+                .iter()
+                .any(|p| p.to_string_lossy().contains("connector-read-back")),
+            "retired connector-read-back.sqlite must be excluded from backup snapshots: {archived:?}"
+        );
     }
 }

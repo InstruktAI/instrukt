@@ -78,6 +78,5 @@ pub use _attention::deliver_approval_attention;
 pub mod assignments;
 
 pub mod mcp;
-pub(crate) mod relay;
 
 pub mod installation;

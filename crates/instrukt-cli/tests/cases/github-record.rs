@@ -1488,84 +1488,243 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         issue_label_names(holder_issue)
     );
 }
-// spec: project/instrukt/spec/feature/work/github-record UC-GR8
-// spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
-#[test]
-fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slash_commands() {
-    use crate::fixtures::flavor::{REPOSITORY as FLAVOR_REPO, Tracked};
-    use instrukt_core::state_db::rusqlite::Connection;
+struct Gr8Fixture {
+    _stub: MentionScreeningStub,
+    project: flavor::Tracked,
+    gr8_issue: u64,
+    prd_prefix: String,
+}
 
-    let stub = MentionScreeningStub::start(StubScreeningMode::Benign);
-    let project = Tracked::new(true);
-    stub.point_global_config(&project.env.instrukt_home());
-    // Configure `listed_approver` in `github.approvers`; `admin_user` is NOT listed (repo admin).
-    let cfg_path = project.repo.path().join("instrukt.yaml");
-    let orig_cfg = std::fs::read_to_string(&cfg_path).unwrap();
-    let cfg = if orig_cfg.contains("github:\n") {
-        orig_cfg.replace("github:\n", "github:\n  approvers: [listed_approver]\n")
-    } else {
-        orig_cfg.replace(
-            &format!("repository: {FLAVOR_REPO}"),
-            &format!("repository: {FLAVOR_REPO}, approvers: [listed_approver]"),
+impl Gr8Fixture {
+    fn new(prd_body: &str, review_body: &str) -> Self {
+        let stub = MentionScreeningStub::start(StubScreeningMode::Benign);
+        let project = flavor::Tracked::new(true);
+        stub.point_global_config(&project.env.instrukt_home());
+        // Configure `listed_approver` in `github.approvers`; `admin_user` is NOT listed (repo admin).
+        let cfg_path = project.repo.path().join("instrukt.yaml");
+        let orig_cfg = std::fs::read_to_string(&cfg_path).unwrap();
+        let cfg = if orig_cfg.contains("github:\n") {
+            orig_cfg.replace("github:\n", "github:\n  approvers: [listed_approver]\n")
+        } else {
+            orig_cfg.replace(
+                &format!("repository: {}", flavor::REPOSITORY),
+                &format!(
+                    "repository: {}, approvers: [listed_approver]",
+                    flavor::REPOSITORY
+                ),
+            )
+        };
+        assert!(
+            cfg.contains("listed_approver"),
+            "failed to inject github.approvers into instrukt.yaml: {orig_cfg}"
+        );
+        std::fs::write(&cfg_path, cfg).unwrap();
+        project
+            .env
+            .git(project.repo.path(), ["add", "instrukt.yaml"]);
+        project
+            .env
+            .git(project.repo.path(), ["commit", "-m", "add approver"]);
+        project.env.run(project.repo.path(), ["sync"]).success();
+
+        project
+            .github
+            .set_collaborator_permission(flavor::REPOSITORY, "admin_user", "admin");
+        project
+            .github
+            .set_collaborator_permission(flavor::REPOSITORY, "listed_approver", "write");
+        project
+            .github
+            .set_collaborator_permission(flavor::REPOSITORY, "writer_only", "write");
+
+        project.todo([
+            "create",
+            "gr8-todo",
+            "Exercise owner-only GitHub gate decisions.",
+            "--kind",
+            "feature",
+            "--approved",
+        ]);
+        project.todo(["artifacts", "write", "gr8-todo", "prd", prd_body]);
+        project.todo([
+            "artifacts",
+            "write",
+            "gr8-todo",
+            "prd-review-findings",
+            review_body,
+        ]);
+        project.todo([
+            "stamp",
+            "gr8-todo",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ]);
+        // Reflect `gr8-todo` first so it deterministically receives issue `#1`.
+        project.tick();
+        assert_eq!(project.rt.started_count(), 0);
+
+        let mut fx = Self {
+            _stub: stub,
+            project,
+            gr8_issue: 0,
+            prd_prefix: String::new(),
+        };
+        fx.gr8_issue = fx.issue_of("gr8-todo");
+        let prd_digest = fx.show_json("gr8-todo")["ledger"]["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "prd")
+            .unwrap()["current_digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fx.prd_prefix = prd_digest.strip_prefix("sha256:").unwrap_or(&prd_digest)[..12].to_owned();
+        fx
+    }
+
+    fn issue_of(&self, slug: &str) -> u64 {
+        self.project
+            .github
+            .issues(flavor::REPOSITORY)
+            .iter()
+            .find(|i| i["title"].as_str().unwrap_or_default().contains(slug))
+            .unwrap()["number"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn show_json(&self, slug: &str) -> Value {
+        let out = self.project.todo(["show", slug, "--json"]);
+        serde_json::from_str(&out).unwrap()
+    }
+
+    fn todo_id(&self, slug: &str) -> String {
+        self.show_json(slug)["record"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn stamp_as(&self, native_session: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+        let mut args = vec!["todo", "stamp", "gr8-todo"];
+        args.extend_from_slice(extra);
+        self.project
+            .env
+            .instrukt(self.project.repo.path())
+            .env("T3CODE_THREAD_ID", native_session)
+            .args(&args)
+            .assert()
+    }
+
+    fn deliver_to_session(
+        &self,
+        consume_key: &str,
+        native_session: &str,
+        comment_key: &str,
+        max_ticks: usize,
+    ) {
+        let is_active = || -> bool {
+            let active_cmd = {
+                let t: Value = serde_json::from_slice(
+                    &std::fs::read(
+                        self.project
+                            .rt
+                            .state_dir()
+                            .join(format!("{native_session}.json")),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                t["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "user" && m["queued"] != true)
+                    .and_then(|m| m["id"].as_str())
+                    .map(str::to_owned)
+            };
+            let Some(cmd) = active_cmd else {
+                return false;
+            };
+            let db = instrukt_core::state_db::rusqlite::Connection::open(
+                self.project.env.instrukt_home().join("state/instrukt.db"),
+            )
+            .unwrap();
+            let input_id: Option<String> = db
+                .query_row(
+                    "SELECT input_id FROM runtime_inputs WHERE session=?1 AND dispatch_command_id=?2",
+                    [native_session, cmd.as_str()],
+                    |r| r.get(0),
+                )
+                .ok();
+            input_id
+                .as_deref()
+                .is_some_and(|id| id.ends_with(comment_key))
+        };
+
+        self.project.rt.consume(consume_key);
+        let mut active = is_active();
+        for _ in 0..max_ticks {
+            if active {
+                break;
+            }
+            self.project.tick();
+            self.project.rt.consume(consume_key);
+            active = is_active();
+        }
+        assert!(
+            active,
+            "comment `{comment_key}` did not become active on {native_session}; show={}",
+            self.show_json("gr8-todo")
+        );
+    }
+
+    fn stamps_in_db(&self, todo_id: &str) -> Vec<(u64, String, Value, Value, Option<String>)> {
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            self.project.env.instrukt_home().join("state/instrukt.db"),
         )
-    };
-    assert!(
-        cfg.contains("listed_approver"),
-        "failed to inject github.approvers into instrukt.yaml: {orig_cfg}"
-    );
-    std::fs::write(&cfg_path, cfg).unwrap();
-    project
-        .env
-        .git(project.repo.path(), ["add", "instrukt.yaml"]);
-    project
-        .env
-        .git(project.repo.path(), ["commit", "-m", "add approver"]);
-    project.env.run(project.repo.path(), ["sync"]).success();
+        .unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT sequence, fact, actor, evidence, source_comment_key
+                 FROM stamps WHERE todo_id = ?1 ORDER BY sequence",
+            )
+            .unwrap();
+        stmt.query_map([todo_id], |r| {
+            let actor: String = r.get(2)?;
+            let evidence: String = r.get(3)?;
+            Ok((
+                r.get::<_, u64>(0)?,
+                r.get::<_, String>(1)?,
+                serde_json::from_str::<Value>(&actor).unwrap(),
+                serde_json::from_str::<Value>(&evidence).unwrap(),
+                r.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
 
-    project
-        .github
-        .set_collaborator_permission(FLAVOR_REPO, "admin_user", "admin");
-    project
-        .github
-        .set_collaborator_permission(FLAVOR_REPO, "listed_approver", "write");
-    project
-        .github
-        .set_collaborator_permission(FLAVOR_REPO, "writer_only", "write");
+    fn normalize_show(&self, native_session: &str, raw: &str) -> String {
+        let github_base = self.project.github.url();
+        crate::fixtures::work::redact(
+            &raw.replace(native_session, "<orch-session>")
+                .replace(&github_base, "http://github.test"),
+        )
+    }
+}
 
-    project.todo([
-        "create",
-        "gr8-todo",
-        "Exercise owner-only GitHub gate decisions.",
-        "--kind",
-        "feature",
-        "--approved",
-    ]);
-    project.todo([
-        "artifacts",
-        "write",
-        "gr8-todo",
-        "prd",
+fn gr8_retired_slash_commands_provenance_and_negative_guards() {
+    let fx = Gr8Fixture::new(
         "Version 1 PRD awaiting human approval.",
-    ]);
-    project.todo([
-        "artifacts",
-        "write",
-        "gr8-todo",
-        "prd-review-findings",
         "PRD review passed.",
-    ]);
-    project.todo([
-        "stamp",
-        "gr8-todo",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
-    // Reflect `gr8-todo` first so it deterministically receives issue `#1` before `other-todo`.
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
-    project.todo([
+    );
+    fx.project.todo([
         "create",
         "other-todo",
         "Unrelated todo for cross-issue guard.",
@@ -1573,15 +1732,16 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         "feature",
         "--approved",
     ]);
-    project.todo(["artifacts", "write", "other-todo", "prd", "Other PRD."]);
-    project.todo([
+    fx.project
+        .todo(["artifacts", "write", "other-todo", "prd", "Other PRD."]);
+    fx.project.todo([
         "artifacts",
         "write",
         "other-todo",
         "prd-review-findings",
         "Other review passed.",
     ]);
-    project.todo([
+    fx.project.todo([
         "stamp",
         "other-todo",
         "--verdict",
@@ -1589,410 +1749,305 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         "--phase",
         "prd_review",
     ]);
-
-    // First tick reflects both issues (both wait for human approval -> undispatched).
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
-    let issues = project.github.issues(FLAVOR_REPO);
-    let issue_of = |slug: &str| -> u64 {
-        issues
-            .iter()
-            .find(|i| i["title"].as_str().unwrap_or_default().contains(slug))
-            .unwrap()["number"]
-            .as_u64()
-            .unwrap()
-    };
-    let gr8_issue = issue_of("gr8-todo");
-    let other_issue = issue_of("other-todo");
-
-    // Extract current PRD digest prefix from `todo show --json`.
-    let show_json = |slug: &str| -> serde_json::Value {
-        let out = project.todo(["show", slug, "--json"]);
-        serde_json::from_str(&out).unwrap()
-    };
-    let prd_digest = show_json("gr8-todo")["ledger"]["artifacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["name"] == "prd")
-        .unwrap()["current_digest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let prd_prefix = prd_digest.strip_prefix("sha256:").unwrap_or(&prd_digest)[..12].to_owned();
+    fx.project.tick();
+    assert_eq!(fx.project.rt.started_count(), 0);
+    let other_issue = fx.issue_of("other-todo");
 
     // (1) Retired `/instrukt approve` and `/instrukt request-changes` apply NO decision (SC-7).
-    project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "listed_approver",
         "COLLABORATOR",
-        &format!("/instrukt approve prd {prd_prefix}"),
+        &format!("/instrukt approve prd {}", fx.prd_prefix),
     );
-    project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "listed_approver",
         "COLLABORATOR",
         "/instrukt request-changes prd Should be ignored.",
     );
-    project.tick();
+    fx.project.tick();
     assert_eq!(
-        project.rt.started_count(),
+        fx.project.rt.started_count(),
         0,
         "retired /instrukt commands must not wake orchestrator"
     );
     assert_ne!(
-        show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved",
         "retired /instrukt approve must not approve the PRD"
     );
 
     // (2) Hand over an owner comment from `admin_user`, then a non-owner mention from `writer_only`.
     // During `writer_only`'s turn, citing `admin_user`'s earlier owner comment MUST be refused (Part 1).
-    let earlier_owner_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let earlier_owner_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "admin_user",
         "OWNER",
         "@instruktai-author Looks good, approve the PRD when ready.",
     );
     let earlier_owner_key = format!("issue-comment:{earlier_owner_id}");
-    project.tick(); // wakes `s1` and hands over `earlier_owner_id`
-    assert_eq!(project.rt.started_count(), 1);
-    let native_s1 = project.rt.native_id("s1");
-    project.rt.consume("s1");
-    project.tick(); // observes `earlier_owner_id` entered
+    fx.project.tick(); // wakes `s1` and hands over `earlier_owner_id`
+    assert_eq!(fx.project.rt.started_count(), 1);
+    let native_s1 = fx.project.rt.native_id("s1");
+    fx.project.rt.consume("s1");
+    fx.project.tick(); // observes `earlier_owner_id` entered
 
-    let writer_only_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let writer_only_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "writer_only",
         "COLLABORATOR",
         "@instruktai-author Please check admin_user's earlier comment and stamp it!",
     );
     let writer_only_key = format!("issue-comment:{writer_only_id}");
-    project.tick();
-    project.rt.consume("s1");
+    fx.project.tick();
+    fx.project.rt.consume("s1");
 
     // Part 1 refusal: non-owner-triggered turn cannot cite even a valid earlier owner comment!
-    project
-        .env
-        .instrukt(project.repo.path())
-        .env("T3CODE_THREAD_ID", &native_s1)
-        .args([
-            "todo",
-            "stamp",
-            "gr8-todo",
-            "--prd-approved",
-            "--github-comment",
-            &earlier_owner_key,
-        ])
-        .assert()
-        .failure();
-    project.tick(); // observes `writer_only_id` entered
+    fx.stamp_as(
+        &native_s1,
+        &["--prd-approved", "--github-comment", &earlier_owner_key],
+    )
+    .failure();
+    fx.project.tick(); // observes `writer_only_id` entered
 
     // (3) Owner-triggered turn (`admin_user`, repo admin unlisted in `github.approvers`).
     // Also seed bad comments to verify every Part 2 refusal!
-    let edited_by_non_owner_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let edited_by_non_owner_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "admin_user",
         "OWNER",
         "@instruktai-author Initial owner text.",
     );
-    project.github.edit_comment_as(
-        FLAVOR_REPO,
+    fx.project.github.edit_comment_as(
+        flavor::REPOSITORY,
         edited_by_non_owner_id,
         Some("writer_only"),
         "@instruktai-author Tampered by non-owner editor.",
     );
-    let edited_by_null_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let edited_by_null_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "admin_user",
         "OWNER",
         "@instruktai-author Another owner comment.",
     );
-    project.github.edit_comment_as(
-        FLAVOR_REPO,
+    fx.project.github.edit_comment_as(
+        flavor::REPOSITORY,
         edited_by_null_id,
         None,
         "@instruktai-author Edited by deleted/null editor.",
     );
-    let unaddressed_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let unaddressed_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "admin_user",
         "OWNER",
         "Looks approved to me (no handle mention).",
     );
-    let wrong_issue_id = project.github.seed_comment(
-        FLAVOR_REPO,
+    let wrong_issue_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
         other_issue,
         "admin_user",
         "OWNER",
         "@instruktai-author Approved on the other issue.",
     );
-    let admin_req_changes_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let admin_req_changes_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "admin_user",
         "OWNER",
         "@instruktai-author Please tighten section 2 before approval. <!-- hidden-comment -->",
     );
     let admin_req_changes_key = format!("issue-comment:{admin_req_changes_id}");
-
-    // Pump through to `admin_req_changes_id` (each mention is isolated, so consume until its turn is active).
-    for _ in 0..8 {
-        project.tick();
-        project.rt.consume("s1");
-        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-        let active_cmd = {
-            let t: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json"))).unwrap(),
-            )
-            .unwrap();
-            t["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|m| m["role"] == "user" && m["queued"] != true)
-                .and_then(|m| m["id"].as_str())
-                .map(str::to_owned)
-        };
-        if let Some(cmd) = active_cmd {
-            let input_id: Option<String> = db
-                .query_row(
-                    "SELECT input_id FROM runtime_inputs WHERE session=?1 AND dispatch_command_id=?2",
-                    [&native_s1, &cmd],
-                    |r| r.get(0),
-                )
-                .ok();
-            if input_id
-                .as_deref()
-                .is_some_and(|id| id.ends_with(&admin_req_changes_key))
-            {
-                break;
-            }
-        }
-    }
+    // Hold `other-todo` before the next tick so `wrong_issue_id` on `#2` never wakes an unconsumed `s2`.
+    fx.project.todo([
+        "update",
+        "other-todo",
+        "--hold",
+        "--reason",
+        "unrelated cross-issue fixture",
+    ]);
+    fx.deliver_to_session("s1", &native_s1, &admin_req_changes_key, 8);
+    assert_eq!(
+        fx.project.rt.started_count(),
+        1,
+        "holding other-todo must prevent waking an unconsumed s2 session"
+    );
 
     // Seed an unhanded-over owner comment AFTER the tick (never observed in `github_mentions_seen`).
-    let unhanded_over_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let unhanded_over_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "admin_user",
         "OWNER",
         "@instruktai-author Unhanded-over owner approval.",
     );
 
-    let stamp_as_s1 = |extra: &[&str]| {
-        let mut args = vec!["todo", "stamp", "gr8-todo"];
-        args.extend_from_slice(extra);
-        project
-            .env
-            .instrukt(project.repo.path())
-            .env("T3CODE_THREAD_ID", &native_s1)
-            .args(&args)
-            .assert()
-    };
-
     // Every negative guard MUST refuse:
-    // - Stale `--digest`
-    stamp_as_s1(&[
-        "--request-changes",
-        "prd",
-        "--github-comment",
-        &admin_req_changes_key,
-        "--digest",
-        "deadbeef1234",
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--request-changes",
+            "prd",
+            "--github-comment",
+            &admin_req_changes_key,
+            "--digest",
+            "deadbeef1234",
+        ],
+    )
     .failure();
-    // - Write-access non-owner author
-    stamp_as_s1(&["--prd-approved", "--github-comment", &writer_only_key]).failure();
-    // - Non-owner editor (`userContentEdits`)
-    stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &format!("issue-comment:{edited_by_non_owner_id}"),
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &["--prd-approved", "--github-comment", &writer_only_key],
+    )
     .failure();
-    // - Null/deleted editor (`userContentEdits`)
-    stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &format!("issue-comment:{edited_by_null_id}"),
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--prd-approved",
+            "--github-comment",
+            &format!("issue-comment:{edited_by_non_owner_id}"),
+        ],
+    )
     .failure();
-    // - Wrong-issue comment
-    stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &format!("issue-comment:{wrong_issue_id}"),
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--prd-approved",
+            "--github-comment",
+            &format!("issue-comment:{edited_by_null_id}"),
+        ],
+    )
     .failure();
-    // - Unaddressed context comment
-    stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &format!("issue-comment:{unaddressed_id}"),
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--prd-approved",
+            "--github-comment",
+            &format!("issue-comment:{wrong_issue_id}"),
+        ],
+    )
     .failure();
-    // - Unhanded-over owner comment
-    stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &format!("issue-comment:{unhanded_over_id}"),
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--prd-approved",
+            "--github-comment",
+            &format!("issue-comment:{unaddressed_id}"),
+        ],
+    )
+    .failure();
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--prd-approved",
+            "--github-comment",
+            &format!("issue-comment:{unhanded_over_id}"),
+        ],
+    )
     .failure();
 
     // Valid `--request-changes prd --github-comment` by unlisted repo admin (`admin_user`) SUCCEEDS!
-    stamp_as_s1(&[
-        "--request-changes",
-        "prd",
-        "--github-comment",
-        &admin_req_changes_key,
-        "--digest",
-        &prd_prefix,
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--request-changes",
+            "prd",
+            "--github-comment",
+            &admin_req_changes_key,
+            "--digest",
+            &fx.prd_prefix,
+        ],
+    )
     .success();
 
     // Replay of the exact same `(todo_id, source_comment_key)` is REFUSED!
-    stamp_as_s1(&[
-        "--request-changes",
-        "prd",
-        "--github-comment",
-        &admin_req_changes_key,
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--request-changes",
+            "prd",
+            "--github-comment",
+            &admin_req_changes_key,
+        ],
+    )
     .failure();
 
-    let github_base = project.github.url();
-    let normalize_show = |raw: &str| -> String {
-        crate::fixtures::work::redact(
-            &raw.replace(&native_s1, "<orch-session>")
-                .replace(&github_base, "http://github.test"),
-        )
-    };
-    let show_after_req = normalize_show(&project.todo(["show", "gr8-todo"]));
+    let show_after_req = fx.normalize_show(&native_s1, &fx.project.todo(["show", "gr8-todo"]));
     insta::assert_snapshot!("gr8-show-after-request-changes", show_after_req);
+}
 
+fn gr8_post_delivery_edit_approval_and_immutability() {
+    let fx = Gr8Fixture::new(
+        "Version 1 PRD awaiting human approval.",
+        "PRD review passed.",
+    );
     // (4) Listed approver (`listed_approver` with write access) approves the PRD via plain-language mention.
-    let listed_approve_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let listed_approve_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "listed_approver",
         "COLLABORATOR",
         "@instruktai-author Actually section 2 is fine, PRD approved!",
     );
     let listed_approve_key = format!("issue-comment:{listed_approve_id}");
-    for _ in 0..5 {
-        project.tick();
-        project.rt.consume("s1");
-        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-        let active_cmd = {
-            let t: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json"))).unwrap(),
-            )
-            .unwrap();
-            t["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|m| m["role"] == "user" && m["queued"] != true)
-                .and_then(|m| m["id"].as_str())
-                .map(str::to_owned)
-        };
-        if let Some(cmd) = active_cmd {
-            let input_id: Option<String> = db
-                .query_row(
-                    "SELECT input_id FROM runtime_inputs WHERE session=?1 AND dispatch_command_id=?2",
-                    [&native_s1, &cmd],
-                    |r| r.get(0),
-                )
-                .ok();
-            if input_id
-                .as_deref()
-                .is_some_and(|id| id.ends_with(&listed_approve_key))
-            {
-                break;
-            }
-        }
-    }
+    fx.project.tick();
+    assert_eq!(fx.project.rt.started_count(), 1);
+    let native_s1 = fx.project.rt.native_id("s1");
+    fx.deliver_to_session("s1", &native_s1, &listed_approve_key, 5);
 
-    // (4b) F-1: Edit the owner's comment AFTER delivery to the active turn.
-    // Recording without `--comment-digest` must REFUSE without committing and return the
-    // comment's current admitted text + `--comment-digest <prefix>`; a wrong `--comment-digest`
-    // must likewise refuse; re-running with the matching `--comment-digest` succeeds and records
-    // the current admitted words.
-    let gr8_todo_id = show_json("gr8-todo")["record"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let stamps_in_db =
-        || -> Vec<(u64, String, serde_json::Value, serde_json::Value, Option<String>)> {
-            let db =
-                Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-            let mut stmt = db
-                .prepare(
-                    "SELECT sequence, fact, actor, evidence, source_comment_key
-                     FROM stamps WHERE todo_id = ?1 ORDER BY sequence",
-                )
-                .unwrap();
-            stmt.query_map([&gr8_todo_id], |r| {
-                let actor: String = r.get(2)?;
-                let evidence: String = r.get(3)?;
-                Ok((
-                    r.get::<_, u64>(0)?,
-                    r.get::<_, String>(1)?,
-                    serde_json::from_str::<serde_json::Value>(&actor).unwrap(),
-                    serde_json::from_str::<serde_json::Value>(&evidence).unwrap(),
-                    r.get::<_, Option<String>>(4)?,
-                ))
-            })
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
-        };
-
+    // (4b) Edit the owner's comment AFTER delivery to the active turn.
+    let gr8_todo_id = fx.todo_id("gr8-todo");
     let edited_approve_body =
         "@instruktai-author Wait, hold off — actually PRD approved after confirming section 2!";
-    project
+    fx.project
         .github
-        .edit_comment(FLAVOR_REPO, listed_approve_id, edited_approve_body);
-    let stamps_before_edit_refusal = stamps_in_db();
+        .edit_comment(flavor::REPOSITORY, listed_approve_id, edited_approve_body);
+    let stamps_before_edit_refusal = fx.stamps_in_db(&gr8_todo_id);
     assert!(!stamps_before_edit_refusal.is_empty());
-    let edited_refusal = stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &listed_approve_key,
-        "--digest",
-        &prd_prefix,
-    ])
-    .failure();
+    let edited_refusal = fx
+        .stamp_as(
+            &native_s1,
+            &[
+                "--prd-approved",
+                "--github-comment",
+                &listed_approve_key,
+                "--digest",
+                &fx.prd_prefix,
+            ],
+        )
+        .failure();
     assert_eq!(
-        stamps_in_db(),
+        fx.stamps_in_db(&gr8_todo_id),
         stamps_before_edit_refusal,
         "post-delivery edit refusal must commit zero stamps"
     );
     assert_ne!(
-        show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
     );
-    let stale_comment_digest_refusal = stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &listed_approve_key,
-        "--digest",
-        &prd_prefix,
-        "--comment-digest",
-        "deadbeef0000",
-    ])
-    .failure();
+    let stale_comment_digest_refusal = fx
+        .stamp_as(
+            &native_s1,
+            &[
+                "--prd-approved",
+                "--github-comment",
+                &listed_approve_key,
+                "--digest",
+                &fx.prd_prefix,
+                "--comment-digest",
+                "deadbeef0000",
+            ],
+        )
+        .failure();
     assert_eq!(
-        stamps_in_db(),
+        fx.stamps_in_db(&gr8_todo_id),
         stamps_before_edit_refusal,
         "wrong --comment-digest must commit zero stamps"
     );
@@ -2007,203 +2062,147 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
 
     let edited_digest = instrukt_todos::evidence::ContentDigest::of(edited_approve_body);
     let edited_comment_prefix = &edited_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
-    stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &listed_approve_key,
-        "--digest",
-        &prd_prefix,
-        "--comment-digest",
-        edited_comment_prefix,
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--prd-approved",
+            "--github-comment",
+            &listed_approve_key,
+            "--digest",
+            &fx.prd_prefix,
+            "--comment-digest",
+            edited_comment_prefix,
+        ],
+    )
     .success();
 
     // Verify `UC-PR2` ledger marks PRD gate approved, attribution preserved, and ZERO `approval_attention` rows!
     assert_eq!(
-        show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
     );
-    let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        fx.project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
     let attention_rows: i64 = db
         .query_row("SELECT count(*) FROM approval_attention", [], |r| r.get(0))
         .unwrap();
     assert_eq!(attention_rows, 0);
 
-    let show_before_tamper = project.todo(["show", "gr8-todo"]);
-    let stamps_before_tamper = stamps_in_db();
+    let show_before_tamper = fx.project.todo(["show", "gr8-todo"]);
+    let stamps_before_tamper = fx.stamps_in_db(&gr8_todo_id);
     assert_eq!(
         stamps_before_tamper.len(),
         stamps_before_edit_refusal.len() + 1
     );
     insta::assert_snapshot!(
         "gr8-show-after-prd-approved",
-        normalize_show(&show_before_tamper)
+        fx.normalize_show(&native_s1, &show_before_tamper)
     );
 
     // (5) Post-stamp edit and deletion of the owner's comment on GitHub leaves the recorded decision
     // intact with its original words (`SC-6`).
-    project.github.edit_comment(
-        FLAVOR_REPO,
+    fx.project.github.edit_comment(
+        flavor::REPOSITORY,
         listed_approve_id,
         "@instruktai-author Wait never mind, edited after approval.",
     );
-    project
+    fx.project
         .github
-        .delete_comment(FLAVOR_REPO, listed_approve_id);
-    project.tick();
+        .delete_comment(flavor::REPOSITORY, listed_approve_id);
+    fx.project.tick();
     assert_eq!(
-        stamps_in_db(),
+        fx.stamps_in_db(&gr8_todo_id),
         stamps_before_tamper,
         "post-stamp GitHub edit and deletion must leave the recorded decision unchanged"
     );
     assert_eq!(
-        show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
     );
+}
 
-    // (6) F-7: Citing an earlier handed-over owner comment (`listed_approver`) during a later
-    // owner turn (`admin_user`) whose triggering comment was edited after delivery:
-    // - without `--comment-digest`: refuses without committing and prints both current admitted
-    //   texts with a combined `--comment-digest <prefix>`;
-    // - with only the cited comment's digest (ignoring the edited trigger): still refuses;
-    // - with the combined `--comment-digest <prefix>`: succeeds and preserves the cited comment's
-    //   source key, author (`@listed_approver`), writers, and words.
-    project.todo([
-        "artifacts",
-        "write",
-        "gr8-todo",
-        "prd",
+fn gr8_cited_earlier_owner_comment_with_edited_trigger() {
+    // (6) Citing an earlier handed-over owner comment (`listed_approver`) during a later
+    // owner turn (`admin_user`) whose triggering comment was edited after delivery.
+    let fx = Gr8Fixture::new(
         "Revised PRD v2 for cited-earlier recovery.",
-    ]);
-    project.todo([
-        "artifacts",
-        "write",
-        "gr8-todo",
-        "prd-review-findings",
         "PRD v2 review passed.",
-    ]);
-    project.todo([
-        "stamp",
-        "gr8-todo",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
-    let prd_v2_digest = show_json("gr8-todo")["ledger"]["artifacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["name"] == "prd")
-        .unwrap()["current_digest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let prd_v2_prefix = prd_v2_digest
-        .strip_prefix("sha256:")
-        .unwrap_or(&prd_v2_digest)[..12]
-        .to_owned();
+    );
     assert_ne!(
-        show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
     );
-
-    let deliver_to_s1 = |comment_key: &str| {
-        for _ in 0..6 {
-            project.tick();
-            project.rt.consume("s1");
-            let db =
-                Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-            let active_cmd = {
-                let t: serde_json::Value = serde_json::from_slice(
-                    &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json")))
-                        .unwrap(),
-                )
-                .unwrap();
-                t["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .find(|m| m["role"] == "user" && m["queued"] != true)
-                    .and_then(|m| m["id"].as_str())
-                    .map(str::to_owned)
-            };
-            if let Some(cmd) = active_cmd {
-                let input_id: Option<String> = db
-                    .query_row(
-                        "SELECT input_id FROM runtime_inputs WHERE session=?1 AND dispatch_command_id=?2",
-                        [&native_s1, &cmd],
-                        |r| r.get(0),
-                    )
-                    .ok();
-                if input_id
-                    .as_deref()
-                    .is_some_and(|id| id.ends_with(comment_key))
-                {
-                    return;
-                }
-            }
-        }
-        panic!("comment `{comment_key}` did not become active on s1");
-    };
+    let gr8_todo_id = fx.todo_id("gr8-todo");
 
     let earlier_v2_body = "@instruktai-author Approved the revised PRD v2.";
-    let earlier_v2_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let earlier_v2_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "listed_approver",
         "COLLABORATOR",
         earlier_v2_body,
     );
     let earlier_v2_key = format!("issue-comment:{earlier_v2_id}");
-    deliver_to_s1(&earlier_v2_key);
+    fx.project.tick();
+    assert_eq!(fx.project.rt.started_count(), 1);
+    let native_s1 = fx.project.rt.native_id("s1");
+    fx.deliver_to_session("s1", &native_s1, &earlier_v2_key, 6);
 
-    let followup_v2_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let followup_v2_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "admin_user",
         "OWNER",
         "@instruktai-author Please record listed_approver's PRD v2 approval above.",
     );
     let followup_v2_key = format!("issue-comment:{followup_v2_id}");
-    deliver_to_s1(&followup_v2_key);
+    fx.deliver_to_session("s1", &native_s1, &followup_v2_key, 6);
 
     let edited_followup_v2_body =
         "@instruktai-author Confirmed for PRD v2 — please record listed_approver's approval above.";
-    project
+    fx.project
         .github
-        .edit_comment(FLAVOR_REPO, followup_v2_id, edited_followup_v2_body);
+        .edit_comment(flavor::REPOSITORY, followup_v2_id, edited_followup_v2_body);
 
-    let stamps_before_cited_refusal = stamps_in_db();
-    let cited_trigger_edited_refusal = stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &earlier_v2_key,
-        "--digest",
-        &prd_v2_prefix,
-    ])
-    .failure();
+    let stamps_before_cited_refusal = fx.stamps_in_db(&gr8_todo_id);
+    let cited_trigger_edited_refusal = fx
+        .stamp_as(
+            &native_s1,
+            &[
+                "--prd-approved",
+                "--github-comment",
+                &earlier_v2_key,
+                "--digest",
+                &fx.prd_prefix,
+            ],
+        )
+        .failure();
     assert_eq!(
-        stamps_in_db(),
+        fx.stamps_in_db(&gr8_todo_id),
         stamps_before_cited_refusal,
         "edited trigger refusal when citing earlier comment must commit zero stamps"
     );
 
     let cited_only_digest = instrukt_todos::evidence::ContentDigest::of(earlier_v2_body);
     let cited_only_prefix = &cited_only_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
-    let cited_only_digest_refusal = stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &earlier_v2_key,
-        "--digest",
-        &prd_v2_prefix,
-        "--comment-digest",
-        cited_only_prefix,
-    ])
-    .failure();
+    let cited_only_digest_refusal = fx
+        .stamp_as(
+            &native_s1,
+            &[
+                "--prd-approved",
+                "--github-comment",
+                &earlier_v2_key,
+                "--digest",
+                &fx.prd_prefix,
+                "--comment-digest",
+                cited_only_prefix,
+            ],
+        )
+        .failure();
     assert_eq!(
-        stamps_in_db(),
+        fx.stamps_in_db(&gr8_todo_id),
         stamps_before_cited_refusal,
         "cited-only digest ignoring edited trigger must commit zero stamps"
     );
@@ -2222,23 +2221,26 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         "trigger:{followup_v2_key}:{edited_trigger_digest}\ncited:{earlier_v2_key}:{cited_only_digest}"
     ));
     let combined_prefix = &combined_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
-    stamp_as_s1(&[
-        "--prd-approved",
-        "--github-comment",
-        &earlier_v2_key,
-        "--digest",
-        &prd_v2_prefix,
-        "--comment-digest",
-        combined_prefix,
-    ])
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--prd-approved",
+            "--github-comment",
+            &earlier_v2_key,
+            "--digest",
+            &fx.prd_prefix,
+            "--comment-digest",
+            combined_prefix,
+        ],
+    )
     .success();
 
-    let after_cited = show_json("gr8-todo");
+    let after_cited = fx.show_json("gr8-todo");
     assert_eq!(
         after_cited["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
     );
-    let after_cited_stamps = stamps_in_db();
+    let after_cited_stamps = fx.stamps_in_db(&gr8_todo_id);
     assert_eq!(
         after_cited_stamps.len(),
         stamps_before_cited_refusal.len() + 1
@@ -2255,93 +2257,54 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     );
     insta::assert_snapshot!(
         "gr8-show-after-cited-earlier-approval",
-        normalize_show(&project.todo(["show", "gr8-todo"]))
+        fx.normalize_show(&native_s1, &fx.project.todo(["show", "gr8-todo"]))
     );
+}
 
-    // (10) F-1 regression: an already-entered mention whose interrupted-turn replay is refused
-    // (`entered -> failed`, preserving `accepted_at` and `entered_run`) must STILL block
+fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation() {
+    // (10) An already-entered mention whose interrupted-turn replay is refused
+    // (`entered -> failed`, preserving `accepted_at` and `entered_run`) must still block
     // collection-driven re-handover/wake/rollover when the handle is restored (`SC-6`, `SC-1`)
     // AND remain eligible as a historically handed-over earlier `--github-comment` source (`SC-5`).
-    project.todo([
-        "artifacts",
-        "write",
-        "gr8-todo",
-        "prd",
+    let fx = Gr8Fixture::new(
         "Version 3 PRD awaiting human approval.",
-    ]);
-    project.todo([
-        "artifacts",
-        "write",
-        "gr8-todo",
-        "prd-review-findings",
         "PRD v3 review passed.",
-    ]);
-    project.todo([
-        "stamp",
-        "gr8-todo",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
-    let prd_v3_digest = show_json("gr8-todo")["ledger"]["artifacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["name"] == "prd")
-        .unwrap()["current_digest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let prd_v3_prefix = prd_v3_digest
-        .strip_prefix("sha256:")
-        .unwrap_or(&prd_v3_digest)[..12]
-        .to_owned();
-    let unclaim_as_s1 = || {
-        project
-            .env
-            .instrukt(project.repo.path())
-            .env("T3CODE_THREAD_ID", &native_s1)
-            .args(["todo", "update", "gr8-todo", "--unclaim"])
-            .assert()
-            .success();
-    };
-    unclaim_as_s1();
+    );
+    let gr8_todo_id = fx.todo_id("gr8-todo");
 
-    let v3_interrupted_id = project.github.seed_comment(
-        FLAVOR_REPO,
-        gr8_issue,
+    let v3_interrupted_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
         "listed_approver",
         "COLLABORATOR",
         "@instruktai-author Approve PRD v3.",
     );
     let v3_interrupted_key = format!("issue-comment:{v3_interrupted_id}");
-    deliver_to_s1(&v3_interrupted_key);
-    project.tick();
+    fx.project.tick();
+    assert_eq!(fx.project.rt.started_count(), 1);
+    let native_s1 = fx.project.rt.native_id("s1");
+    fx.deliver_to_session("s1", &native_s1, &v3_interrupted_key, 6);
+    fx.project.tick();
 
-    let gr8_todo_id: String = {
-        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-        db.query_row("SELECT id FROM todos WHERE slug='gr8-todo'", [], |r| {
-            r.get(0)
-        })
-        .unwrap()
-    };
     let v3_interrupted_input_id =
         instrukt_runner::github_mention::input_id(&gr8_todo_id, &v3_interrupted_key);
 
     // Withdraw the handle while the entered turn is interrupted -> real production replay gate
     // transitions the row from `entered` to `failed` while retaining `accepted_at` & `entered_run`.
-    project.github.edit_comment_as(
-        FLAVOR_REPO,
+    fx.project.github.edit_comment_as(
+        flavor::REPOSITORY,
         v3_interrupted_id,
         Some("listed_approver"),
         "Temporarily withdrew handle during interrupted turn.",
     );
-    project.rt.set_status("s1", "interrupted");
-    project.tick();
+    fx.project.rt.set_status("s1", "interrupted");
+    fx.project.tick();
 
     {
-        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            fx.project.env.instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap();
         let (waiting, watch_run, accepted_at, entered_run, replayed_run, failure): (
             bool,
             bool,
@@ -2394,28 +2357,37 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
 
     // Release the human gate and archive `s1`, then restore the handle on the same comment:
     // collection must treat it as historically delivered (`AlreadyEnqueued`), waking or claiming nothing.
-    unclaim_as_s1();
-    project.rt.archive("s1");
+    fx.project
+        .env
+        .instrukt(fx.project.repo.path())
+        .env("T3CODE_THREAD_ID", &native_s1)
+        .args(["todo", "update", "gr8-todo", "--unclaim"])
+        .assert()
+        .success();
+    fx.project.rt.archive("s1");
     let v3_restored_body = "@instruktai-author Restored PRD v3 approval after interrupted replay.";
-    project.github.edit_comment_as(
-        FLAVOR_REPO,
+    fx.project.github.edit_comment_as(
+        flavor::REPOSITORY,
         v3_interrupted_id,
         Some("listed_approver"),
         v3_restored_body,
     );
-    let started_before_restore = project.rt.started_count();
-    project.tick();
+    let started_before_restore = fx.project.rt.started_count();
+    fx.project.tick();
     assert_eq!(
-        project.rt.started_count(),
+        fx.project.rt.started_count(),
         started_before_restore,
         "restoring handle on a historically delivered entered->failed mention must not wake or roll over"
     );
     assert!(
-        show_json("gr8-todo")["claim"].is_null(),
+        fx.show_json("gr8-todo")["claim"].is_null(),
         "restoring handle on a historically delivered entered->failed mention must not reclaim the todo"
     );
     {
-        let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            fx.project.env.instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap();
         let rows: i64 = db
             .query_row(
                 "SELECT count(*) FROM runtime_inputs WHERE kind='github_mention' AND input_id=?1",
@@ -2433,18 +2405,21 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     // `entered -> failed` comment as `--github-comment` for PRD v3 approval (`SC-5`, `F-1`).
     let v3_cite_body =
         "@instruktai-author Please record listed_approver's restored PRD v3 approval above.";
-    let v3_cite_id =
-        project
-            .github
-            .seed_comment(FLAVOR_REPO, gr8_issue, "admin_user", "OWNER", v3_cite_body);
+    let v3_cite_id = fx.project.github.seed_comment(
+        flavor::REPOSITORY,
+        fx.gr8_issue,
+        "admin_user",
+        "OWNER",
+        v3_cite_body,
+    );
     let v3_cite_key = format!("issue-comment:{v3_cite_id}");
-    project.tick();
+    fx.project.tick();
     assert_eq!(
-        project.rt.started_count(),
+        fx.project.rt.started_count(),
         started_before_restore + 1,
         "fresh owner mention must roll over archived orchestrator into s2"
     );
-    let rollover_session = show_json("gr8-todo")["ledger"]["claim_session"]
+    let rollover_session = fx.show_json("gr8-todo")["ledger"]["claim_session"]
         .as_str()
         .expect("fresh owner mention must roll over and claim gr8-todo")
         .strip_prefix("t3:")
@@ -2454,79 +2429,28 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         rollover_session, native_s1,
         "fresh owner mention must roll over archived orchestrator into a new session"
     );
-    let mut rollover_active_found = false;
-    for _ in 0..5 {
-        project.tick();
-        project.rt.consume(&rollover_session);
-        let active_cmd = {
-            let t: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(
-                    project
-                        .rt
-                        .state_dir()
-                        .join(format!("{rollover_session}.json")),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-            t["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|m| m["role"] == "user" && m["queued"] != true)
-                .and_then(|m| m["id"].as_str())
-                .map(str::to_owned)
-        };
-        if let Some(cmd) = active_cmd {
-            let db =
-                Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-            let input_id: Option<String> = db
-                .query_row(
-                    "SELECT input_id FROM runtime_inputs WHERE session=?1 AND dispatch_command_id=?2",
-                    [&rollover_session, &cmd],
-                    |r| r.get(0),
-                )
-                .ok();
-            if input_id
-                .as_deref()
-                .is_some_and(|id| id.ends_with(&v3_cite_key))
-            {
-                rollover_active_found = true;
-                break;
-            }
-        }
-    }
-    assert!(
-        rollover_active_found,
-        "rollover session ({rollover_session}) must receive v3_cite_key ({v3_cite_key}); show={}",
-        show_json("gr8-todo")
-    );
+    fx.deliver_to_session(&rollover_session, &rollover_session, &v3_cite_key, 5);
+
     let v3_trigger_digest = instrukt_todos::evidence::ContentDigest::of(v3_cite_body);
     let v3_cited_digest = instrukt_todos::evidence::ContentDigest::of(v3_restored_body);
     let v3_combined_digest = instrukt_todos::evidence::ContentDigest::of(&format!(
         "trigger:{v3_cite_key}:{v3_trigger_digest}\ncited:{v3_interrupted_key}:{v3_cited_digest}"
     ));
     let v3_combined_prefix = &v3_combined_digest.as_str().strip_prefix("sha256:").unwrap()[..12];
-    project
-        .env
-        .instrukt(project.repo.path())
-        .env("T3CODE_THREAD_ID", &rollover_session)
-        .args([
-            "todo",
-            "stamp",
-            "gr8-todo",
+    fx.stamp_as(
+        &rollover_session,
+        &[
             "--prd-approved",
             "--github-comment",
             &v3_interrupted_key,
             "--digest",
-            &prd_v3_prefix,
+            &fx.prd_prefix,
             "--comment-digest",
             v3_combined_prefix,
-        ])
-        .assert()
-        .success();
-    let after_v3 = show_json("gr8-todo");
+        ],
+    )
+    .success();
+    let after_v3 = fx.show_json("gr8-todo");
     assert_eq!(
         after_v3["ledger"]["gates"]["prd_approval"],
         serde_json::to_value(instrukt_todos::workflow::ApprovalStatus::Approved {
@@ -2537,7 +2461,7 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         })
         .unwrap()
     );
-    let after_v3_stamps = stamps_in_db();
+    let after_v3_stamps = fx.stamps_in_db(&gr8_todo_id);
     let (_, _, v3_actor, _, v3_source_key) = after_v3_stamps.last().unwrap();
     assert_eq!(
         v3_source_key.as_deref(),
@@ -2545,6 +2469,18 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
         "earlier-cited entered->failed comment must be admitted as historical handover source"
     );
     assert_eq!(*v3_actor, serde_json::json!({"github": "listed_approver"}));
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR8
+// spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
+#[test]
+fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slash_commands() {
+    std::thread::scope(|scope| {
+        scope.spawn(gr8_retired_slash_commands_provenance_and_negative_guards);
+        scope.spawn(gr8_post_delivery_edit_approval_and_immutability);
+        scope.spawn(gr8_cited_earlier_owner_comment_with_edited_trigger);
+        scope.spawn(gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation);
+    });
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR5
