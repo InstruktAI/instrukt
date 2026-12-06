@@ -435,3 +435,99 @@ impl WebhookSource {
         self.subject_from.as_deref()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfigError, parse};
+
+    fn refuses(declaration: &str, key: &str, message: &str) {
+        let raw = serde_yaml_ng::from_str(declaration).unwrap();
+        match parse(Some(&raw)).unwrap_err() {
+            ConfigError::InvalidValue {
+                key: actual_key,
+                message: actual_message,
+            } => {
+                assert_eq!(actual_key, key);
+                assert_eq!(actual_message, message);
+            }
+            error => panic!("unexpected finding: {error}"),
+        }
+    }
+
+    #[test]
+    fn external_mappings_are_refused_with_a_safe_generic_finding() {
+        for declaration in [
+            "{erp: {home: person, secret: '${HOOK_KEY}'}}",
+            "{erp: literal-signing-material}",
+        ] {
+            refuses(
+                declaration,
+                "webhooks",
+                "expected domain-keyed source maps with required secret and optional previous_secret, verify, header, name_from or name",
+            );
+        }
+    }
+
+    #[test]
+    fn github_names_cannot_be_overridden() {
+        refuses(
+            "{github: {verify: github, secret: '${HOOK_KEY}', name: push}}",
+            "webhooks.github",
+            "choose exactly one name source: native body, name_from, name or verify: github",
+        );
+    }
+
+    #[test]
+    fn a_declared_previous_reference_cannot_be_null() {
+        refuses(
+            "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
+            "webhooks",
+            "declared optional source fields cannot be null",
+        );
+    }
+
+    #[test]
+    fn conflicting_name_sources_are_findings() {
+        refuses(
+            "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
+            "webhooks.erp",
+            "choose exactly one name source: native body, name_from, name or verify: github",
+        );
+    }
+
+    #[test]
+    fn generic_hmac_requires_a_signature_header() {
+        refuses(
+            "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
+            "webhooks.erp",
+            "hmac-sha256 requires a valid HTTP header name; native and github use their built-in headers",
+        );
+    }
+
+    #[test]
+    fn fixed_names_must_match_the_name_grammar() {
+        refuses(
+            "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
+            "webhooks.erp",
+            "name must match the event-name grammar; name_from must be a nonempty top-level field",
+        );
+    }
+
+    #[test]
+    fn declared_domains_must_be_single_valid_segments() {
+        refuses(
+            "{er.p: {secret: '${HOOK_KEY}'}}",
+            "webhooks",
+            "source domains must match [a-z][a-z0-9_]*",
+        );
+    }
+
+    #[test]
+    fn unknown_verification_schemes_are_named_findings() {
+        refuses(
+            "{billing: {verify: stripe, secret: '${HOOK_KEY}', name_from: type}}",
+            "webhooks.verify",
+            "unknown verification scheme stripe",
+        );
+    }
+}
