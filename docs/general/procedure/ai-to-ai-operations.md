@@ -80,6 +80,12 @@ lifecycle contract.
 
    <!-- @config: runtime.look_around -->
 
+<!-- planned:project-and-company-listing -->
+   Discover adopted projects on this computer when the assignment needs it:
+
+   <!-- @config: runtime.list_projects -->
+<!-- /planned:project-and-company-listing -->
+
    When the assignment spans participating computers, discover and connect their
    native addresses before assigning each its local brief and report destination:
 

@@ -472,6 +472,13 @@ whole-head path invariants apply.
   `instrukt-connector-slack` (the Slack connector). Their place among the
   crates is `project/instrukt/design/architecture/overview`.
 
+<!-- planned:project-and-company-listing -->
+`instrukt company list` shares the `company` CLI namespace and is not this
+context's: it lists the computer's recognised company homes and belongs to
+configuration (`project/instrukt/spec/domain/configuration`,
+`project/instrukt/spec/feature/configuration/company-homes`).
+<!-- /planned:project-and-company-listing -->
+
 Knowledge proposals extend this boundary:
 
 - **Owns:** which commits are knowledge proposals, and the unestablished
