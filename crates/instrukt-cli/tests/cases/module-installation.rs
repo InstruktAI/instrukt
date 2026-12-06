@@ -569,6 +569,9 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[test]
 fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
+    use instrukt_runner::events::EventEnvelope;
+    use instrukt_runner::transport::{EventScope, nats};
+
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "events", "{todos: false}");
@@ -621,10 +624,40 @@ finally:
     if child is not None: stop(child)
     held.close()
 "#;
-    let before = env
-        .nats_readers()
-        .1
-        .expect("the cluster reader is prepared");
+    // Give the installed durable a real checkpoint before the receiver runs.
+    let scope = EventScope::Cluster;
+    let cluster = nats_endpoints(&env).endpoint(scope).unwrap();
+    let durable = format!("procedure-activation-{}", machine.trim());
+    let publish_prior = |id: &str| {
+        let event = serde_json::json!({
+            "id": id, "type": "service.previous", "source": machine.trim(),
+            "subject": "project:events", "time": "2030-01-01T00:00:00Z",
+            "home": "project:events", "home_owner": "unresolved", "data": {}
+        });
+        cluster
+            .publish(
+                scope.subject(),
+                nats::message_id(id),
+                serde_json::to_vec(&event).unwrap(),
+            )
+            .unwrap()
+            .sequence
+    };
+    let checkpoint = publish_prior("acknowledged-event");
+    let [message]: [_; 1] = cluster
+        .fetch(scope.stream(), &durable, 1, None)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    nats::acknowledge(&message, async_nats::jetstream::AckKind::Ack).unwrap();
+    // A replacement starting at the newest event must also lose this unread one.
+    let waiting = publish_prior("waiting-event");
+    let reader = || env.nats_readers().1.expect("the cluster reader exists");
+    let before = reader();
+    assert!(checkpoint > 0);
+    assert_eq!(before.position, checkpoint);
+    assert_eq!(before.unread, 1);
+    let initial_events = env.nats_cluster_events();
     let output = env
         .command(std::path::Path::new("python3"), env.home())
         .arg("-c")
@@ -640,9 +673,16 @@ finally:
         String::from_utf8_lossy(&output.stderr)
     );
     // The receiver never drains or resets the installed reader's position.
-    let after = env.nats_readers().1.expect("the cluster reader is kept");
-    assert_eq!(before.position, after.position);
-    assert_eq!(env.nats_cluster_events(), 1);
+    let after = reader();
+    assert_eq!(after.position, checkpoint);
+    assert_eq!(after.unread, before.unread + 1);
+    assert_eq!(env.nats_cluster_events(), initial_events + 1);
+    let published = cluster
+        .message(scope.stream(), waiting + 1)
+        .unwrap()
+        .unwrap();
+    let event = EventEnvelope::decode(std::str::from_utf8(&published.payload).unwrap()).unwrap();
+    assert_eq!(event.data["value"], 1);
 }
 
 struct ReceiverHealth {
