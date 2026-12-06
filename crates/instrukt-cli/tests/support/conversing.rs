@@ -63,6 +63,11 @@ impl Running {
     pub fn signal(&self, signal: rustix::process::Signal) {
         rustix::process::kill_process(self.pid(), signal).unwrap();
     }
+    /// Stop the runner through its installed signal handler and wait for exit.
+    pub fn stop(&mut self) {
+        self.signal(rustix::process::Signal::TERM);
+        wait("the runner's end", || self.exited().is_some());
+    }
     /// Whether it has stopped since it was last asked, as a native wait
     /// reports without blocking. An end it reports is kept as its exit.
     pub fn stopped(&mut self) -> bool {
@@ -483,9 +488,7 @@ impl Company {
     /// Stops the runner as a service manager does (SIGTERM) and waits until
     /// its process has ended.
     pub fn stop_runner(&mut self) {
-        let runner = self.runner.as_mut().unwrap();
-        runner.signal(rustix::process::Signal::TERM);
-        wait("the runner's end", || runner.exited().is_some());
+        self.runner.as_mut().unwrap().stop();
     }
 
     /// Waits until the runner process has ended on its own.
@@ -543,11 +546,7 @@ impl Company {
 
     /// Whether `instrukt events status` names a failing readiness refresh.
     pub fn readiness_failing(&self) -> bool {
-        self.status()["workers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["worker"] == "readiness")
+        common::t3_readiness::failing(&self.env)
     }
 
     /// How many times `t3 auth session issue` was launched.
