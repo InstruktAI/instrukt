@@ -1,7 +1,7 @@
-//! Per-connection supervision workers of the connector host: admission intake,
-//! context capture, read-back scanning, working status, unavailable notices,
-//! and private MCP sign-in DM delivery, together with their outside-gate
-//! pacing.
+//! Per-connection supervision workers of the connector host: listener,
+//! watermark read-back scanning, working status, in-memory unavailable
+//! notices, and private MCP sign-in DM delivery, together with outside-gate
+//! pacing for status updates.
 mod _read_back;
 mod _sign_in;
 
@@ -9,30 +9,19 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::{Notify, mpsc, watch};
-use tokio::task::{AbortHandle, JoinSet, block_in_place};
+use tokio::sync::{Notify, watch};
+use tokio::task::{AbortHandle, JoinSet};
 
-use instrukt_connector::{
-    Admission, Captured, Connector, ConnectorError, ContextSnapshot, Place, RefusalReason, Sender,
-    Status,
-};
-use instrukt_core::config::ConnectorAdmit;
+use instrukt_connector::{Connector, Place, Status};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
-use instrukt_runner::state::RunnerState;
-use jiff::Timestamp;
 
-use crate::conversations::{self, Refusal};
+use crate::conversations;
 
-use super::{Connection, LOG_TARGET, after_failure, connector_admit, listen, sleep_until, stopped};
+use super::{Connection, LOG_TARGET, listen, sleep_until, stopped};
 
 /// How often the working pass looks at what is unfinished.
 const STATUS_TICK: Duration = Duration::from_secs(1);
-
-/// How long retained intake work waits between passes, and before retrying
-/// a message whose failure carried no wait.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// The calls the outside gate answered with a wait, each owed until that
 /// wait's moment: the part that made a call honours the wait it was handed,
@@ -72,15 +61,6 @@ impl<K: Eq + std::hash::Hash> Owed<K> {
     }
 }
 
-/// A per-message call of intake.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum IntakeCall {
-    /// Asking the provider about the sender of `(conversation, message)`.
-    Admit(String, String),
-    /// Posting the fixed reply to `(conversation, sender)`.
-    TurnAway(String, String),
-}
-
 /// Let active calls report their results before aborting a worker that does
 /// not stop. All tasks are owned by the connector generation.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
@@ -93,47 +73,23 @@ pub(super) async fn supervise(
         return Ok(());
     }
     let (shutdown, stopping) = watch::channel(false);
-    let intake = Arc::new(Notify::new());
-    let admissions = Arc::new(Notify::new());
-    let context = Arc::new(Notify::new());
     let scans = Arc::new(Notify::new());
     let mut workers = JoinSet::new();
     workers.spawn({
-        let (connection, stopping, intake, scans) = (
+        let (connection, stopping, scans) = (
             Arc::clone(&connection),
             stopping.clone(),
-            Arc::clone(&intake),
             Arc::clone(&scans),
         );
         async move {
-            listen(&connection, stopping, intake, scans).await;
+            listen(&connection, stopping, scans).await;
             "listener"
         }
     });
     workers.spawn({
-        let (connection, stopping, intake, admissions, context) = (
-            Arc::clone(&connection),
-            stopping.clone(),
-            Arc::clone(&intake),
-            Arc::clone(&admissions),
-            Arc::clone(&context),
-        );
-        async move {
-            admission_worker(&connection, stopping, &intake, &admissions, &context).await;
-            "intake"
-        }
-    });
-    workers.spawn({
         let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
         async move {
-            context_worker(&connection, stopping, &context).await;
-            "context"
-        }
-    });
-    workers.spawn({
-        let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
-        async move {
-            status_worker(&connection, stopping, &admissions).await;
+            status_worker(&connection, stopping).await;
             "status"
         }
     });
@@ -152,7 +108,7 @@ pub(super) async fn supervise(
         }
     });
     workers.spawn(async move {
-        _read_back::worker(&connection, stopping, &scans, &intake).await;
+        _read_back::worker(&connection, stopping, &scans).await;
         "read-back"
     });
 
@@ -182,117 +138,10 @@ pub(super) async fn supervise(
     result
 }
 
-async fn admission_worker(
-    connection: &Connection,
-    mut shutdown: watch::Receiver<bool>,
-    nudges: &Notify,
-    status: &Notify,
-    context: &Notify,
-) {
-    let mut owed = Owed::default();
-    while !*shutdown.borrow() {
-        let progress = match connector_admit(
-            &connection.current.get(),
-            &connection.company,
-            &connection.key,
-        ) {
-            Some(admit) => match intake_connector(connection) {
-                Ok(connector) => {
-                    let result = admit_messages(
-                        connection,
-                        admit,
-                        connector.as_ref(),
-                        status,
-                        context,
-                        &mut owed,
-                        &shutdown,
-                    )
-                    .await;
-                    intake_progress(connection, result)
-                }
-                Err(progress) => progress,
-            },
-            None => IntakeProgress::default(),
-        };
-        wait_for_intake(&mut shutdown, nudges, &progress).await;
-    }
-}
-
-async fn context_worker(
-    connection: &Connection,
-    mut shutdown: watch::Receiver<bool>,
-    nudge: &Arc<Notify>,
-) {
-    let mut contexts = ContextReads::default();
-    while !*shutdown.borrow() {
-        let progress = match intake_connector(connection) {
-            Ok(connector) => intake_progress(
-                connection,
-                capture_contexts(connection, &Arc::from(connector), nudge, &mut contexts),
-            ),
-            Err(progress) => progress,
-        };
-        wait_for_intake(&mut shutdown, nudge, &progress).await;
-    }
-    contexts.tasks.shutdown().await;
-}
-
-/// Resume intake when a message or context read nudges it, or at the
-/// deadline from the last pass.
-async fn wait_for_intake(
-    stop: &mut watch::Receiver<bool>,
-    nudges: &Notify,
-    progress: &IntakeProgress,
-) {
-    let next = next_pass(progress, Instant::now());
-    tokio::select! {
-        () = stopped(stop) => {}
-        () = nudges.notified() => {}
-        () = sleep_until(next) => {}
-    }
-}
-
-/// When intake passes again: [`RETRY`] after a clean pass, while reading
-/// context and after a message failed without a wait; at the earliest
-/// moment the outside gate gave, never sooner than [`RETRY`], when every
-/// failure carried a wait; [`super::RECHECK`] after a pass that failed locally.
-fn next_pass(progress: &IntakeProgress, now: Instant) -> Instant {
-    let retry = now + RETRY;
-    match progress.failures {
-        Failures::Local => after_failure(None, now),
-        _ if progress.reading_context => retry,
-        Failures::Clean | Failures::Unwaited => retry,
-        Failures::Waits(earliest) => retry.max(earliest),
-    }
-}
-
-fn intake_connector(connection: &Connection) -> Result<Box<dyn Connector>, IntakeProgress> {
-    let Connection {
-        home, company, key, ..
-    } = connection;
-    connection.open().map_err(|error| {
-        let recorded =
-            block_in_place(|| conversations::intake_failed(home, company, key, &error.to_string()));
-        intake_progress(connection, recorded.map(|()| IntakeProgress::local()))
-    })
-}
-
-fn intake_progress(
-    connection: &Connection,
-    result: Result<IntakeProgress, conversations::ConversationError>,
-) -> IntakeProgress {
-    result.unwrap_or_else(|error| {
-        tracing::warn!(target: LOG_TARGET, event = "connector_intake_failed", company = %connection.company, connector = %connection.key, %error);
-        IntakeProgress::local()
-    })
-}
-
-/// Evaluate eligibility on its own cadence. Each member and conversation
-/// has at most one delivery in flight, and provider reads run independently.
+/// Evaluate notice eligibility in memory on `conversations::INTAKE_INTERVAL`.
+/// Each member and conversation has at most one delivery in flight.
 async fn notice_worker(connection: &Arc<Connection>, mut stop: watch::Receiver<bool>) {
-    let Connection {
-        home, company, key, ..
-    } = connection.as_ref();
+    let Connection { company, key, .. } = connection.as_ref();
     let mut pending = BTreeMap::<_, AbortHandle>::new();
     let mut tasks = JoinSet::new();
     while !*stop.borrow() {
@@ -303,19 +152,12 @@ async fn notice_worker(connection: &Arc<Connection>, mut stop: watch::Receiver<b
         }
         pending.retain(|_, task| !task.is_finished());
         let now = connection.connectors.now();
-        match block_in_place(|| conversations::notices(home, company, key, now)) {
-            Ok(notices) => {
-                for notice in notices {
-                    let member = (notice.conversation.clone(), notice.sender.clone());
-                    pending.entry(member).or_insert_with(|| {
-                        let connection = Arc::clone(connection);
-                        tasks.spawn(async move { deliver_notice(&connection, &notice).await })
-                    });
-                }
-            }
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, event = "conversation_notice_failed", company = %company, connector = key, %error)
-            }
+        for notice in conversations::notices(&connection.ephemeral, company, key, now) {
+            let member = (notice.conversation.clone(), notice.sender.clone());
+            pending.entry(member).or_insert_with(|| {
+                let connection = Arc::clone(connection);
+                tasks.spawn(async move { deliver_notice(&connection, &notice).await })
+            });
         }
         tokio::select! {
             () = stopped(&mut stop) => break,
@@ -329,11 +171,9 @@ async fn notice_worker(connection: &Arc<Connection>, mut stop: watch::Receiver<b
     }
 }
 
-/// Decide durably, then make one best-effort provider post without an answer lock.
+/// Decide in memory, then make one best-effort provider post without a lock.
 async fn deliver_notice(connection: &Connection, notice: &conversations::Notice) {
-    let Connection {
-        home, company, key, ..
-    } = connection;
+    let Connection { company, key, .. } = connection;
     let connector = match connection.open() {
         Ok(connector) => connector,
         Err(error) => {
@@ -341,396 +181,29 @@ async fn deliver_notice(connection: &Connection, notice: &conversations::Notice)
             return;
         }
     };
-    let step = block_in_place(|| {
-        conversations::notice_step(home, company, key, notice, connection.connectors.now())
-    });
-    let result = match step {
-        Ok(conversations::NoticeStep::Post) => {
-            let outcome = connector
-                .unavailable_notice(&notice.conversation, &notice.sender)
-                .await
-                .map_err(|error| error.to_string());
-            tracing::info!(target: LOG_TARGET, event = "conversation_notice_posted", company = %company, connector = key, accepted = outcome.is_ok());
-            block_in_place(|| {
-                conversations::notice_posted(
-                    home,
-                    company,
-                    key,
-                    notice,
-                    outcome,
-                    connection.connectors.now(),
-                )
-            })
-        }
-        Ok(_) => Ok(()),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = result {
-        tracing::warn!(target: LOG_TARGET, event = "conversation_notice_failed", company = %company, connector = key, error = %error);
-    }
-}
-
-/// What a received message's record becomes from what the connector says
-/// about its sender and the connector's `admit` policy.
-#[derive(Debug, PartialEq, Eq)]
-enum Next {
-    /// Admitted, with what the provider gave about the sender.
-    Admitted(Sender),
-    /// Refused: the sender receives the fixed reply for this reason.
-    Refused(RefusalReason),
-    /// It waits, with this cause and the outside gate's wait when there is
-    /// one.
-    Waiting(ConnectorError),
-}
-
-fn next_record(admission: Admission, admit: ConnectorAdmit) -> Next {
-    match admission {
-        Admission::Admitted(sender) => {
-            if admit == ConnectorAdmit::AdminsOnly && !sender.is_admin {
-                Next::Refused(RefusalReason::NotAdmin)
-            } else {
-                Next::Admitted(sender)
-            }
-        }
-        Admission::NotOwn => Next::Refused(match admit {
-            ConnectorAdmit::Members => RefusalReason::NotOwn,
-            ConnectorAdmit::AdminsOnly => RefusalReason::NotAdmin,
-        }),
-        Admission::Undecided { cause, wait } => Next::Waiting(ConnectorError { cause, wait }),
-    }
-}
-
-/// The refusals still owed: those whose reply was not posted.
-fn owed(refusals: Vec<(Refusal, bool)>) -> Vec<Refusal> {
-    refusals
-        .into_iter()
-        .filter_map(|(refusal, posted)| (!posted).then_some(refusal))
-        .collect()
-}
-
-enum ContextReply {
-    Readable(ContextSnapshot),
-    Finished(Result<Captured, ConnectorError>),
-}
-
-struct ContextFlight {
-    replies: mpsc::UnboundedReceiver<ContextReply>,
-    readable: Option<(ContextSnapshot, Instant)>,
-}
-
-#[derive(Default)]
-/// The context reads in flight, and the reads of `(conversation, message)`
-/// the outside gate answered with a wait, owed until its moment.
-struct ContextReads {
-    flights: BTreeMap<(String, String), ContextFlight>,
-    owed: Owed<(String, String)>,
-    tasks: JoinSet<()>,
-}
-
-impl ContextReads {
-    fn capture(
-        &mut self,
-        connector: &Arc<dyn Connector>,
-        item: &conversations::Unread,
-        wake: &Arc<Notify>,
-        exclusions: impl FnOnce() -> Result<
-            std::collections::HashSet<String>,
-            conversations::ConversationError,
-        >,
-    ) -> Option<Result<Captured, ConnectorError>> {
-        use std::collections::btree_map::Entry;
-        let key = (item.conversation.clone(), item.message.clone());
-        match self.flights.entry(key) {
-            Entry::Occupied(mut slot) => {
-                let flight = slot.get_mut();
-                loop {
-                    match flight.replies.try_recv() {
-                        Ok(ContextReply::Readable(snapshot)) => {
-                            flight.readable = Some((snapshot, Instant::now() + RETRY));
-                        }
-                        Ok(ContextReply::Finished(result)) => {
-                            slot.remove();
-                            return Some(result);
-                        }
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            slot.remove();
-                            return Some(Err(ConnectorError::new(
-                                "the context reader stopped before reporting its result",
-                            )));
-                        }
-                    }
-                }
-                if flight
-                    .readable
-                    .as_ref()
-                    .is_some_and(|(_, ready)| Instant::now() >= *ready)
-                {
-                    let (snapshot, _) = slot.remove().readable?;
-                    return Some(Ok(snapshot()));
-                }
-            }
-            Entry::Vacant(slot) => {
-                let excluded = match exclusions() {
-                    Ok(excluded) => excluded,
-                    Err(error) => {
-                        return Some(Err(ConnectorError::new(error.to_string())));
-                    }
-                };
-                let connector = Arc::clone(connector);
-                let item = item.clone();
-                let wake = wake.clone();
-                let (send, replies) = mpsc::unbounded_channel();
-                self.tasks.spawn(async move {
-                    let result = connector
-                        .capture(
-                            &item.conversation,
-                            &item.message,
-                            &item.text,
-                            &excluded,
-                            &|snapshot| {
-                                if send.send(ContextReply::Readable(snapshot)).is_ok() {
-                                    wake.notify_one();
-                                }
-                            },
-                        )
-                        .await;
-                    if send.send(ContextReply::Finished(result)).is_ok() {
-                        wake.notify_one();
-                    }
-                });
-                slot.insert(ContextFlight {
-                    replies,
-                    readable: None,
-                });
-            }
-        }
-        None
-    }
-}
-
-/// What one intake pass's failures were.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Failures {
-    #[default]
-    Clean,
-    /// Every failed message carried a wait; the earliest's deadline.
-    Waits(Instant),
-    /// A message failed without a wait.
-    Unwaited,
-    /// The pass itself failed.
-    Local,
-}
-
-impl Failures {
-    /// One more failed message, with the outside gate's wait when it had one.
-    fn add(&mut self, wait: Option<&Wait>) {
-        *self = match (*self, wait.map(Wait::until)) {
-            (Self::Local, _) => Self::Local,
-            (Self::Unwaited, _) | (_, None) => Self::Unwaited,
-            (Self::Clean, Some(until)) => Self::Waits(until),
-            (Self::Waits(earliest), Some(until)) => Self::Waits(earliest.min(until)),
-        };
-    }
-}
-
-#[derive(Debug, Default)]
-struct IntakeProgress {
-    failures: Failures,
-    reading_context: bool,
-}
-
-impl IntakeProgress {
-    fn local() -> Self {
-        Self {
-            failures: Failures::Local,
-            reading_context: false,
-        }
-    }
-}
-
-/// Sender decisions and refusals can call Slack. Context reads and relay
-/// handoff run on a different worker.
-async fn admit_messages(
-    connection: &Connection,
-    admit: ConnectorAdmit,
-    connector: &dyn Connector,
-    status: &Notify,
-    context: &Notify,
-    owed: &mut Owed<IntakeCall>,
-    stop: &watch::Receiver<bool>,
-) -> Result<IntakeProgress, conversations::ConversationError> {
-    let Connection {
-        home,
+    let step = conversations::notice_step(
+        &connection.ephemeral,
         company,
         key,
-        connectors,
-        ..
-    } = connection;
-    let mut progress = IntakeProgress::default();
-    let now = Instant::now();
-    for unread in block_in_place(|| conversations::unread(home, company, key))?
-        .into_iter()
-        .filter(|item| !item.admitted)
-    {
-        if *stop.borrow() {
-            return Ok(progress);
-        }
-        let sender = unread.sender.as_str();
-        let call = IntakeCall::Admit(unread.conversation.clone(), unread.message.clone());
-        if let Some(wait) = owed.pending(&call, now) {
-            progress.failures.add(Some(&wait));
-            continue;
-        }
-        let next = next_record(connector.admit(sender).await, admit);
-        owed.answered(
-            call,
-            match &next {
-                Next::Waiting(error) => error.wait.as_ref(),
-                _ => None,
-            },
-        );
-        match next {
-            Next::Admitted(admitted) => {
-                block_in_place(|| {
-                    conversations::admitted(
-                        home,
-                        company,
-                        key,
-                        &unread,
-                        &admitted,
-                        connectors.now(),
-                    )
-                })?;
-                status.notify_one();
-                context.notify_one();
-            }
-            Next::Refused(reason) => {
-                block_in_place(|| {
-                    conversations::refused(
-                        home,
-                        company,
-                        key,
-                        &unread,
-                        sender,
-                        reason,
-                        Timestamp::now(),
-                    )
-                })?;
-            }
-            Next::Waiting(error) => {
-                progress.failures.add(error.wait.as_ref());
-                block_in_place(|| {
-                    conversations::waiting(home, company, key, &unread, &error.to_string())
-                })?;
-            }
-        }
-    }
-    for refusal in self::owed(block_in_place(|| {
-        conversations::refusals(home, company, key)
-    })?) {
-        if *stop.borrow() {
-            return Ok(progress);
-        }
-        let call = IntakeCall::TurnAway(refusal.conversation.clone(), refusal.sender.clone());
-        if let Some(wait) = owed.pending(&call, now) {
-            progress.failures.add(Some(&wait));
-            continue;
-        }
+        notice,
+        connection.connectors.now(),
+    );
+    if step == conversations::NoticeStep::Post {
         let outcome = connector
-            .turn_away(&refusal.conversation, refusal.reason)
-            .await;
-        owed.answered(
-            call,
-            outcome.as_ref().err().and_then(|error| error.wait.as_ref()),
+            .unavailable_notice(&notice.conversation, &notice.sender)
+            .await
+            .map_err(|error| error.to_string());
+        tracing::info!(
+            target: LOG_TARGET,
+            event = "conversation_notice_posted",
+            company = %company,
+            connector = key,
+            accepted = outcome.is_ok()
         );
-        if let Err(error) = &outcome {
-            progress.failures.add(error.wait.as_ref());
-        }
-        let outcome = outcome.map_err(|error| error.to_string());
-        block_in_place(|| {
-            conversations::refusal_posted(home, company, key, &refusal, outcome, Timestamp::now())
-        })?;
-    }
-    Ok(progress)
-}
-
-fn capture_contexts(
-    connection: &Connection,
-    connector: &Arc<dyn Connector>,
-    context: &Arc<Notify>,
-    contexts: &mut ContextReads,
-) -> Result<IntakeProgress, conversations::ConversationError> {
-    let Connection {
-        home,
-        company,
-        key,
-        connectors,
-        ..
-    } = connection;
-    let mut progress = IntakeProgress::default();
-    let now = Instant::now();
-    while let Some(result) = contexts.tasks.try_join_next() {
-        if let Err(error) = result {
-            tracing::warn!(target: LOG_TARGET, event = "connector_context_task_failed", company = %company, connector = key, %error);
+        if let Err(error) = outcome {
+            tracing::warn!(target: LOG_TARGET, event = "conversation_notice_failed", company = %company, connector = key, %error);
         }
     }
-    for unread in block_in_place(|| conversations::unread(home, company, key))?
-        .into_iter()
-        .filter(|item| item.admitted)
-    {
-        let call = (unread.conversation.clone(), unread.message.clone());
-        if let Some(wait) = contexts.owed.pending(&call, now) {
-            progress.failures.add(Some(&wait));
-            continue;
-        }
-        let captured = contexts.capture(connector, &unread, context, || {
-            block_in_place(|| {
-                conversations::context_exclusions(
-                    &RunnerState::new(home),
-                    company,
-                    key,
-                    &unread.conversation,
-                )
-                .map_err(Into::into)
-            })
-        });
-        if let Some(result) = &captured {
-            let wait = result.as_ref().err().and_then(|error| error.wait.as_ref());
-            contexts.owed.answered(call, wait);
-        }
-        match captured {
-            Some(Ok(captured)) => {
-                block_in_place(|| {
-                    conversations::captured(
-                        home,
-                        company,
-                        key,
-                        &unread,
-                        Ok(captured),
-                        connectors.now(),
-                    )
-                })?;
-                let _ = connection.wake.try_send(());
-                continue;
-            }
-            Some(Err(error)) => {
-                progress.failures.add(error.wait.as_ref());
-                block_in_place(|| {
-                    conversations::captured(
-                        home,
-                        company,
-                        key,
-                        &unread,
-                        Err(error.to_string()),
-                        connectors.now(),
-                    )
-                })?;
-            }
-            None => progress.reading_context = true,
-        }
-    }
-    Ok(progress)
 }
 
 /// What one status shows for the unfinished messages it serves: the
@@ -794,17 +267,10 @@ fn status_pass(
 }
 
 /// The status for one company, a courtesy kept on a best-effort basis apart
-/// from intake and the relay, so no status call holds a message. A plain
-/// periodic pass reads the unfinished admitted messages with what each one's
-/// status shows and does what [`status_pass`] decides. A message's admission
-/// wakes the pass, so its first status comes promptly. A call that fails or
-/// is skipped is left to the next regular setting; nothing is made up for
-/// and nothing set by an earlier run is cleared.
-async fn status_worker(
-    connection: &Connection,
-    mut stop: watch::Receiver<bool>,
-    admitted: &Notify,
-) {
+/// from conversation delivery, so no status call holds a message. Reads the
+/// in-memory `EphemeralTracker` and lock-free `state/company-turn-status/`
+/// files on `STATUS_TICK` and on admission/state transitions.
+async fn status_worker(connection: &Connection, mut stop: watch::Receiver<bool>) {
     let Connection {
         home, company, key, ..
     } = connection;
@@ -815,10 +281,10 @@ async fn status_worker(
         let pass = connection
             .open()
             .map_err(|error| error.to_string())
-            .and_then(|connector| {
-                let unfinished = block_in_place(|| conversations::unfinished(home, company, key))
-                    .map_err(|e| e.to_string())?;
-                Ok((connector, unfinished))
+            .map(|connector| {
+                let unfinished =
+                    conversations::unfinished(&connection.ephemeral, home, company, key);
+                (connector, unfinished)
             });
         match pass {
             Ok((connector, unfinished)) => {
@@ -836,7 +302,6 @@ async fn status_worker(
                 )
                 .await;
             }
-            // A continuing cause is logged once, when it starts or changes.
             Err(cause) => {
                 if failing.as_deref() != Some(cause.as_str()) {
                     tracing::warn!(target: LOG_TARGET, event = "connector_status_unprepared", company = %company, error = %cause);
@@ -846,7 +311,7 @@ async fn status_worker(
         }
         tokio::select! {
             () = stopped(&mut stop) => break,
-            () = admitted.notified() => {}
+            () = connection.ephemeral.status_notified() => {}
             () = sleep_until(Instant::now() + STATUS_TICK) => {}
         }
     }
@@ -886,8 +351,6 @@ async fn keep(
     let now = Instant::now();
     let refresh = connector.limits().working_refresh;
     let pass = status_pass(&wanted, attempted, owed, now, refresh);
-    // A call the outside gate answered with a wait stays owed until that
-    // wait's moment; a later pass makes it then.
     for (place, status) in pass.set {
         if *stop.borrow() {
             return;
@@ -930,16 +393,12 @@ async fn call(
 
 #[cfg(test)]
 mod test_connector {
-    //! An in-memory connector whose facts each test sets: its limits and
-    //! where it places a message's status. It records nothing.
     use instrukt_connector::{
         Admission, Captured, Connector, ConnectorError, Inbox, Limits, Place, Status,
     };
 
     pub(super) struct TestConnector {
         pub limits: Limits,
-        /// Places every message of a conversation at the conversation, or
-        /// each message at itself.
         pub per_message: bool,
     }
 
@@ -958,14 +417,7 @@ mod test_connector {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(
-            &self,
-            _: &str,
-            _: &str,
-            text: &str,
-            _: &std::collections::HashSet<String>,
-            _: &(dyn Fn(instrukt_connector::ContextSnapshot) + Send + Sync),
-        ) -> Result<Captured, ConnectorError> {
+        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
             Ok(Captured {
                 display: None,
                 text: text.to_owned(),
@@ -1007,19 +459,13 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
     use std::time::{Duration, Instant};
 
-    use instrukt_connector::{
-        Admission, Connector, ConnectorError, Limits, Place, RefusalReason, Sender, Status,
-    };
-    use instrukt_core::config::ConnectorAdmit;
+    use instrukt_connector::{Connector, Limits, Place, Status};
 
-    use crate::conversations::{self, Refusal};
+    use crate::conversations;
 
-    use super::super::{RECHECK, wait_after};
+    use super::super::wait_after;
     use super::test_connector::TestConnector;
-    use super::{
-        Failures, IntakeProgress, Next, Owed, RETRY, next_pass, next_record, owed, shown,
-        status_pass, wanted,
-    };
+    use super::{Owed, shown, status_pass, wanted};
 
     fn connector(per_message: bool) -> TestConnector {
         TestConnector {
@@ -1063,7 +509,6 @@ mod tests {
                 ("C2", "3", Status::Working),
             ]),
         );
-        // Nothing set yet: each place with unfinished work is set once.
         let first = status_pass(
             &wanted,
             &HashMap::new(),
@@ -1084,7 +529,6 @@ mod tests {
             .iter()
             .map(|(place, status)| (place.clone(), (base, status.clone())))
             .collect();
-        // Before the interval nothing is set again.
         let early = status_pass(
             &wanted,
             &attempted,
@@ -1093,7 +537,6 @@ mod tests {
             refresh,
         );
         assert!(early.set.is_empty());
-        // A place whose state changed is set at the next pass.
         let changed = BTreeMap::from([(place(&connector, "C1", "1"), Status::Unavailable)]);
         let next = status_pass(
             &changed,
@@ -1106,8 +549,6 @@ mod tests {
             next.set,
             [(place(&connector, "C1", "1"), Status::Unavailable)]
         );
-        // At the interval a place that still has work is set again; one
-        // whose work finished is cleared.
         let later = BTreeMap::from([(place(&connector, "C1", "1"), Status::Working)]);
         let due = status_pass(
             &later,
@@ -1118,7 +559,6 @@ mod tests {
         );
         assert_eq!(due.set, [(place(&connector, "C1", "1"), Status::Working)]);
         assert_eq!(due.clear, [place(&connector, "C2", "3")]);
-        // Without a refresh interval a set place is never set again.
         attempted.insert(place(&connector, "C1", "1"), (base, Status::Working));
         let once = status_pass(
             &later,
@@ -1177,8 +617,6 @@ mod tests {
             waiting.clone(),
             Some(&wait_after(base, Duration::from_secs(1))),
         );
-        // A pass woken inside the wait makes no request for the waiting call
-        // and still makes the other one.
         let early = status_pass(&wanted, &HashMap::new(), &mut owed, base, None);
         assert_eq!(early.set, [(other.clone(), Status::Working)]);
         let due = status_pass(
@@ -1191,103 +629,6 @@ mod tests {
         assert_eq!(
             due.set,
             [(waiting, Status::Working), (other, Status::Working)]
-        );
-    }
-
-    #[test]
-    fn intake_after_waits_only_passes_at_the_later_of_retry_and_the_earliest_wait() {
-        let now = Instant::now();
-        let mut failures = Failures::default();
-        failures.add(Some(&wait_after(now, Duration::from_secs(30))));
-        failures.add(Some(&wait_after(now, Duration::from_secs(10))));
-        let progress = IntakeProgress {
-            failures,
-            reading_context: false,
-        };
-        assert_eq!(next_pass(&progress, now), now + Duration::from_secs(10));
-        let mut soon = Failures::default();
-        soon.add(Some(&wait_after(now, Duration::from_millis(500))));
-        let progress = IntakeProgress {
-            failures: soon,
-            reading_context: false,
-        };
-        assert_eq!(next_pass(&progress, now), now + RETRY);
-    }
-
-    #[test]
-    fn an_unwaited_message_failure_retries_at_retry_and_a_failed_pass_at_the_recheck() {
-        let now = Instant::now();
-        let mut failures = Failures::default();
-        failures.add(Some(&wait_after(now, Duration::from_secs(30))));
-        failures.add(None);
-        let progress = IntakeProgress {
-            failures,
-            reading_context: false,
-        };
-        assert_eq!(next_pass(&progress, now), now + RETRY);
-        assert_eq!(next_pass(&IntakeProgress::local(), now), now + RECHECK);
-    }
-
-    #[test]
-    fn what_the_connector_says_of_a_sender_decides_the_next_record() {
-        let sender = Sender {
-            name: "Ada".into(),
-            email: None,
-            is_admin: false,
-        };
-        let admin = Sender {
-            name: "Root".into(),
-            email: None,
-            is_admin: true,
-        };
-        assert_eq!(
-            next_record(Admission::Admitted(sender.clone()), ConnectorAdmit::Members),
-            Next::Admitted(sender.clone())
-        );
-        assert_eq!(
-            next_record(Admission::NotOwn, ConnectorAdmit::Members),
-            Next::Refused(RefusalReason::NotOwn)
-        );
-        assert_eq!(
-            next_record(Admission::Admitted(sender), ConnectorAdmit::AdminsOnly),
-            Next::Refused(RefusalReason::NotAdmin)
-        );
-        assert_eq!(
-            next_record(Admission::NotOwn, ConnectorAdmit::AdminsOnly),
-            Next::Refused(RefusalReason::NotAdmin)
-        );
-        assert_eq!(
-            next_record(
-                Admission::Admitted(admin.clone()),
-                ConnectorAdmit::AdminsOnly
-            ),
-            Next::Admitted(admin)
-        );
-        assert_eq!(
-            next_record(
-                Admission::Undecided {
-                    cause: "later".into(),
-                    wait: None
-                },
-                ConnectorAdmit::Members
-            ),
-            Next::Waiting(ConnectorError::new("later"))
-        );
-    }
-
-    #[test]
-    fn only_refusals_not_yet_posted_are_owed() {
-        let refusal = |conversation: &str| Refusal {
-            conversation: conversation.into(),
-            sender: "U1".into(),
-            reason: RefusalReason::NotOwn,
-        };
-        let owed = owed(vec![(refusal("C1/1"), true), (refusal("C1/2"), false)]);
-        assert_eq!(
-            owed.iter()
-                .map(|r| r.conversation.as_str())
-                .collect::<Vec<_>>(),
-            ["C1/2"]
         );
     }
 }

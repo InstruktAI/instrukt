@@ -6,8 +6,7 @@
 use std::time::Duration;
 
 use instrukt_company::conversations::envelopes::{self, Span};
-use instrukt_company::conversations::read_back::{ChannelGap, Failure, Missed};
-use instrukt_company::conversations::{ConnectorStatus, ConversationStatus, FailureStatus};
+use instrukt_company::conversations::{ConnectorStatus, ConversationStatus};
 use instrukt_core::ids::ProjectSlug;
 
 use crate::common::{self, TestEnv};
@@ -95,9 +94,10 @@ impl Drop for Running {
 }
 
 pub struct Company {
-    /// First, so the runner stops before the directory it writes into is
-    /// removed with `env`: fields drop in declaration order.
+    /// First, so the runner stops before NATS and before the directory it
+    /// writes into is removed with `env`: fields drop in declaration order.
     runner: Option<Running>,
+    pub nats: Option<common::nats::NatsServer>,
     pub env: TestEnv,
     pub store: T3Store,
     pub runtime: FakeT3,
@@ -284,9 +284,9 @@ impl Company {
         publish_company_procedure(&self.env);
     }
 
-    /// The company as [`Self::on`] makes it, on a computer where no
-    /// procedure declares the role its conversations start under yet.
-    pub fn without_procedure(env: TestEnv, modules: &str, machine: &str, extra: &str) -> Self {
+    /// The company as [`Self::on`] makes it, without a local NATS server or
+    /// global `nats:` declaration, for testing missing-transport withholding.
+    pub fn without_nats(env: TestEnv, modules: &str, machine: &str, extra: &str) -> Self {
         let company = Self::with_fakes(env);
         let trimmed_modules = modules.trim_start_matches(", ").trim();
         let modules_line = if trimmed_modules.is_empty() {
@@ -309,6 +309,45 @@ impl Company {
             BOT_TOKEN,
             &slack_settings(MEMBERS, extra),
         );
+        company.publish_procedure();
+        company
+    }
+
+    /// Starts a disposable local NATS server owned by this company fixture and
+    /// returns the global `nats:` YAML block (provisioning its seed in
+    /// `secrets.env`).
+    pub fn attach_nats(&mut self) -> String {
+        let server = common::nats::NatsServer::new();
+        let decl = server.declaration(&self.env, None);
+        self.nats = Some(server);
+        decl
+    }
+
+    /// The company as [`Self::on`] makes it, on a computer where no
+    /// procedure declares the role its conversations start under yet.
+    pub fn without_procedure(env: TestEnv, modules: &str, machine: &str, extra: &str) -> Self {
+        let mut company = Self::with_fakes(env);
+        let nats_decl = if machine.contains("nats:") {
+            String::new()
+        } else {
+            company.attach_nats()
+        };
+        std::fs::write(
+            company.env.instrukt_home().join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{{}}}\n{nats_decl}{machine}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+                modules.trim_start_matches(", ")
+            ),
+        )
+        .unwrap();
+        company_home(
+            &company.env,
+            COMPANY,
+            APP_TOKEN,
+            BOT_TOKEN,
+            &slack_settings(MEMBERS, extra),
+        );
         company
     }
 
@@ -319,11 +358,12 @@ impl Company {
         let store = T3Store::new(&env);
         let runtime = FakeT3::create(&env);
         Self {
+            runner: None,
+            nats: None,
             env,
             store,
             runtime,
             slack,
-            runner: None,
             turns: 0,
         }
     }
@@ -337,13 +377,17 @@ impl Company {
         use instrukt_core::home::Home;
         use instrukt_core::index::GlobalIndex;
 
-        let company = Self::with_fakes(env);
+        let mut company = Self::with_fakes(env);
+        let nats_decl = company.attach_nats();
         let home = Home::at_user_home(company.env.home().into());
         let slug = ProjectSlug::parse(COMPANY).unwrap();
         std::fs::write(
             home.root().join("instrukt.yaml"),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n"),
-        ).unwrap();
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}"
+            ),
+        )
+        .unwrap();
         let company_path = home.company_dir(&slug);
         std::fs::create_dir_all(&company_path).unwrap();
         company.env.place_company_project(COMPANY);
@@ -753,13 +797,6 @@ impl Company {
 /// database reads, its conversations known.
 #[derive(Debug, serde::Deserialize)]
 pub struct Conversations {
-    pub relay_failure: Option<FailureStatus>,
     pub connectors: Vec<ConnectorStatus>,
     pub conversations: Vec<ConversationStatus>,
-    #[serde(default)]
-    pub missed_messages: Vec<Missed>,
-    #[serde(default)]
-    pub read_back_failures: Vec<Failure>,
-    #[serde(default)]
-    pub read_back_channel_gaps: Vec<ChannelGap>,
 }

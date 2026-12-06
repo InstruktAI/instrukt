@@ -637,9 +637,6 @@ pub(crate) fn conditional_get(
         let mut builder = octocrab::Octocrab::builder()
             .base_uri(&origin)
             .map_err(|e| req_err(e.to_string()))?
-            .set_connect_timeout(Some(Duration::from_secs(10)))
-            .set_read_timeout(Some(REQUEST_TIMEOUT))
-            .set_write_timeout(Some(REQUEST_TIMEOUT))
             .add_header(http::header::USER_AGENT, "instrukt".to_owned())
             .add_header(
                 http::header::ACCEPT,
@@ -654,7 +651,11 @@ pub(crate) fn conditional_get(
             }
             builder = builder.personal_token(token.to_owned());
         }
-        builder.build().map_err(|e| req_err(e.to_string()))?
+        let client = instrukt_outside::http::shared_no_redirect_client()
+            .map_err(|e| req_err(e.to_string()))?;
+        builder
+            .build_with_reqwest(client)
+            .map_err(|e| req_err(e.to_string()))?
     };
     let headers = cached.and_then(|entry| {
         let mut map = http::HeaderMap::new();

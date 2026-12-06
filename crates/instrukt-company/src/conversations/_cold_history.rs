@@ -121,7 +121,7 @@ fn packet_reference(source: &str, body: &str) -> Option<String> {
     Some(instrukt_runner::runtime::reference(&packet))
 }
 
-fn packet_for(source: &str, expected: &str) -> Option<String> {
+pub(crate) fn packet_for(source: &str, expected: &str) -> Option<String> {
     envelopes::segment(source)
         .into_iter()
         .find_map(|span| match span {
@@ -189,6 +189,7 @@ struct Binding {
     session: SessionRef,
     input: Option<InputId>,
     accepted: bool,
+    turns_pruned: bool,
     boundary: Option<String>,
     packet: Option<String>,
 }
@@ -231,9 +232,10 @@ fn assemble(
         let entry = members
             .entry(binding.session.clone())
             .or_insert_with(|| Inputs {
-                complete: true,
+                complete: !binding.turns_pruned,
                 ..Inputs::default()
             });
+        entry.complete &= !binding.turns_pruned;
         if let Some(input) = &binding.input {
             entry.inputs.insert(input.clone());
             if let Some(boundary) = &binding.boundary {
@@ -319,18 +321,21 @@ pub(super) fn membership(home: &Home) -> Result<Arc<dyn ColdMembership>, Convers
     };
     let records = RunnerState::new(&home.opened(instrukt_core::home::Opening::Quiet)).read(|conn, path| {
         let mut query = conn.prepare(
-            "SELECT c.company,c.semantic_key,c.session,coalesce(b.request,c.request),1 FROM connected_conversations c LEFT JOIN runtime_bindings b ON b.semantic_key=c.semantic_key AND b.session=c.session WHERE c.session IS NOT NULL
-             UNION SELECT c.company,b.semantic_key,b.session,b.request,b.accepted FROM runtime_bindings b LEFT JOIN connected_conversations c ON c.semantic_key=b.semantic_key WHERE b.kind='conversation' AND b.session IS NOT NULL
-             UNION SELECT c.company,g.semantic_key,g.session,g.request,g.accepted FROM runtime_generations g LEFT JOIN connected_conversations c ON c.semantic_key=g.semantic_key LEFT JOIN runtime_bindings b ON b.runtime=g.runtime AND b.semantic_key=g.semantic_key WHERE g.session IS NOT NULL AND (c.company IS NOT NULL OR b.kind='conversation' OR b.kind IS NULL) ORDER BY 2,3,4,1,5"
+            "SELECT c.company,c.semantic_key,c.session,coalesce(b.request,c.request),1,c.turns_pruned
+             FROM connected_conversations c LEFT JOIN runtime_bindings b ON b.semantic_key=c.semantic_key AND b.session=c.session WHERE c.session IS NOT NULL
+             UNION SELECT c.company,b.semantic_key,b.session,b.request,b.accepted,coalesce(c.turns_pruned,0)
+             FROM runtime_bindings b LEFT JOIN connected_conversations c ON c.semantic_key=b.semantic_key WHERE b.kind='conversation' AND b.session IS NOT NULL
+             UNION SELECT c.company,g.semantic_key,g.session,g.request,g.accepted,coalesce(c.turns_pruned,0)
+             FROM runtime_generations g LEFT JOIN connected_conversations c ON c.semantic_key=g.semantic_key LEFT JOIN runtime_bindings b ON b.runtime=g.runtime AND b.semantic_key=g.semantic_key WHERE g.session IS NOT NULL AND (c.company IS NOT NULL OR b.kind='conversation' OR b.kind IS NULL) ORDER BY 2,3,4,1,5,6"
         ).map_err(state::sql(path))?;
-        let bindings = query.query_map([], |row| Ok((row.get::<_,Option<String>>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,bool>(4)?))).map_err(state::sql(path))?
+        let bindings = query.query_map([], |row| Ok((row.get::<_,Option<String>>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,bool>(4)?,row.get::<_,i32>(5)? != 0))).map_err(state::sql(path))?
             .collect::<Result<Vec<_>,_>>().map_err(state::sql(path))?;
         let mut query = conn.prepare(
-            "SELECT c.semantic_key,m.conversation,m.message,m.boundary,m.dispatch_command_id,m.observed_run_id,m.failed_turns,m.content
-             FROM connected_conversations c JOIN conversation_messages m ON m.company=c.company AND m.connector=c.connector
-             WHERE c.company=?1 AND m.state IN ('sent','answered','failed') AND
-             ((c.session_scope='conversation' AND c.conversation=m.conversation) OR (c.session_scope='company' AND NOT EXISTS(SELECT 1 FROM connected_conversations own WHERE own.company=m.company AND own.connector=m.connector AND own.conversation=m.conversation AND own.session_scope='conversation')))
-             ORDER BY c.semantic_key,m.conversation,m.message"
+            "SELECT c.semantic_key,t.conversation,t.message,t.boundary,t.dispatch_command_id,t.observed_run_id,t.retry_count,t.packet_ref
+             FROM connected_conversations c JOIN conversation_turns t ON t.company=c.company AND t.connector=c.connector
+             WHERE c.company=?1 AND (t.dispatch_command_id IS NOT NULL OR t.observed_run_id IS NOT NULL OR t.retry_count > 0) AND
+             ((c.session_scope='conversation' AND c.conversation=t.conversation) OR (c.session_scope='company' AND NOT EXISTS(SELECT 1 FROM connected_conversations own WHERE own.company=t.company AND own.connector=t.connector AND own.conversation=t.conversation AND own.session_scope='conversation')))
+             ORDER BY c.semantic_key,t.conversation,t.message"
         ).map_err(state::sql(path))?;
         let requests = query.query_map([company.as_str()], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,Option<String>>(5)?,row.get::<_,u32>(6)?,row.get::<_,Option<String>>(7)?))).map_err(state::sql(path))?
             .collect::<Result<Vec<_>,_>>().map_err(state::sql(path))?;
@@ -346,7 +351,7 @@ pub(super) fn membership(home: &Home) -> Result<Arc<dyn ColdMembership>, Convers
         )?));
     };
     let mut bindings = Vec::new();
-    for (company, key, session, request, accepted) in raw_bindings {
+    for (company, key, session, request, accepted, turns_pruned) in raw_bindings {
         let request = request
             .as_deref()
             .map(serde_json::from_str::<RuntimeStart>)
@@ -374,12 +379,13 @@ pub(super) fn membership(home: &Home) -> Result<Arc<dyn ColdMembership>, Convers
             session: SessionRef::parse(&session).map_err(state_error)?,
             input,
             accepted,
+            turns_pruned,
             boundary,
             packet,
         });
     }
     let mut requests = Vec::new();
-    for (key, conversation, message, boundary, dispatch, run, retries, content) in raw_requests {
+    for (key, conversation, message, boundary, dispatch, run, retries, packet) in raw_requests {
         let input = match dispatch {
             Some(id) => Some(InputId::parse(&id).map_err(state_error)?),
             None => boundary
@@ -389,11 +395,6 @@ pub(super) fn membership(home: &Home) -> Result<Arc<dyn ColdMembership>, Convers
                 .map(|id| InputId::parse(&id).map_err(state_error))
                 .transpose()?,
         };
-        let packet = content.as_deref().and_then(|content| {
-            boundary
-                .as_deref()
-                .and_then(|boundary| packet_for(content, boundary))
-        });
         requests.push(Request {
             key,
             complete: input.is_some() && retries == 0,
@@ -482,6 +483,7 @@ mod tests {
             session: SessionRef::parse(session).unwrap(),
             input: input.map(|id| InputId::parse(id).unwrap()),
             accepted,
+            turns_pruned: false,
             boundary: None,
             packet: None,
         }

@@ -1,13 +1,12 @@
-//! Per-connector read-back scheduling on the host and monotonic clocks.
+//! Per-connector watermark read-back scheduling on the host and monotonic clocks.
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use tokio::sync::{Notify, watch};
-use tokio::task::block_in_place;
 
-use crate::conversations::read_back;
+use crate::conversations::read_back::{self, ScanArgs, Scanned};
 
-use super::super::{Connection, LOG_TARGET, after_failure, connector_policy, sleep_until, stopped};
+use super::super::{Connection, LOG_TARGET, after_failure, sleep_until, stopped};
 
 /// Whether the host clock has reached a stored moment.
 fn due(until: Timestamp, now: Timestamp) -> bool {
@@ -18,24 +17,12 @@ pub(super) async fn worker(
     connection: &Connection,
     mut stop: watch::Receiver<bool>,
     scans: &Notify,
-    scan_nudge: &Notify,
 ) {
     let Connection {
         home, company, key, ..
     } = connection;
-    if let Err(error) =
-        block_in_place(|| read_back::observe(home, company, key, connection.connectors.now()))
-    {
-        tracing::warn!(target: LOG_TARGET, event = "connector_read_back_unrecorded", company = %company, error = %error);
-    }
-    // A scan runs when a connection wakes it, when its recheck is
-    // due, or when the stored moment of its wait passes on the host
-    // clock, the clock that moment was stored on. A live pause the
-    // service named no moment for is a recheck on the monotonic
-    // source; the scan after it skips that stored moment.
     let mut recheck: Option<Instant> = None;
     let mut waiting_until: Option<Timestamp> = None;
-    let mut live_pause: Option<(Timestamp, Instant)> = None;
     while !*stop.borrow() {
         tokio::select! {
             biased;
@@ -43,30 +30,20 @@ pub(super) async fn worker(
             () = scans.notified() => {}
             () = scan_deadline(connection, recheck, waiting_until) => {}
         }
-        let waited_out = live_pause
-            .filter(|(_, pause)| Instant::now() >= *pause)
-            .map(|(at, _)| at);
         let admitted_gen = connection.current.get();
-        let prepared = connector_policy(&admitted_gen, company, key).and_then(|policy| {
-            connection
-                .connectors
-                .open(&admitted_gen, company, key)
-                .map(|connector| (policy, connector))
-        });
-        let result = match prepared {
-            Ok(((role, _, session_scope), connector)) => {
-                read_back::scan(
+        let result = match connection.connectors.open(&admitted_gen, company, key) {
+            Ok(connector) => {
+                read_back::scan(ScanArgs {
                     home,
                     company,
                     key,
-                    &role,
-                    session_scope,
-                    connector.as_ref(),
-                    &|| connection.connectors.now(),
-                    &|| *stop.borrow(),
-                    &|| scan_nudge.notify_one(),
-                    waited_out,
-                )
+                    admitted: &admitted_gen,
+                    env: &connection.env,
+                    connector: connector.as_ref(),
+                    publisher: connection.publisher.as_ref(),
+                    clock: &|| connection.connectors.now(),
+                    quit: &|| *stop.borrow(),
+                })
                 .await
             }
             Err(error) => Err(error),
@@ -78,40 +55,26 @@ pub(super) async fn worker(
                 }
                 recheck = Some(after_failure(error.wait.as_ref(), Instant::now()));
                 waiting_until = None;
-                live_pause = None;
             }
-            Ok(read_back::Scanned::Done { catch_up }) => {
-                recheck = catch_up.then(Instant::now);
+            Ok(Scanned::Done) => {
+                recheck = None;
                 waiting_until = None;
-                live_pause = None;
             }
-            Ok(read_back::Scanned::Waiting {
-                until,
-                pause: Some(pause),
+            Ok(Scanned::Waiting {
+                pause: Some(pause), ..
             }) => {
                 recheck = Some(pause);
                 waiting_until = None;
-                live_pause = Some((until, pause));
             }
-            Ok(read_back::Scanned::Waiting { until, pause: None }) => {
-                // Woken during its own live pause, the read keeps it.
-                match live_pause.filter(|(at, _)| *at == until) {
-                    Some((_, pause)) => {
-                        recheck = Some(pause);
-                        waiting_until = None;
-                    }
-                    None => {
-                        recheck = None;
-                        waiting_until = Some(until);
-                        live_pause = None;
-                    }
-                }
+            Ok(Scanned::Waiting { until, pause: None }) => {
+                recheck = None;
+                waiting_until = Some(until);
             }
         }
     }
 }
 
-/// Stored provider deadlines use the host clock, which can be advanced
+/// Provider Retry-After deadlines use the host clock, which can be advanced
 /// independently of Tokio's clock. Re-read it only while a deadline is owed.
 async fn scan_deadline(
     connection: &Connection,

@@ -25,6 +25,16 @@ pub const ADVISORY_STREAM: &str = "INSTRUKT_ADVISORIES";
 /// The subjects of those notices; a reader's own end in `.<stream>.<reader>`.
 pub const GIVE_UP_NOTICES: &str = "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES";
 
+/// The local JetStream stream holding inbound company conversation messages,
+/// structurally isolated from `INSTRUKT_LOCAL` and `INSTRUKT_EVENTS`.
+pub const CONVERSATIONS_STREAM: &str = "INSTRUKT_CONVERSATIONS";
+
+/// The single subject company connectors publish inbound messages to.
+pub const CONVERSATIONS_SUBJECT: &str = "instrukt.local.conversations";
+
+/// The logical consumer name for the runner's keyed company conversation worker.
+pub const CONVERSATIONS_CONSUMER: &str = "company-conversations";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EventScope {
@@ -72,11 +82,19 @@ impl EventScope {
         }
     }
 
-    /// The scope whose event stream `stream` is.
+    /// The scope whose domain event stream `stream` is. Never matches
+    /// `INSTRUKT_CONVERSATIONS`, preserving wildcard procedure-activation
+    /// isolation (`UC-CV5`).
     pub fn of_stream(stream: &str) -> Option<Self> {
         [Self::Local, Self::Cluster]
             .into_iter()
             .find(|scope| scope.stream() == stream)
+    }
+
+    /// The scope whose dead-letter stream and advisory parker own `stream`:
+    /// includes `INSTRUKT_CONVERSATIONS` on `EventScope::Local`.
+    pub fn dlq_scope_of_stream(stream: &str) -> Option<Self> {
+        Self::of_stream(stream).or_else(|| (stream == CONVERSATIONS_STREAM).then_some(Self::Local))
     }
 }
 
@@ -160,6 +178,57 @@ impl EventTransport {
             ..Default::default()
         })?;
         Ok(client)
+    }
+
+    /// Makes sure `INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`, and
+    /// `INSTRUKT_ADVISORIES` are provisioned on `EventScope::Local` alone,
+    /// without touching `INSTRUKT_LOCAL`, `INSTRUKT_EVENTS`, or the cluster
+    /// endpoint.
+    pub fn prepare_conversations(&self) -> Result<NatsClient, TransportError> {
+        let client = self.endpoint(EventScope::Local)?;
+        client.ensure_stream(stream::Config {
+            name: CONVERSATIONS_STREAM.into(),
+            subjects: vec![CONVERSATIONS_SUBJECT.into()],
+            max_messages: STREAM_MAXLEN,
+            discard: stream::DiscardPolicy::Old,
+            duplicate_window: DUPLICATE_WINDOW,
+            allow_direct: true,
+            ..Default::default()
+        })?;
+        client.ensure_stream(stream::Config {
+            name: EventScope::Local.dead_letters().into(),
+            subjects: vec![EventScope::Local.dead_letter_subject().into()],
+            duplicate_window: DUPLICATE_WINDOW,
+            ..Default::default()
+        })?;
+        client.ensure_stream(stream::Config {
+            name: ADVISORY_STREAM.into(),
+            subjects: vec![format!("{GIVE_UP_NOTICES}.>")],
+            max_age: DUPLICATE_WINDOW,
+            ..Default::default()
+        })?;
+        Ok(client)
+    }
+
+    /// Publishes an inbound company conversation payload to
+    /// `INSTRUKT_CONVERSATIONS` on `EventScope::Local` with deterministic
+    /// `Nats-Msg-Id` deduplication. Never writes to `INSTRUKT_LOCAL`,
+    /// `INSTRUKT_EVENTS`, or SQLite `events`.
+    pub fn publish_conversation(
+        &self,
+        msg_id: &str,
+        payload: Vec<u8>,
+    ) -> Result<TransportCoordinate, TransportError> {
+        let accepted = self.endpoint(EventScope::Local)?.publish(
+            CONVERSATIONS_SUBJECT,
+            nats::message_id(msg_id),
+            payload,
+        )?;
+        Ok(TransportCoordinate {
+            source: self.source(EventScope::Local),
+            stream: accepted.stream,
+            entry_id: accepted.sequence.to_string(),
+        })
     }
 
     /// Publishes `event` to `scope`'s stream under its occurrence ID; a

@@ -31,7 +31,7 @@ pub mod http {
     pub use crate::_http::{
         BodyReadError, ClientConfig, HttpAnswer, Judgment, Rule, TransportFailure, build_client,
         ensure_crypto_provider, judge, judge_reqwest_error, judge_response, read_bounded_body,
-        redact_url, retry_after,
+        redact_url, retry_after, shared_no_redirect_client,
     };
 }
 

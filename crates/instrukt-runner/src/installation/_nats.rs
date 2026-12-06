@@ -33,7 +33,7 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
     let result = (|| -> anyhow::Result<()> {
         let global = Configuration::load_global(request.home)?;
         if !demand.messaging(request, &global)? {
-            return match request.scope == InstallScope::All && demand.complete {
+            return match should_withdraw(request.scope, demand.complete) {
                 true => withdraw(request, report),
                 false => Ok(()),
             };
@@ -43,17 +43,32 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
             global.nats_declaration()?.unwrap_or_default(),
             report,
         )?;
-        match !demand.events.is_empty()
-            && matches!(request.scope, InstallScope::All | InstallScope::Events)
-        {
-            false => Ok(()),
-            true if request.check => readers(request, report),
-            true => crate::consumers::prepare_installation(request.home),
+        let events = !demand.events.is_empty()
+            && matches!(request.scope, InstallScope::All | InstallScope::Events);
+        let conversations = !demand.conversations.is_empty()
+            && matches!(
+                request.scope,
+                InstallScope::All | InstallScope::Conversations
+            );
+        match (events || conversations, request.check) {
+            (false, _) => Ok(()),
+            (true, true) => readers(request, events, conversations, report),
+            (true, false) => {
+                crate::consumers::prepare_installation(request.home, events, conversations)
+            }
         }
     })();
     if let Err(error) = result {
         report.finding(ResourceKind::Nats, error);
     }
+}
+
+/// Only unfiltered installs (`InstallScope::All`) withdraw local NATS:
+/// `--module conversations` sets `InstallScope::Conversations` and must never
+/// withdraw a local NATS server demanded by other capabilities (`events`,
+/// `history`, or `todos`).
+fn should_withdraw(scope: InstallScope, complete: bool) -> bool {
+    scope == InstallScope::All && complete
 }
 
 /// A home whose unit file is absent has no server to withdraw, and asks no
@@ -142,9 +157,14 @@ fn ensure(
 
 /// Reports each of this computer's readers that is missing or cannot be
 /// read on its endpoint.
-fn readers(request: &Request<'_>, report: &mut Report) -> anyhow::Result<()> {
+fn readers(
+    request: &Request<'_>,
+    events: bool,
+    conversations: bool,
+    report: &mut Report,
+) -> anyhow::Result<()> {
     let config = Configuration::load_global(request.home)?;
-    let (_, findings) = crate::consumers::inspect(request.home, &config)?;
+    let (_, findings) = crate::consumers::inspect(request.home, &config, events, conversations)?;
     for finding in findings {
         report.finding(ResourceKind::Nats, anyhow::anyhow!(finding));
     }
@@ -210,4 +230,17 @@ fn render(port: u16, store: &Path, public: &str, name: &str) -> String {
     format!(
         "server_name: \"{name}\"\nlisten: \"127.0.0.1:{port}\"\njetstream {{\n  store_dir: \"{store}\"\n  max_file_store: {MAX_FILE_STORE}\n  max_memory_store: {MAX_MEMORY_STORE}\n}}\nauthorization {{\n  users: [\n    {{ nkey: \"{public}\" }}\n  ]\n}}\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InstallScope, should_withdraw};
+
+    #[test]
+    fn conversations_filter_with_no_connectors_never_withdraws_local_nats() {
+        assert!(!should_withdraw(InstallScope::Conversations, true));
+        assert!(!should_withdraw(InstallScope::Events, true));
+        assert!(!should_withdraw(InstallScope::All, false));
+        assert!(should_withdraw(InstallScope::All, true));
+    }
 }
