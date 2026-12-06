@@ -273,7 +273,7 @@ impl ConversationHandler {
         }
     }
 
-    pub(super) async fn pause_after_outage(
+    async fn pause_after_outage(
         &self,
         state: &RunnerState,
         k: &TurnKey<'_>,
