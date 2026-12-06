@@ -92,12 +92,15 @@ impl SessionScope {
 }
 
 /// One named connector a company home declares: its declared name (`key`),
+/// channel handle (`handle`), optional plain-language purpose (`purpose`),
 /// registered kind (`kind`), generic conversation settings (`role`, `admit`,
 /// `session_scope`), and its entry as the document declares it, references
 /// unresolved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredConnector {
     pub key: String,
+    pub handle: String,
+    pub purpose: Option<String>,
     pub kind: String,
     pub role: RoleName,
     pub admit: ConnectorAdmit,

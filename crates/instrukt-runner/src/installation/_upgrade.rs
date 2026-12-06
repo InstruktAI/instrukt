@@ -13,7 +13,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use instrukt_core::config::{self, Layer, MachineMigration, PendingDocument};
+use instrukt_core::config::{self, MachineMigration, PendingDocument};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::state_db::{self, Store, StoreDb, StoreError};
@@ -219,14 +219,6 @@ fn inspect(
     recover: bool,
 ) -> Result<Pending, MigrationError> {
     let configuration = config::machine_migration(home)?;
-    for skipped in configuration.uninspected() {
-        tracing::warn!(
-            event = "company_configuration_uninspected",
-            company = %skipped.company,
-            reason = %skipped.reason,
-            "a company's configuration could not be inspected for migration; it is left as found"
-        );
-    }
     let mut pending = Vec::new();
     let mut refused = Vec::new();
     for store in stores(home, module_stores) {
@@ -275,19 +267,13 @@ fn recover_journal(store: &Store) -> Result<(), MigrationError> {
     }
 }
 
-/// Records each pending migration, and each uninspected company, as an
-/// unmet finding on `report`; nothing is written.
+/// Records each pending migration as an unmet finding on `report`; nothing is
+/// written.
 pub(super) fn findings(
     request: &Request<'_>,
     report: &mut Report,
 ) -> Result<(), InstallationError> {
     let pending = inspect(request.home, &request.module_stores, request.company, false)?;
-    for skipped in pending.configuration.uninspected() {
-        report.finding(
-            format!("company {} configuration", skipped.company),
-            format!("cannot be inspected for migration: {}", skipped.reason),
-        );
-    }
     for document in pending.configuration.documents() {
         report.finding(
             format!("configuration {}", document.path.display()),
@@ -585,14 +571,9 @@ fn migrated_store(store: &Store, from: u32, to: u32) -> String {
 
 /// Records one converted configuration document and renders its notice.
 fn converted(document: &PendingDocument) -> String {
-    let company = match &document.layer {
-        Layer::Company(name) => Some(name.as_str()),
-        Layer::Global | Layer::Project(_) => None,
-    };
     tracing::info!(
         event = "live_home_migrated",
         target = "configuration",
-        company,
         path = %document.path.display(),
         from = document.from,
         to = document.to,
