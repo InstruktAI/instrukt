@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/compressed-units.rs
-assertion_line: 1138
 expression: "format!(\"TARGET_UNITS\\n{target_units}\\nTARGET_BUDGET\\n{target_budget}\\nCURRENT_UNITS\\n{current_units}\\nCURRENT_BUDGET\\n{current_budget}\\nOTHER_UNITS\\n{other_units}\\nOTHER_BUDGET\\n{other_budget}\\nSTALE_TARGET_UNITS\\n{stale_target_units}\\nOVER_TARGET_BUDGET\\n{over_target_budget}\")"
 ---
 TARGET_UNITS
@@ -16,6 +15,12 @@ TARGET_BUDGET
 {
   "passed": true,
   "entrypoints": [
+    {
+      "runtime": "codex",
+      "bytes": 726,
+      "cap": 32768,
+      "over_budget": false
+    },
     {
       "runtime": "antigravity",
       "bytes": 732,
@@ -53,6 +58,12 @@ CURRENT_BUDGET
   "passed": false,
   "entrypoints": [
     {
+      "runtime": "codex",
+      "bytes": 29132,
+      "cap": 32768,
+      "over_budget": false
+    },
+    {
       "runtime": "antigravity",
       "bytes": 29132,
       "cap": 24000,
@@ -89,6 +100,12 @@ OTHER_BUDGET
   "passed": false,
   "entrypoints": [
     {
+      "runtime": "codex",
+      "bytes": 29132,
+      "cap": 32768,
+      "over_budget": false
+    },
+    {
       "runtime": "antigravity",
       "bytes": 29132,
       "cap": 24000,
@@ -118,6 +135,12 @@ OVER_TARGET_BUDGET
 {
   "passed": false,
   "entrypoints": [
+    {
+      "runtime": "codex",
+      "bytes": 25719,
+      "cap": 32768,
+      "over_budget": false
+    },
     {
       "runtime": "antigravity",
       "bytes": 25725,
