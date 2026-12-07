@@ -368,3 +368,376 @@ fn standalone_publication_checks_the_tagged_asset_set_before_gh_and_publishes_a_
     );
     insta::assert_snapshot!(calls);
 }
+
+fn repo_script(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts")
+        .join(name)
+}
+
+fn arm64_gnu_elf(interp: Option<&str>, needed: &[&str]) -> String {
+    let mut out = String::from(
+        "Program Headers:\n  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align\n  PHDR           0x000040 0x0000000000000040 0x0000000000000040 0x0002d8 0x0002d8 R   0x8\n",
+    );
+    if let Some(path) = interp {
+        out.push_str(
+            "  INTERP         0x000318 0x0000000000000318 0x0000000000000318 0x00001b 0x00001b R   0x1\n",
+        );
+        out.push_str(&format!("      [Requesting program interpreter: {path}]\n"));
+    }
+    out.push_str(
+        "  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x001000 0x001000 R E 0x10000\n\nDynamic section at offset 0x1000 contains 2 entries:\n  Tag        Type                         Name/Value\n",
+    );
+    for lib in needed {
+        out.push_str(&format!(
+            " 0x0000000000000001 (NEEDED)             Shared library: [{lib}]\n"
+        ));
+    }
+    out
+}
+
+fn arm64_gnu_verinfo(names: &[&str]) -> String {
+    let mut out = String::from(
+        "Version symbols section '.gnu.version' contains 4 entries:\n Addr: 0x0000000000001200  Offset: 0x001200  Link: 5 (.dynsym)\n  000:   0 (*local*)       2 (GLIBC_2.17)\n\nVersion needs section '.gnu.version_r' contains 1 entries:\n Addr: 0x0000000000001400  Offset: 0x001400  Link: 6 (.dynstr)\n  000000: Version: 1  File: libc.so.6  Cnt: 1\n",
+    );
+    for (idx, name) in names.iter().enumerate() {
+        let offset = (idx + 1) * 0x10;
+        let version = idx + 2;
+        out.push_str(&format!(
+            "  0x{offset:04x}:   Name: {name}  Flags: none  Version: {version}\n"
+        ));
+    }
+    out
+}
+
+fn run_package_release(
+    archive_target: &str,
+    build_target: &str,
+    elf_output: &str,
+    verinfo_output: &str,
+) -> (TestEnv, std::process::Output) {
+    let mut env = TestEnv::new();
+    let bin = env.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let elf_file = env.path("readelf-elf.txt");
+    let ver_file = env.path("readelf-ver.txt");
+    std::fs::write(&elf_file, elf_output).unwrap();
+    std::fs::write(&ver_file, verinfo_output).unwrap();
+    script(
+        &bin.join("readelf"),
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n  --program-headers) cat '{}' ;;\n  --version-info) cat '{}' ;;\n  *) exit 2 ;;\nesac\n",
+            elf_file.display(),
+            ver_file.display()
+        ),
+    );
+    let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
+    env.set_env("PATH", &path);
+
+    let binary_dir = env.home().join(format!("target/{build_target}/release"));
+    std::fs::create_dir_all(&binary_dir).unwrap();
+    script(
+        &binary_dir.join("instrukt"),
+        "#!/bin/sh\necho 'instrukt 0.1.0'\n",
+    );
+    std::fs::write(env.home().join("README.md"), "release\n").unwrap();
+
+    let output = env
+        .command(Path::new("/bin/sh"), env.home())
+        .arg(repo_script("package-release.sh"))
+        .args(["v0.1.0", archive_target, build_target])
+        .output()
+        .unwrap();
+    (env, output)
+}
+
+fn pinned_debian_12_local_tag() -> String {
+    let env_text =
+        std::fs::read_to_string(repo_script("release-linux-arm64-baseline.env")).unwrap();
+    let image = env_text
+        .lines()
+        .find_map(|line| line.strip_prefix("DEBIAN_12_SLIM_IMAGE="))
+        .expect("DEBIAN_12_SLIM_IMAGE must be defined in release-linux-arm64-baseline.env");
+    let digest = image
+        .split_once("@sha256:")
+        .map(|(_, digest)| digest)
+        .expect("DEBIAN_12_SLIM_IMAGE must pin a @sha256: digest");
+    format!("instrukt-debian-12-slim:{digest}")
+}
+
+fn run_verify_arm64_archive(
+    archive_name: &str,
+    create_archive: bool,
+    release_label: &str,
+    edge_sha: Option<&str>,
+) -> (TestEnv, PathBuf, std::process::Output) {
+    let mut env = TestEnv::new();
+    let bin = env.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = env.path("docker-calls");
+    script(
+        &bin.join("docker"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$DOCKER_CALLS\"\n",
+    );
+    let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
+    env.set_env("PATH", &path);
+
+    let archive = env.home().join(archive_name);
+    if create_archive {
+        std::fs::write(&archive, "archive").unwrap();
+    }
+
+    let mut command = env.command(Path::new("/bin/sh"), env.home());
+    command
+        .arg(repo_script("verify-linux-arm64-gnu-archive.sh"))
+        .arg(&archive)
+        .arg(release_label)
+        .env("DOCKER_CALLS", &calls);
+    if let Some(sha) = edge_sha {
+        command.arg(sha);
+    }
+    let output = command.output().unwrap();
+    (env, calls, output)
+}
+
+fn scrub_docker_calls(env: &TestEnv, calls: &Path) -> String {
+    let scripts_dir = repo_script("verify-linux-arm64-gnu-archive.sh")
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let home_canonical = env.home().canonicalize().unwrap();
+    std::fs::read_to_string(calls)
+        .unwrap()
+        .replace(home_canonical.to_str().unwrap(), "[HOME]")
+        .replace(env.home().to_str().unwrap(), "[HOME]")
+        .replace(scripts_dir.to_str().unwrap(), "[SCRIPTS]")
+        .replace(
+            &pinned_debian_12_local_tag(),
+            "[PINNED_DEBIAN_12_LOCAL_TAG]",
+        )
+}
+
+#[test]
+fn package_release_accepts_debian_12_arm64_gnu_within_symbol_floor() {
+    let elf = arm64_gnu_elf(
+        Some("/lib/ld-linux-aarch64.so.1"),
+        &["libc.so.6", "libgcc_s.so.1"],
+    );
+    let ver = arm64_gnu_verinfo(&["GLIBC_2.17", "GLIBC_2.36", "GCC_12.0.0"]);
+    let (env, output) = run_package_release(
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        &elf,
+        &ver,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        env.home()
+            .join("instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz")
+            .is_file()
+    );
+}
+
+#[test]
+fn package_release_rejects_arm64_gnu_glibc_above_debian_12_floor() {
+    let elf = arm64_gnu_elf(Some("/lib/ld-linux-aarch64.so.1"), &["libc.so.6"]);
+    let ver = arm64_gnu_verinfo(&["GLIBC_2.17", "GLIBC_2.37"]);
+    let (env, output) = run_package_release(
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        &elf,
+        &ver,
+    );
+    assert!(!output.status.success());
+    assert!(
+        !env.home()
+            .join("instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz")
+            .exists()
+    );
+}
+
+#[test]
+fn package_release_rejects_arm64_gnu_glibc_private_symbol() {
+    let elf = arm64_gnu_elf(Some("/lib/ld-linux-aarch64.so.1"), &["libc.so.6"]);
+    let ver = arm64_gnu_verinfo(&["GLIBC_2.17", "GLIBC_PRIVATE"]);
+    let (env, output) = run_package_release(
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        &elf,
+        &ver,
+    );
+    assert!(!output.status.success());
+    assert!(
+        !env.home()
+            .join("instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz")
+            .exists()
+    );
+}
+
+#[test]
+fn package_release_rejects_arm64_gnu_gcc_above_debian_12_floor() {
+    let elf = arm64_gnu_elf(
+        Some("/lib/ld-linux-aarch64.so.1"),
+        &["libc.so.6", "libgcc_s.so.1"],
+    );
+    let ver = arm64_gnu_verinfo(&["GLIBC_2.17", "GCC_13.0.0"]);
+    let (env, output) = run_package_release(
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        &elf,
+        &ver,
+    );
+    assert!(!output.status.success());
+    assert!(
+        !env.home()
+            .join("instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz")
+            .exists()
+    );
+}
+
+#[test]
+fn package_release_rejects_arm64_gnu_unexpected_shared_library() {
+    let elf = arm64_gnu_elf(
+        Some("/lib/ld-linux-aarch64.so.1"),
+        &["libc.so.6", "libssl.so.3"],
+    );
+    let ver = arm64_gnu_verinfo(&["GLIBC_2.17"]);
+    let (env, output) = run_package_release(
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        &elf,
+        &ver,
+    );
+    assert!(!output.status.success());
+    assert!(
+        !env.home()
+            .join("instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz")
+            .exists()
+    );
+}
+
+#[test]
+fn package_release_rejects_arm64_gnu_without_gnu_interpreter() {
+    let elf = arm64_gnu_elf(None, &["libc.so.6"]);
+    let ver = arm64_gnu_verinfo(&["GLIBC_2.17"]);
+    let (env, output) = run_package_release(
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        &elf,
+        &ver,
+    );
+    assert!(!output.status.success());
+    assert!(
+        !env.home()
+            .join("instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz")
+            .exists()
+    );
+}
+
+#[test]
+fn package_release_accepts_static_x86_64_musl_binary() {
+    let elf = arm64_gnu_elf(None, &[]);
+    let (env, output) = run_package_release(
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        &elf,
+        "",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        env.home()
+            .join("instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz")
+            .is_file()
+    );
+}
+
+#[test]
+fn package_release_rejects_dynamic_x86_64_musl_binary() {
+    let elf = arm64_gnu_elf(None, &["libc.so.6"]);
+    let (env, output) = run_package_release(
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        &elf,
+        "",
+    );
+    assert!(!output.status.success());
+    assert!(
+        !env.home()
+            .join("instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz")
+            .exists()
+    );
+}
+
+#[test]
+fn verify_arm64_archive_rejects_missing_archive_before_docker() {
+    let (_, calls, output) = run_verify_arm64_archive("missing.tar.gz", false, "v0.1.0", None);
+    assert!(!output.status.success());
+    assert!(!calls.exists());
+}
+
+#[test]
+fn verify_arm64_archive_rejects_invalid_stable_label_before_docker() {
+    let (_, calls, output) = run_verify_arm64_archive(
+        "instrukt-0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+        true,
+        "0.1.0",
+        None,
+    );
+    assert!(!output.status.success());
+    assert!(!calls.exists());
+}
+
+#[test]
+fn verify_arm64_archive_rejects_mismatched_edge_identity_before_docker() {
+    let (_, calls, output) = run_verify_arm64_archive(
+        "instrukt-v0.1.0-edge.bbbbbbbbbbbb-aarch64-unknown-linux-gnu.tar.gz",
+        true,
+        "v0.1.0-edge.bbbbbbbbbbbb",
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    assert!(!output.status.success());
+    assert!(!calls.exists());
+}
+
+// Smoke/wiring: stable archive verification passes the pinned Debian 12 tag and version contract to docker.
+#[test]
+fn verify_arm64_archive_invokes_pinned_debian_12_for_stable_release() {
+    let (env, calls, output) = run_verify_arm64_archive(
+        "instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+        true,
+        "v0.1.0",
+        Some(""),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    insta::assert_snapshot!(scrub_docker_calls(&env, &calls));
+}
+
+// Smoke/wiring: edge archive verification passes the pinned Debian 12 tag and edge version contract to docker.
+#[test]
+fn verify_arm64_archive_invokes_pinned_debian_12_for_edge_release() {
+    let (env, calls, output) = run_verify_arm64_archive(
+        "instrukt-v0.1.0-edge.aaaaaaaaaaaa-aarch64-unknown-linux-gnu.tar.gz",
+        true,
+        "v0.1.0-edge.aaaaaaaaaaaa",
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    insta::assert_snapshot!(scrub_docker_calls(&env, &calls));
+}
