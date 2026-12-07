@@ -354,6 +354,11 @@ record changes lead to are the runner's (`project/instrukt/spec/domain/runner`).
   — retain local progress through outages, discuss and decide on a todo's
   issue, follow the live pull request and read its reviews, and follow
   reflected delivery evidence.
+<!-- planned:github-pr-coreview -->
+- **Review conversation** — `project/instrukt/spec/feature/work/review-conversation`
+  — co-review a pull request with its independent reviewer, gate its final
+  approval on an involved owner and revise its verdict before delivery.
+<!-- /planned:github-pr-coreview -->
 - **Stamps** — `project/instrukt/spec/feature/work/stamps` — retain
   attributed evidence for approval, workflow and evaluation goals.
 - **Approvals** — `project/instrukt/spec/feature/work/approvals` —
