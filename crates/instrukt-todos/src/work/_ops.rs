@@ -893,6 +893,7 @@ impl Work {
         }
         let now = s.now;
         let autostart = s.config.runner_autostart()?;
+        let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
         let events = handoff
             .as_ref()
             .map(|(log, events)| (*log, events.as_slice()));
@@ -943,15 +944,14 @@ impl Work {
                 attempt.completed_head = completed_head;
                 attempt.released_at = Some(now);
             }
-            let plan_approved = match &stamp.fact {
+            let plan_approved = matches!(
+                &stamp.fact,
                 StampFact::PreparationVerdict {
                     phase: PreparationReview::PlanReview,
                     verdict: ReviewVerdict::Approve,
-                    target,
                     ..
-                } => Some(target.clone()),
-                _ => None,
-            };
+                }
+            );
             let gate_meta = WorkGateMeta {
                 actor: actor.clone(),
                 now,
@@ -962,19 +962,14 @@ impl Work {
             };
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
-            if let Some(plan_target) = plan_approved {
-                let histories = artifact_histories(record);
-                let prd_ok = crate::workflow::prd_approval_satisfied(
-                    &super::_ports::to_evidence(record.clone(), Vec::new()),
+            if plan_approved {
+                maybe_place_work_gate_hold(
+                    record,
+                    &autostart,
+                    irreversible_sign_off,
+                    was_in_active_build,
+                    &gate_meta,
                 );
-                if record.hold.is_none()
-                    && prd_ok
-                    && !was_in_active_build
-                    && !crate::evidence::work_gate_released(&record.stamps, &histories)
-                    && should_gate_build_entry(&autostart, record)
-                {
-                    place_work_gate_hold(record, Some(plan_target), &gate_meta);
-                }
             }
             Ok(())
         },|tx|{
@@ -1997,6 +1992,46 @@ pub(super) fn should_gate_build_entry(autostart: &AutostartConfig, record: &Todo
         b.attempt.assignment == AssignmentKind::Driver && b.attempt.released_at.is_none()
     });
     active_driver.is_some_and(|b| b.attempt.native_placement.is_none())
+}
+
+/// Places an automatic build-entry hold (`WorkGateHeld` + `on-hold`) on
+/// `record` when build entry is ready (plan approved or fast-track wait
+/// standing, PRD satisfied, irreversibility sign-off not owed, not already
+/// held, not in active build, not already released) and `runner.autostart.work`
+/// disables automatic work pickup for the todo's kind (`UC-RD5`).
+pub(super) fn maybe_place_work_gate_hold(
+    record: &mut TodoRecord,
+    autostart: &AutostartConfig,
+    irreversible_sign_off: bool,
+    was_in_active_build: bool,
+    meta: &WorkGateMeta,
+) -> bool {
+    if record.hold.is_some() || was_in_active_build {
+        return false;
+    }
+    let histories = artifact_histories(record);
+    let plan_approved = record
+        .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+        .is_some_and(|plan| {
+            _stamps::supporting_review(record, PreparationReview::PlanReview, plan).is_ok()
+        });
+    let fast_track_wait = crate::evidence::current_irreversibility_wait(&record.stamps, &histories);
+    if !(plan_approved || fast_track_wait) {
+        return false;
+    }
+    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+    if !crate::workflow::prd_approval_satisfied(&evidence)
+        || crate::workflow::irreversibility_sign_off_owed(&evidence, irreversible_sign_off)
+        || crate::evidence::work_gate_released(&record.stamps, &histories)
+        || !should_gate_build_entry(autostart, record)
+    {
+        return false;
+    }
+    let plan = record
+        .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+        .cloned();
+    place_work_gate_hold(record, plan, meta);
+    true
 }
 
 /// Places an automatic build-entry hold on `record`, records `WorkGateHeld`,
