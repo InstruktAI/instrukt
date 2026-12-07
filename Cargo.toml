@@ -94,6 +94,7 @@ walkdir = "2"
 # test-only
 assert_cmd = "2"
 insta = { version = "1", features = ["yaml", "json", "filters"] }
+multer = "3"
 proptest = "1"
 rcgen = { version = "=0.14.11", default-features = false, features = ["crypto", "pem", "ring"] }
 regress = "0.12"
