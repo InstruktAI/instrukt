@@ -152,9 +152,6 @@
     "project/instrukt/spec/feature/runner/work-dispatch": {
       "UC-RD2": 2
     },
-    "project/instrukt/spec/feature/specs/binding-reservation": {
-      "UC-SR1": 7
-    },
     "project/instrukt/spec/feature/specs/use-case-coverage": {
       "UC-SC2": 2
     },
