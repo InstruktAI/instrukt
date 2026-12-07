@@ -528,6 +528,11 @@ The company context emits no events.
   — ask a company's agent where the team talks, be answered there by the one session that knows the conversation.
 - **Slack connector** — [project/instrukt/spec/feature/company/slack-connector](../feature/company/slack-connector.md)
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
+
+<!-- planned:voice-message-transcription -->
+- **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
+  — speak to the company's agent with a voice message and be answered as if typed; other files are named to it.
+<!-- /planned:voice-message-transcription -->
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
 

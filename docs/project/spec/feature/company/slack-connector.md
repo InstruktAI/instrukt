@@ -51,6 +51,7 @@ Each company's workspace has its own Slack app, created from this manifest and
 installed to the workspace. Its name is `agent`: Slack shows that name as the
 sender of every answer and in front of the status line.
 
+<!-- planned-change:voice-message-transcription -->
 ```yaml
 display_information:
   name: agent
@@ -87,6 +88,45 @@ settings:
   socket_mode_enabled: true
   token_rotation_enabled: false
 ```
+<!-- change:voice-message-transcription -->
+```yaml
+display_information:
+  name: agent
+  description: The company's agent. Tag it in a channel or message it directly.
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: agent
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - chat:write
+      - channels:history
+      - channels:read
+      - files:read
+      - groups:history
+      - groups:read
+      - im:history
+      - im:read
+      - users:read
+      - users:read.email
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.im
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false
+```
+<!-- /planned-change:voice-message-transcription -->
 
 The app token is generated in the app's settings as an app-level token with
 the scope `connections:write`. The bot token is issued when the app is
@@ -108,13 +148,30 @@ The runner admits declared connectors when it starts and at every wake: a
 connector declared, changed or removed while it runs is connected, reconnected or
 disconnected at the wake that admits the change
 (`project/instrukt/spec/feature/runner/work-dispatch`: the runner works from its
-admitted configuration). At admission the connector reads the scopes Slack names
+admitted configuration).
+
+<!-- planned-change:voice-message-transcription -->
+At admission the connector reads the scopes Slack names
 for its bot token; one the manifest requires that is missing withholds the
 connector with a finding naming it. If Slack cannot provide the scope list,
 the connector retries the check before connecting. Scope findings appear
 in operator status and send no message to members
 (`project/instrukt/spec/feature/configuration/company-homes`). A token Slack
 refuses later is retried and reported like a lost connection.
+<!-- change:voice-message-transcription -->
+At admission the connector reads the scopes Slack names
+for its bot token; one the manifest requires that is missing withholds the
+connector with a finding naming it, except `files:read`. A bot token without
+`files:read` still serves: the connector names the missing scope in a finding
+and every file it is asked to fetch is one it is not permitted to fetch
+(Files a message carried, below), until the app is reinstalled with the
+manifest's scopes. If Slack cannot provide the scope list,
+the connector retries the check before connecting. Scope findings appear
+in operator status and send no message to members
+(`project/instrukt/spec/feature/configuration/company-homes`). A token Slack
+refuses later is retried and reported like a lost connection.
+<!-- /planned-change:voice-message-transcription -->
+
 Slack's answers are judged by the outside gate
 (`project/instrukt/design/architecture/outside-gate`). Beyond HTTP's own rules,
 the body code `ratelimited` limits the method that received it;
@@ -140,6 +197,7 @@ workspace.
 A message that does not tag the agent in a channel never reaches instrukt,
 whether or not the agent already takes part in that thread.
 
+<!-- planned-change:voice-message-transcription -->
 Only a message a person newly wrote starts a turn, with its text, whatever
 else it carried. This rule decides which messages start a turn; it does not
 filter what accompanies an addressed message. A direct message starts a turn
@@ -152,6 +210,41 @@ that is not a newly written message start nothing. In a channel the tag
 addresses a message whether or not it carried a file, and an edit starts
 nothing. A file is never carried: a message that carried only a file starts a
 turn with empty text.
+<!-- change:voice-message-transcription -->
+Only a message a person newly wrote starts a turn, with its text and the files
+it carried. This rule decides which messages start a turn; it does not
+filter what accompanies an addressed message. A direct message starts a turn
+when Slack sends it with no subtype or with one of `file_share`, `me_message`
+(written with `/me`) and `thread_broadcast`. A message that carries a file
+starts a turn whether Slack sends it with no subtype or as `file_share`;
+Slack's pages disagree on which of the two it sends. An edit
+(`message_changed`), a deletion (`message_deleted`) and every other record
+that is not a newly written message start nothing. In a channel the tag
+addresses a message whether or not it carried a file, and an edit starts
+nothing.
+<!-- /planned-change:voice-message-transcription -->
+
+<!-- planned:voice-message-transcription -->
+### Files a message carried
+
+The files of an addressed message are the entries Slack lists in its `files`
+array, live and read back alike; the connector names each by Slack's file id,
+its name, its media type and its size. A voice clip a person records in Slack
+is an audio file among them. What reaches the agent of each file is
+`project/instrukt/spec/feature/company/message-attachments`.
+
+The connector fetches a file's content with the bot token from the private
+download address Slack gives for that file, only when that address is on
+Slack's file host over `https`, and follows no redirect: the bot token reaches
+no other host (https://docs.slack.dev/messaging/working-with-files/). A file
+whose size Slack records above the size the asker allows is refused before it
+is fetched, and a download that grows past it stops there. Reading files
+needs `files:read`; a file the bot token is not permitted to read, or that
+Slack reports as deleted or hidden from the app, is one the connector is not
+permitted to fetch. Slack unavailable, limited or unreachable is a wait the
+outside gate judges (`project/instrukt/design/architecture/outside-gate`),
+as for every other call.
+<!-- /planned:voice-message-transcription -->
 
 ### Who is answered
 
@@ -488,6 +581,19 @@ When both connectors receive addressed messages and one hits a provider rate lim
 Then each connector carries its declared connector name, keeps its own bot identity and rate-limit waits, and answers through its own Slack app without colliding with the other
 ```
 
+<!-- planned:voice-message-transcription -->
+### UC-SL8: Keep a company's Slack serving until its app is granted file reading
+
+```gherkin
+Given a company's Slack connector serves its members through an app installed before it could read files
+When the runner admits that connector
+Then members who address the agent keep being answered
+And the operator sees a finding naming the missing file-reading scope
+When the app is reinstalled with the manifest's scopes
+Then the finding clears and the files members send can be fetched
+```
+<!-- /planned:voice-message-transcription -->
+
 ### Conversation display facts
 
 Capture optionally resolves channel name or DM counterpart through existing
@@ -502,8 +608,14 @@ remain opaque to runner. No new required scope is introduced.
   not answered.
 - The agent reads no more of a conversation than what accompanies an addressed
   message.
+<!-- planned-change:voice-message-transcription -->
 - Files, images and reactions are not carried; a message's text is. The
   agent is not told that a message carried a file.
+<!-- change:voice-message-transcription -->
+- Reactions are not carried. A message's files are named to the agent and a
+  voice clip's speech is carried; no other file's content is
+  (`project/instrukt/spec/feature/company/message-attachments`).
+<!-- /planned-change:voice-message-transcription -->
 - An image the agent writes in an answer shows as a link with its text, not as
   an image.
 - Formatting of anything that crosses a split can be lost: a code block, a
