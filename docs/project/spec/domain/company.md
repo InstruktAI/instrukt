@@ -362,6 +362,18 @@ whole-head path invariants apply.
   writes of the conversation tables of
   `project/instrukt/spec/feature/work/state-database`, and curated turn status
   files (`state/company-turn-status/`).
+<!-- planned:voice-message-transcription -->
+  Also owns provider-neutral message-attachment routing (`audio/*` classified as
+  voice messages and transcribed in message order; non-audio files named by name
+  and media type without fetching content), the code-owned in-memory audio size
+  cap (`25_000_000` bytes), the internal `Transcriber` port and its direct
+  OpenAI-compatible multipart HTTP adapter (`POST {url}/audio/transcriptions`
+  through the host-constructed `instrukt-outside::Gate`,
+  `project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client`),
+  member-envelope transcript and attachment framing, and bounded JetStream retry
+  (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on transient
+  attachment fetch or transcription unavailability.
+<!-- /planned:voice-message-transcription -->
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
   boundary and concrete runtime adapters, owned by runtime
@@ -388,6 +400,30 @@ whole-head path invariants apply.
     `conversation` is accepted by `Connector::answer`, or a typed `TargetError`
     distinguishing `NotFound`, `Ambiguous`, and `Provider` failures). Provider
     details stay strictly inside each connector crate (`sdlc/principle/design-fundamentals`, DIP).
+<!-- planned:voice-message-transcription -->
+    For message attachments (`project/instrukt/spec/feature/company/message-attachments`),
+    each `Incoming` message carries ordered provider-neutral `attachments`
+    (`Attachment { id, name, media_type, size: Option<u64>, locator: Option<String> }`):
+    each connector acts as an anti-corruption layer normalizing provider wrapper
+    content types (such as Microsoft Teams `application/vnd.microsoft.teams.file.download.info`
+    and `application/vnd.microsoft.card.audio`) into standard MIME `media_type`
+    values, permitting absent upfront `size` when a provider omits byte lengths
+    in message metadata, and keeping `locator` strictly credential-free (never
+    placing pre-authenticated bearer URLs or secrets on NATS JetStream). The
+    interface adds `fetch_attachment(conversation, message, attachment, max_bytes)`
+    returning `Result<FetchedAttachment, AttachmentFetchError>` (`TooLarge`,
+    `NotPermitted`, or transient `Unavailable(ConnectorError)`), passing full
+    `(conversation, message, attachment)` context so connectors resolve
+    provider- and context-dependent download locators (Slack `files.slack.com`
+    and `files.info`, Bot Framework media URLs, short-lived pre-authenticated
+    download URLs refreshed via provider APIs, or Graph `hostedContents`)
+    strictly inside the connector crate under `max_bytes` with no copy stored on
+    disk. `check_permissions` returns `Result<PermissionCheck, ConnectorError>`
+    distinguishing `Ready`, non-withholding `Degraded { finding, wait }` (so a
+    connector missing an optional capability scope such as Slack `files:read`
+    keeps serving while surfacing its finding in operator status and re-checking
+    on the outside-gate wait until cleared), and withholding `Err(ConnectorError)`.
+<!-- /planned:voice-message-transcription -->
   - Each connector kind's declaration: the fields its `connectors.<kind>` entry
     takes, published as data, against which configuration validates a company
     home (`project/instrukt/spec/domain/configuration`), together with the kind's
@@ -540,6 +576,9 @@ The company context emits no events.
 
 - [project/instrukt/design/architecture/company-hosting](../../design/architecture/company-hosting.md) — uniform host-box to per-company Linux guest isolation and migration topology.
 - [project/instrukt/adr/0005-per-company-linux-guest-isolation](../../adr/0005-per-company-linux-guest-isolation.md) — why each company is isolated in its own full Linux guest rather than host-orchestrated thin Docker containers.
+<!-- planned:voice-message-transcription -->
+- [project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client](../../adr/0006-direct-openai-compatible-audio-transcription-client.md) — why `instrukt-company`'s audio transcription adapter posts multipart requests directly through `instrukt_outside::http::build_client` and `instrukt-outside::Gate` rather than adopting `async-openai`, `genai`, or `openai-api-rs`.
+<!-- /planned:voice-message-transcription -->
 
 ## Context map position
 
@@ -560,6 +599,12 @@ The company context emits no events.
   homes, their members, resolved secrets and declared connectors. Published
   language: this context's connector declarations, which configuration
   validates against.
+<!-- planned:voice-message-transcription -->
+  Configuration also supplies admitted global `llm.transcription` settings
+  (`LlmAdmission`, withheld alone when invalid) and optional resolved `${NAME}`
+  `api_key` from `~/.instrukt/secrets.env`
+  (`project/instrukt/spec/feature/configuration/layered-configuration`).
+<!-- /planned:voice-message-transcription -->
 - **Work** — customer / supplier: work supplies the state database's file,
   writer lock and migrations.
 - **Repository** — customer / supplier: this context supplies the proposal
@@ -570,6 +615,15 @@ The company context emits no events.
 - **Channel providers** — anti-corruption layer: each connector translates its
   provider's messages into conversation turns and answers back, at the
   connector interface.
+<!-- planned:voice-message-transcription -->
+- **Configured transcription endpoint** — anti-corruption layer: `instrukt-company`'s
+  transcription adapter translates the admitted global OpenAI-compatible
+  `POST {url}/audio/transcriptions` endpoint behind its internal `Transcriber`
+  port, bringing every try through the host-constructed
+  `instrukt-outside::Gate`
+  (`project/instrukt/design/architecture/outside-gate`,
+  `project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client`).
+<!-- /planned:voice-message-transcription -->
 
 ## Known caveats
 
