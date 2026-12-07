@@ -31,9 +31,6 @@
       "UC-PUB8": 2,
       "UC-PUB9": 2
     },
-    "project/instrukt/spec/feature/repository/attributed-commit": {
-      "UC-RC1": 3
-    },
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
