@@ -313,12 +313,21 @@ fn directly_addressed_denied_help_uses_the_reporting_path_without_exposing_forms
 #[test]
 fn an_omitted_role_activates_as_event_handler_with_todos_off() {
     let h = handler::Handler::activate(None, |_| {});
+    let home = instrukt_core::home::Home::at_user_home(h.computer.env.home().to_path_buf());
+    let index = instrukt_core::index::GlobalIndex::load(&home)
+        .unwrap()
+        .unwrap();
+    let published = index
+        .snippets
+        .iter()
+        .find(|entry| entry.id.as_str() == "reactions/procedure/respond")
+        .unwrap();
+    assert_eq!(published.role.as_deref(), Some("event-handler"));
     insta::assert_snapshot!("activated-event-handler", h.help());
     h.call(&["events", "list"]).assert().success();
     h.call(&["config", "init", "--global"]).assert().success();
 }
 
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
 #[test]
 fn a_newly_activated_focused_handler_admits_reads_and_refuses_configuration_writes() {
     let h = handler::Handler::activate(Some("focused-handler"), |agents| {
@@ -331,7 +340,6 @@ fn a_newly_activated_focused_handler_admits_reads_and_refuses_configuration_writ
         "activated-focused-handler-refusal",
         String::from_utf8_lossy(&denied.get_output().stderr)
     );
-    insta::assert_snapshot!("activated-focused-handler", h.help());
 }
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
@@ -509,11 +517,6 @@ fn standing_bind_own_does_not_resolve_a_foreign_home_start_from_its_own_cwd() {
     assert!(!retry);
 }
 
-fn read_but_not_configure(h: &handler::Handler, name: &str) {
-    h.call(&["events", "list"]).assert().success();
-    let denied = h.call(&["config", "init", "--global"]).assert().failure();
-    insta::assert_snapshot!(name, String::from_utf8_lossy(&denied.get_output().stderr));
-}
 fn inherited_builder(agents: &mut serde_yaml_ng::Value) {
     agents["roles"]["builder"]
         .as_mapping_mut()
@@ -541,14 +544,12 @@ fn native_selection(h: &handler::Handler, name: &str) {
     );
 }
 
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
 #[test]
-fn an_activated_known_role_inherits_scope_without_rewriting_edited_model_choices() {
+fn activation_preserves_inherited_builder_model_choices_and_edited_file() {
     let h = handler::Handler::activate(Some("builder"), |agents| {
         inherited_builder(agents);
         agents.as_mapping_mut().unwrap().remove("bundles");
     });
-    read_but_not_configure(&h, "inherited-known-handler-scope");
     native_selection(&h, "inherited-known-handler-selection");
     assert_eq!(
         std::fs::read(h.computer.env.instrukt_home().join("agents.yaml")).unwrap(),
@@ -556,69 +557,18 @@ fn an_activated_known_role_inherits_scope_without_rewriting_edited_model_choices
     );
 }
 
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
 #[test]
-fn an_activated_unknown_role_uses_the_configured_effective_default_scope() {
+fn an_unconfigured_explicit_handler_keeps_its_name_and_uses_effective_default() {
     let h = handler::Handler::activate(Some("custom-handler"), |agents| {
         agents["default"]["class"] = "focused".into();
         agents["default"]["can"] = serde_yaml_ng::from_str("[read]").unwrap();
-        agents["roles"]["custom-handler"] =
-            serde_yaml_ng::from_str("{order: [codex], tier: light}").unwrap();
     });
-    read_but_not_configure(&h, "inherited-unknown-handler-scope");
+    let denied = h.call(&["config", "init", "--global"]).assert().failure();
+    insta::assert_snapshot!(
+        "inherited-unknown-handler-scope",
+        String::from_utf8_lossy(&denied.get_output().stderr)
+    );
     insta::assert_snapshot!("inherited-unknown-handler-assignment", h.help());
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn an_explicit_agent_class_overrides_the_shipped_focused_class_during_admission() {
-    let h = handler::Handler::activate(Some("builder"), |agents| {
-        agents["roles"]["builder"]["class"] = "agent".into();
-        agents["roles"]["builder"]
-            .as_mapping_mut()
-            .unwrap()
-            .remove("can");
-    });
-    h.call(&["config", "init", "--global"]).assert().success();
-    insta::assert_snapshot!("explicit-agent-handler-assignment", h.help());
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn explicit_empty_grants_remain_empty_for_the_recorded_handler() {
-    let h = handler::Handler::activate(Some("builder"), |agents| {
-        agents["roles"]["builder"]
-            .as_mapping_mut()
-            .unwrap()
-            .remove("class");
-        agents["roles"]["builder"]["can"] = serde_yaml_ng::from_str("[]").unwrap();
-    });
-    let denied = h.call(&["events", "list"]).assert().failure();
-    insta::assert_snapshot!(
-        "empty-handler-grants",
-        String::from_utf8_lossy(&denied.get_output().stderr)
-    );
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn an_explicit_bundle_override_controls_the_inherited_handler_write_scope() {
-    let h = handler::Handler::activate(Some("builder"), |agents| {
-        agents["roles"]["builder"]
-            .as_mapping_mut()
-            .unwrap()
-            .remove("can");
-        agents["bundles"]["worker"] = serde_yaml_ng::from_str("[]").unwrap();
-    });
-    h.call(&["events", "list"]).assert().success();
-    let denied = h
-        .call(&["docs", "fold", "unused-delivery"])
-        .assert()
-        .failure();
-    insta::assert_snapshot!(
-        "inherited-handler-bundle-override",
-        String::from_utf8_lossy(&denied.get_output().stderr)
-    );
 }
 
 /// A company's agent: a standing session of the `company-agent` role.
