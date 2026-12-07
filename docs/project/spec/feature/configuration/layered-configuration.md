@@ -154,14 +154,12 @@ approving review status or reaches the canonical branch
 
 The key lives under the forge-agnostic `review:` map beside `review.automatic`
 (never under `github:`), is independent of both `review.automatic` and
-`modules.todos`, introduces no extra readiness findings of its own, and is
-admitted as an optional project-layer key under the current project
-`schema_version` (`sdlc/policy/backward-compatibility-hygiene`, read through
-`Configuration::review_owner_approval`). A global value or non-boolean value is
-a validation finding at `review.owner_approval`: `config patch` refuses it and
-`config validate` reports it without changing anything. The setting governs
-final pull-request approval only: preparation reviews, change-requesting rounds
-and commits outside a pull request are unaffected.
+`modules.todos`, and introduces no extra readiness findings of its own. A
+global value or non-boolean value is a validation finding at
+`review.owner_approval`: `config patch` refuses it and `config validate`
+reports it without changing anything. The setting governs final pull-request
+approval only: preparation reviews, change-requesting rounds and commits
+outside a pull request are unaffected.
 <!-- /planned:github-pr-coreview -->
 
 ### Regenerable output declaration

@@ -264,7 +264,11 @@ owner-gated head), the runner emits `runner.candidate_held` naming each held
 commit and its hold cause (`revised_changes_requested` or `owner_gate`),
 keyed by `(project, candidate, hold_fingerprint)` so a post-green or
 post-derivation hold wakes the integrator even if the candidate was previously
-reported complete or held for a different cause. Neither hold cause emits
+reported complete or held for a different cause. This local candidate gate-hold
+check and `runner.candidate_held` emission run on every project with an active
+integration candidate regardless of whether `review.automatic` is enabled
+(requiring no GitHub API call or automatic-review readiness when
+`review.automatic` is off). Neither hold cause emits
 `runner.review_decision_needed` or starts a candidate review
 (`runner.review_needed`).
 <!-- /planned:github-pr-coreview -->
@@ -285,24 +289,30 @@ prefix (`coreview:<pull_request>:<surface_kind>`) and `review_input_cursors`
 (`project/instrukt/spec/feature/work/review-conversation`,
 `project/instrukt/spec/feature/work/state-database`):
 
-- **Native owner approval:** a verified owner-only non-bot GitHub `APPROVED`
-  review on the pull request's exact head commits directly into
-  `review_owner_approvals` (`source_kind = 'native_review'`) and `review_gates`
-  (`owner_involved`) without waking a reviewer unless the review also carries
-  body text or inline comments.
+- **Native owner approval:** every verified owner-only non-bot GitHub
+  `APPROVED` review observed on a pull request commits directly into
+  `review_owner_approvals` (`source_kind = 'native_review'`) against its own
+  `review.commit_id` (not restricted to the pull request's current head, so an
+  owner approval submitted before a follow-up push remains available for
+  `--carry-from`) and records `review_gates` (`owner_involved`) without waking
+  a reviewer unless the review also carries body text or inline comments.
 - **Owner involvement:** any admitted co-review input from a project owner
   records `review_gates` (`owner_involved`) immediately.
 - **Coordinates-only wake routing:** once a target reviewer session exists for
   the pull request's head (an active/handed-over reviewer or the recording
   session `S_orig` of the current verdict), the runner queries
-  `SessionPresence` (`RuntimePresence`) on `S_orig`:
+  `SessionPresence` (`RuntimePresence`) on `S_orig` (resolving both unreleased
+  and released todo reviewer bindings in `SessionBindings::session_owner` so
+  placement verification covers released `build-reviewer` threads and fails
+  closed to `NotHeld` if misplaced):
   - `Held` -> appends `runner.review_input_received` (coordinates only:
     `project`, `pull_request`, `head`, `base`, optional `todo`, `comment_key`,
     `surface_kind`, `thread_key`, optional `diff_path`/`diff_line`,
     `target_session`, never raw GitHub text; occurrence ID `(event, project,
     pull_request, comment_key)`), delivered exclusively by the retained NATS
     `review-delivery` consumer into `target_session`'s `runtime_inputs`
-    (`kind: event`).
+    (`kind: event`, with `verify_delivery_project` verifying project placement
+    for released todo reviewer threads as well).
   - `NotHeld` (absent, archived or misplaced) -> appends
     `runner.review_successor_needed` (subject `pull_request:<project>/<number>`,
     same coordinates plus `original_session: S_orig`, occurrence ID `(event,

@@ -45,7 +45,11 @@ login/account association or runtime permission mode.
 | --- | --- | --- |
 | `project` | `instruktai[bot]` | Issues, their artifacts, bugs, the board, code's fixed mention replies and safety-screening escalation notices; roles without a specific mapping. |
 | `author` | `instruktai-author[bot]` | Authoring roles, their pull requests, bot-authored commits, and `todo-orchestrator` replies to admitted GitHub mentions on issues, pull-request conversations and pull-request review threads (`issues: write`, `contents: write`, `pull_requests: write`). |
+<!-- planned-change:github-pr-coreview -->
 | `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles and their native GitHub reviews. |
+<!-- change:github-pr-coreview -->
+| `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles, their native GitHub reviews, pull-request co-review replies (`pull_requests: write`, `issues: write`), and `instrukt/review` commit statuses when automatic review is enabled (`statuses: write`). |
+<!-- /planned-change:github-pr-coreview -->
 
 The shipped role compositions live in the shipped `agents.yaml` defaults under
 `project/instrukt/spec/feature/configuration/roles-and-capabilities`. An
@@ -203,9 +207,9 @@ an exemption is not.
 | `instrukt review import <file> [--standing imported\|held]` | Takes in an export (Evidence when the serving computer changes). |
 <!-- change:github-pr-coreview -->
 | `instrukt review import <file> [--standing imported\|held]` | Takes in an export (Evidence when the serving computer changes). |
-| `instrukt review read --pull <number> [--comment <comment-key>]` | Live-reads admitted co-review input on a pull request (one addressed item or all pending co-review inputs) through work's forge boundary, enforcing writer/edit-history, bot-exclusion, HTML-comment-stripping and context-screening admission without writing state (`project/instrukt/spec/feature/work/review-conversation`). |
-| `instrukt review reply --pull <number> --comment <comment-key> --body <text> [--ask-owner]` | Posts the reviewer's reply in-thread as the reviewer App (`Operation::Review`, never human credentials) without recording a verdict version; `--ask-owner` records an `owner_asked` hold in `review_gates` (`project/instrukt/spec/feature/work/review-conversation`). |
-| `instrukt review owner-approve --pull <number> --head <sha> (--comment <comment-key> \| --carry-from <prior-head>)` | Records an owner's verbal approval on their own pull request (live-verified on GitHub as owner-only non-bot by the pull request's author) or carries an existing owner approval from `<prior-head>` to `<sha>` while the calling independent reviewer holds a current approving verdict on `<sha>`, keeping the original owner's attribution (`review_owner_approvals`). |
+| `instrukt review read --pull <number> [--comment <comment-key>]` | Live-reads admitted co-review input on a pull request (one addressed item or all pending co-review inputs) through work's forge boundary under the project identity's read-only review scope (`Operation::ReviewRead`: `pull_requests: read`, `issues: read`, `contents: read`), enforcing writer/edit-history, bot-exclusion, HTML-comment-stripping and context-screening admission without writing state (`project/instrukt/spec/feature/work/review-conversation`). |
+| `instrukt review reply --pull <number> --comment <comment-key> --body <text> [--ask-owner]` | Posts the reviewer's reply in-thread as the reviewer App (`Operation::ReviewReply`: `pull_requests: write`, `issues: write`, never human credentials) without recording a verdict version; `--ask-owner` records an `owner_asked` hold in `review_gates`. Admitted only for a resolved native session whose assigned role selects the configured reviewer App (refusing non-reviewer roles regardless of role class), satisfies independence from the pull request's commits and (for a todo PR) the todo's claimant, driver and commit writers, satisfies revision order when a verdict stands on the head, and targets an addressed co-review item/thread belonging to PR `<number>` (`project/instrukt/spec/feature/work/review-conversation`). |
+| `instrukt review owner-approve --pull <number> --head <sha> (--comment <comment-key> \| --carry-from <prior-head>)` | Records an owner's verbal approval on their own pull request or carries an existing owner approval from `<prior-head>` to `<sha>` while keeping the original owner's attribution (`review_owner_approvals`). Admitted only for a resolved native session satisfying the same reviewer-App role, independence, and revision-order invariants as `instrukt review reply` (and, for `--carry-from`, holding a current approving verdict on `<sha>`). For `--comment`, work live-verifies on GitHub under `Operation::ReviewRead` (outside `state/writer.lock`) that `<comment-key>` belongs to PR `<number>`, addressed the reviewer under `review-conversation` (handle mention after HTML-comment stripping, native PR review, inline diff comment, or reply in a reviewer-bot thread), is owner-only non-bot across its author and every GraphQL `userContentEdits` editor, and was authored by the pull request's author. |
 <!-- /planned-change:github-pr-coreview -->
 
 <!-- planned-change:github-pr-coreview -->
@@ -394,14 +398,22 @@ When an approved head belongs to an owner-gated pull request
 Owner-review setting) and holds no owner approval in `review_owner_approvals`
 (direct or carried), work still publishes the reviewer bot's pull-request
 review showing its verdict, but withholds `success` on the commit's
-`instrukt/review` status by publishing `pending` (naming the owner-approval
-hold) — including over a `success` status published earlier before an owner
-became involved. Once an owner approves that head or the reviewer carries an
-owner's approval to it, the next publication pass publishes `success`.
-Likewise, when a candidate's derived approval is withdrawn for a revised change
-request or an unsatisfied owner gate, work publishes `failure` or `pending`
-respectively on `instrukt/review` for the candidate commit over the earlier
-`success` status.
+`instrukt/review` status by publishing `pending` (carrying the verdict's name
+and moment with an awaiting-owner-approval description) — including over a
+`success` status published earlier before an owner became involved. Once an
+owner approves that head or the reviewer carries an owner's approval to it, the
+next publication pass publishes `success`. Likewise, when a candidate's derived
+approval is withdrawn for a revised change request or an unsatisfied owner
+gate, work publishes `failure` (carrying the revision-hold marker) or `pending`
+(carrying the owner-gate hold marker) respectively on `instrukt/review` for the
+candidate commit over the earlier `success` status.
+
+Idempotent status matching checks the exact desired `(state, description
+marker, target_url)` — including `pending` — so an already-current `pending` or
+withdrawn-candidate status is not re-posted on later ticks; meanwhile,
+recognition on a computer holding no local evidence continues to recognise only
+`success` and `failure` statuses as verdicts (never treating `pending` as a
+decided verdict).
 <!-- /planned:github-pr-coreview -->
 
 Which commits are published follows from the evidence held, not from what the
@@ -516,8 +528,8 @@ or runtime I/O), and readers take no lock
 | `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
 <!-- change:github-pr-coreview -->
 | `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
-| `review_gates`, `review_owner_approvals` | Authoritative pull-request owner-gate holds (`owner_asked` / `owner_involved`) and owner approvals (native review, verbal approval on owner's own PR, or reviewer-carried approval), exported and imported with review evidence (`project/instrukt/spec/feature/work/state-database`). |
-| `review_pull_heads`, `review_input_cursors` | External bookkeeping mapping observed pull-request heads and monotonic co-review surface cursors (not exported; rebuilt on conditional cold re-read). |
+| `review_gates`, `review_owner_approvals`, `review_pull_heads` | Authoritative pull-request owner-gate holds (`owner_asked` / `owner_involved`), owner approvals (native review, verbal approval on owner's own PR, or reviewer-carried approval), and unmerged pull-request-to-head associations, all exported and imported with review evidence (`project/instrukt/spec/feature/work/state-database`). |
+| `review_input_cursors` | External bookkeeping for monotonic co-review surface cursors (not exported; rebuilt on conditional cold re-read). |
 <!-- /planned-change:github-pr-coreview -->
 
 No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
@@ -614,10 +626,17 @@ It recognises what the reviewer bot already published on eligible heads
 An opted-in project needs two scoped installation credentials. No other
 credential changes.
 
+<!-- planned-change:github-pr-coreview -->
 | Credential | Identity | Permissions | Used for |
 | --- | --- | --- | --- |
 | Review observation | The project identity | Read access to pull requests | The tick's pull-request listing. |
 | Review publication | The reviewer identity | Write access to pull requests and to commit statuses | The review status and pull-request reviews, with the reads that recognise what GitHub already shows. |
+<!-- change:github-pr-coreview -->
+| Credential | Identity | Permissions | Used for |
+| --- | --- | --- | --- |
+| Review observation (`Operation::ReviewObserve`) | The project identity | Read access to pull requests and contents; write access to issues | The tick's pull-request listing, co-review observation (comments, reviews, edit history, collaborator permissions), and project-App fixed non-collaborator and screening replies on pull-request conversations (also covers `Operation::ReviewRead`). |
+| Review publication (`Operation::ReviewPublish`) | The reviewer identity | Write access to pull requests, issues, and commit statuses | The review status, pull-request reviews, pull-request conversation and inline review-thread replies (`Operation::ReviewReply`), and the reads that recognise what GitHub already shows. |
+<!-- /planned-change:github-pr-coreview -->
 
 Work verifies each by requesting the credential with exactly those
 permissions. A missing installation or permission is an unmet finding naming

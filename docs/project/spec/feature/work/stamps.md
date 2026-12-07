@@ -155,6 +155,12 @@ verdict):
   `plan_review`, so work returns to `todo-orchestrator` and the revised review
   reflects over the earlier approval on the todo's pull request
   (`project/instrukt/spec/feature/workflow/delivery-cycle`).
+- **Reviewer role attribution for reflection:** when a standing
+  `commit-reviewer` successor (holding no todo `session_bindings` row) records
+  a post-attempt `build_review` revision, `stamp.role` resolves from the
+  caller's recorded assignment role (`commit-reviewer` / `build-reviewer`), so
+  GitHub reflection selects the reviewer App rather than falling back to
+  `github.project_app` (`project/instrukt/spec/feature/work/github-apps`).
 <!-- /planned:github-pr-coreview -->
 
 ### Verification dispositions

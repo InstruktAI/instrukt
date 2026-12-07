@@ -90,6 +90,16 @@ applies decides.
 | The review status is `success` | The CI result. |
 <!-- /planned-change:github-pr-coreview -->
 
+<!-- planned:github-pr-coreview -->
+On a project that has **not** opted in to `review.automatic`, candidate
+gate-hold evaluation still runs locally from `state/instrukt.db` and git
+whenever an active integration candidate exists (without requiring an
+`instrukt/review` commit status, automatic-review readiness, or GitHub API
+calls): a candidate held by a revised change request yields `failure`, a
+candidate held by an unsatisfied pull-request owner gate stays pending, and any
+other candidate takes its CI result unchanged.
+<!-- /planned:github-pr-coreview -->
+
 <!-- planned-change:github-pr-coreview -->
 A status the reviewer bot published for an earlier version of the verdict
 therefore completes no result that the current verdict withholds. From the
@@ -216,6 +226,32 @@ publishes them, and a todo's work returns to address them under
 waits for an owner. A commit that reaches a candidate through no pull request is
 never owner-gated, and the owner-review setting changes nothing else in this
 gate.
+<!-- /planned:github-pr-coreview -->
+
+<!-- planned:github-pr-coreview -->
+Candidate gate-hold derivation evaluates every commit added by the active
+candidate (`commits(candidate) \ commits(origin/<default>)`) locally before
+short-circuiting on a settled derived approval or checking coverage rows:
+
+- **Owner-gate commit ancestry and release:** for every active owner-gated pull
+  request `P` (recorded in `review_gates` or governed by project
+  `review.owner_approval: true`), workflow expands every unmerged recorded head
+  `H` of `P` in authoritative `review_pull_heads` into its added commit set
+  `commits(H) \ commits(origin/<default>)` (failing closed as `CannotAnswer` if
+  git cannot resolve `H`). Every candidate-added commit `c` in that set is held
+  by `OwnerGate(P, c)` unless the candidate contains a head `H_ok` recorded in
+  `review_owner_approvals` for `(project, P)` such that `H_ok` is an ancestor
+  of or equal to the candidate and `c` is an ancestor of or equal to `H_ok`.
+- **Revised change-request release:** every candidate-added commit `c` whose
+  current verdict is a revised change request (on a head verdict or a todo
+  `build_review` stamp) is held by `RevisedChangesRequested(c)` unless the
+  candidate contains a later head `H_later` (`c` is a strict ancestor of
+  `H_later`) holding a current independent approving verdict recorded strictly
+  after the revision.
+- **Independent of `review.automatic`:** both hold checks run locally on every
+  project with an active `origin/integrate` candidate (whether `review.automatic`
+  is on or off); uncovered-commit derivation, author asks, and candidate
+  reviews remain scoped to projects opted in to `review.automatic`.
 <!-- /planned:github-pr-coreview -->
 
 ### Canonical-branch guard
