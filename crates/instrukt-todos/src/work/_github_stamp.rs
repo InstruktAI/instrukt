@@ -782,12 +782,11 @@ impl OwnerVerifyContext<'_> {
                     writer.login
                 )));
             }
-            let is_owner = role.permission.is_admin()
-                || (role.permission.can_write()
-                    && self
-                        .configured_approvers
-                        .iter()
-                        .any(|approver| approver.eq_ignore_ascii_case(&writer.login)));
+            let is_owner = super::_github_surfaces::is_project_owner(
+                role,
+                &writer.login,
+                self.configured_approvers,
+            );
             if !is_owner {
                 return Err(WorkError::refused(format!(
                     "{label} comment `{key}` writer `@{}` is not a project owner (must be a repository admin or a listed `github.approvers` collaborator with write access)",
