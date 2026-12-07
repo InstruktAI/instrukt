@@ -337,7 +337,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
         .collect();
     let other_tree: Vec<(PathBuf, Vec<u8>)> = published_tree(&env)
         .into_iter()
-        .filter(|(path, _)| path.starts_with("shared"))
+        .filter(|(path, _)| path.starts_with("shared") || path.starts_with("project/other"))
         .collect();
 
     // The commit retiring the snippet and the domains leaves the root
@@ -345,47 +345,17 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     std::fs::remove_file(repo.path().join("docs/domain/acme/policy/retired.md")).unwrap();
     std::fs::remove_dir_all(repo.path().join("docs/domain/legacy")).unwrap();
     std::fs::remove_dir_all(repo.path().join("docs/general")).unwrap();
-    repo.write("instrukt.yaml", &layer("demo"));
     repo.commit("retire");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
     assert_eq!(repo.read("AGENTS.md"), kept_instructions);
 
-    // The record an earlier release kept of the files it wrote, which no
-    // longer parses, beside the files it names.
-    let record = env
-        .instrukt_home()
-        .join("state/publication/outputs/demo.yaml");
-    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-    std::fs::write(
-        &record,
-        "agents:\n- AGENTS.md\n- tools/AGENTS.md\nentrypoints:\n- path: .claude/CLAUDE.md\n  digest: sha256:00\n: not yaml [\n",
-    )
-    .unwrap();
-    repo.write("tools/AGENTS.md", "# The developer's tools notes\n");
-    let named = [
-        repo.path().join("AGENTS.md"),
-        repo.path().join("tools/AGENTS.md"),
-        global_file.clone(),
-    ];
-    let named_before: Vec<Vec<u8>> = named
-        .iter()
-        .map(|path| std::fs::read(path).unwrap())
-        .collect();
     sync(&env, &repo).success();
+    assert_eq!(repo.read("AGENTS.md"), kept_instructions);
 
     let docs = env.instrukt_home().join("docs");
     assert!(!docs.join("acme/policy/retired.md").exists());
     assert!(!docs.join("legacy").exists());
     assert!(!docs.join("general").exists());
-    assert!(!record.exists(), "the earlier record is deleted");
-    let named_after: Vec<Vec<u8>> = named
-        .iter()
-        .map(|path| std::fs::read(path).unwrap())
-        .collect();
-    assert_eq!(
-        named_after, named_before,
-        "nothing the record names is touched"
-    );
     assert_eq!(
         std::fs::read(&global_file).unwrap(),
         global_text,
@@ -405,9 +375,56 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     assert_eq!(other_after, other_entries);
     let other_tree_after: Vec<(PathBuf, Vec<u8>)> = published_tree(&env)
         .into_iter()
-        .filter(|(path, _)| path.starts_with("shared"))
+        .filter(|(path, _)| path.starts_with("shared") || path.starts_with("project/other"))
         .collect();
     assert_eq!(other_tree_after, other_tree);
+}
+
+#[test]
+fn a_legacy_malformed_output_record_is_removed_without_touching_named_files() {
+    let env = TestEnv::new();
+    let repo = project(&env, "demo", &["acme"]);
+    sync(&env, &repo).success();
+    repo.write(
+        "AGENTS.md",
+        &format!("{GENERATED_LINE}\n# Earlier generated instructions\n"),
+    )
+    .write("tools/AGENTS.md", "# The developer's tools notes\n");
+    let global_file = env.home().join(".claude/CLAUDE.md");
+    std::fs::create_dir_all(global_file.parent().unwrap()).unwrap();
+    std::fs::write(&global_file, "# Earlier global instructions\n").unwrap();
+
+    // The record an earlier release kept of the files it wrote, which no
+    // longer parses, beside the files it names.
+    let record = env
+        .instrukt_home()
+        .join("state/publication/outputs/demo.yaml");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(
+        &record,
+        "agents:\n- AGENTS.md\n- tools/AGENTS.md\nentrypoints:\n- path: .claude/CLAUDE.md\n  digest: sha256:00\n: not yaml [\n",
+    )
+    .unwrap();
+    let named = [
+        repo.path().join("AGENTS.md"),
+        repo.path().join("tools/AGENTS.md"),
+        global_file.clone(),
+    ];
+    let named_before: Vec<Vec<u8>> = named
+        .iter()
+        .map(|path| std::fs::read(path).unwrap())
+        .collect();
+    sync(&env, &repo).success();
+
+    assert!(!record.exists(), "the earlier record is deleted");
+    let named_after: Vec<Vec<u8>> = named
+        .iter()
+        .map(|path| std::fs::read(path).unwrap())
+        .collect();
+    assert_eq!(
+        named_after, named_before,
+        "nothing the record names is touched"
+    );
 }
 
 /// A computer whose `PATH` holds the built `instrukt`, as an installed one
@@ -641,7 +658,6 @@ fn without_tmp(env: &TestEnv, bytes: &[u8], shas: &[&str]) -> String {
     text(bytes, shas).replace(base.trim_end_matches('/'), "[TMP]")
 }
 
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB7
 #[cfg(unix)]
 #[test]
 fn an_output_that_is_a_symbolic_link_is_replaced_and_its_target_left_alone() {
@@ -744,6 +760,8 @@ fn a_replaced_publication_that_cannot_be_deleted_does_not_fail_the_sync() {
         "---\nvisibility: public\n---\n\n# Bare — Policy\n\n## Rules\n\nx\n",
     );
     let broken = repo.commit("broken");
+    let published = published_tree(&env);
+    let published_index = std::fs::read(home(&env).index_file()).unwrap();
 
     let refused = sync(&env, &repo).failure();
     let stdout = text(&refused.get_output().stdout, &[])
@@ -765,8 +783,11 @@ fn a_replaced_publication_that_cannot_be_deleted_does_not_fail_the_sync() {
     assert!(left[0].exists());
 
     assert_eq!(published_commit(&env, "demo"), sha);
-    std::fs::remove_file(repo.path().join("docs/domain/acme/policy/bare.md")).unwrap();
-    let sha = repo.commit("repair");
+    assert_eq!(published_tree(&env), published);
+    assert_eq!(
+        std::fs::read(home(&env).index_file()).unwrap(),
+        published_index
+    );
 
     for dir in walkdir::WalkDir::new(&left[0])
         .into_iter()
@@ -775,15 +796,25 @@ fn a_replaced_publication_that_cannot_be_deleted_does_not_fail_the_sync() {
     {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let removed = sync(&env, &repo).success();
-    insta::assert_snapshot!(text(&removed.get_output().stdout, &[&sha]), @r"
-    published demo at [SHA]
-    notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
+    let removed = sync(&env, &repo).failure();
+    insta::assert_snapshot!(text(&removed.get_output().stdout, &[]), @r"
+    docs/domain/acme/policy/bare.md: frontmatter-description-missing
+    docs/domain/acme/policy/bare.md: structure-section-missing: Enforcement, required by instrukt root rules
+    docs/domain/acme/policy/bare.md: structure-section-missing: Exceptions, required by instrukt root rules
+    docs/domain/acme/policy/bare.md: structure-section-missing: Rationale, required by instrukt root rules
+    docs/domain/acme/policy/bare.md: structure-section-missing: Scope, required by instrukt root rules
     ");
+    assert_eq!(repo.head(), broken);
     assert_eq!(published_commit(&env, "demo"), sha);
+    assert_eq!(published_tree(&env), published);
+    assert_eq!(
+        std::fs::read(home(&env).index_file()).unwrap(),
+        published_index
+    );
     assert!(leftovers().is_empty(), "the next sync removes the leftover");
 }
 
+// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB7
 #[cfg(unix)]
 #[test]
 fn a_linked_later_output_is_replaced_by_the_file() {
@@ -816,11 +847,17 @@ fn a_linked_later_output_is_replaced_by_the_file() {
             .is_file()
     );
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), elsewhere_text);
-    assert!(
-        env.instrukt_home()
-            .join("docs/acme/policy/later.md")
-            .is_file()
+    let fingerprint = EvalFingerprint::current(&home(&env)).unwrap().unwrap();
+    assert_eq!(fingerprint.commit.as_str(), sha);
+    assert_eq!(
+        EvalFingerprint::for_commit(&home(&env), &fingerprint.commit).unwrap(),
+        Some(fingerprint)
     );
+    assert_eq!(
+        std::fs::read_to_string(env.instrukt_home().join("docs/acme/policy/later.md")).unwrap(),
+        repo.read("docs/domain/acme/policy/later.md")
+    );
+    assert!(ids(&index(&env)).contains(&"acme/policy/later"));
     assert_eq!(published_commit(&env, "demo"), sha);
 }
 
