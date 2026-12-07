@@ -80,6 +80,22 @@ pub struct CollaboratorRole {
     pub is_bot: bool,
 }
 
+/// Whether `role` for `login` holds project-owner standing: a non-bot
+/// repository admin, or a non-bot collaborator with write access listed in
+/// `github.approvers` (`github-record`, `approvals`).
+pub(crate) fn is_project_owner(
+    role: &CollaboratorRole,
+    login: &str,
+    configured_approvers: &[String],
+) -> bool {
+    !role.is_bot
+        && (role.permission.is_admin()
+            || (role.permission.can_write()
+                && configured_approvers
+                    .iter()
+                    .any(|approver| approver.eq_ignore_ascii_case(login))))
+}
+
 /// One writer (original author or editor) recorded in GitHub's edit history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentWriter {
@@ -942,5 +958,40 @@ mod tests {
         .unwrap();
         assert!(!same_name_user.is_bot);
         assert_eq!(same_name_user.login, "instruktai");
+    }
+
+    #[test]
+    fn is_project_owner_admits_only_non_bot_admins_or_listed_write_approvers() {
+        let approvers = vec!["Bob".to_owned(), "Reader".to_owned()];
+        let role = |login: &str, permission: RepoPermission, is_bot: bool| CollaboratorRole {
+            login: login.to_owned(),
+            permission,
+            is_bot,
+        };
+        assert!(is_project_owner(
+            &role("alice", RepoPermission::Admin, false),
+            "alice",
+            &approvers
+        ));
+        assert!(is_project_owner(
+            &role("bob", RepoPermission::Write, false),
+            "bob",
+            &approvers
+        ));
+        assert!(!is_project_owner(
+            &role("reader", RepoPermission::Read, false),
+            "reader",
+            &approvers
+        ));
+        assert!(!is_project_owner(
+            &role("carol", RepoPermission::Write, false),
+            "carol",
+            &approvers
+        ));
+        assert!(!is_project_owner(
+            &role("bot[bot]", RepoPermission::Admin, true),
+            "bot[bot]",
+            &approvers
+        ));
     }
 }

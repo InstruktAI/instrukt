@@ -319,11 +319,25 @@ struct StampArgs {
     /// Approval of the current task plan, with `--by` (or `--carry-from`).
     #[arg(long)]
     task_approved: bool,
+    /// Human sign-off of the current preparation for an irreversible todo,
+    /// with `--by human` or `--github-comment <comment-key>`.
+    #[arg(long)]
+    irreversible_sign_off: bool,
+    /// Record whether the todo crosses a one-way door (`true` or `false`),
+    /// with `--reason`.
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolValueParser::new(),
+        value_name = "true|false",
+        requires = "reason"
+    )]
+    irreversible: Option<bool>,
     /// Carry the approval stamp with this number (`todo show` numbers
     /// stamps) to the current evidence.
     #[arg(long, value_name = "STAMP", conflicts_with = "by")]
     carry_from: Option<u64>,
-    /// Who approved: a human, the only approver of either gate.
+    /// Who approved: a human, the only approver of any human gate.
     #[arg(long, value_name = "human")]
     by: Option<ByArg>,
     /// The session the approval was stated in (`<runtime>:<id>`).
@@ -337,13 +351,13 @@ struct StampArgs {
         conflicts_with_all = ["by", "session", "carry_from"]
     )]
     github_comment: Option<String>,
-    /// Record changes requested on a human approval gate (`prd` or `task`),
-    /// bound to `--github-comment <comment-key>`.
+    /// Record changes requested on a human approval gate (`prd`, `task`, or
+    /// `irreversibility`), bound to `--github-comment <comment-key>`.
     #[arg(
         long,
-        value_name = "prd|task",
+        value_name = "prd|task|irreversibility",
         requires = "github_comment",
-        conflicts_with_all = ["prd_approved", "task_approved", "by", "session", "carry_from"]
+        conflicts_with_all = ["prd_approved", "task_approved", "irreversible_sign_off", "by", "session", "carry_from"]
     )]
     request_changes: Option<GateArg>,
     /// Optional evidence digest (or prefix) currency guard for `--github-comment`.
@@ -500,6 +514,7 @@ enum ByArg {
 enum GateArg {
     Prd,
     Task,
+    Irreversibility,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -998,6 +1013,7 @@ fn github_comment_stamp_request(
     if args.verdict.is_some()
         || args.phase.is_some()
         || args.commit.is_some()
+        || args.irreversible.is_some()
         || args.intent_checked
         || args.kickback
         || args.architecture_skipped.is_some()
@@ -1015,7 +1031,7 @@ fn github_comment_stamp_request(
         || args.reason.is_some()
     {
         bail!(
-            "`--github-comment` goes only with `--prd-approved`, `--task-approved`, or `--request-changes <prd|task>` (and optional `--digest`); GitHub approvals retain the owner's comment words from GitHub, not `--reason`"
+            "`--github-comment` goes only with `--prd-approved`, `--task-approved`, `--irreversible-sign-off`, or `--request-changes <prd|task|irreversibility>` (and optional `--digest`); GitHub approvals retain the owner's comment words from GitHub, not `--reason`"
         );
     }
     let mut kinds = Vec::new();
@@ -1025,10 +1041,14 @@ fn github_comment_stamp_request(
     if args.task_approved {
         kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Task));
     }
+    if args.irreversible_sign_off {
+        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Irreversibility));
+    }
     if let Some(gate) = args.request_changes {
         kinds.push(GitHubDecisionKind::RequestChanges(match gate {
             GateArg::Prd => ApprovalGate::Prd,
             GateArg::Task => ApprovalGate::Task,
+            GateArg::Irreversibility => ApprovalGate::Irreversibility,
         }));
     }
     match kinds.len() {
@@ -1039,7 +1059,7 @@ fn github_comment_stamp_request(
             comment_digest_prefix: args.comment_digest.clone(),
         }),
         0 => bail!(
-            "`--github-comment` requires `--prd-approved`, `--task-approved`, or `--request-changes <prd|task>`"
+            "`--github-comment` requires `--prd-approved`, `--task-approved`, `--irreversible-sign-off`, or `--request-changes <prd|task|irreversibility>`"
         ),
         _ => bail!("one stamp records one fact; name a single gate decision"),
     }
@@ -1056,6 +1076,7 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
     for (set, gate) in [
         (args.prd_approved, ApprovalGate::Prd),
         (args.task_approved, ApprovalGate::Task),
+        (args.irreversible_sign_off, ApprovalGate::Irreversibility),
     ] {
         if !set {
             continue;
@@ -1076,9 +1097,17 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
         });
     }
     if (args.carry_from.is_some() || args.by.is_some())
-        && !(args.prd_approved || args.task_approved)
+        && !(args.prd_approved || args.task_approved || args.irreversible_sign_off)
     {
-        bail!("`--by` and `--carry-from` go with `--prd-approved` or `--task-approved`");
+        bail!(
+            "`--by` and `--carry-from` go with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
+        );
+    }
+    if let Some(irreversible) = args.irreversible {
+        forms.push(StampRequest::Irreversibility {
+            irreversible,
+            reason: reason(),
+        });
     }
     if args.intent_checked {
         forms.push(StampRequest::IntentChecked {
@@ -1156,9 +1185,11 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
     if args.occurrence.is_some() && !(args.task_firing_started || args.task_outcome.is_some()) {
         bail!("`--occurrence` names the occurrence of `--task-firing-started` or `--task-outcome`");
     }
-    if args.session.is_some() && !(args.prd_approved || args.task_approved) {
+    if args.session.is_some()
+        && !(args.prd_approved || args.task_approved || args.irreversible_sign_off)
+    {
         bail!(
-            "`--session` names the session an approval was stated in; it goes with `--prd-approved` or `--task-approved`"
+            "`--session` names the session an approval was stated in; it goes with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
         );
     }
     match forms.len() {
@@ -1562,6 +1593,40 @@ fn render_view(
             if !open_findings.is_empty() {
                 extras.push(format!("open findings: {}", open_findings.join(", ")));
             }
+            if let Some(irr) = &ledger.irreversibility {
+                extras.push(format!(
+                    "irreversible: {} ({}; by {} #{})",
+                    irr.irreversible, irr.reason, irr.by, irr.sequence
+                ));
+            }
+            match &ledger.gates.irreversibility_sign_off {
+                instrukt_todos::workflow::ApprovalStatus::NotRequired => {}
+                instrukt_todos::workflow::ApprovalStatus::Pending {
+                    approver,
+                    target_digest: Some(target_digest),
+                } => {
+                    extras.push(format!(
+                        "irreversibility sign-off: pending {approver} approval ({target_digest})"
+                    ));
+                }
+                instrukt_todos::workflow::ApprovalStatus::Pending {
+                    approver,
+                    target_digest: None,
+                } => {
+                    extras.push(format!(
+                        "irreversibility sign-off: pending {approver} approval"
+                    ));
+                }
+                instrukt_todos::workflow::ApprovalStatus::Approved { by, target_digest } => {
+                    let who = match by {
+                        ApprovedBy::Human => "human",
+                        ApprovedBy::Peer => "peer",
+                    };
+                    extras.push(format!(
+                        "irreversibility sign-off: approved by {who} ({target_digest})"
+                    ));
+                }
+            }
             if !extras.is_empty() {
                 text.push_str(&(extras.join("\n") + "\n"));
             }
@@ -1645,11 +1710,13 @@ fn fact(fact: &StampFact) -> String {
             decision_words,
             source_comment_url,
             writers,
+            source_action,
         } => format!(
-            "{} approved by {} — {target}{}{}{}{}{}",
+            "{} approved by {} — {target}{}{}{}{}{}{}",
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
+                ApprovalGate::Irreversibility => "irreversibility",
             },
             match by {
                 ApprovedBy::Human => "a human",
@@ -1662,6 +1729,13 @@ fn fact(fact: &StampFact) -> String {
             source_comment_url
                 .as_ref()
                 .map(|u| format!(", source {u}"))
+                .unwrap_or_default(),
+            source_action
+                .as_ref()
+                .map(|a| format!(
+                    ", action #{}#{} ({} {})",
+                    a.issue, a.action_id, a.label, a.event
+                ))
                 .unwrap_or_default(),
             writers
                 .as_ref()
@@ -1798,6 +1872,7 @@ fn fact(fact: &StampFact) -> String {
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
+                ApprovalGate::Irreversibility => "irreversibility",
             },
             target
                 .as_ref()
@@ -1821,6 +1896,13 @@ fn fact(fact: &StampFact) -> String {
             Some(plan) => format!("work gate released — plan {plan}"),
             None => "work gate released — fast track".to_owned(),
         },
+        StampFact::Irreversibility {
+            irreversible,
+            reason,
+        } => format!("irreversible: {irreversible} — {reason}"),
+        StampFact::IrreversibilityWait { target } => {
+            format!("irreversibility wait — preparation {target}")
+        }
     }
 }
 

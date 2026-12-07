@@ -2,12 +2,12 @@
 
 ## 0.1.0
 
-### Pull-request co-review, owner gate, and GitHub App permission updates (schema v52)
+### Pull-request co-review, owner gate, and GitHub App permission updates (schema v53)
 
 Pull-request co-review observation, reviewer replies (`instrukt review reply`),
 on-demand admitted input reading (`instrukt review read`), pre-merge verdict
 revisions, and pull-request owner gates (`review.owner_approval`) add four
-tables to `state/instrukt.db` at schema version `52` (`review_gates`,
+tables to `state/instrukt.db` at schema version `53` (`review_gates`,
 `review_owner_approvals`, `review_pull_heads`, and `review_input_cursors`) and
 expand the GitHub App repository permissions required for review observation
 and publication (`project/instrukt/spec/feature/work/github-apps`).
@@ -18,7 +18,7 @@ Complete these steps in order for each serving host and opted-in repository:
    Install the published release binary through the installer and run
    `instrukt install`. `instrukt install` writes a pre-migration backup under
    `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
-   forward to schema version `52`, and restarts the runner service onto the new
+   forward to schema version `53`, and restarts the runner service onto the new
    binary.
 2. **Add newly required repository permissions to your GitHub Apps.**
    - **Reviewer App** (configured under `roles.build-reviewer.github_app` /

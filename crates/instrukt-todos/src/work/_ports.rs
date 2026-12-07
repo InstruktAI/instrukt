@@ -1387,7 +1387,7 @@ mod tests {
     fn waits(evidence: &TodoEvidence) -> bool {
         let shown = ShownStatus::of(evidence.status, evidence.hold.is_some());
         let Ok(waits) = waits_on_person(shown, || {
-            Ok::<_, Infallible>(waiting_for_human_approval(evidence))
+            Ok::<_, Infallible>(waiting_for_human_approval(evidence, false))
         });
         waits
     }

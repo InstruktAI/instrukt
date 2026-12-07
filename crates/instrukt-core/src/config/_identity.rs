@@ -287,14 +287,14 @@ mod tests {
     #[test]
     fn a_company_repository_without_identity_is_a_finding_against_identity_keys() {
         let found = findings(&value(
-            "schema_version: 8\nproject: company-acme\ncompany_repository: true\n",
+            "schema_version: 9\nproject: company-acme\ncompany_repository: true\n",
         ));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].key, "company_name");
         assert_eq!(found[0].kind, FindingKind::NoCompanyIdentity);
 
         let bad_slug = findings(&value(
-            "schema_version: 8\nproject: acme\ncompany_repository: true\ncompany_name: Acme\n",
+            "schema_version: 9\nproject: acme\ncompany_repository: true\ncompany_name: Acme\n",
         ));
         assert_eq!(bad_slug.len(), 1);
         assert_eq!(bad_slug[0].key, "project");

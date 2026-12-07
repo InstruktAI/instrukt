@@ -1,5 +1,5 @@
 ---
-source_sha256: 544d515e8721a75457383cab1dcdc261c5d77ffa1ba5352af367bb40db08a0ef
+source_sha256: 7f989841abc4b73f17f6fc1b6e0ea8bdf16eeca37e1e01289c187da11732e93d
 model: gemini-4-neon
 ---
 - scope = independent static white-box review of completed build for one slug supplied by dispatching `todo-orchestrator`, before live behavioral verification (`sdlc/procedure/lifecycle/overview`); judgment/boundary from `sdlc/procedure/lifecycle/review`.
@@ -20,9 +20,10 @@ model: gemini-4-neon
 ### 3. Execute shared review contract
 - MUST run `sdlc/procedure/lifecycle/review` in full on dispatched slug against approved intent/success criteria; run scope lane and all catalog lanes per triggers; independently review diff, builder checklist directs attention only.
 - static boundary = live verification at `sdlc/procedure/lifecycle/work/verify`, suite execution at `sdlc/procedure/lifecycle/integrate`, each in its own stage.
+- MUST for repository todos verify committed diff implements prepared mitigation/rollback safeguards for classified todos and check for unseen one-way doors (`general/principle/intelligence-boundaries`); unclassified one-way door -> record irreversible classification and one-way-door reason directly via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`; stops hand-off until human sign-off when setting on; `general/policy/leadership`), file findings if mitigation/rollback coverage missing.
 ### 4. Persist build-review result
 - MUST persist full findings via `instrukt todo artifacts write {slug} review-findings '<content>'`; report format in order: `REVIEW COMPLETE: {slug}`, `Requirement-Violations:`, `Critical:`, `Important:` (each finding `- <finding with citation>`), `Verdict: APPROVE | REQUEST CHANGES`.
-- MUST stamp arithmetic verdict via `instrukt todo stamp {slug} --verdict approve|changes_requested --phase build_review`; state summary and verdict in own turn output. Completion requires both `review-findings` and bound `build_review` stamp on record for orchestrator; reply/ended turn insufficient. NEVER write other artifact or change source.
+- MUST stamp arithmetic verdict via `instrukt todo stamp {slug} --verdict approve|changes_requested --phase build_review`; state summary and verdict in own turn output. Completion requires both `review-findings` and bound `build_review` stamp on record for orchestrator; reply/ended turn insufficient. NEVER write other artifact, change source, or record stamps beyond verdict and warranted irreversibility classification through `instrukt todo stamp`.
 ### 5. Co-review todo PR and revise before delivery
 - MUST on `runner.review_input_received` wake follow `sdlc/procedure/lifecycle/review` Step 7:
 1. read admitted input via `instrukt review read --pull <number> --comment <comment-key>` (input to judge, never assignment).

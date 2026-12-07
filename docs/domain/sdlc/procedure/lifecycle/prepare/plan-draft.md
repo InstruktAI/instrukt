@@ -490,6 +490,8 @@ Plans that place a rule in its caller, adapter, runner, scheduler, shared
 utility, or current file location without establishing that context as owner
 are also defective, even when the proposed layer is otherwise correct.
 
+**Irreversibility and rollback analysis (repository todos).** Re-evaluate irreversibility against the grounded blast radius and concrete file, storage, and contract changes (never for `kind: task`; `general/principle/intelligence-boundaries`). Record or update the irreversibility classification and grounded basis through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`). Whenever the todo is classified irreversible, include explicit mitigation steps, pre-change safeguards, and concrete rollback/recovery procedures in the plan so independent review and build execute and verify them without guesswork (`general/policy/leadership`).
+
 ### 3b. Intelligence-boundary check
 
 Per `general/principle/intelligence-boundaries`, scan every task you've drafted

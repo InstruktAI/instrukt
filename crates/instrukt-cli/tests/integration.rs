@@ -82,6 +82,8 @@ mod inspection_status;
 mod integration_gate;
 #[path = "cases/interpolation.rs"]
 mod interpolation;
+#[path = "cases/irreversible-work-sign-off.rs"]
+mod irreversible_work_sign_off;
 #[path = "cases/known-issue-suppression.rs"]
 mod known_issue_suppression;
 #[path = "cases/layered-configuration.rs"]
