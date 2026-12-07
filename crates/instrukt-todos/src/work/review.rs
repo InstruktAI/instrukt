@@ -6,6 +6,8 @@
 
 mod _admission;
 mod _candidate;
+pub(crate) mod _coreview;
+pub(crate) mod _coreview_store;
 mod _moment;
 mod _publication;
 mod _recognition;
@@ -21,6 +23,16 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 
+pub use _coreview::{
+    CoreviewObservation, ObservedPull, OwnerApproveMode, OwnerApproveRequest, PendingCoreviewInput,
+    PendingCoreviewSurface, ReadContextEntry, ReadCoreviewItem, ReviewReadResult,
+    ReviewReplyOutcome, ReviewReplyRequest, confirm_coreview_handovers,
+    observe_pull_coreview_for_project, read_review_inputs, record_owner_approval, reply_review,
+};
+pub use _coreview_store::{
+    GateCause, OwnerApprovalRecord, OwnerApprovalSourceKind, PullHeadRecord, ReviewGateRecord,
+    head_lacks_owner_approval,
+};
 pub use _moment::Moment;
 #[cfg(test)]
 pub(crate) use _publication::BODY_LIMIT;
@@ -917,6 +929,9 @@ pub struct Exported {
     pub verdicts: usize,
     pub exemptions: usize,
     pub derived: usize,
+    pub gates: usize,
+    pub owner_approvals: usize,
+    pub pull_heads: usize,
 }
 
 /// Writes one snapshot of `project`'s review evidence that stands here to
@@ -925,11 +940,12 @@ pub struct Exported {
 /// `state/writer.lock`.
 pub fn export(
     home: &Home,
-    project: &ProjectSlug,
+    project: &ReviewProject,
     to: &Path,
     now: Timestamp,
 ) -> Result<Exported, ReviewError> {
-    let derived = standing_derived(home, project)?
+    let slug = &project.slug;
+    let derived = standing_derived(home, slug)?
         .into_iter()
         .map(|approval| _transfer::ExportedDerived {
             candidate: approval.candidate.to_string(),
@@ -939,11 +955,33 @@ pub fn export(
             moment: approval.moment.text(),
         })
         .collect();
+    // Filter merged `review_pull_heads` via Git strictly outside `state/writer.lock`.
+    let canonical = project.canonical()?;
+    let merged_heads: BTreeSet<CommitSha> = match _store::reader(home)? {
+        Some(conn) => {
+            let mut merged = BTreeSet::new();
+            for row in _coreview_store::load_pull_heads(&conn, slug)? {
+                if project.holds(&row.head_commit)?
+                    && project.contains(row.head_commit.as_str(), &canonical)?
+                {
+                    merged.insert(row.head_commit);
+                }
+            }
+            merged
+        }
+        None => BTreeSet::new(),
+    };
     let mut db = _store::open(home)?;
-    let standing = _store::standing(db.conn(), project)?;
-    let exemptions = _store::exemptions(db.conn(), project)?;
+    let standing = _store::standing(db.conn(), slug)?;
+    let exemptions = _store::exemptions(db.conn(), slug)?;
+    let gates = _coreview_store::load_gates(db.conn(), slug)?;
+    let owner_approvals = _coreview_store::load_owner_approvals(db.conn(), slug)?;
+    let pull_heads: Vec<_> = _coreview_store::load_pull_heads(db.conn(), slug)?
+        .into_iter()
+        .filter(|row| !merged_heads.contains(&row.head_commit))
+        .collect();
     let export = _transfer::Export {
-        project: project.to_string(),
+        project: slug.to_string(),
         computer: instrukt_core::machine::machine_id(home)?.to_string(),
         written_at: now.to_string(),
         verdicts: standing
@@ -980,6 +1018,47 @@ pub fn export(
             })
             .collect(),
         derived,
+        gates: gates
+            .iter()
+            .map(|gate| _transfer::ExportedGate {
+                pull_request: gate.pull_request,
+                cause: gate.cause.as_str().to_owned(),
+                asked_by: gate.asked_by.as_ref().map(ToString::to_string),
+                owner_actor: gate.owner_actor.clone(),
+                source_ref: gate.source_ref.clone(),
+                head_commit: gate.head_commit.to_string(),
+                involved_at: gate.involved_at.to_string(),
+                todo_id: gate.todo_id.clone(),
+            })
+            .collect(),
+        owner_approvals: owner_approvals
+            .iter()
+            .map(|approval| _transfer::ExportedOwnerApproval {
+                pull_request: approval.pull_request,
+                head_commit: approval.head_commit.to_string(),
+                owner_actor: approval.owner_actor.clone(),
+                source_kind: approval.source_kind.as_str().to_owned(),
+                source_ref: approval.source_ref.clone(),
+                source_url: approval.source_url.clone(),
+                writers: approval.writers.clone(),
+                decision_words: approval.decision_words.clone(),
+                carried_from_head: approval.carried_from_head.as_ref().map(ToString::to_string),
+                carried_by_session: approval
+                    .carried_by_session
+                    .as_ref()
+                    .map(ToString::to_string),
+                recorded_at: approval.recorded_at.to_string(),
+            })
+            .collect(),
+        pull_heads: pull_heads
+            .iter()
+            .map(|head| _transfer::ExportedPullHead {
+                pull_request: head.pull_request,
+                head_commit: head.head_commit.to_string(),
+                todo_id: head.todo_id.clone(),
+                observed_at: head.observed_at.to_string(),
+            })
+            .collect(),
     };
     let (text, digest) =
         _transfer::write(&export).map_err(|error| ReviewError::Record(error.to_string()))?;
@@ -997,13 +1076,16 @@ pub fn export(
             ))
         })?;
     }
-    db.write(|tx| _store::hand_off(tx, project, &digest, now))?;
-    tracing::info!(event = "review_evidence_exported", project = %project, export = %digest, verdicts = export.verdicts.len());
+    db.write(|tx| _store::hand_off(tx, slug, &digest, now))?;
+    tracing::info!(event = "review_evidence_exported", project = %slug, export = %digest, verdicts = export.verdicts.len(), gates = export.gates.len(), owner_approvals = export.owner_approvals.len(), pull_heads = export.pull_heads.len());
     Ok(Exported {
         digest,
         verdicts: export.verdicts.len(),
         exemptions: export.exemptions.len(),
         derived: export.derived.len(),
+        gates: export.gates.len(),
+        owner_approvals: export.owner_approvals.len(),
+        pull_heads: export.pull_heads.len(),
     })
 }
 
@@ -1116,6 +1198,111 @@ pub fn import(
         .iter()
         .map(|approval| derived_of_export(approval, now))
         .collect::<Result<Vec<_>, ReviewError>>()?;
+    let gates = export
+        .gates
+        .iter()
+        .map(|gate| {
+            Ok(ReviewGateRecord {
+                pull_request: gate.pull_request,
+                cause: GateCause::parse(&gate.cause).ok_or_else(|| {
+                    refused(format!(
+                        "the export's gate for PR #{} has an unreadable cause",
+                        gate.pull_request
+                    ))
+                })?,
+                asked_by: gate
+                    .asked_by
+                    .as_deref()
+                    .map(SessionRef::parse)
+                    .transpose()
+                    .map_err(|_| {
+                        refused("the export's gate names an unreadable asked_by session")
+                    })?,
+                owner_actor: gate.owner_actor.clone(),
+                source_ref: gate.source_ref.clone(),
+                head_commit: CommitSha::parse(&gate.head_commit).map_err(|_| {
+                    refused(format!(
+                        "the export's gate for PR #{} names an unreadable commit",
+                        gate.pull_request
+                    ))
+                })?,
+                involved_at: gate
+                    .involved_at
+                    .parse()
+                    .map_err(|_| refused("the export's gate has an unreadable timestamp"))?,
+                todo_id: gate.todo_id.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, ReviewError>>()?;
+    let owner_approvals = export
+        .owner_approvals
+        .iter()
+        .map(|approval| {
+            Ok(OwnerApprovalRecord {
+                pull_request: approval.pull_request,
+                head_commit: CommitSha::parse(&approval.head_commit).map_err(|_| {
+                    refused(format!(
+                        "the export's owner approval for PR #{} names an unreadable commit",
+                        approval.pull_request
+                    ))
+                })?,
+                owner_actor: approval.owner_actor.clone(),
+                source_kind: OwnerApprovalSourceKind::parse(&approval.source_kind).ok_or_else(
+                    || {
+                        refused(format!(
+                            "the export's owner approval for PR #{} has an unreadable source_kind",
+                            approval.pull_request
+                        ))
+                    },
+                )?,
+                source_ref: approval.source_ref.clone(),
+                source_url: approval.source_url.clone(),
+                writers: approval.writers.clone(),
+                decision_words: approval.decision_words.clone(),
+                carried_from_head: approval
+                    .carried_from_head
+                    .as_deref()
+                    .map(CommitSha::parse)
+                    .transpose()
+                    .map_err(|_| {
+                        refused("the export's owner approval names an unreadable carried_from_head")
+                    })?,
+                carried_by_session: approval
+                    .carried_by_session
+                    .as_deref()
+                    .map(SessionRef::parse)
+                    .transpose()
+                    .map_err(|_| {
+                        refused(
+                            "the export's owner approval names an unreadable carried_by_session",
+                        )
+                    })?,
+                recorded_at: approval.recorded_at.parse().map_err(|_| {
+                    refused("the export's owner approval has an unreadable timestamp")
+                })?,
+            })
+        })
+        .collect::<Result<Vec<_>, ReviewError>>()?;
+    let pull_heads = export
+        .pull_heads
+        .iter()
+        .map(|head| {
+            Ok(PullHeadRecord {
+                pull_request: head.pull_request,
+                head_commit: CommitSha::parse(&head.head_commit).map_err(|_| {
+                    refused(format!(
+                        "the export's pull head for PR #{} names an unreadable commit",
+                        head.pull_request
+                    ))
+                })?,
+                todo_id: head.todo_id.clone(),
+                observed_at: head
+                    .observed_at
+                    .parse()
+                    .map_err(|_| refused("the export's pull head has an unreadable timestamp"))?,
+            })
+        })
+        .collect::<Result<Vec<_>, ReviewError>>()?;
     let mut db = _store::open(home)?;
     let imported = db.write(|tx| {
         let mut done = Imported::default();
@@ -1209,6 +1396,15 @@ pub fn import(
         }
         for approval in &approvals {
             _store::import_approval(tx, project, approval)?;
+        }
+        for gate in &gates {
+            _coreview_store::upsert_gate(tx, project, gate)?;
+        }
+        for approval in &owner_approvals {
+            _coreview_store::upsert_owner_approval(tx, project, approval)?;
+        }
+        for head in &pull_heads {
+            _coreview_store::upsert_pull_head(tx, project, head)?;
         }
         Ok::<_, ReviewError>(done)
     })?;
@@ -1415,10 +1611,10 @@ mod tests {
     }
 
     /// Exports `project` from `from` and imports the file into `to`.
-    fn transfer(from: &Home, to: &Home, project: &ProjectSlug, now: Timestamp) -> PathBuf {
+    fn transfer(from: &Home, to: &Home, project: &ReviewProject, now: Timestamp) -> PathBuf {
         let file = from.root().join("export.json");
         export(from, project, &file, now).unwrap();
-        import(to, project, &file, None, now).unwrap();
+        import(to, &project.slug, &file, None, now).unwrap();
         file
     }
 
@@ -1434,7 +1630,7 @@ mod tests {
         db.write(|tx| _store::record_derived(tx, project, &tick_derived(&candidate, now)))
             .unwrap();
         drop(db);
-        transfer(&exporter, &fixture.home, project, now);
+        transfer(&exporter, &fixture.home, &fixture.project, now);
 
         let brought = derived_approval(&fixture.home, project, &candidate)
             .unwrap()
@@ -1447,7 +1643,9 @@ mod tests {
         );
         let again = fixture.home.root().join("again.json");
         assert_eq!(
-            export(&fixture.home, project, &again, now).unwrap().derived,
+            export(&fixture.home, &fixture.project, &again, now)
+                .unwrap()
+                .derived,
             1
         );
 
@@ -1466,7 +1664,9 @@ mod tests {
         assert!(standing_derived(&fixture.home, project).unwrap().is_empty());
         let last = fixture.home.root().join("last.json");
         assert_eq!(
-            export(&fixture.home, project, &last, now).unwrap().derived,
+            export(&fixture.home, &fixture.project, &last, now)
+                .unwrap()
+                .derived,
             0
         );
     }
@@ -1489,6 +1689,9 @@ mod tests {
                 name: ContentDigest::of("something else").to_string(),
                 moment: Moment::decided(now, None).text(),
             }],
+            gates: Vec::new(),
+            owner_approvals: Vec::new(),
+            pull_heads: Vec::new(),
         };
         let (text, _) = _transfer::write(&export).unwrap();
         let file = fixture.home.root().join("bad.json");
@@ -1500,6 +1703,106 @@ mod tests {
         assert_eq!(
             derived_approval(&fixture.home, project, &sha('c')).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn export_and_import_carry_authoritative_coreview_state_and_exclude_merged_heads_and_cursors() {
+        let fixture = fixture();
+        let slug = &fixture.project.slug;
+        let main_head =
+            CommitSha::parse(&git(&fixture.project.root, &["rev-parse", "main"])).unwrap();
+        let unmerged_head = fixture.side.clone();
+        let exporter = Home::at_user_home(fixture._dir.path().join("exporter-coreview"));
+        std::fs::create_dir_all(exporter.root()).unwrap();
+        let now = at("2026-12-06T10:00:00Z");
+
+        let gate = ReviewGateRecord {
+            pull_request: 77,
+            cause: GateCause::OwnerAsked,
+            asked_by: Some(SessionRef::parse("t3:rev-1").unwrap()),
+            owner_actor: None,
+            source_ref: "issue-comment:100".into(),
+            head_commit: unmerged_head.clone(),
+            involved_at: now,
+            todo_id: Some("todo-77".into()),
+        };
+        let approval = OwnerApprovalRecord {
+            pull_request: 77,
+            head_commit: unmerged_head.clone(),
+            owner_actor: r#"{"login":"alice"}"#.into(),
+            source_kind: OwnerApprovalSourceKind::NativeReview,
+            source_ref: "pr-review:200".into(),
+            source_url: "https://github.test/acme/demo/pull/77#pullrequestreview-200".into(),
+            writers: vec!["alice".into()],
+            decision_words: "LGTM".into(),
+            carried_from_head: None,
+            carried_by_session: None,
+            recorded_at: now,
+        };
+        let mut db = _store::open(&exporter).unwrap();
+        db.write(|tx| {
+            _coreview_store::upsert_gate(tx, slug, &gate)?;
+            _coreview_store::upsert_owner_approval(tx, slug, &approval)?;
+            _coreview_store::upsert_pull_head(
+                tx,
+                slug,
+                &PullHeadRecord {
+                    pull_request: 77,
+                    head_commit: unmerged_head.clone(),
+                    todo_id: Some("todo-77".into()),
+                    observed_at: now,
+                },
+            )?;
+            _coreview_store::upsert_pull_head(
+                tx,
+                slug,
+                &PullHeadRecord {
+                    pull_request: 77,
+                    head_commit: main_head.clone(),
+                    todo_id: None,
+                    observed_at: now,
+                },
+            )?;
+            _coreview_store::advance_input_cursor(
+                tx,
+                slug,
+                77,
+                "surface:pr_reviews",
+                "pr-review:200",
+                "2026-12-06T10:00:00Z",
+            )?;
+            Ok::<_, ReviewError>(())
+        })
+        .unwrap();
+        drop(db);
+
+        let file = exporter.root().join("coreview-export.json");
+        let exported = export(&exporter, &fixture.project, &file, now).unwrap();
+        assert_eq!(exported.gates, 1);
+        assert_eq!(exported.owner_approvals, 1);
+        assert_eq!(
+            exported.pull_heads, 1,
+            "merged canonical commit must be excluded from exported pull_heads"
+        );
+        import(&fixture.home, slug, &file, None, now).unwrap();
+
+        let conn = _store::reader(&fixture.home).unwrap().unwrap();
+        assert_eq!(
+            _coreview_store::load_gate(&conn, slug, 77).unwrap(),
+            Some(gate)
+        );
+        assert_eq!(
+            _coreview_store::load_owner_approval(&conn, slug, 77, &unmerged_head).unwrap(),
+            Some(approval)
+        );
+        let imported_heads = _coreview_store::load_pull_heads(&conn, slug).unwrap();
+        assert_eq!(imported_heads.len(), 1);
+        assert_eq!(imported_heads[0].head_commit, unmerged_head);
+        assert_eq!(
+            _coreview_store::load_input_cursor(&conn, slug, 77, "surface:pr_reviews").unwrap(),
+            None,
+            "review_input_cursors is external bookkeeping and must never be exported or imported"
         );
     }
 

@@ -201,6 +201,35 @@ impl GitHubAccess {
             clock,
         )
     }
+    pub(crate) fn review_read_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        let clock = Clock::starting(clock());
+        self.with_apps(|apps| {
+            let credential = apps.issue(repository, None, Operation::ReviewRead, clock)?;
+            Ok(
+                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
+                    .with_gate(apps.gate.clone()),
+            )
+        })
+    }
+    pub(crate) fn review_reply_client(
+        &self,
+        repository: &str,
+        role: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        self.role_client(repository, role, Operation::ReviewReply, clock)
+    }
+    pub(crate) fn role_selects_reviewer(&self, role: &str) -> Result<bool, AppError> {
+        let identity = self.load_identity()?;
+        Ok(identity.selected(Some(role)).app_id
+            == identity
+                .selected(Some(instrukt_core::config::REVIEW_ROLE))
+                .app_id)
+    }
     pub(crate) fn proposal_client(
         &self,
         repository: &str,
@@ -213,7 +242,7 @@ impl GitHubAccess {
             clock,
         )
     }
-    fn role_client(
+    pub(crate) fn role_client(
         &self,
         repository: &str,
         role: &str,

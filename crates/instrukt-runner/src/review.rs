@@ -24,6 +24,7 @@ use crate::interfaces::{AutomaticReview, ProjectRef};
 use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
+pub use _presence::RuntimePresence;
 pub use _proposals::ProposalReports;
 pub use _requests::{Disposition, Request, Standing, observed_red, requests};
 

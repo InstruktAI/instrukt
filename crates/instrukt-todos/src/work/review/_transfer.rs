@@ -19,6 +19,53 @@ pub(super) struct Export {
     pub verdicts: Vec<ExportedVerdict>,
     pub exemptions: Vec<ExportedExemption>,
     pub derived: Vec<ExportedDerived>,
+    #[serde(default)]
+    pub gates: Vec<ExportedGate>,
+    #[serde(default)]
+    pub owner_approvals: Vec<ExportedOwnerApproval>,
+    #[serde(default)]
+    pub pull_heads: Vec<ExportedPullHead>,
+}
+
+/// An exported pull-request owner gate (`review_gates`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExportedGate {
+    pub pull_request: u64,
+    pub cause: String,
+    pub asked_by: Option<String>,
+    pub owner_actor: Option<String>,
+    pub source_ref: String,
+    pub head_commit: String,
+    pub involved_at: String,
+    pub todo_id: Option<String>,
+}
+
+/// An exported pull-request owner approval (`review_owner_approvals`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExportedOwnerApproval {
+    pub pull_request: u64,
+    pub head_commit: String,
+    pub owner_actor: String,
+    pub source_kind: String,
+    pub source_ref: String,
+    pub source_url: String,
+    pub writers: Vec<String>,
+    pub decision_words: String,
+    pub carried_from_head: Option<String>,
+    pub carried_by_session: Option<String>,
+    pub recorded_at: String,
+}
+
+/// An exported unmerged pull-request head association (`review_pull_heads`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExportedPullHead {
+    pub pull_request: u64,
+    pub head_commit: String,
+    pub todo_id: Option<String>,
+    pub observed_at: String,
 }
 
 /// The current version of a head verdict, as it was recorded, with its
@@ -273,6 +320,9 @@ mod tests {
             verdicts: Vec::new(),
             exemptions: Vec::new(),
             derived: Vec::new(),
+            gates: Vec::new(),
+            owner_approvals: Vec::new(),
+            pull_heads: Vec::new(),
         };
         let (text, _) = write(&export).unwrap();
         assert_eq!(read(&text).map(|(e, _)| e), Ok(export));
