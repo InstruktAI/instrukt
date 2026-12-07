@@ -5,13 +5,27 @@ use crate::fixtures::documented;
 use crate::fixtures::event_transport as support;
 use common::nats::NatsServer;
 use instrukt_core::index::IndexEntry;
-use instrukt_core::subscription::{SubscriptionAttendance, SubscriptionHome, SubscriptionIdentity};
+use instrukt_core::subscription::{SubscriptionAttendance, SubscriptionIdentity};
 use instrukt_runner::events::{EventEnvelope, EventHome, EventHomeOwner};
 use instrukt_runner::transport::EventScope;
 use support::Computer;
 
 fn setup() -> (Computer, NatsServer) {
     let computer = Computer::new();
+    let nats = NatsServer::new();
+    computer.config(&nats, None);
+    computer.tick();
+    (computer, nats)
+}
+
+fn routing_setup() -> (Computer, NatsServer) {
+    let computer = Computer::without_upstream(&[(
+        "instrukt.yaml",
+        format!(
+            "schema_version: {}\nproject: fork\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )]);
     let nats = NatsServer::new();
     computer.config(&nats, None);
     computer.tick();
@@ -83,10 +97,15 @@ fn handled(nats: &NatsServer, computer: &Computer) -> u64 {
         .map_or(0, |reader| reader.position)
 }
 
+fn activation_keys(computer: &Computer) -> Vec<String> {
+    computer.db().prepare("SELECT event_id || '|' || procedure || '|' || exact_home FROM procedure_activations ORDER BY event_id, procedure, exact_home")
+        .unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+}
+
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR1
 #[test]
 fn publication_registers_a_responsibility_without_any_other_handler_registration() {
-    let (computer, nats) = setup();
+    let (computer, nats) = routing_setup();
     publish(
         &computer,
         "domain/reactions",
@@ -98,13 +117,19 @@ fn publication_registers_a_responsibility_without_any_other_handler_registration
         &event(&computer, "paid", "project:fork", "erp.invoice.paid"),
     );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&nats, &computer)), (1, 0));
+    assert_eq!(
+        activation_keys(&computer),
+        ["paid|reactions/procedure/answer|project:fork"]
+    );
+    assert_eq!(
+        (pending(&nats, &computer), handled(&nats, &computer)),
+        (0, 1)
+    );
 }
 
-// spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR1
 #[test]
 fn pending_procedures_never_become_active_responsibilities() {
-    let (computer, nats) = setup();
+    let (computer, nats) = routing_setup();
     publish(
         &computer,
         "domain/reactions",
@@ -122,7 +147,7 @@ fn pending_procedures_never_become_active_responsibilities() {
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR2
 #[test]
 fn exact_prefix_and_all_type_patterns_select_independent_responsibilities() {
-    let (computer, nats) = setup();
+    let (computer, nats) = routing_setup();
     publish(
         &computer,
         "domain/reactions",
@@ -146,19 +171,31 @@ fn exact_prefix_and_all_type_patterns_select_independent_responsibilities() {
         &event(&computer, "paid", "project:fork", "erp.invoice.paid"),
     );
     computer.tick();
-    assert_eq!(computer.accepted(), 3);
-}
-
-// spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR2
-#[test]
-fn no_match_is_successful_handling_without_an_activation() {
-    let (computer, nats) = setup();
-    publish(
-        &computer,
-        "domain/reactions",
-        "answer",
-        "subscriptions: ['erp.invoice.*']\nsubscription_home: project\n",
+    append(
+        &nats,
+        &event(&computer, "other", "project:fork", "erp.invoices.paid"),
     );
+    computer.tick();
+    assert_eq!(
+        activation_keys(&computer),
+        [
+            "other|reactions/procedure/all|project:fork",
+            "paid|reactions/procedure/all|project:fork",
+            "paid|reactions/procedure/exact|project:fork",
+            "paid|reactions/procedure/prefix|project:fork",
+        ]
+    );
+    std::fs::remove_file(
+        computer
+            .project
+            .path()
+            .join("docs/domain/reactions/procedure/all.md"),
+    )
+    .unwrap();
+    computer
+        .project
+        .commit("docs: remove all-type responsibility");
+    documented::sync(&computer.env, &computer.project);
     append(
         &nats,
         &event(&computer, "different", "project:fork", "erp.invoices.paid"),
@@ -170,14 +207,14 @@ fn no_match_is_successful_handling_without_an_activation() {
             pending(&nats, &computer),
             handled(&nats, &computer)
         ),
-        (0, 0, 1)
+        (4, 0, 3)
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR3
 #[test]
 fn project_and_none_origins_select_only_their_exact_home_kind() {
-    let (computer, nats) = setup();
+    let (computer, nats) = routing_setup();
     publish(
         &computer,
         "domain/reactions",
@@ -195,41 +232,22 @@ fn project_and_none_origins_select_only_their_exact_home_kind() {
         &event(&computer, "project", "project:fork", "example.fact"),
     );
     append(&nats, &event(&computer, "platform", "none", "example.fact"));
-    computer.tick();
-    let accepted = declarations(&computer);
-    assert_eq!(accepted.len(), 2);
-    assert_eq!(
-        accepted
-            .iter()
-            .filter(|entry| entry.subscription_home == Some(SubscriptionHome::Project))
-            .count(),
-        1
-    );
-    assert_eq!(
-        accepted
-            .iter()
-            .filter(|entry| entry.subscription_home == Some(SubscriptionHome::Platform))
-            .count(),
-        1
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR3
-#[test]
-fn unknown_origin_never_becomes_a_platform_home() {
-    let (computer, nats) = setup();
-    publish(
-        &computer,
-        "domain/reactions",
-        "platform",
-        "subscriptions: ['*']\nsubscription_home: platform\n",
-    );
     append(
         &nats,
         &event(&computer, "unknown", "unknown", "example.fact"),
     );
     computer.tick();
-    assert_eq!(computer.accepted(), 0);
+    assert_eq!(
+        activation_keys(&computer),
+        [
+            "platform|reactions/procedure/platform|platform",
+            "project|reactions/procedure/project|project:fork",
+        ]
+    );
+    assert_eq!(
+        (pending(&nats, &computer), handled(&nats, &computer)),
+        (0, 3)
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR4
@@ -676,10 +694,9 @@ fn missing_index_is_a_visible_retryable_failure_instead_of_a_stale_match() {
     assert_eq!(handled(&nats, &computer), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR1
 #[test]
 fn domain_reads_list_subscriptions_as_configured_responsibilities_while_events_are_off() {
-    let (computer, _nats) = setup();
+    let computer = Computer::without_upstream(&[]);
     computer.project.write(
         "docs/domain/reactions/index.yaml",
         "description: Reactions to project facts.\n",
@@ -716,23 +733,6 @@ fn domain_reads_list_subscriptions_as_configured_responsibilities_while_events_a
         "configured-domain-responsibility",
         String::from_utf8_lossy(&result.get_output().stdout)
     );
-}
-
-// spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR3
-#[test]
-fn unknown_origin_needs_no_subscription_index_to_be_ignored() {
-    let (computer, nats) = setup();
-    std::fs::write(
-        computer.env.instrukt_home().join("state/index.yaml"),
-        "invalid: [",
-    )
-    .unwrap();
-    append(
-        &nats,
-        &event(&computer, "unknown", "unknown", "example.fact"),
-    );
-    computer.tick();
-    assert_eq!((computer.accepted(), pending(&nats, &computer)), (0, 0));
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR13

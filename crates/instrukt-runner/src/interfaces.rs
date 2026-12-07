@@ -18,7 +18,6 @@
 //! | [`RetentionPurge`] | `todos` "Parking, withdrawal and delivery" | work | runner tick |
 //! | [`OpenWorkSessions`] | `thread-retention` "Threads that are kept" | work | runner thread retention |
 //! | [`FleetRecord`] | `fleet-attention` "Attention episodes", "Raised conditions" | work | runner executions, dispatch and raise |
-//! | [`HeadVerdicts`] | `requested-review` "Kinds of ask", "Admission", "Requested review records" | work (`instrukt_todos::work::review`) | `instrukt review start` |
 //! | [`WorkflowAssignments`] | `workflow` "Published contracts", `work-dispatch` "Todo pickup" | workflow (`instrukt_todos::workflow`) | runner dispatch |
 //! | [`EvaluationAnswers`] | `runner` "Fleet query and membership", `eval-report` "Computers in a report" | work (`instrukt_todos::eval`) | runner evaluation responder and tick |
 //!
@@ -1530,70 +1529,6 @@ pub enum CandidateFinding {
     Held(crate::review::HeldCandidate),
     /// The repository cannot answer; derived again next tick.
     CannotAnswer(String),
-}
-
-/// A head verdict's value as work answers it at the boundary: the runner
-/// cannot name work's own verdict type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HeadVerdictValue {
-    Approve,
-    NeedsWork,
-}
-
-impl HeadVerdictValue {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Approve => "approve",
-            Self::NeedsWork => "needs_work",
-        }
-    }
-}
-
-/// What this computer holds of a commit's head verdict, as work's
-/// Settlement row reads it (`github-apps`, Admission of review evidence,
-/// Settlement).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VerdictStanding {
-    /// No verdict stands here and none was handed off.
-    Nothing,
-    /// A verdict stands here; `recorder` recorded its current version.
-    Stands {
-        verdict: HeadVerdictValue,
-        version: u64,
-        recorder: SessionRef,
-    },
-    /// The verdict that stood here was handed off by `export`.
-    HandedOff { export: String },
-}
-
-/// A commit's head verdict standing with the pinned base work admits its
-/// verdict against; `None` when the commit shares no history with the
-/// canonical branch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeadVerdict {
-    pub standing: VerdictStanding,
-    pub pinned_base: Option<instrukt_core::ids::CommitSha>,
-}
-
-/// Work's answers a requested review is admitted on
-/// (`project/instrukt/spec/feature/runner/requested-review`, Kinds of ask,
-/// Coordinates). Reads are read-only and unlocked.
-pub trait HeadVerdicts: Send + Sync {
-    /// `head`'s verdict standing on this computer and its pinned base.
-    fn head_verdict(
-        &self,
-        project: &ProjectRef,
-        head: &instrukt_core::ids::CommitSha,
-    ) -> Result<HeadVerdict, String>;
-
-    /// The commit of `project` whose standing verdict has a version whose
-    /// report digest matches `report`, if any.
-    fn commit_with_report(
-        &self,
-        project: &ProjectRef,
-        report: &str,
-    ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
 }
 
 /// Work's answers the runner asks for automatic review

@@ -1,36 +1,36 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/InstruktAI/instrukt/main/schemas/agents.schema.json
 schema_version: 4
-default: {class: agent, can: [all], order: [claude, codex, antigravity], tier: standard}
+default: {class: agent, can: [all], order: [claude, antigravity, codex], tier: standard}
 roles:
-  builder: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  finalizer: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  drift-analyzer: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  deferrer: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  diagnoser: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  knowledge-author: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  project-analyst: {github_app: author, class: focused, can: [read, worker, record], order: [claude, codex, antigravity], tier: strong}
-  config-assessor: {github_app: author, class: focused, can: [read, configure, worker, record], order: [claude, codex, antigravity], tier: strong}
-  todo-orchestrator: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
-  intaker: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
-  architect: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
-  planner: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
-  diagnosis-driver: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
-  task-preparer: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
-  task-runner: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, codex, antigravity], tier: strong}
-  integrator: {github_app: project, class: standing, can: [read, record, orchestrate, integrate], order: [claude, codex, antigravity], tier: strong}
+  builder: {github_app: author, class: focused, can: [read, worker, record], order: [antigravity, claude, codex], tier: strong}
+  finalizer: {github_app: author, class: focused, can: [read, worker, record], order: [claude, antigravity, codex], tier: strong}
+  drift-analyzer: {github_app: author, class: focused, can: [read, worker, record], order: [claude, antigravity, codex], tier: strong}
+  deferrer: {github_app: author, class: focused, can: [read, worker, record], order: [claude, antigravity, codex], tier: strong}
+  diagnoser: {github_app: author, class: focused, can: [read, worker, record], order: [claude, antigravity, codex], tier: strong}
+  knowledge-author: {github_app: author, class: focused, can: [read, worker, record], order: [claude, antigravity, codex], tier: strong}
+  project-analyst: {github_app: author, class: focused, can: [read, worker, record], order: [claude, antigravity, codex], tier: strong}
+  config-assessor: {github_app: author, class: focused, can: [read, configure, worker, record], order: [claude, antigravity, codex], tier: strong}
+  todo-orchestrator: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, antigravity, codex], tier: standard}
+  intaker: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, antigravity, codex], tier: strong}
+  architect: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [claude, antigravity, codex], tier: strong}
+  planner: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
+  diagnosis-driver: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
+  task-preparer: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
+  task-runner: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
+  integrator: {github_app: project, class: standing, can: [read, record, orchestrate, integrate], order: [claude, antigravity, codex], tier: strong}
   sdlc-coordinator: {github_app: project, class: standing, can: [read, record, orchestrate, report], order: [antigravity, claude], tier: strong}
-  bug-hunter: {github_app: project, class: standing, can: [read, record], order: [claude, codex, antigravity], tier: strong}
-  upstream-watcher: {github_app: project, class: standing, can: [read, record], order: [claude, codex, antigravity], tier: strong}
-  event-handler: {github_app: project, class: standing, can: [all], order: [claude, codex, antigravity], tier: strong}
-  company-agent: {github_app: project, class: standing, can: [read, tools, report], order: [claude, codex, antigravity], tier: strong}
+  bug-hunter: {github_app: project, class: standing, can: [read, record], order: [claude, antigravity, codex], tier: strong}
+  upstream-watcher: {github_app: project, class: standing, can: [read, record], order: [claude, antigravity, codex], tier: strong}
+  event-handler: {github_app: project, class: standing, can: [all], order: [claude, antigravity, codex], tier: strong}
+  company-agent: {github_app: project, class: standing, can: [read, tools, report], order: [claude, antigravity, codex], tier: strong}
   technical-coordinator: {github_app: project, class: standing, can: [read, worker, record, report, tools], order: [antigravity, claude], tier: strong}
-  installation-inspector: {github_app: project, class: standing, can: [read, configure, report], order: [claude, codex, antigravity], tier: strong}
-  prd-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [codex, claude, antigravity], tier: strong}
-  architecture-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [codex, claude, antigravity], tier: strong}
-  plan-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [codex, claude, antigravity], tier: strong}
+  installation-inspector: {github_app: project, class: standing, can: [read, configure, report], order: [claude, antigravity, codex], tier: strong}
+  prd-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [antigravity, claude, codex], tier: strong}
+  architecture-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [antigravity, claude, codex], tier: strong}
+  plan-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [claude, antigravity, codex], tier: strong}
   build-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [codex, claude, antigravity], tier: strong}
   commit-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [codex, claude, antigravity], tier: strong}
-  verifier: {github_app: reviewer, class: focused, can: [read, review], order: [codex, claude, antigravity], tier: strong}
+  verifier: {github_app: reviewer, class: focused, can: [read, review], order: [claude, antigravity, codex], tier: strong}
 bundles:
   read:
     - {action: docs-read, scope: any}
@@ -121,7 +121,7 @@ profiles:
     instance: codex
     kind: codex
     light: [{model: gpt-6-luna, effort: high}]
-    standard: [{model: gpt-6-sol, effort: high}]
+    standard: [{model: gpt-6.1-terra, effort: high}]
     strong: [{model: gpt-6.1-sol, effort: high}]
     premium: [{model: gpt-6.2-astra, effort: high}, {model: gpt-6.1-sol, effort: high}]
   claude:
@@ -134,8 +134,8 @@ profiles:
   antigravity:
     instance: antigravity
     kind: antigravity
-    light: [{model: gemini-3.8-flash, effort: high}]
-    standard: [{model: gemini-3.8-flash, effort: high}]
+    light: [{model: gemini-4-hydrogen, effort: high}]
+    standard: [{model: gemini-4-hydrogen, effort: high}]
     strong: [{model: gemini-4-neon, effort: high}]
     premium: [{model: gemini-4-neon, effort: high}]
   cursor:

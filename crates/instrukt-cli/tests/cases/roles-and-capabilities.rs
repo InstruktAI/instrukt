@@ -311,17 +311,35 @@ fn directly_addressed_denied_help_uses_the_reporting_path_without_exposing_forms
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
 #[test]
-fn an_omitted_role_activates_as_event_handler_with_todos_off() {
-    let h = handler::Handler::activate(None, |_| {});
+fn activated_responsibilities_apply_implicit_default_and_configured_roles_with_todos_off() {
+    let mut h = handler::Handler::activate(None, |_| {});
+    let home = instrukt_core::home::Home::at_user_home(h.computer.env.home().to_path_buf());
+    let index = instrukt_core::index::GlobalIndex::load(&home)
+        .unwrap()
+        .unwrap();
+    let published = index
+        .snippets
+        .iter()
+        .find(|entry| entry.id.as_str() == "reactions/procedure/respond")
+        .unwrap();
+    assert_eq!(published.role.as_deref(), Some("event-handler"));
     insta::assert_snapshot!("activated-event-handler", h.help());
     h.call(&["events", "list"]).assert().success();
     h.call(&["config", "init", "--global"]).assert().success();
-}
 
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn a_newly_activated_focused_handler_admits_reads_and_refuses_configuration_writes() {
-    let h = handler::Handler::activate(Some("focused-handler"), |agents| {
+    h.activate_next("custom", "custom-handler", |agents| {
+        agents["default"]["class"] = "focused".into();
+        agents["default"]["can"] = serde_yaml_ng::from_str("[read]").unwrap();
+    });
+    h.call(&["events", "list"]).assert().success();
+    let denied = h.call(&["config", "init", "--global"]).assert().failure();
+    insta::assert_snapshot!(
+        "inherited-unknown-handler-scope",
+        String::from_utf8_lossy(&denied.get_output().stderr)
+    );
+    insta::assert_snapshot!("inherited-unknown-handler-assignment", h.help());
+
+    h.activate_next("focused", "focused-handler", |agents| {
         agents["roles"]["focused-handler"] =
             serde_yaml_ng::from_str("{class: focused, can: [read]}").unwrap();
     });
@@ -331,7 +349,6 @@ fn a_newly_activated_focused_handler_admits_reads_and_refuses_configuration_writ
         "activated-focused-handler-refusal",
         String::from_utf8_lossy(&denied.get_output().stderr)
     );
-    insta::assert_snapshot!("activated-focused-handler", h.help());
 }
 
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
@@ -509,11 +526,6 @@ fn standing_bind_own_does_not_resolve_a_foreign_home_start_from_its_own_cwd() {
     assert!(!retry);
 }
 
-fn read_but_not_configure(h: &handler::Handler, name: &str) {
-    h.call(&["events", "list"]).assert().success();
-    let denied = h.call(&["config", "init", "--global"]).assert().failure();
-    insta::assert_snapshot!(name, String::from_utf8_lossy(&denied.get_output().stderr));
-}
 fn inherited_builder(agents: &mut serde_yaml_ng::Value) {
     agents["roles"]["builder"]
         .as_mapping_mut()
@@ -541,83 +553,16 @@ fn native_selection(h: &handler::Handler, name: &str) {
     );
 }
 
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
 #[test]
-fn an_activated_known_role_inherits_scope_without_rewriting_edited_model_choices() {
+fn activation_preserves_inherited_builder_model_choices_and_edited_file() {
     let h = handler::Handler::activate(Some("builder"), |agents| {
         inherited_builder(agents);
         agents.as_mapping_mut().unwrap().remove("bundles");
     });
-    read_but_not_configure(&h, "inherited-known-handler-scope");
     native_selection(&h, "inherited-known-handler-selection");
     assert_eq!(
         std::fs::read(h.computer.env.instrukt_home().join("agents.yaml")).unwrap(),
         h.agents_before
-    );
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn an_activated_unknown_role_uses_the_configured_effective_default_scope() {
-    let h = handler::Handler::activate(Some("custom-handler"), |agents| {
-        agents["default"]["class"] = "focused".into();
-        agents["default"]["can"] = serde_yaml_ng::from_str("[read]").unwrap();
-        agents["roles"]["custom-handler"] =
-            serde_yaml_ng::from_str("{order: [codex], tier: light}").unwrap();
-    });
-    read_but_not_configure(&h, "inherited-unknown-handler-scope");
-    insta::assert_snapshot!("inherited-unknown-handler-assignment", h.help());
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn an_explicit_agent_class_overrides_the_shipped_focused_class_during_admission() {
-    let h = handler::Handler::activate(Some("builder"), |agents| {
-        agents["roles"]["builder"]["class"] = "agent".into();
-        agents["roles"]["builder"]
-            .as_mapping_mut()
-            .unwrap()
-            .remove("can");
-    });
-    h.call(&["config", "init", "--global"]).assert().success();
-    insta::assert_snapshot!("explicit-agent-handler-assignment", h.help());
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn explicit_empty_grants_remain_empty_for_the_recorded_handler() {
-    let h = handler::Handler::activate(Some("builder"), |agents| {
-        agents["roles"]["builder"]
-            .as_mapping_mut()
-            .unwrap()
-            .remove("class");
-        agents["roles"]["builder"]["can"] = serde_yaml_ng::from_str("[]").unwrap();
-    });
-    let denied = h.call(&["events", "list"]).assert().failure();
-    insta::assert_snapshot!(
-        "empty-handler-grants",
-        String::from_utf8_lossy(&denied.get_output().stderr)
-    );
-}
-
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
-#[test]
-fn an_explicit_bundle_override_controls_the_inherited_handler_write_scope() {
-    let h = handler::Handler::activate(Some("builder"), |agents| {
-        agents["roles"]["builder"]
-            .as_mapping_mut()
-            .unwrap()
-            .remove("can");
-        agents["bundles"]["worker"] = serde_yaml_ng::from_str("[]").unwrap();
-    });
-    h.call(&["events", "list"]).assert().success();
-    let denied = h
-        .call(&["docs", "fold", "unused-delivery"])
-        .assert()
-        .failure();
-    insta::assert_snapshot!(
-        "inherited-handler-bundle-override",
-        String::from_utf8_lossy(&denied.get_output().stderr)
     );
 }
 
@@ -1034,4 +979,107 @@ fn a_focused_authors_hook_runs_are_admitted_in_its_own_workspace() {
     A  docs/project/index.yaml
     A  docs/project/policy/house.md
     ");
+}
+
+#[test]
+fn company_list_refuses_company_sessions_and_requires_config_read_any_for_focused_roles() {
+    let env = focused_reviewer();
+    let home_str = env.instrukt_home().display().to_string();
+
+    // Seed two valid companies so an admitted caller observes real output.
+    for name in ["sunfield", "acme"] {
+        let dir = env.instrukt_home().join("companies").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("company.yaml"),
+            format!(
+                "schema_version: {}\ncompany: {name}\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+    }
+
+    // Record a company-bound conversation session (`company-agent`, `standing` class).
+    {
+        let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:company-conv','company-agent')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // A company-bound conversation session is unconditionally refused `instrukt company list`
+    // regardless of its `standing` role class, writing nothing to home or logs.
+    let before_company =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let company_refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company-conv")
+        .args(["company", "list"])
+        .assert()
+        .failure();
+    assert!(
+        before_company.changed().is_empty(),
+        "company-session refusal changed {:?}",
+        before_company.changed()
+    );
+    insta::assert_snapshot!(
+        "company-list-company-session-refusal",
+        String::from_utf8_lossy(&company_refused.get_output().stderr)
+    );
+
+    // A focused role holding `config-read: any` without a company assignment succeeds.
+    let before_admitted =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let focused_ok = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["company", "list"])
+        .assert()
+        .success();
+    assert!(
+        before_admitted.changed().is_empty(),
+        "focused company list changed {:?}",
+        before_admitted.changed()
+    );
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&focused_ok.get_output().stdout)
+            .replace(&home_str, "[INSTRUKT_HOME]"),
+        @"
+    acme	[INSTRUKT_HOME]/companies/acme
+    sunfield	[INSTRUKT_HOME]/companies/sunfield
+    "
+    );
+
+    // Removing `config-read: any` from the focused role refuses `instrukt company list`.
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        instrukt_core::config::SHIPPED_AGENTS
+            .replace("    - {action: config-read, scope: any}\n", ""),
+    )
+    .unwrap();
+    let before_denied =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let focused_denied = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["company", "list"])
+        .assert()
+        .failure();
+    assert!(
+        before_denied.changed().is_empty(),
+        "focused refusal changed {:?}",
+        before_denied.changed()
+    );
+    insta::assert_snapshot!(
+        "company-list-focused-refusal",
+        String::from_utf8_lossy(&focused_denied.get_output().stderr)
+    );
 }

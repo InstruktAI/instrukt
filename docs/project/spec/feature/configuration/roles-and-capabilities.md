@@ -126,16 +126,6 @@ with a clean tree is decided by
 `project/instrukt/spec/feature/runner/worktree-submission` and
 `project/instrukt/spec/domain/runner`, which bind every caller alike.
 
-`instrukt review start` asks for a requested review
-(`project/instrukt/spec/feature/runner/requested-review`) and is
-`assignment-write`, addressing the project the caller stands in: it records an
-assignment and starts or wakes the session that works it, as `todo attempt`
-reserves one, and records no review evidence. The shipped `orchestrate` bundle
-carries it; focused roles without that bundle, the reviewers and builders among
-them, are refused it. The requested reviewer it starts or wakes resolves to the
-`commit-reviewer` role, the project and its placement from the latest open or
-accepted ask recorded under its start key in the runner's requested-review
-record, and its `stamp` grant at `own` reaches that project's review evidence.
 
 `instrukt init --company <key>` belongs to the Repository family: it is
 `repository-write`, and its object is the company's home, a machine-wide
@@ -144,6 +134,15 @@ session whose recorded assignment names a company, a company conversation's
 among them, is refused it whatever its class, naming the operator's door,
 and nothing is created
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation).
+
+`instrukt company list` belongs to the Configuration family: it is
+`config-read`, and its object is the computer's companies directory, a
+machine-wide object, so only `any` reaches it for `focused` roles. Listing
+companies is the operator's: a session whose recorded assignment names a
+company, a company conversation's among them, is refused it whatever its class,
+naming the operator's door, and nothing is read or changed
+(`project/instrukt/spec/feature/configuration/company-homes`, Listing;
+`sdlc/policy/security-awareness`).
 
 `instrukt docs units`, `instrukt docs budget` and `instrukt docs render --check`
 belong to the Documentation family as `docs-read`. Their object is the checkout

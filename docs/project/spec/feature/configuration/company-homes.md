@@ -168,6 +168,26 @@ this document can declare — connectors with each kind's setup, MCP servers,
 members, profiles — with its contract. `instrukt secrets set|generate --company
 <name>` write that home's secrets file.
 
+### Listing
+
+`instrukt company list [--json]` lists the companies on this computer: each
+folder under `~/.instrukt/companies/` that holds a company (The home), sorted
+by its key, with its home. It reads only this computer's companies folder,
+contacts no other computer or service and writes nothing (including no log file
+or store sidecar). Valid older committed `company.yaml` documents are read
+converted in memory with nothing written; a folder whose settings document is
+absent, unreadable, symlinked, or fails validation after conversion is not
+listed as a company (validation names it). A company settings document at a
+newer or unsupported schema version is refused naming the upgrade door
+(`project/instrukt/spec/feature/configuration/owned-files`). A computer with no
+companies lists none and succeeds.
+
+The listing is the platform admin's: the operator, and an agent session acting
+for the operator, list the companies from any working directory on the
+computer. A session bound to a company, as its recorded assignment shows, is
+refused whatever its role class, naming that the listing is the operator's
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+
 ### Secrets
 
 A `${NAME}` reference in a company home's settings resolves only from that
@@ -339,7 +359,6 @@ When their agent adds the company by its key
 Then the computer holds the company's home as the checkout of that repository, ready as a project like any other with no step taken by hand
 And nothing of the repository on GitHub is changed
 ```
-
 ### UC-CH7: Declare a company connector's channel handle and purpose
 
 ```gherkin
@@ -349,6 +368,17 @@ Then validation and configuration writes accept the connector declaration
 But when the channel handle is missing or blank, or the purpose is blank
 Then validation reports the offending field and configuration writes refuse it
 ```
+
+### UC-CH8: See which companies are on a computer
+
+```gherkin
+Given an operator runs work for several companies on one computer
+When they ask which companies are on the computer
+Then they see each company by its key with its home
+And nothing on the computer or elsewhere has changed
+But a folder that holds no valid company settings is not listed as a company
+```
+
 ## Known caveats
 
 - A company agent starts with the committed entrypoint and its assignment.

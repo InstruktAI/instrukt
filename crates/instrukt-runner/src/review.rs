@@ -25,7 +25,6 @@ use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
 pub use _proposals::ProposalReports;
-pub(crate) use _requests::live;
 pub use _requests::{Disposition, Request, Standing, observed_red, requests};
 
 /// A review answer could not be read.

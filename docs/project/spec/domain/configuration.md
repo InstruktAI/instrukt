@@ -160,6 +160,10 @@ be absent outside that runtime and does not change runtime selection.
   `instrukt config init [--global]`, `instrukt config validate [--global]`,
   each also addressing a company home with `--company <name>`, and `get` and
   `patch` addressing the agents file with `--agents`;
+  `instrukt company list [--json]` (operator-scoped local company listing
+  sharing the `company` CLI namespace) and its typed library read
+  (`list_companies` over `company_homes`,
+  `project/instrukt/spec/feature/configuration/company-homes`);
   the machine-configuration migration the upgrade boundary (`instrukt
   install`, `instrukt backup restore`) invokes, and the check by which every
   other entry path refuses an older machine-owned document; the

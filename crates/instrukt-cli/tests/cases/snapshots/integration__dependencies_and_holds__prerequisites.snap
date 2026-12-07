@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/dependencies-and-holds.rs
-assertion_line: 43
+assertion_line: 44
 expression: "redact(&format!(\"{recorded}---\\n{shown}---\\n{listed}\"))"
 ---
 updated nested-lists
@@ -9,7 +9,7 @@ reflection: pending: not yet reflected
 nested-lists · feature · active
 identity: <id 1>
 record status: active
-created: <time> by Test Developer
+created: <time> by session t3:lead-1
 revision: 2
 intent:
   Keep the depth of nested lists when parsing Markdown.
@@ -19,7 +19,7 @@ hold: none
 prerequisites: parser-depth (active), renderer-depth (active)
 artifacts:
   input (1 version)
-    <digest 1> by Test Developer at <time>
+    <digest 1> by session t3:lead-1 at <time>
 stamps:
   none
 ---

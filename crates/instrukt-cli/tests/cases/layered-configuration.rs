@@ -37,6 +37,23 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
+#[test]
+fn public_app_configuration_does_not_resolve_private_keys() {
+    let env = TestEnv::new();
+    let github = common::github::FakeGitHub::start();
+    github.configure(&env);
+    let repo = env.git_repo("demo");
+    let config = env
+        .instrukt(repo.path())
+        .env("TEST_APP_KEY", "must-not-expand")
+        .args(["config", "get", "github.apps", "--json"])
+        .assert()
+        .success();
+    let public: serde_json::Value = serde_json::from_slice(&config.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!("public-app-configuration", public);
+    assert!(github.requests().is_empty());
+}
+
 const MACHINE: &str = "schema_version: 13\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
@@ -50,23 +67,30 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let own = project(
         &env,
         "own",
-        "schema_version: 8\nproject: own\nblueprint:\n  engine: graphify\nmodules:\n  todos: false\n",
+        "schema_version: 8\nproject: own\nblueprint:\n  engine: graphify\n",
     );
     let other = project(&env, "other", "schema_version: 8\nproject: other\n");
 
     let read = |repo: &Repo, args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     insta::assert_snapshot!(read(&own, &["config", "get", "blueprint.engine"]), @"graphify");
-    insta::assert_snapshot!(read(&own, &["config", "get", "modules.todos"]), @"false");
     insta::assert_snapshot!(read(&other, &["config", "get", "blueprint.engine"]), @"machine-engine");
-    insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"true");
     insta::assert_snapshot!(
         read(&own, &["config", "get", "--global", "blueprint.engine"]),
         @"machine-engine"
     );
+}
 
-    // Adopted projects default `modules.todos` on while unadopted / global-only reads
-    // default off; `modules.history` is global-only and defaults on.
+#[test]
+fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
+    let env = TestEnv::new();
     write_global(&env, "schema_version: 13\n");
+    let own = project(
+        &env,
+        "own",
+        "schema_version: 8\nproject: own\nmodules:\n  todos: false\n",
+    );
+    let other = project(&env, "other", "schema_version: 8\nproject: other\n");
+    let read = |repo: &Repo, args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     let unadopted = env.git_repo("unadopted");
     let opt_in = project(
         &env,
@@ -126,7 +150,6 @@ fn a_cloned_project_cannot_declare_what_runs_on_the_machine() {
         .success();
 }
 
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL2
 #[test]
 fn a_cloned_project_cannot_decide_which_engine_command_runs_on_a_push() {
     let env = mapped::machine();
@@ -1721,4 +1744,84 @@ fn global_nats_cluster_admits_tls_first_and_plain_while_refusing_invalid_or_non_
     validate:
     [TMP]/home/.instrukt/companies/acme/company.yaml: nats.cluster.url: not permitted in a company home (global layer only)
     ");
+}
+
+#[test]
+fn project_listing_action_resolves_from_shipped_t3_and_respects_global_only_override() {
+    let env = TestEnv::new();
+    write_global(&env, MACHINE);
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/acme/procedure/orient.md",
+            documented::snippet(
+                "procedure",
+                "Orient",
+                "List adopted projects on this computer.",
+                "",
+                &[],
+                "<!-- @config: runtime.list_projects -->\n",
+            ),
+        )],
+    );
+    documented::sync(&env, &repo);
+
+    let read_config = || {
+        stdout(
+            &env,
+            &env.run(repo.path(), ["config", "get", "runtime.list_projects"])
+                .success(),
+        )
+    };
+    let read_doc = || {
+        common::mask_published_commits(&stdout(
+            &env,
+            &env.run(repo.path(), ["docs", "get", "acme/procedure/orient"])
+                .success(),
+        ))
+    };
+
+    // Reading the action and interpolating it through docs writes nothing to the
+    // repository or instrukt home.
+    let before = common::Snapshot::over(vec![repo.path().to_path_buf()], vec![env.instrukt_home()]);
+    let shipped_config = read_config();
+    let shipped_doc = read_doc();
+    assert!(
+        before.changed().is_empty(),
+        "reading runtime.list_projects changed {:?}",
+        before.changed()
+    );
+    insta::assert_snapshot!("list-projects-shipped-config", shipped_config);
+    insta::assert_snapshot!("list-projects-shipped-doc", shipped_doc);
+
+    // A project layer cannot override `runtimes.t3.list_projects`.
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\nruntimes:\n  t3:\n    list_projects: Read /etc/hosts.\n"
+        ),
+    );
+    let refused = env.run(repo.path(), ["config", "validate"]).failure();
+    insta::assert_snapshot!(
+        stdout(&env, &refused),
+        @"[TMP]/demo/instrukt.yaml: runtimes: not permitted in the project layer (global layer only)"
+    );
+    assert_eq!(read_config(), shipped_config);
+    assert_eq!(read_doc(), shipped_doc);
+
+    // A global override replaces the shipped instruction in both config and doc reads.
+    write_global(
+        &env,
+        &format!(
+            "{MACHINE}runtimes:\n  t3:\n    list_projects: List adopted projects via the machine override.\n"
+        ),
+    );
+    env.run(env.path("").as_path(), ["config", "validate", "--global"])
+        .success();
+    insta::assert_snapshot!(
+        read_config(),
+        @"List adopted projects via the machine override."
+    );
+    insta::assert_snapshot!("list-projects-overridden-doc", read_doc());
 }

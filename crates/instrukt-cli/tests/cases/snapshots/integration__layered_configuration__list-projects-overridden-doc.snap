@@ -1,0 +1,37 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: read_doc()
+---
+# instrukt docs get: acme/procedure/orient
+
+---
+id: acme/procedure/orient
+type: procedure
+domain: acme
+scope: global
+description: List adopted projects on this computer.
+source: [TMP]/demo/docs/domain/acme/procedure/orient.md
+---
+# Orient — Procedure
+
+## Goal
+
+```
+List adopted projects via the machine override.
+```
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.

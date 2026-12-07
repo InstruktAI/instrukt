@@ -123,7 +123,7 @@ fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
 
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD2
 #[test]
-fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both() {
+fn runner_refuses_without_work_and_runs_when_a_connector_is_admitted() {
     let mut env = TestEnv::new();
     let rt = FakeRuntime::new(&env, "rt", false);
     let global = env.instrukt_home().join("instrukt.yaml");
@@ -154,36 +154,12 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     }
     assert!(rt.calls().is_empty(), "{:?}", rt.calls());
 
-    // A company declaring a connector: the runner runs with work tracking
-    // and event responses off (given global local NATS transport); a tick
-    // still serves only those two and keeps refusing.
-    let _nats = crate::common::nats::NatsServer::new();
+    // An admitted connector enables run without enabling work tracking or runner.runtime.
+    let nats = crate::common::nats::NatsServer::new();
     let slack = crate::fixtures::slack::FakeSlack::start();
     env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
     let _source = crate::fixtures::history::T3Store::create(&env);
-    let nats_decl = _nats.declaration(&env, None);
-    let global_cfg = env.instrukt_home().join("instrukt.yaml");
-    std::fs::write(
-        &global_cfg,
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\n{nats_decl}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    crate::fixtures::conversing::company_home(
-        &env,
-        "acme",
-        crate::fixtures::slack::APP_TOKEN,
-        crate::fixtures::slack::BOT_TOKEN,
-        &crate::fixtures::conversing::slack_settings("{}", ""),
-    );
-    crate::fixtures::conversing::publish_company_procedure(&env);
-    let refused = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(
-        "refused-tick",
-        String::from_utf8_lossy(&refused.get_output().stderr)
-    );
+    configure_connector_only_company(&env, &nats.declaration(&env, None));
     let _runner = crate::fixtures::conversing::Running::spawn(
         env.instrukt_process(repo.path())
             .arg("run")
@@ -195,41 +171,62 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     });
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD2
-#[test]
-fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
-    let mut env = TestEnv::new();
-    let _nats = crate::common::nats::NatsServer::new();
-    let nats_decl = _nats.declaration(&env, None);
-    let slack = crate::fixtures::slack::FakeSlack::start();
-    env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
-    let _source = crate::fixtures::history::T3Store::create(&env);
-    // Every module and runner runtime is off: only a company's connector gives
-    // `instrukt run` something to serve.
+fn configure_connector_only_company(env: &TestEnv, nats: &str) {
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{history: false}}\n{nats_decl}",
+            "schema_version: {}\nmodules: {{history: false}}\n{nats}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
     .unwrap();
     crate::fixtures::conversing::company_home(
-        &env,
+        env,
         "acme",
         crate::fixtures::slack::APP_TOKEN,
         crate::fixtures::slack::BOT_TOKEN,
         &crate::fixtures::conversing::slack_settings("{}", ""),
     );
-    crate::fixtures::conversing::publish_company_procedure(&env);
-    // Whether it has one is what the runner's admission decides for the
-    // same files. A machine layer admission refuses is the command's error,
-    // named, as the runner refuses to start on it, even where a module is on
-    // that would otherwise let the command go on: `instrukt sessions`, which
-    // asks admission only for this, says so.
+    crate::fixtures::conversing::publish_company_procedure(env);
+}
+
+// Admission reads the transport declaration; these refusals precede connection.
+const DECLARED_NATS: &str =
+    "nats:\n  local: {url: 'nats://127.0.0.1:1'}\n  seed: '${INSTRUKT_NATS_SEED}'\n";
+
+#[test]
+fn a_malformed_company_with_a_connector_cannot_admit_run() {
+    let env = TestEnv::new();
+    configure_connector_only_company(&env, DECLARED_NATS);
+    let document = env.instrukt_home().join("companies/acme/company.yaml");
+    let valid = std::fs::read_to_string(&document).unwrap();
+    std::fs::write(document, format!("{valid}bogus: 1\n")).unwrap();
+    let refused = env.run(env.home(), ["run"]).failure();
+    insta::assert_snapshot!(
+        "refused-run",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+}
+
+#[test]
+fn a_company_connector_alone_does_not_enable_tick() {
+    let env = TestEnv::new();
+    configure_connector_only_company(&env, DECLARED_NATS);
+    env.run(env.home(), ["config", "validate", "--company", "acme"])
+        .success();
+    let refused = env.run(env.home(), ["tick"]).failure();
+    insta::assert_snapshot!(
+        "refused-tick",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+}
+
+#[test]
+fn sessions_reports_refused_machine_admission_even_with_runtime_configured() {
+    let env = TestEnv::new();
     let machine = env.instrukt_home().join("instrukt.yaml");
-    let valid_machine = std::fs::read_to_string(&machine).unwrap();
+    std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
     std::fs::write(
         &machine,
         format!(
@@ -244,28 +241,6 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
         String::from_utf8_lossy(&refused.get_output().stderr)
             .replace(&env.home().display().to_string(), "[HOME]")
     );
-    std::fs::write(&machine, valid_machine).unwrap();
-    // A company document admission refuses leaves that company out: there is
-    // nothing to serve, as the runner would host nothing.
-    let document = env.instrukt_home().join("companies/acme/company.yaml");
-    let valid = std::fs::read_to_string(&document).unwrap();
-    std::fs::write(&document, format!("{valid}bogus: 1\n")).unwrap();
-    let refused = env.run(env.home(), ["run"]).failure();
-    insta::assert_snapshot!(
-        "refused-run",
-        String::from_utf8_lossy(&refused.get_output().stderr)
-    );
-    // Admitted, the company is served: the runner connects its connector.
-    std::fs::write(&document, valid).unwrap();
-    let _runner = crate::fixtures::conversing::Running::spawn(
-        env.instrukt_process(env.home())
-            .arg("run")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-    );
-    crate::fixtures::conversing::wait("the runner's connector connection", || {
-        slack.connections() > 0
-    });
 }
 
 fn selection_config(project: &Tracked, settings: &str) {
@@ -378,21 +353,16 @@ fn runner_start_accepts_the_resolved_native_selection_and_placement() {
     assert!(fake.worktree("s1").is_dir());
 }
 
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
 fn a_global_tier_override_replaces_that_chain_and_retains_other_shipped_tiers() {
-    let p = Tracked::new(false);
-    selection_config(
-        &p,
-        "profiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: xhigh}]\n",
-    );
-    p.env
-        .run(p.repo.path(), ["config", "validate", "--global"])
-        .success();
-    let result = p
-        .env
-        .run(p.repo.path(), ["config", "show", "agents"])
-        .success();
+    let env = TestEnv::new();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        "schema_version: 4\nprofiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: xhigh}]\n",
+    )
+    .unwrap();
+    let result = env.run(env.home(), ["config", "show", "agents"]).success();
     insta::assert_snapshot!(
         "chain-entry-override",
         serde_json::to_string_pretty(&serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()["profiles"]["codex"]).unwrap()

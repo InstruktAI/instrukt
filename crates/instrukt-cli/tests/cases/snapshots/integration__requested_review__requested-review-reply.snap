@@ -1,9 +1,0 @@
----
-source: crates/instrukt-cli/tests/cases/requested-review.rs
-assertion_line: 85
-expression: reply_text
----
-requested review of [HEAD] from pinned base [BASE]
-event: [EVENT-1] (queued for standing commit-reviewer, subject repository_ref:demo/refs/heads/feature)
-report: [TMP]/reports/one.md
-outcome: in the report, in `instrukt review show [HEAD]` once the reviewer records its verdict, and delivered to session t3:developer-agent
