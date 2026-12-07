@@ -500,7 +500,17 @@ fn a_closure_of_any_snippet_leaves_out_and_names_what_cannot_be_read() {
 #[test]
 fn an_agent_reads_a_domain_with_what_it_shows_in_full_and_what_it_lists() {
     let env = TestEnv::new();
+    crate::fixtures::t3::FakeT3::create(&env);
+    common::t3_readiness::configure(
+        &env,
+        vec![common::t3_readiness::provider("codex", "codex", true)],
+        serde_json::json!({}),
+    );
     let demo = published_demo(&env);
+    // Global instructions are rendered by the owner of general doctrine.
+    env.run(&env.path("platform"), ["sync"]).success();
+    let global = std::fs::read_to_string(env.home().join(".codex/AGENTS.md")).unwrap();
+    insta::assert_snapshot!("domain-global-instructions", global);
 
     // `acme` expands `work`, which requires `rules` (requiring `care`) and
     // domain `general`; it lists `terms` and has the triggered `greet`.
@@ -508,13 +518,6 @@ fn an_agent_reads_a_domain_with_what_it_shows_in_full_and_what_it_lists() {
         .run(demo.path(), ["docs", "get", "--domain", "acme"])
         .success();
     insta::assert_snapshot!("domain-read", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR4
-#[test]
-fn an_agent_reading_a_domain_without_an_index_is_told_how_to_list_it() {
-    let env = TestEnv::new();
-    let demo = published_demo(&env);
 
     let read = env
         .run(demo.path(), ["docs", "get", "--domain", "gamma"])
@@ -522,7 +525,6 @@ fn an_agent_reading_a_domain_without_an_index_is_told_how_to_list_it() {
     insta::assert_snapshot!("domain-without-index", stdout(&env, &read));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR4
 #[test]
 fn an_agent_reading_a_reserved_name_as_a_domain_is_told_the_valid_ones() {
     let env = TestEnv::new();
@@ -593,10 +595,23 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
         "Your session:\n\n<!-- @config: runtime.session_id -->\n\nThe modules:\n\n\
          <!-- @config: modules -->\n\nThen report.\n",
     );
+    // Read outside every runtime session, and naming nothing configured.
+    let fragile = snippet(
+        "procedure",
+        "Fragile",
+        "Asks for values it cannot have.",
+        "",
+        &[],
+        "Before.\n\n<!-- @config: runtime.session_id -->\n\n<!-- @config: no.such.setting -->\n\n\
+         After.\n",
+    );
     let demo = project(
         &env,
         "demo",
-        &[("docs/domain/acme/procedure/report.md", procedure.clone())],
+        &[
+            ("docs/domain/acme/procedure/report.md", procedure.clone()),
+            ("docs/domain/acme/procedure/fragile.md", fragile),
+        ],
     );
     sync(&env, &demo);
 
@@ -617,6 +632,71 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
         published, procedure,
         "the published procedure keeps the request"
     );
+    env.remove_env("T3CODE_THREAD_ID");
+    let failed = env
+        .run(demo.path(), ["docs", "get", "acme/procedure/fragile"])
+        .failure();
+    insta::assert_snapshot!("unresolved-values", stdout(&env, &failed));
+
+    let marker = env.path("command-ran");
+    let runs = |title: &str| {
+        snippet(
+            "procedure",
+            title,
+            "Tries to run a command.",
+            "",
+            &[],
+            &format!(
+                "Before.\n\n<!-- @exec: touch {} -->\n\nAfter.\n",
+                marker.display()
+            ),
+        )
+    };
+    demo.write("docs/domain/acme/procedure/runs.md", &runs("Runs"));
+    demo.commit("docs: invalid command");
+    let refused = env.run(demo.path(), ["sync"]).failure();
+    insta::assert_snapshot!(
+        "command-refused-at-publication",
+        format!("{}{}", stdout(&env, &refused), stderr(&env, &refused))
+            .replace(&demo.head(), "[SHA]")
+    );
+    assert!(
+        !env.instrukt_home()
+            .join("docs/acme/procedure/runs.md")
+            .exists()
+    );
+
+    // A leftover directive in the published store is inert at read, even
+    // though current publication refuses to introduce one.
+    demo.write(
+        "docs/domain/acme/procedure/runs.md",
+        &snippet("procedure", "Runs", "Runs nothing.", "", &[], "Nothing.\n"),
+    )
+    .write(
+        "docs/project/procedure/later.md",
+        &snippet(
+            "procedure",
+            "Later",
+            "Written after publication.",
+            "",
+            &[],
+            "Nothing yet.\n",
+        ),
+    );
+    demo.commit("docs: no commands");
+    sync(&env, &demo);
+    demo.write("docs/project/procedure/later.md", &runs("Later"));
+    std::fs::write(
+        env.instrukt_home()
+            .join("docs/project/demo/procedure/later.md"),
+        runs("Later"),
+    )
+    .unwrap();
+    let read = env
+        .run(demo.path(), ["docs", "get", "project/demo/procedure/later"])
+        .success();
+    assert!(!marker.exists(), "the leftover command never ran");
+    insta::assert_snapshot!("leftover-command-inert", stdout(&env, &read));
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR10
@@ -682,7 +762,6 @@ fn agents_read_compressed_domain_values_in_their_own_sessions() {
     );
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR3
 #[test]
 fn each_agent_reads_the_value_of_the_project_it_stands_in() {
     let env = TestEnv::new();
@@ -734,99 +813,6 @@ fn each_agent_reads_the_value_of_the_project_it_stands_in() {
         .run(&outside, ["docs", "get", "acme/procedure/verify"])
         .failure();
     insta::assert_snapshot!("value-outside-projects", stdout(&env, &refused));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR3
-#[test]
-fn a_value_that_cannot_be_resolved_is_named_with_why_and_the_read_fails() {
-    let env = TestEnv::new();
-    machine(&env);
-    // Read outside every runtime session, and naming nothing configured.
-    let fragile = snippet(
-        "procedure",
-        "Fragile",
-        "Asks for values it cannot have.",
-        "",
-        &[],
-        "Before.\n\n<!-- @config: runtime.session_id -->\n\n<!-- @config: no.such.setting -->\n\n\
-         After.\n",
-    );
-    let demo = project(
-        &env,
-        "demo",
-        &[("docs/domain/acme/procedure/fragile.md", fragile)],
-    );
-    sync(&env, &demo);
-
-    let failed = env
-        .run(demo.path(), ["docs", "get", "acme/procedure/fragile"])
-        .failure();
-    insta::assert_snapshot!("unresolved-values", stdout(&env, &failed));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR3
-#[test]
-fn a_snippet_that_runs_a_command_is_refused_at_publication_and_runs_nothing_when_read() {
-    let env = TestEnv::new();
-    machine(&env);
-    let marker = env.path("command-ran");
-    let runs = |title: &str| {
-        snippet(
-            "procedure",
-            title,
-            "Tries to run a command.",
-            "",
-            &[],
-            &format!(
-                "Before.\n\n<!-- @exec: touch {} -->\n\nAfter.\n",
-                marker.display()
-            ),
-        )
-    };
-    let demo = project(
-        &env,
-        "demo",
-        &[("docs/domain/acme/procedure/runs.md", runs("Runs"))],
-    );
-    let refused = env.run(demo.path(), ["sync"]).failure();
-    insta::assert_snapshot!(
-        "command-refused-at-publication",
-        format!("{}{}", stdout(&env, &refused), stderr(&env, &refused))
-            .replace(&demo.head(), "[SHA]")
-    );
-    assert!(!env.instrukt_home().join("docs/acme").exists());
-
-    // A leftover directive in the published store is inert at read, even
-    // though current publication refuses to introduce one.
-    demo.write(
-        "docs/domain/acme/procedure/runs.md",
-        &snippet("procedure", "Runs", "Runs nothing.", "", &[], "Nothing.\n"),
-    )
-    .write(
-        "docs/project/procedure/later.md",
-        &snippet(
-            "procedure",
-            "Later",
-            "Written after publication.",
-            "",
-            &[],
-            "Nothing yet.\n",
-        ),
-    );
-    demo.commit("docs: no commands");
-    sync(&env, &demo);
-    demo.write("docs/project/procedure/later.md", &runs("Later"));
-    std::fs::write(
-        env.instrukt_home()
-            .join("docs/project/demo/procedure/later.md"),
-        runs("Later"),
-    )
-    .unwrap();
-    let read = env
-        .run(demo.path(), ["docs", "get", "project/demo/procedure/later"])
-        .success();
-    assert!(!marker.exists(), "the leftover command never ran");
-    insta::assert_snapshot!("leftover-command-inert", stdout(&env, &read));
 }
 
 /// Publish linked references in both a domain and the project position.
