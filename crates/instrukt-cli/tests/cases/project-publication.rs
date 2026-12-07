@@ -174,7 +174,6 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
     );
 }
 
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB1
 #[test]
 fn a_linked_worktree_publishes_the_committed_main_of_its_project() {
     let env = TestEnv::new();
@@ -262,6 +261,7 @@ fn a_domain_named_after_a_reserved_name_is_refused_naming_its_directory_and_the_
     let published = repo.head();
     sync(&env, &repo).success();
     let before = published_tree(&env);
+    let before_index = std::fs::read(home(&env).index_file()).unwrap();
     repo.write("docs/domain/general/policy/x.md", &policy("X", ""))
         .write("docs/domain/project/policy/y.md", &policy("Y", ""));
     let sha = repo.commit("reserved names");
@@ -272,10 +272,13 @@ fn a_domain_named_after_a_reserved_name_is_refused_naming_its_directory_and_the_
         @"instrukt: demo at [SHA] is not published: `docs/domain/general/` and `docs/domain/project/` are named after a reserved name: `general` and `project` are reserved, so no domain may take them"
     );
     assert_eq!(published_tree(&env), before);
+    assert_eq!(
+        std::fs::read(home(&env).index_file()).unwrap(),
+        before_index
+    );
     assert_eq!(published_commit(&env, "demo"), published);
 }
 
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB9
 #[test]
 fn a_domain_named_after_no_reserved_name_publishes_and_is_read() {
     let env = TestEnv::new();
@@ -674,6 +677,7 @@ fn an_output_that_is_a_symbolic_link_is_replaced_and_its_target_left_alone() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(left, ["mine.json"]);
+    assert_eq!(std::fs::read(elsewhere.join("mine.json")).unwrap(), b"{}\n");
     assert!(
         env.instrukt_home()
             .join("docs/acme/policy/later.md")
@@ -735,6 +739,35 @@ fn a_replaced_publication_that_cannot_be_deleted_does_not_fail_the_sync() {
     leftover [LEFTOVER] could not be removed; a later sync removes it
     ");
 
+    repo.write(
+        "docs/domain/acme/policy/bare.md",
+        "---\nvisibility: public\n---\n\n# Bare — Policy\n\n## Rules\n\nx\n",
+    );
+    let broken = repo.commit("broken");
+
+    let refused = sync(&env, &repo).failure();
+    let stdout = text(&refused.get_output().stdout, &[])
+        .replace(&left[0].display().to_string(), "[LEFTOVER]");
+    insta::assert_snapshot!(stdout, @r"
+    docs/domain/acme/policy/bare.md: frontmatter-description-missing
+    docs/domain/acme/policy/bare.md: structure-section-missing: Enforcement, required by instrukt root rules
+    docs/domain/acme/policy/bare.md: structure-section-missing: Exceptions, required by instrukt root rules
+    docs/domain/acme/policy/bare.md: structure-section-missing: Rationale, required by instrukt root rules
+    docs/domain/acme/policy/bare.md: structure-section-missing: Scope, required by instrukt root rules
+    leftover [LEFTOVER] could not be removed; a later sync removes it
+    ");
+    let error: Vec<String> = without_tmp(&env, &refused.get_output().stderr, &[&broken])
+        .lines()
+        .filter(|line| line.starts_with("instrukt:"))
+        .map(str::to_owned)
+        .collect();
+    insta::assert_snapshot!(error.join("\n"), @"instrukt: demo at [SHA] is not published: the committed documentation has 5 validation finding(s)");
+    assert!(left[0].exists());
+
+    assert_eq!(published_commit(&env, "demo"), sha);
+    std::fs::remove_file(repo.path().join("docs/domain/acme/policy/bare.md")).unwrap();
+    let sha = repo.commit("repair");
+
     for dir in walkdir::WalkDir::new(&left[0])
         .into_iter()
         .map(Result::unwrap)
@@ -744,13 +777,13 @@ fn a_replaced_publication_that_cannot_be_deleted_does_not_fail_the_sync() {
     }
     let removed = sync(&env, &repo).success();
     insta::assert_snapshot!(text(&removed.get_output().stdout, &[&sha]), @r"
-    published demo at [SHA], nothing to change
+    published demo at [SHA]
     notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
     ");
+    assert_eq!(published_commit(&env, "demo"), sha);
     assert!(leftovers().is_empty(), "the next sync removes the leftover");
 }
 
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB7
 #[cfg(unix)]
 #[test]
 fn a_linked_later_output_is_replaced_by_the_file() {
@@ -791,67 +824,6 @@ fn a_linked_later_output_is_replaced_by_the_file() {
     assert_eq!(published_commit(&env, "demo"), sha);
 }
 
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB8
-#[cfg(unix)]
-#[test]
-fn a_refused_sync_still_reports_the_leftover_it_could_not_remove() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let env = TestEnv::new();
-    let repo = project(&env, "demo", &["acme"]);
-    sync(&env, &repo).success();
-    let locked = env.instrukt_home().join("docs/acme/policy");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
-    repo.write("docs/domain/acme/policy/later.md", &policy("Later", ""));
-    repo.commit("later");
-    sync(&env, &repo).success();
-    let leftover: Vec<PathBuf> = std::fs::read_dir(env.instrukt_home())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(".sync-")
-        })
-        .collect();
-    assert_eq!(leftover.len(), 1);
-
-    repo.write(
-        "docs/domain/acme/policy/bare.md",
-        "---\nvisibility: public\n---\n\n# Bare — Policy\n\n## Rules\n\nx\n",
-    );
-    let sha = repo.commit("broken");
-
-    let refused = sync(&env, &repo).failure();
-    let stdout = text(&refused.get_output().stdout, &[])
-        .replace(&leftover[0].display().to_string(), "[LEFTOVER]");
-    insta::assert_snapshot!(stdout, @r"
-    docs/domain/acme/policy/bare.md: frontmatter-description-missing
-    docs/domain/acme/policy/bare.md: structure-section-missing: Enforcement, required by instrukt root rules
-    docs/domain/acme/policy/bare.md: structure-section-missing: Exceptions, required by instrukt root rules
-    docs/domain/acme/policy/bare.md: structure-section-missing: Rationale, required by instrukt root rules
-    docs/domain/acme/policy/bare.md: structure-section-missing: Scope, required by instrukt root rules
-    leftover [LEFTOVER] could not be removed; a later sync removes it
-    ");
-    let error: Vec<String> = without_tmp(&env, &refused.get_output().stderr, &[&sha])
-        .lines()
-        .filter(|line| line.starts_with("instrukt:"))
-        .map(str::to_owned)
-        .collect();
-    insta::assert_snapshot!(error.join("\n"), @"instrukt: demo at [SHA] is not published: the committed documentation has 5 validation finding(s)");
-    assert!(leftover[0].exists());
-
-    for dir in walkdir::WalkDir::new(&leftover[0])
-        .into_iter()
-        .map(Result::unwrap)
-        .filter(|e| e.file_type().is_dir())
-    {
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-}
-
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB1
 #[test]
 fn project_positions_publish_committed_files_and_pending_companions() {
     let env = TestEnv::new();
@@ -901,7 +873,6 @@ fn project_positions_publish_committed_files_and_pending_companions() {
     );
 }
 
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB3
 #[test]
 fn retiring_the_project_position_retracts_only_its_own_store_and_claim() {
     let env = TestEnv::new();
@@ -939,7 +910,6 @@ fn retiring_the_project_position_retracts_only_its_own_store_and_claim() {
     );
 }
 
-// spec: project/instrukt/spec/feature/publication/project-publication UC-PUB7
 #[cfg(unix)]
 #[test]
 fn a_linked_project_store_is_replaced_without_writing_through_it() {
