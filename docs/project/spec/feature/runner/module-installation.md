@@ -57,6 +57,13 @@ unused; withdrawal waits for a complete demand read.
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with `runner.runtime` configured (or receive-only ingress) and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
 
+<!-- planned:local-transcription-server -->
+On macOS, a company home's declared connector also demands the local
+speech-to-text service, unless the operator declared their own
+`llm.transcription`; Linux computers place none
+(`project/instrukt/spec/feature/runner/local-speech-to-text`).
+<!-- /planned:local-transcription-server -->
+
 A brand-new local database is created on commands that need it under its own
 contract; an existing older one is upgraded only at the upgrade boundary
 (below). History readers do not perform owner maintenance
