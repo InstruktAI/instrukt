@@ -91,6 +91,33 @@ Listing and inspection are read-only: neither command purges retained removals
 or changes workspace files, metadata, or unrelated runtime state. Expiry purge
 runs only with a mutating workspace command.
 
+<!-- planned:restore-company-analysis -->
+### Source records
+
+A workspace keeps one record of the material taken into it and what came of
+it, so a later session continues a body of intake work from what was already
+done instead of redoing it. For each source taken in, the record holds the
+source's content identity, where it was when taken in, when it was taken in,
+and the canonical snippet identities it produced. A source is a file among the
+workspace's material, or an external repository at the revision the work read.
+
+- **Content decides sameness.** A source whose content is already recorded is
+  unchanged wherever it now lies or whatever it is now called; a recorded
+  location whose content differs is changed.
+- **Asking changes nothing.** Asked what changed since its record, the
+  workspace reports each source as new, changed, unchanged or removed, with
+  the snippets each recorded source produced, and alters neither files nor
+  record.
+- **Recording is explicit.** A source enters or updates the record only when
+  an agent records it as taken in, with what it produced.
+- **Removal keeps history.** A recorded source no longer present stays in the
+  record with the snippets it produced, reported as removed.
+
+The record is written only through the workspace's metadata envelope, like
+every other structured field; prose and material stay native files
+(`general/principle/intelligence-boundaries`).
+<!-- /planned:restore-company-analysis -->
+
 ### Commands
 
 | Command | Contract |
@@ -163,6 +190,21 @@ Then restoration is refused
 And when the agent removes a workspace that does not exist in the selected scope
 Then removal is refused
 ```
+
+<!-- planned:restore-company-analysis -->
+### UC-WS5: An agent continues a body of intake from what the workspace already took in
+
+```gherkin
+Given a developer's workspace holds material an agent acting for the developer took in earlier, recorded with the snippets each source produced
+And since then one file was added, one recorded file was changed, one was renamed without changing its content, and one was deleted
+When an agent acting for the developer asks the workspace what changed since its record
+Then the added file is reported new, the changed file changed, the renamed file unchanged and the deleted file removed, each recorded one with the snippets it produced
+And neither the workspace's files nor its record change
+When the agent records the new and changed files as taken in, with the snippets they produced
+Then asking again reports no new or changed source
+And the deleted file stays in the record as removed with the snippets it produced
+```
+<!-- /planned:restore-company-analysis -->
 
 ## Known caveats
 
