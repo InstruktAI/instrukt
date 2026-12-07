@@ -123,7 +123,7 @@ fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
 
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD2
 #[test]
-fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both() {
+fn runner_refuses_without_work_and_runs_when_a_connector_is_admitted() {
     let mut env = TestEnv::new();
     let rt = FakeRuntime::new(&env, "rt", false);
     let global = env.instrukt_home().join("instrukt.yaml");
@@ -179,6 +179,16 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
         &crate::fixtures::conversing::slack_settings("{}", ""),
     );
     crate::fixtures::conversing::publish_company_procedure(&env);
+    // A connector declaration in a refused company document does not admit run.
+    let document = env.instrukt_home().join("companies/acme/company.yaml");
+    let valid = std::fs::read_to_string(&document).unwrap();
+    std::fs::write(&document, format!("{valid}bogus: 1\n")).unwrap();
+    let refused = env.run(repo.path(), ["run"]).failure();
+    insta::assert_snapshot!(
+        "refused-run",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    std::fs::write(&document, valid).unwrap();
     let refused = env.run(repo.path(), ["tick"]).failure();
     insta::assert_snapshot!(
         "refused-tick",
@@ -195,41 +205,11 @@ fn with_work_tracking_and_event_responses_off_the_runner_refuses_and_names_both(
     });
 }
 
-// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD2
 #[test]
-fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
-    let mut env = TestEnv::new();
-    let _nats = crate::common::nats::NatsServer::new();
-    let nats_decl = _nats.declaration(&env, None);
-    let slack = crate::fixtures::slack::FakeSlack::start();
-    env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
-    let _source = crate::fixtures::history::T3Store::create(&env);
-    // Every module and runner runtime is off: only a company's connector gives
-    // `instrukt run` something to serve.
-    std::fs::create_dir_all(env.instrukt_home()).unwrap();
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\n{nats_decl}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    crate::fixtures::conversing::company_home(
-        &env,
-        "acme",
-        crate::fixtures::slack::APP_TOKEN,
-        crate::fixtures::slack::BOT_TOKEN,
-        &crate::fixtures::conversing::slack_settings("{}", ""),
-    );
-    crate::fixtures::conversing::publish_company_procedure(&env);
-    // Whether it has one is what the runner's admission decides for the
-    // same files. A machine layer admission refuses is the command's error,
-    // named, as the runner refuses to start on it, even where a module is on
-    // that would otherwise let the command go on: `instrukt sessions`, which
-    // asks admission only for this, says so.
+fn sessions_reports_refused_machine_admission_even_with_runtime_configured() {
+    let env = TestEnv::new();
     let machine = env.instrukt_home().join("instrukt.yaml");
-    let valid_machine = std::fs::read_to_string(&machine).unwrap();
+    std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
     std::fs::write(
         &machine,
         format!(
@@ -244,28 +224,6 @@ fn whether_run_has_a_company_to_serve_is_what_admission_decides() {
         String::from_utf8_lossy(&refused.get_output().stderr)
             .replace(&env.home().display().to_string(), "[HOME]")
     );
-    std::fs::write(&machine, valid_machine).unwrap();
-    // A company document admission refuses leaves that company out: there is
-    // nothing to serve, as the runner would host nothing.
-    let document = env.instrukt_home().join("companies/acme/company.yaml");
-    let valid = std::fs::read_to_string(&document).unwrap();
-    std::fs::write(&document, format!("{valid}bogus: 1\n")).unwrap();
-    let refused = env.run(env.home(), ["run"]).failure();
-    insta::assert_snapshot!(
-        "refused-run",
-        String::from_utf8_lossy(&refused.get_output().stderr)
-    );
-    // Admitted, the company is served: the runner connects its connector.
-    std::fs::write(&document, valid).unwrap();
-    let _runner = crate::fixtures::conversing::Running::spawn(
-        env.instrukt_process(env.home())
-            .arg("run")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-    );
-    crate::fixtures::conversing::wait("the runner's connector connection", || {
-        slack.connections() > 0
-    });
 }
 
 fn selection_config(project: &Tracked, settings: &str) {
