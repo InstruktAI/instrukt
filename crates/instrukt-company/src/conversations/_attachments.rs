@@ -369,7 +369,7 @@ mod tests {
     }
 
     fn test_company() -> ProjectSlug {
-        ProjectSlug::parse("northwind").unwrap()
+        ProjectSlug::parse("acme").unwrap()
     }
 
     fn expected_untranscribable_event(
