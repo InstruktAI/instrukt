@@ -514,16 +514,6 @@ impl Company {
         self.runtime.threads()
     }
 
-    /// A member asks in a conversation of their own: the agent's session for
-    /// it starts and its answer is posted. The session's id.
-    pub fn asked_and_answered(&mut self, question: &str, answer: &str) -> String {
-        let posts = self.slack.posts().len();
-        let session = self.ask_and_wait_for_session(question);
-        self.finish_turn(&session, 0, answer);
-        wait("the answer", || self.slack.posts().len() == posts + 1);
-        session
-    }
-
     /// Sends a new question and waits for its native start.
     pub fn ask_and_wait_for_session(&self, question: &str) -> String {
         let before = self.sessions();
@@ -798,4 +788,242 @@ impl Company {
 pub struct Conversations {
     pub connectors: Vec<ConnectorStatus>,
     pub conversations: Vec<ConversationStatus>,
+}
+
+/// Applies `settings` to the global configuration layer through the
+/// configuration verbs.
+pub fn patch_global(env: &TestEnv, settings: &str) {
+    let here = env.path("");
+    let revision = env
+        .run(&here, ["config", "get", "--global", "--revision"])
+        .success();
+    let revision = String::from_utf8(revision.get_output().stdout.clone()).unwrap();
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            revision.trim(),
+            "--yaml",
+            settings,
+        ],
+    )
+    .success();
+}
+
+/// One validated multipart transcription request captured by [`TranscriptionStub`].
+#[derive(Debug, Clone)]
+pub struct TranscriptionRequest {
+    pub file_bytes: Vec<u8>,
+}
+
+struct StubReply {
+    status: u16,
+    content_type: &'static str,
+    body: Vec<u8>,
+}
+
+struct StubPolicy {
+    expected_bearer: Option<String>,
+    expected_model: Option<String>,
+}
+
+struct ValidatedMultipart {
+    file_bytes: Vec<u8>,
+}
+
+async fn validate_multipart(
+    content_type: &str,
+    body: Vec<u8>,
+    expected_model: Option<&str>,
+) -> Option<ValidatedMultipart> {
+    let boundary = multer::parse_boundary(content_type).ok()?;
+    let stream = futures_util::stream::once(async move {
+        Ok::<multer::bytes::Bytes, std::convert::Infallible>(multer::bytes::Bytes::from(body))
+    });
+    let mut multipart = multer::Multipart::new(stream, boundary);
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut model: Option<String> = None;
+    let mut response_format: Option<String> = None;
+
+    while let Some(field) = multipart.next_field().await.ok()? {
+        match field.name() {
+            Some("file") => {
+                let has_filename = field.file_name().is_some_and(|f| !f.is_empty());
+                let is_audio = field
+                    .content_type()
+                    .is_some_and(|ct| ct.type_().as_str() == "audio");
+                let bytes = field.bytes().await.ok()?;
+                if !has_filename || !is_audio || bytes.is_empty() {
+                    return None;
+                }
+                file_bytes = Some(bytes.to_vec());
+            }
+            Some("model") => {
+                model = Some(field.text().await.ok()?.trim().to_owned());
+            }
+            Some("response_format") => {
+                response_format = Some(field.text().await.ok()?.trim().to_owned());
+            }
+            _ => {
+                let _ = field.bytes().await.ok()?;
+            }
+        }
+    }
+
+    let model = model.filter(|m| !m.is_empty())?;
+    if expected_model.is_some_and(|expected| expected != model) {
+        return None;
+    }
+    if response_format.as_deref() != Some("json") {
+        return None;
+    }
+    Some(ValidatedMultipart {
+        file_bytes: file_bytes?,
+    })
+}
+
+/// Programmable loopback OpenAI-compatible audio transcription endpoint for
+/// real-binary integration scenarios. Enforces `POST /v1/audio/transcriptions`,
+/// expected Bearer authorization, and multipart `file`, `model`, and
+/// `response_format=json` fields decoded with `multer`.
+pub struct TranscriptionStub {
+    base_url: String,
+    policy: std::sync::Arc<std::sync::Mutex<StubPolicy>>,
+    replies: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<StubReply>>>,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<TranscriptionRequest>>>,
+    server: std::sync::Arc<tiny_http::Server>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TranscriptionStub {
+    pub fn start() -> Self {
+        let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let base_url = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+        let policy = std::sync::Arc::new(std::sync::Mutex::new(StubPolicy {
+            expected_bearer: None,
+            expected_model: None,
+        }));
+        let replies = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_bg = std::sync::Arc::clone(&server);
+        let policy_bg = std::sync::Arc::clone(&policy);
+        let replies_bg = std::sync::Arc::clone(&replies);
+        let requests_bg = std::sync::Arc::clone(&requests);
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            for mut req in server_bg.incoming_requests() {
+                let mut body = Vec::new();
+                let _ = req.as_reader().read_to_end(&mut body);
+                let authorization = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization"))
+                    .map(|h| h.value.as_str().to_owned());
+                let content_type = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Content-Type"))
+                    .map(|h| h.value.as_str().to_owned())
+                    .unwrap_or_default();
+                let (expected_bearer, expected_model) = {
+                    let p = policy_bg.lock().unwrap();
+                    (p.expected_bearer.clone(), p.expected_model.clone())
+                };
+                let reply = if req.method() != &tiny_http::Method::Post
+                    || req.url() != "/v1/audio/transcriptions"
+                {
+                    StubReply {
+                        status: 404,
+                        content_type: "application/json",
+                        body: br#"{"error":"not found"}"#.to_vec(),
+                    }
+                } else if authorization != expected_bearer.map(|token| format!("Bearer {token}")) {
+                    StubReply {
+                        status: 401,
+                        content_type: "application/json",
+                        body: br#"{"error":"unauthorized"}"#.to_vec(),
+                    }
+                } else if let Some(valid) = rt.block_on(validate_multipart(
+                    &content_type,
+                    body,
+                    expected_model.as_deref(),
+                )) {
+                    requests_bg.lock().unwrap().push(TranscriptionRequest {
+                        file_bytes: valid.file_bytes,
+                    });
+                    replies_bg.lock().unwrap().pop_front().unwrap_or(StubReply {
+                        status: 500,
+                        content_type: "text/plain",
+                        body: b"unexpected transcription request".to_vec(),
+                    })
+                } else {
+                    StubReply {
+                        status: 400,
+                        content_type: "application/json",
+                        body: br#"{"error":"invalid multipart transcription request"}"#.to_vec(),
+                    }
+                };
+                let response = tiny_http::Response::from_data(reply.body)
+                    .with_status_code(reply.status)
+                    .with_header(
+                        tiny_http::Header::from_bytes("Content-Type", reply.content_type).unwrap(),
+                    );
+                let _ = req.respond(response);
+            }
+        });
+        Self {
+            base_url,
+            policy,
+            replies,
+            requests,
+            server,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn expect_bearer(&self, token: Option<&str>) {
+        self.policy.lock().unwrap().expected_bearer = token.map(str::to_owned);
+    }
+
+    pub fn expect_model(&self, model: &str) {
+        self.policy.lock().unwrap().expected_model = Some(model.to_owned());
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn push_ok_transcript(&self, text: &str) {
+        self.push_json(200, &serde_json::json!({"text": text}).to_string());
+    }
+
+    pub fn push_json(&self, status: u16, body: &str) {
+        self.replies.lock().unwrap().push_back(StubReply {
+            status,
+            content_type: "application/json",
+            body: body.as_bytes().to_vec(),
+        });
+    }
+
+    pub fn requests(&self) -> Vec<TranscriptionRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+}
+
+impl Drop for TranscriptionStub {
+    fn drop(&mut self) {
+        self.server.unblock();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }

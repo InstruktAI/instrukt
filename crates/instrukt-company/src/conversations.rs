@@ -8,6 +8,7 @@
 //! Company inbound conversation traffic stays strictly isolated from general
 //! event procedure subscriptions (`UC-CV5`).
 
+mod _attachments;
 mod _availability;
 mod _cold_history;
 mod _delivery;
@@ -21,6 +22,7 @@ mod _ports;
 mod _speaker;
 mod _status;
 mod _store;
+mod _transcribe;
 mod _turn_status;
 mod _turns;
 pub mod read_back;

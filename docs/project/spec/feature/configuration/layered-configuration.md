@@ -293,6 +293,25 @@ finding withholding `todos` admission as well: capability-free calls,
 configuration/secrets door without disclosing secret or embedded credential
 material, while every other capability the global layer admits runs unchanged.
 
+`llm.transcription` (`project/instrukt/spec/feature/company/message-attachments`)
+declares the same fields under the same rules as `llm.screening`, with `url`
+the base address of an OpenAI-compatible audio transcription service, `model`
+a speech-to-text model that service serves, and `timeout` within the bounds and
+default the global configuration schema declares for it
+(`instrukt config schema --global llm.transcription`). An unknown subkey under
+`llm.transcription`, a missing or invalid field, a literal `api_key` or an
+out-of-range `timeout` is the same finding at `llm`. When absent, transcription
+is unconfigured and voice messages reach agents as ones that could not be
+transcribed. An invalid `llm.transcription` in a loaded global layer (including
+an unresolved or blank `api_key` secret) withholds transcription alone, with
+the same effect as absence; screening, `modules.todos` and company
+conversations run unchanged.
+
+Inside an isolated company guest
+(`project/instrukt/design/architecture/company-hosting`) loopback is the
+guest's own, so a speech-to-text service running on the host box is reachable
+only at an `https` address.
+
 ### Machine release channel configuration
 
 The machine's release channel is allowed in the global layer only; a project
@@ -334,6 +353,7 @@ layer or company home never decides or overrides a machine's release channel
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
 | `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
 | `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
+| `llm.transcription` (under top-level `llm` map; the same fields and rules as `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
 | `runner.notify` | global only | the runner |

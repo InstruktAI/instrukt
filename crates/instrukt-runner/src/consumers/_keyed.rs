@@ -70,8 +70,16 @@ pub struct KeyedDelivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyedOutcome {
     Ack,
-    RetryAfter(Duration),
-    DeadLetter { failure: String },
+    /// Schedule a delayed retry after `delay`. `scheduled_at` must be sampled
+    /// from the runner's clock before the handler commits any observable retry
+    /// state so controlled-clock waiting anchors to that pre-commit timestamp.
+    RetryAfter {
+        delay: Duration,
+        scheduled_at: Timestamp,
+    },
+    DeadLetter {
+        failure: String,
+    },
     Interrupted,
 }
 
@@ -106,9 +114,9 @@ pub struct KeyedConsumerConfig {
     pub ack_wait: Duration,
     /// When `true` (`INSTRUKT_NOW=@<path>` controlled clock), delayed retries
     /// release their key slot immediately and wait for the runner's controlled
-    /// clock to reach `now + delay` under `AckKind::Progress` before sending
-    /// the JetStream `Nak`. Production runs leave this `false` and use native
-    /// JetStream `AckKind::Nak(Some(delay))` directly.
+    /// clock to reach `scheduled_at + delay` under `AckKind::Progress` before
+    /// sending the JetStream `Nak`. Production runs leave this `false` and use
+    /// native JetStream `AckKind::Nak(Some(delay))` directly.
     pub controlled_clock: bool,
 }
 
@@ -616,7 +624,10 @@ impl KeyedConsumerRuntime {
                     tracing::warn!(event = "keyed_ack_failed", consumer = %self.config.name, sequence = item.sequence, %error);
                 }
             }
-            KeyedOutcome::RetryAfter(delay) => {
+            KeyedOutcome::RetryAfter {
+                delay,
+                scheduled_at,
+            } => {
                 if item.delivered < u64::from(self.config.max_deliver) {
                     tracing::warn!(
                         event = "keyed_attempt_retry_scheduled",
@@ -626,9 +637,12 @@ impl KeyedConsumerRuntime {
                         delay_ms = delay.as_millis() as u64
                     );
                     if self.config.controlled_clock && !delay.is_zero() {
-                        let target = clock()
-                            + jiff::SignedDuration::try_from(delay)
-                                .unwrap_or(jiff::SignedDuration::MAX);
+                        let target = scheduled_at
+                            .checked_add(
+                                jiff::SignedDuration::try_from(delay)
+                                    .unwrap_or(jiff::SignedDuration::MAX),
+                            )
+                            .unwrap_or(Timestamp::MAX);
                         let clock = Arc::clone(clock);
                         let name = self.config.name.clone();
                         tokio::spawn(async move {

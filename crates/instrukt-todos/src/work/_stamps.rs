@@ -858,6 +858,39 @@ mod tests {
     }
 
     #[test]
+    fn a_review_whose_findings_changed_since_no_longer_supports_a_carry() {
+        let mut record = record();
+        let prd = artifact(&mut record, artifact_names::PRD, "The revised PRD.", 2);
+        let findings = artifact(
+            &mut record,
+            artifact_names::PRD_REVIEW_FINDINGS,
+            "No findings.",
+            3,
+        );
+        stamp(
+            &mut record,
+            4,
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: prd.clone(),
+                report: findings,
+            },
+        );
+        assert_eq!(
+            supporting_review(&record, PreparationReview::PrdReview, &prd),
+            Ok(())
+        );
+        let findings = record.artifacts.last_mut().unwrap();
+        let mut revised = findings.versions.last().unwrap().clone();
+        revised.digest = ContentDigest::of("Numbering must restart only for ordered lists.");
+        revised.sequence = 5;
+        findings.versions.push(revised);
+        let refusal = supporting_review(&record, PreparationReview::PrdReview, &prd).unwrap_err();
+        insta::assert_snapshot!(refusal, @"its findings have changed since the review");
+    }
+
+    #[test]
     fn a_human_approval_is_carried_and_an_earlier_peer_approval_is_not() {
         // A revised PRD under a standing review approval: everything a carry
         // needs, so the two carries below differ only in who approved.

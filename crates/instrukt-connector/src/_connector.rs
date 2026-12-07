@@ -8,9 +8,10 @@ use tokio::sync::watch;
 
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
-    Admission, AnswerError, AnswerReceipt, Captured, ConnectorError, DirectMessageError,
-    DirectMessageReceipt, Incoming, Limits, Place, ReachableTargets, ReadBackError, ReadBackPage,
-    RefusalReason, ResolvedTarget, Status, TargetError, TargetSpec,
+    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, Captured,
+    ConnectorError, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Incoming, Limits,
+    PermissionCheck, Place, ReachableTargets, ReadBackError, ReadBackPage, RefusalReason,
+    ResolvedTarget, Status, TargetError, TargetSpec,
 };
 
 /// The host's side of [`Connector::listen`].
@@ -28,8 +29,19 @@ pub trait Inbox: Send + Sync {
 #[async_trait]
 pub trait Connector: Send + Sync {
     /// Provider evidence required before the connection is allowed to serve.
-    async fn check_permissions(&self) -> Result<(), ConnectorError> {
-        Ok(())
+    async fn check_permissions(&self) -> Result<PermissionCheck, ConnectorError> {
+        Ok(PermissionCheck::Ready)
+    }
+    /// Fetch one attachment's bytes under `max_bytes`, refusing before reading
+    /// past the bound.
+    async fn fetch_attachment(
+        &self,
+        _conversation: &str,
+        _message: &str,
+        _attachment: &Attachment,
+        _max_bytes: usize,
+    ) -> Result<FetchedAttachment, AttachmentFetchError> {
+        Err(AttachmentFetchError::NotPermitted)
     }
     /// What this channel allows.
     fn limits(&self) -> Limits;

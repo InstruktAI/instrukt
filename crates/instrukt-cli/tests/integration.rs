@@ -92,6 +92,8 @@ mod living_workspaces;
 mod logging;
 #[path = "cases/mcp-access.rs"]
 mod mcp_access;
+#[path = "cases/message-attachments.rs"]
+mod message_attachments;
 #[path = "cases/module-installation.rs"]
 mod module_installation;
 #[path = "cases/owned-files.rs"]
@@ -102,6 +104,8 @@ mod pending_documentation;
 mod preparation;
 #[path = "cases/procedure-event-delivery.rs"]
 mod procedure_event_delivery;
+#[path = "cases/procedure-standing-agent.rs"]
+mod procedure_standing_agent;
 #[path = "cases/procedure-subscription-routing.rs"]
 mod procedure_subscription_routing;
 #[path = "cases/progressive-retrieval.rs"]

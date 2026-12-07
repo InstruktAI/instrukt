@@ -4,9 +4,9 @@
 
 <h1 align="center">instrukt</h1>
 
-<p align="center"><strong>Give your agents a playbook, not a 2,000-line prompt.</strong></p>
+<p align="center"><strong>A context delivery platform for coding agents — compact doctrine always on, full prose on demand.</strong></p>
 
-instrukt turns the documentation in your git repositories into doctrine your coding agents read a piece at a time, right when a task calls for it. On that foundation it adds autonomous software delivery you can step into at any moment, event-driven standing procedures that react to real-world business and operational inputs, and a complete AI workspace for a team — all from one Rust binary, starting with nothing but git.
+instrukt is a context delivery platform first of all. It turns the documentation in your git repositories into structured doctrine delivered compactly at startup — through progressive disclosure and first-class context compression (compressed units) — while keeping the full prose of every rule one command away (`instrukt docs get`). On that foundation it adds autonomous software delivery you can step into at any moment, event-driven standing procedures that react to real-world business and operational inputs, and a complete AI workspace for a team — all from one Rust binary, starting with nothing but git.
 
 ```sh
 curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh
@@ -21,7 +21,7 @@ Or tell any coding agent **"install instrukt"**. It runs those two commands, the
   ```sh
   curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
   ```
-- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 and ARM64). Linux binaries statically link musl.
+- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 statically linked with musl; ARM64 dynamically linked with GNU/glibc against a Debian 12 / glibc 2.36 baseline).
 - `instrukt -h` lists every command. `instrukt status` shows what instrukt sees on this machine and in this repository.
 
 [![Rust 2024 · MSRV 1.94.1](https://img.shields.io/badge/rust-2024%20%7C%20MSRV%201.94.1-orange.svg)](Cargo.toml)
@@ -32,11 +32,11 @@ Or tell any coding agent **"install instrukt"**. It runs those two commands, the
 
 ## The problem
 
-Every team that gets serious about coding agents ends up with the same file. `AGENTS.md` starts as ten helpful lines and grows into two thousand. Every agent reads all of it on every prompt, most of it has nothing to do with the task at hand, and nobody remembers which half is still true. Add a second agent CLI, and now you maintain two copies.
+Every team that gets serious about coding agents ends up with the same file. `AGENTS.md` starts as ten helpful lines and grows into two thousand. Every agent reads all of it on every prompt, most of it has nothing to do with the task at hand, runtime size limits silently truncate the tail, and nobody remembers which half is still true. Add a second agent CLI, and now you maintain two copies.
 
 The process side goes the same way. Your engineering workflow lives in a prompt someone pasted, review rigor is a habit, and automation turns into fragile scripts or webhook glue that only its author understands.
 
-A frontier model already knows how to write code. What it cannot know is what is true on your machine, in your codebase and in your business. instrukt keeps that knowledge in git, as documentation you review like code, and gives agents the exact piece a task needs at the moment they need it.
+A frontier model already knows how to write code. What it cannot know is what is true on your machine, in your codebase and in your business. instrukt keeps that knowledge in git, as documentation you review like code, compresses the always-on baseline into dense units so startup context stays within strict runtime byte budgets, and gives agents full prose on demand at the exact moment a task needs it.
 
 The whole design fits in one line: **mechanisms in Rust, doctrine in git, adapters at the edges.** The binary handles the mechanical work. Your documents define what agents know and how they operate. The agent runtime, the chat platform, the graph engine and the models all sit behind adapters, so none of them locks you in.
 
@@ -44,9 +44,9 @@ The whole design fits in one line: **mechanisms in Rust, doctrine in git, adapte
 
 ## Start with git. Turn on the rest as you need it.
 
-You do not adopt all of instrukt at once. Start by running `instrukt init` in one repository to turn messy prompts into versioned, on-demand docs. When you want more, enable each capability in turn:
+You do not adopt all of instrukt at once. Start by running `instrukt init` in one repository to turn messy prompts into versioned, compact, on-demand context. When you want more, enable each capability in turn:
 
-- **Docs on demand** — structured documentation, a generated `AGENTS.md`, trigger-based retrieval, schema validation, and reusable doctrine repositories you adopt with git.
+- **Context delivery & compression** — structured documentation, a generated `AGENTS.md`, progressive trigger-based retrieval, first-class compressed units that keep always-on context compact under enforced byte caps, schema validation, and reusable doctrine repositories you adopt with git.
 - **Shared agent setup, history and blast radius** — connect [T3](https://github.com/pingdotgg/t3code) so every coding agent shares one synced global doctrine and searchable conversation history, with automatic blueprint dependency graphs on projects where `todos` is active.
 - **Autonomous software delivery** — enabled by default on adopted projects (`modules.todos`, opt out per project with `modules.todos: false`) for tracked work, prose-routed orchestration, digest-bound independent review, and CI-gated merges to `main` (launched on demand or automatically with `runner.autostart`).
 - **Event-driven standing procedures** — configure `runner.runtime` so event delivery is active automatically, letting signed external webhooks and real-world triggers (ERPNext, billing, Sentry, CRMs, or custom systems) wake continuing standing agents that run your git-tracked procedures.
@@ -117,6 +117,21 @@ sdlc/procedure/network-access-rules: Grant a project's own binaries outbound net
 
 Around that sits a tight validation toolchain: `instrukt docs validate` checks every snippet against its schema, the generated JSON Schemas give your editor autocomplete and inline diagnostics, and `instrukt specs coverage` checks which use cases in your specs have tests bound to them.
 
+### Context compression (compressed units)
+
+Progressive disclosure keeps task-specific docs out of startup context, and **compressed units** keep the always-on baseline compact without dropping rules.
+
+Each documentation position (`docs/general/index.yaml`, `docs/domain/<name>/index.yaml`, `docs/project/index.yaml`) chooses a `compression:` scope: `off`, `baseline` (the default, covering `expanded` snippets — plus `agents` entries in `docs/general/index.yaml` — and their transitive required reads), `listed`, or `everything`. Each in-scope source gets a dense plain-ASCII counterpart committed under `docs/_compressed/` at the same relative path, carrying every behavioral rule and its brief rationale beneath a single shared notation legend line.
+
+- **Digest-bound currency and fail-closed gates.** Every unit declares the `source_sha256` of the prose it was written from. `instrukt repo commit`, `instrukt sync`, and `instrukt docs render` fail closed whenever an in-scope unit is stale, missing, orphaned, or structurally invalid — preserving the last valid published files untouched.
+- **Full prose stays one command away.** Agents and humans can read any snippet's full prose anytime with `instrukt docs get <id>`, and every sync also writes a full-prose reference copy to `~/.instrukt/rendered/<runtime>.uncompressed.md` (which no runtime loads automatically).
+- **Mechanical binary, agent-authored units.** `instrukt` never calls an LLM to write or judge compressed text. Agents author and renew units under ordinary git review, while the binary enforces currency, structure, and byte budgets mechanically and deterministically offline:
+
+```console
+$ instrukt docs units    # report stale, missing, or orphaned units offline
+$ instrukt docs budget   # measure capped global entrypoints against declared runtime caps
+```
+
 ### Doctrine is a repository you adopt
 
 Docs live in three places: `docs/project/` holds one repository's own specs and designs; `docs/general/` holds principles that apply everywhere; and `docs/domain/<name>/` holds a reusable body of domain knowledge. instrukt ships no built-in doctrine of its own — you adopt a domain by cloning the repository that publishes it:
@@ -136,6 +151,21 @@ This repository publishes our own doctrine: `general` (working principles for ag
 ## 2. One doctrine across every agent, plus history and blast radius
 
 When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
+
+### Codex entrypoint budget and setup
+
+`instrukt` caps its own rendered global Codex entrypoint (`AGENTS.md`) at **32 KiB (`32,768 B`)** as an upper-bound guarantee enforced across `instrukt docs budget`, `instrukt sync`, and `instrukt repo commit`. That 32 KiB figure is an upper bound, not necessarily what a minimal setup uses today — run `instrukt docs budget` whenever you want the exact live byte count for your checkout.
+
+Codex applies its default **32 KiB** `project_doc_max_bytes` limit **cumulatively** across your global `AGENTS.md` plus each repository's project `AGENTS.md`. Smaller setups may fit out of the box, but as domains and project instructions grow, the combined files can exceed 32 KiB and cause Codex to truncate project instructions silently. To prevent silent truncation, raise `project_doc_max_bytes` to **40 KiB (`40960`)** — or higher for large repositories — in your Codex `config.toml`:
+
+```toml
+# ~/.codex/config.toml (or your Codex instance's config.toml)
+project_doc_max_bytes = 40960
+```
+
+`instrukt` never reads, checks, or modifies Codex's `config.toml`; your Codex user configuration remains yours to manage.
+
+### History and blast radius
 
 Cold history keeps human–agent dialogue for long-term search. Business chat
 stays in its own applications; current work, tool detail and automated
@@ -313,6 +343,8 @@ This repository is documentation-first, written using the exact system it publis
 - [Context map](docs/project/spec/domain/context-map.md) — how the domains of instrukt fit together
 - [Architecture overview](docs/project/design/architecture/overview.md) — how the Rust workspace and adapters are structured
 - [Docs repositories](docs/project/spec/feature/publication/docs-repositories.md) — adopting, forking and layering doctrine
+- [Compressed units](docs/project/spec/feature/publication/compressed-units.md) — compression scopes, digest currency, and runtime entrypoint budgets
+- [Agent entrypoints](docs/project/spec/feature/publication/agent-entrypoints.md) — how global and project instruction files are rendered and delivered per runtime
 - [Inbound webhook framework](docs/project/spec/feature/runner/inbound-webhook-endpoint-framework.md) — signed project and company event endpoints
 - [Company homes](docs/project/spec/feature/configuration/company-homes.md) — what lives in a company folder
 - [Cockpit skill](skills/instrukt/SKILL.md) — what your agent runs when you say "install instrukt"

@@ -63,7 +63,6 @@ fn a_folders_schema_shows_each_section_with_what_imposes_it_and_a_skeleton() {
     insta::assert_snapshot!("feature_folder", run.out);
 }
 
-// spec: project/instrukt/spec/feature/docs/snippet-schema UC-SH1
 #[test]
 fn a_position_root_shows_the_schema_of_every_type() {
     let env = TestEnv::new();
@@ -73,25 +72,23 @@ fn a_position_root_shows_the_schema_of_every_type() {
     insta::assert_snapshot!("position_root", run.out);
 }
 
-// spec: project/instrukt/spec/feature/docs/snippet-schema UC-SH1
 #[test]
 fn a_folder_outside_every_position_is_refused_naming_the_positions() {
     let env = TestEnv::new();
-    let repo = project(&env);
+    let repo = env.git_repo("demo");
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
+        .write("docs/project/index.yaml", "listed: []\n");
     let run = instrukt(&env, &repo, &["docs", "schema", "docs/global/spec"]);
     assert!(!run.success);
     insta::assert_snapshot!("outside_positions", run.err);
 }
 
-// spec: project/instrukt/spec/feature/docs/snippet-schema UC-SH1
 #[test]
 fn a_schema_with_findings_is_reported_instead_of_a_shape() {
     let env = TestEnv::new();
-    let repo = project(&env);
-    repo.write(
-        "docs/project/schema.yaml",
-        "spec/feature:\n  optional: [What it is]\nfeature:\n  required: [X]\n",
-    );
+    let repo = env.git_repo("demo");
+    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n");
+    repo.write("docs/project/schema.yaml", "feature:\n  required: [X]\n");
     let run = instrukt(
         &env,
         &repo,
@@ -103,30 +100,24 @@ fn a_schema_with_findings_is_reported_instead_of_a_shape() {
 
 // spec: project/instrukt/spec/feature/docs/snippet-schema UC-SH2
 #[test]
-fn a_snippet_under_a_folder_lacking_the_section_its_schema_adds_is_reported() {
+fn a_folder_schema_requires_its_added_sections_without_weakening_inherited_rules() {
     let env = TestEnv::new();
     let repo = project(&env);
     repo.write("docs/project/spec/feature/billing.md", &spec(&[]))
-        .write("docs/project/spec/feature/payments/refunds.md", &spec(&["Use cases", "Examples"]))
-        // Outside `spec/feature`: neither held to `Use cases` nor allowed `Examples`.
+        .write("docs/project/spec/feature/payments/refunds.md", &spec(&[]))
+        .write("docs/project/spec/feature/payments/charges.md", &spec(&["Use cases", "Examples"]))
         .write("docs/project/spec/domain/ledger.md", &spec(&["Examples"]))
         .write(
             "docs/project/index.yaml",
-            "listed: [project/demo/spec/feature/billing, project/demo/spec/feature/payments/refunds, project/demo/spec/domain/ledger]\n",
+            "listed: [project/demo/spec/feature/billing, project/demo/spec/feature/payments/refunds, project/demo/spec/feature/payments/charges, project/demo/spec/domain/ledger]\n",
         );
     let run = instrukt(&env, &repo, &["docs", "validate"]);
     assert!(!run.success, "{}", run.err);
     insta::assert_snapshot!("added_section_missing", run.out);
-}
 
-// spec: project/instrukt/spec/feature/docs/snippet-schema UC-SH2
-#[test]
-fn a_schema_making_optional_a_section_a_shorter_path_requires_is_reported() {
-    let env = TestEnv::new();
-    let repo = project(&env);
     repo.write(
         "docs/project/schema.yaml",
-        "spec/feature:\n  required: [Use cases]\nspec/feature/legacy:\n  optional: [Use cases, Canonical fields]\n",
+        "spec/feature:\n  required: [Use cases]\n  optional: [Examples]\nspec/feature/legacy:\n  optional: [Use cases, Canonical fields]\n",
     );
     let run = instrukt(&env, &repo, &["docs", "validate"]);
     assert!(!run.success, "{}", run.err);

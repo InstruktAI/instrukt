@@ -361,7 +361,7 @@ frontmatter of Cursor's rule file does, the generated line follows it.
 
   | Driver | Destination | Home and format |
   | --- | --- | --- |
-  | `codex` | `H/AGENTS.md` | Reported shared home or `.codex`; plain Markdown; retain shadow links |
+  | `codex` | `H/AGENTS.md` | Reported shared home or `.codex`; plain Markdown; `32,768 B` (32 KiB) global cap (`max_bytes`); retain shadow links |
   | `claudeAgent` (`claude`) | `H/CLAUDE.md` | `homePath`, `CLAUDE_CONFIG_DIR`, otherwise `.claude`; plain Markdown |
   | `cursor` | `H/rules/instrukt.mdc` | T3 host user's `.cursor`; fixed frontmatter `description: Instrukt doctrine`, `globs: ""`, `alwaysApply: true`, followed by the full rendering |
   | `grok` | `H/AGENTS.md` | Default `.grok`; no selected relocation variable; plain Markdown |
@@ -442,6 +442,13 @@ hard refusal during `instrukt sync` before any file is written, naming each
 over-budget runtime entrypoint with its measured byte size and declared cap
 while preserving the last valid published global agent files untouched
 (`project/instrukt/spec/feature/publication/compressed-units`).
+
+Publication caps `codex`'s global `H/AGENTS.md` at `32,768 B` (32 KiB) as an
+upper-bound guarantee across `instrukt docs budget`, `instrukt sync`, and
+`instrukt repo commit`
+(`project/instrukt/spec/feature/repository/attributed-commit`); it neither
+reads nor modifies Codex's `config.toml`
+(`general/policy/agent-artifact-governance`).
 
 #### The uncompressed copy
 

@@ -691,6 +691,9 @@ impl FakeT3 {
     pub fn options(&self, id: &str) -> serde_json::Value {
         self.read(id)["modelSelection"]["options"].clone()
     }
+    pub fn command_id(&self, id: &str) -> String {
+        self.read(id)["commandId"].as_str().unwrap().to_owned()
+    }
     pub fn native_id(&self, id: &str) -> String {
         std::fs::read_to_string(self.state.join(format!("{id}.alias")))
             .unwrap_or_else(|_| id.to_owned())

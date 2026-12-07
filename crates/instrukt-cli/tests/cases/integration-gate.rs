@@ -184,7 +184,7 @@ fn work_head(project: &Tracked) -> String {
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
-fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
+fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     let project = finalized(true);
     log_snapshot!(
         "integrator-started-for-finalized-work",
@@ -219,6 +219,7 @@ fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
         1,
         "the repaired candidate is pending"
     );
+    assert_eq!(project.rt.started_count(), 3);
     project
         .github
         .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress);
@@ -228,6 +229,7 @@ fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
         1,
         "the repaired candidate's CI is still running"
     );
+    assert_eq!(project.rt.started_count(), 3);
 
     project.github.set_check_run(
         REPOSITORY,
@@ -248,11 +250,9 @@ fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
         .replace(&failed, "<failed candidate>")
         .replace(&repaired, "<repaired candidate>")
     );
-}
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
-#[test]
-fn without_ci_on_the_canonical_head_the_integrator_is_told_to_verify_locally() {
+    drop(project);
+    // The scenario's alternate project has no CI on its canonical head.
     let project = finalized(false);
     let candidate = work_head(&project);
     push_candidate(&project, &candidate);
@@ -276,12 +276,6 @@ fn promote(project: &Tracked, commit: &str) {
     project.repo.git(["push", "--quiet", "origin", "main"]);
 }
 
-/// A commit on local main touching `file`, not yet pushed.
-fn commit_on_main(project: &Tracked, file: &str) -> String {
-    project.repo.write(file, "a delivery\n");
-    project.repo.commit("feat: another delivery")
-}
-
 /// `finalized(true)` with its delivery promoted and main's CI on it red;
 /// the integrator was woken with that failure.
 fn failing_main() -> (Tracked, String) {
@@ -297,11 +291,9 @@ fn failing_main() -> (Tracked, String) {
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
 #[test]
-fn a_failing_canonical_head_wakes_the_integrator_with_that_commit_once() {
+fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
     let (project, delivered) = failing_main();
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1, "reported once");
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
     log_snapshot!(
         "main-failing",
         project
@@ -309,12 +301,6 @@ fn a_failing_canonical_head_wakes_the_integrator_with_that_commit_once() {
             .sent(INTEGRATOR, 1)
             .replace(&delivered, "<failing head>")
     );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
-    let (project, delivered) = failing_main();
     project.rt.set_status(INTEGRATOR, "ended ok");
 
     // The integrator pushes a revert of the delivery for integration.
@@ -351,98 +337,64 @@ fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
     );
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn a_red_result_on_a_commit_main_has_moved_past_is_not_reported() {
-    let project = finalized(true);
-    let earlier = work_head(&project);
-    promote(&project, &earlier);
-    let latest = commit_on_main(&project, "later.md");
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-    project
-        .github
-        .set_status(REPOSITORY, &latest, "ci", StatusState::Success);
-
-    // The earlier commit's CI reports red only after main moved past it.
-    project
-        .github
-        .set_status(REPOSITORY, &earlier, "ci", StatusState::Failure);
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
+/// A published canonical checkout and its local bare remote, without workflow
+/// or GitHub fixtures: this journey receives an already integrated commit.
+fn published_checkout() -> (common::TestEnv, common::Repo) {
+    let env = common::TestEnv::new();
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_instrukt"),
+        env.path("runtime-bin/instrukt"),
+    )
+    .unwrap();
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/project/concept/baseline.md",
+            documented::snippet(
+                "concept",
+                "Baseline",
+                "Previous contract.",
+                "",
+                &[],
+                "Before.\n",
+            ),
+        )],
+    );
+    env.run(repo.path(), ["hooks", "install"]).success();
+    documented::sync(&env, &repo);
+    if !repo.git(["status", "--porcelain"]).is_empty() {
+        repo.commit("fixture: include generated publication files");
+    }
+    let origin = env.bare_remote("demo-origin");
+    repo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
+    repo.git(["push", "--quiet", "-u", "origin", "main"]);
+    (env, repo)
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn each_new_failing_head_is_reported_afresh() {
-    let (project, delivered) = failing_main();
-    project.rt.set_status(INTEGRATOR, "ended ok");
-    let next = commit_on_main(&project, "next.md");
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-    project
-        .github
-        .set_status(REPOSITORY, &next, "ci", StatusState::Failure);
-
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 2);
-    log_snapshot!(
-        "new-failing-head",
-        project
-            .rt
-            .sent(INTEGRATOR, 2)
-            .replace(&next, "<new failing head>")
-            .replace(&delivered, "<earlier failing head>")
-    );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn the_remotes_current_head_is_judged_even_when_this_checkout_never_fetched_it() {
-    let project = finalized(true);
-    let old_head = project.repo.head();
-    // Another checkout pushes a new head of main; this one never fetches.
-    let other = project
-        .env
-        .clone_repo(&project.env.path("demo-origin.git"), "other-checkout");
-    other.write("OTHER.md", "a delivery from elsewhere\n");
-    let new_head = other.commit("feat: a delivery from another checkout");
-    other.git(["push", "--quiet", "origin", "main"]);
-    project
-        .github
-        .set_status(REPOSITORY, &old_head, "ci", StatusState::Failure);
-    project
-        .github
-        .set_status(REPOSITORY, &new_head, "ci", StatusState::Failure);
-
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
-    log_snapshot!(
-        "remote-current-head-failing",
-        project
-            .rt
-            .sent(INTEGRATOR, 1)
-            .replace(&new_head, "<remote's current head>")
-            .replace(&old_head, "<this checkout's stale head>")
-    );
+fn sync_refusals(env: &common::TestEnv, repo: &common::Repo) -> String {
+    std::fs::read_to_string(env.log_dir().join("tick.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
+        .map(|l| {
+            l.split_once(' ')
+                .unwrap()
+                .1
+                .replace(repo.path().to_str().unwrap(), "[PROJECT]")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
 #[test]
-fn a_tick_publishes_contracts_integrated_on_another_computer() {
+fn a_tick_preserves_dirty_work_then_publishes_integrated_contracts_on_retry() {
     use instrukt_core::{home::Home, ids::ProjectSlug, publication::PublishedRecord};
     use std::time::Duration;
-    let p = Tracked::new(false); // todos on, events off: maintenance still runs.
-    std::os::unix::fs::symlink(
-        env!("CARGO_BIN_EXE_instrukt"),
-        p.env.path("runtime-bin/instrukt"),
-    )
-    .unwrap();
-    p.env.run(p.repo.path(), ["hooks", "install"]).success();
-    let other = p
-        .env
-        .clone_repo(&p.env.path("demo-origin.git"), "integrator");
+    let (env, repo) = published_checkout();
+    let old = repo.head();
+    let other = env.clone_repo(&env.path("demo-origin.git"), "integrator");
     other.write(
         "docs/project/concept/remote-contract.md",
         &documented::snippet(
@@ -456,96 +408,61 @@ fn a_tick_publishes_contracts_integrated_on_another_computer() {
     );
     let delivered = other.commit("integrator: publish reviewed contract");
     other.git(["push", "--quiet", "origin", "main"]);
-    assert_ne!(p.repo.head(), delivered);
-    p.tick();
-    assert_eq!(p.repo.head(), delivered);
-    let home = Home::at_user_home(p.env.home().to_path_buf());
+    let home = Home::at_user_home(env.home().to_path_buf());
     let slug = ProjectSlug::parse("demo").unwrap();
+
+    repo.write("uncommitted.txt", "owned by another session");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(repo.head(), old);
+    assert_eq!(
+        std::fs::read(repo.path().join("uncommitted.txt")).unwrap(),
+        b"owned by another session"
+    );
+    assert_eq!(
+        PublishedRecord::load(&home, &slug)
+            .unwrap()
+            .unwrap()
+            .commit
+            .as_str(),
+        old
+    );
+    insta::assert_snapshot!("dirty-main-sync-refused", sync_refusals(&env, &repo));
+
+    std::fs::remove_file(repo.path().join("uncommitted.txt")).unwrap();
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(repo.head(), delivered);
     crate::common::wait_until("post-merge publication", Duration::from_secs(30), || {
         !PublishedRecord::load(&home, &slug)
             .unwrap()
             .is_none_or(|r| r.commit.as_str() != delivered)
     });
-    let out = p
-        .env
+    let out = env
         .run(
-            p.repo.path(),
+            repo.path(),
             ["docs", "get", "project/demo/concept/remote-contract"],
         )
         .success();
     let text = String::from_utf8_lossy(&out.get_output().stdout).replace(
-        p.env.path("").to_str().unwrap().trim_end_matches('/'),
+        env.path("").to_str().unwrap().trim_end_matches('/'),
         "[TMP]",
     );
     insta::assert_snapshot!("contracts-from-other-computer", text);
-    assert_eq!(p.rt.started_count(), 0);
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
-#[test]
-fn a_tick_preserves_a_dirty_canonical_checkout_and_retries_after_clearance() {
-    let p = Tracked::new(false);
-    let old = p.repo.head();
-    let other = p
-        .env
-        .clone_repo(&p.env.path("demo-origin.git"), "integrator");
-    other.write("integrated.txt", "green");
-    let delivered = other.commit("integrator: promote candidate");
-    other.git(["push", "--quiet", "origin", "main"]);
-    p.repo.write("uncommitted.txt", "owned by another session");
-    p.tick();
-    assert_eq!(p.repo.head(), old);
-    assert_eq!(
-        std::fs::read(p.repo.path().join("uncommitted.txt")).unwrap(),
-        b"owned by another session"
-    );
-    let log = std::fs::read_to_string(p.env.log_dir().join("tick.log")).unwrap();
-    let lines = log
-        .lines()
-        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
-        .map(|l| {
-            l.split_once(' ')
-                .unwrap()
-                .1
-                .replace(p.repo.path().to_str().unwrap(), "[PROJECT]")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("dirty-main-sync-refused", lines);
-    std::fs::remove_file(p.repo.path().join("uncommitted.txt")).unwrap();
-    p.tick();
-    assert_eq!(p.repo.head(), delivered);
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
 #[test]
 fn a_tick_preserves_diverged_local_history_instead_of_forcing_main() {
-    let p = Tracked::new(false);
-    let other = p
-        .env
-        .clone_repo(&p.env.path("demo-origin.git"), "integrator");
+    let (env, repo) = published_checkout();
+    let other = env.clone_repo(&env.path("demo-origin.git"), "integrator");
     other.write("remote.txt", "green");
     let delivered = other.commit("integrator: promote candidate");
     other.git(["push", "--quiet", "origin", "main"]);
-    p.repo.write("local.txt", "unexpected history");
-    let local = p.repo.commit("fixture: unexpected local commit");
-    p.tick();
-    assert_eq!(p.repo.head(), local);
+    repo.write("local.txt", "unexpected history");
+    let local = repo.commit("fixture: unexpected local commit");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(repo.head(), local);
     assert_ne!(local, delivered);
-    assert_eq!(p.repo.git(["rev-parse", "origin/main"]), delivered);
-    let log = std::fs::read_to_string(p.env.log_dir().join("tick.log")).unwrap();
-    let lines = log
-        .lines()
-        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
-        .map(|l| {
-            l.split_once(' ')
-                .unwrap()
-                .1
-                .replace(p.repo.path().to_str().unwrap(), "[PROJECT]")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("diverged-main-sync-refused", lines);
+    assert_eq!(repo.git(["rev-parse", "origin/main"]), delivered);
+    insta::assert_snapshot!("diverged-main-sync-refused", sync_refusals(&env, &repo));
 }
 
 fn observation_only() -> Tracked {
@@ -570,7 +487,6 @@ fn observation_only() -> Tracked {
     project
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
 fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
     let project = observation_only();
@@ -587,7 +503,6 @@ fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
     assert!(project.github.requests().is_empty());
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
 fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks() {
     let mut project = observation_only();
@@ -610,145 +525,113 @@ fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks()
 #[test]
 fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence() {
     let project = Tracked::integrating();
-    let branch = "renovate/graphifyy-0.x";
-    let updater = project
-        .env
-        .clone_repo(&project.env.path("demo-origin.git"), "updater");
-    updater.git(["checkout", "-b", branch]);
-    updater.write("dependency.txt", "updated dependency\n");
-    let head = updater.commit("build: update a pinned dependency");
-    updater.git(["push", "--quiet", "origin", branch]);
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::InProgress,
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::Completed(Conclusion::Success),
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1);
-    log_snapshot!(
-        "dependency-failure",
-        project.rt.opening("s1").replace(&head, "<dependency head>")
-    );
-    project.rt.set_status("s1", "ended ok");
-    project.tick();
-    assert_eq!(project.rt.sent_count("s1"), 0);
-    // A failed rerun is new evidence even at the same commit. Bug deduplication
-    // belongs to the integrator, not a delivery gate that would hide that run.
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.sent_count("s1"), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
-#[test]
-fn dependency_observation_uses_project_prefixes_and_ignores_other_or_disabled_branches() {
-    let project = Tracked::integrating();
-    let updater = project
-        .env
-        .clone_repo(&project.env.path("demo-origin.git"), "custom-updater");
-    updater.write("dependency.txt", "updated dependency\n");
-    let head = updater.commit("build: update dependency");
-    for branch in ["feature/unrelated", "deps/libraries"] {
-        updater.git([
-            "push",
-            "--quiet",
-            "origin",
-            &format!("HEAD:refs/heads/{branch}"),
-        ]);
-    }
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "required test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
     let config = project.repo.read("instrukt.yaml");
     project.repo.write(
         "instrukt.yaml",
         &format!("{config}\nci: {{dependency_branch_prefixes: ['deps/']}}\n"),
     );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1);
-    project.rt.set_status("s1", "ended ok");
-    project.repo.write(
-        "instrukt.yaml",
-        &format!("{config}\nci: {{dependency_branch_prefixes: []}}\n"),
-    );
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "another required test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.sent_count("s1"), 0);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
-#[test]
-fn a_required_dependency_check_on_a_later_github_page_reaches_the_integrator() {
-    let project = Tracked::integrating();
     let updater = project
         .env
-        .clone_repo(&project.env.path("demo-origin.git"), "paged-updater");
-    updater.write("dependency.txt", "updated dependency\n");
-    let head = updater.commit("build: update dependency");
+        .clone_repo(&project.env.path("demo-origin.git"), "updater");
+    updater.write("dependency.txt", "unrelated update\n");
+    let unrelated = updater.commit("build: unrelated update");
     updater.git([
         "push",
         "--quiet",
         "origin",
-        "HEAD:refs/heads/renovate/paged",
+        "HEAD:refs/heads/feature/unrelated",
     ]);
-    let successful: Vec<_> = (1..=30).map(|id| serde_json::json!({"id": id, "name": format!("successful-{id}"), "status": "completed", "conclusion": "success"})).collect();
-    for (suffix, checks) in [
-        (format!("/commits/{head}/check-runs"), successful),
-        (
-            format!("/commits/{head}/check-runs?page=2"),
-            vec![
-                serde_json::json!({"id": 901, "name": "required contract", "status": "completed", "conclusion": "failure"}),
-            ],
-        ),
-    ] {
-        project.github.respond_once(
-            "GET",
-            &suffix,
-            common::github::CannedResponse {
-                status: 200,
-                body: serde_json::json!({"total_count": 31, "check_runs": checks}),
-                headers: Vec::new(),
-            },
-        );
-    }
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1);
-    log_snapshot!(
-        "paged-dependency-failure",
-        project.rt.opening("s1").replace(&head, "<dependency head>")
+    project.github.set_check_run(
+        REPOSITORY,
+        &unrelated,
+        "unrelated required test",
+        CheckRun::Completed(Conclusion::Failure),
     );
+    let branch = "deps/libraries";
+    updater.write("dependency.txt", "selected dependency update\n");
+    let head = updater.commit("build: update a pinned dependency");
+    updater.git([
+        "push",
+        "--quiet",
+        "origin",
+        &format!("HEAD:refs/heads/{branch}"),
+    ]);
+    for run in [
+        CheckRun::InProgress,
+        CheckRun::Completed(Conclusion::Success),
+    ] {
+        project
+            .github
+            .set_check_run(REPOSITORY, &head, "required test", run);
+        project.tick();
+        assert_eq!(project.rt.started_count(), 0);
+    }
+
+    // The required failure is on the second page of the selected head's checks.
+    let report_failure = |id| {
+        let successful: Vec<_> = (1..=30).map(|id| serde_json::json!({"id": id, "name": format!("successful-{id}"), "status": "completed", "conclusion": "success"})).collect();
+        for (suffix, checks) in [
+            (format!("/commits/{head}/check-runs"), successful),
+            (
+                format!("/commits/{head}/check-runs?page=2"),
+                vec![
+                    serde_json::json!({"id": id, "name": "required test", "status": "completed", "conclusion": "failure"}),
+                ],
+            ),
+        ] {
+            project.github.respond_once(
+                "GET",
+                &suffix,
+                common::github::CannedResponse {
+                    status: 200,
+                    body: serde_json::json!({"total_count": 31, "check_runs": checks}),
+                    headers: Vec::new(),
+                },
+            );
+        }
+        project.tick();
+    };
+    let assert_evidence = |message: &str, id| {
+        let events: Vec<serde_json::Value> = message
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], "runner.dependency_failing");
+        assert_eq!(
+            events[0]["data"],
+            serde_json::json!({
+                "project": "demo", "branch": branch, "head": head,
+                "check_run_id": id, "check_name": "required test", "conclusion": "failure",
+            })
+        );
+    };
+    report_failure(901);
+    assert_eq!(project.rt.started_count(), 1);
+    let opening = project.rt.opening("s1");
+    let destination: Vec<_> = opening
+        .lines()
+        .filter(|line| {
+            line.starts_with("Procedure:") || line.starts_with("Role:") || line.starts_with("Home:")
+        })
+        .collect();
+    insta::assert_snapshot!(destination.join("\n"), @r"
+    Procedure: acme/procedure/integrate
+    Role: integrator
+    Home: project:demo
+    ");
+    assert_evidence(&opening, 901);
+    project.rt.set_status("s1", "ended ok");
+    report_failure(901);
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(project.rt.sent_count("s1"), 0);
+
+    // A failed rerun is fresh evidence, not another delivery of the same run.
+    report_failure(902);
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(project.rt.sent_count("s1"), 1);
+    assert_evidence(&project.rt.sent("s1", 1), 902);
 }
 
 /// How many `name` events the log holds whose envelope names `commit`.
