@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use assert_cmd::assert::Assert;
 use common::TestEnv;
-use instrukt_core::repository::Hook;
+use instrukt_core::repository::{Hook, SyncOutcome};
 
 /// A test machine whose `PATH` holds the built `instrukt`, as an installed
 /// one would: hook sections call it by name.
@@ -95,19 +95,37 @@ fn one_init_adopts_the_repository_and_commits_nothing() {
         repo.read(".git/hooks/post-commit")
     );
 
-    assert_installed_hooks(&repo);
+    assert_installed_hooks(&env, &repo);
 }
 
-fn assert_installed_hooks(repo: &common::Repo) {
-    for hook in Hook::ALL {
-        let metadata = std::fs::metadata(repo.path().join(".git/hooks").join(hook.name())).unwrap();
-        assert!(metadata.is_file());
-        assert_ne!(
-            metadata.permissions().mode() & 0o111,
-            0,
-            "{hook} is executable"
-        );
-    }
+fn assert_installed_hooks(env: &TestEnv, repo: &common::Repo) {
+    let status = env.run(repo.path(), ["hooks", "status"]).success();
+    let output = String::from_utf8_lossy(&status.get_output().stdout)
+        .replace(repo.path().to_str().unwrap(), "[REPO]");
+    insta::assert_snapshot!("hooks-after-init", output);
+}
+
+#[test]
+fn the_first_adopting_commit_publishes_and_validates_the_seeded_project() {
+    let env = machine();
+    let repo = env.git_repo("demo");
+    env.run(repo.path(), ["init"]).success();
+    repo.commit("adopt instrukt");
+    let adopted = env.finished_hook_run(repo.path(), Hook::PostCommit);
+    assert!(
+        matches!(
+            adopted.sync,
+            Some(SyncOutcome::Finished {
+                exit_code: Some(0),
+                ..
+            })
+        ),
+        "the adopting commit's publication failed: {:?}",
+        adopted.sync
+    );
+    env.run(repo.path(), ["sync"]).success();
+    let validated = env.run(repo.path(), ["docs", "validate"]).success();
+    assert!(validated.get_output().stdout.is_empty());
 }
 
 #[test]
@@ -163,7 +181,7 @@ fn init_completes_a_partial_adoption_and_then_changes_nothing() {
         "init writes no git attributes"
     );
 
-    assert_installed_hooks(&repo);
+    assert_installed_hooks(&env, &repo);
 
     let before = tree(repo.path());
     let again = env.run(repo.path(), ["init"]).success();
