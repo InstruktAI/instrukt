@@ -31,8 +31,7 @@
     },
     "project/instrukt/spec/feature/runner/module-installation": {
       "UC-MI1": 3,
-      "UC-MI5": 4,
-      "UC-MI8": 4
+      "UC-MI5": 4
     },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {
       "UC-PED10": 2,
