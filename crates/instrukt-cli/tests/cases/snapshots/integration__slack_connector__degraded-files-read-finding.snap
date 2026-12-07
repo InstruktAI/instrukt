@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/slack-connector.rs
+expression: degraded_finding
+---
+Slack bot token missing scopes: files:read

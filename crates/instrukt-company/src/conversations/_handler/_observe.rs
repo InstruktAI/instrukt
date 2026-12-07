@@ -1,7 +1,7 @@
 //! Live turn-exit observation and terminal error settlement for
 //! [`super::ConversationHandler`].
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use instrukt_connector::Incoming;
 use instrukt_core::config::Admitted;
@@ -10,12 +10,15 @@ use instrukt_runner::runtime::Presence;
 use instrukt_runner::state::RunnerState;
 use tokio::sync::watch;
 
+use super::super::_attachments::{
+    AttachmentPrepUnavailable, PreparedAttachment, prepare_attachments,
+};
 use super::super::_delivery::{presence_finding_text, retry_delay};
 use super::super::_outbound::split;
 use super::super::_store::{
     AttemptStatus, Conversation, TurnKey, TurnRecord, clear_rejected_dispatch, load_turn,
-    mark_retry_pending, mark_settled, record_observed_run, reread, set_binding_failure,
-    upsert_settled_terminal_error,
+    mark_retry_pending, mark_settled, record_observed_run, record_waiting_failure, reread,
+    set_binding_failure, upsert_settled_terminal_error,
 };
 use super::super::_turns::{
     EVICTED_WITHOUT_REPLY_CAUSE, FAILED_TURN_CAUSE, IDLE_WITHOUT_REPLY_CAUSE,
@@ -26,6 +29,94 @@ use super::super::{ConversationError, LOG_TARGET};
 use super::{ConversationHandler, ObserveOutcome, RETRY_POLL, TURN_POLL, sleep_or_stop};
 
 impl ConversationHandler {
+    pub(super) async fn prepare_attachments_cached(
+        &self,
+        delivery: &KeyedDelivery,
+        admitted_gen: &Admitted,
+        binding: &Conversation,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        cached: &mut Option<Vec<PreparedAttachment>>,
+    ) -> Result<Vec<PreparedAttachment>, KeyedOutcome> {
+        if let Some(prepared) = cached.as_ref() {
+            return Ok(prepared.clone());
+        }
+        if incoming.attachments.is_empty() {
+            *cached = Some(Vec::new());
+            return Ok(Vec::new());
+        }
+        let prepared = match self.connectors.open(admitted_gen, k.company, k.connector) {
+            Ok(connector) => {
+                prepare_attachments(
+                    connector.as_ref(),
+                    self.transcriber.as_ref(),
+                    admitted_gen.llm_transcription(),
+                    k.conversation,
+                    k.message,
+                    &incoming.attachments,
+                )
+                .await
+            }
+            Err(error) => Err(AttachmentPrepUnavailable {
+                cause: error.cause,
+                wait: error.wait,
+            }),
+        };
+        match prepared {
+            Ok(prepared) => {
+                *cached = Some(prepared.clone());
+                Ok(prepared)
+            }
+            Err(unavailable) => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    event = "conversation_attachment_prep_unavailable",
+                    company = %k.company,
+                    connector = k.connector,
+                    conversation = k.conversation,
+                    message = k.message,
+                    cause = %unavailable.cause,
+                );
+                if delivery.delivered < u64::from(CONVERSATION_MAX_DELIVER) {
+                    let state = RunnerState::new(&self.home);
+                    let scheduled_at = self.now();
+                    self.mark_outage_at(k, scheduled_at);
+                    if let Err(error) = record_waiting_failure(
+                        &state,
+                        k,
+                        &incoming.sender,
+                        incoming.is_direct,
+                        &unavailable.cause,
+                        scheduled_at,
+                    ) {
+                        tracing::warn!(
+                            target: LOG_TARGET,
+                            event = "conversation_waiting_failure_record_failed",
+                            company = %k.company,
+                            connector = k.connector,
+                            conversation = k.conversation,
+                            message = k.message,
+                            %error,
+                        );
+                    }
+                    let base = retry_delay(delivery.delivered.saturating_sub(1) as u32);
+                    let gate_wait = unavailable.wait.as_ref().map_or(Duration::ZERO, |wait| {
+                        wait.until().saturating_duration_since(Instant::now())
+                    });
+                    Err(KeyedOutcome::RetryAfter {
+                        delay: base.max(gate_wait),
+                        scheduled_at,
+                    })
+                } else {
+                    let failure = self
+                        .settle_terminal_failure(binding, k, incoming, &unavailable.cause)
+                        .await;
+                    Err(KeyedOutcome::DeadLetter { failure })
+                }
+            }
+        }
+    }
+
     pub(super) fn settle_if_replied(
         &self,
         state: &RunnerState,

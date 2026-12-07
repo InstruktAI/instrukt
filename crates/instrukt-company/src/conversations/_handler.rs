@@ -20,6 +20,7 @@ use tokio::sync::watch;
 
 use crate::connector_host::Connectors;
 
+use super::_attachments::PreparedAttachment;
 use super::_delivery::{
     DeliveryContext, DispatchStep, diagnostic_for, dispatch_once_blocking, execute_succeed,
     frame_delivery, is_rejected_send, replay_dispatched_send,
@@ -32,6 +33,7 @@ use super::_store::{
     delete_undispatched_turn, ensure_binding, load_turn, lock, micros, record_waiting_failure,
     set_binding_failure,
 };
+use super::_transcribe::Transcriber;
 use super::_turns::{STANDARD_ERROR_REPLY, find_recent_turn, matches_active};
 use super::{ConversationError, LOG_TARGET};
 
@@ -44,6 +46,7 @@ pub struct ConversationHandler {
     home: Home,
     current: Current,
     connectors: Arc<dyn Connectors>,
+    transcriber: Arc<dyn Transcriber>,
     ephemeral: Arc<EphemeralTracker>,
     env: Env,
     runtimes: Arc<RuntimeRegistry>,
@@ -54,6 +57,7 @@ pub(super) struct HandlerArgs {
     pub home: Home,
     pub current: Current,
     pub connectors: Arc<dyn Connectors>,
+    pub transcriber: Arc<dyn Transcriber>,
     pub ephemeral: Arc<EphemeralTracker>,
     pub env: Env,
     pub runtimes: Arc<RuntimeRegistry>,
@@ -66,6 +70,7 @@ impl ConversationHandler {
             home: args.home,
             current: args.current,
             connectors: args.connectors,
+            transcriber: args.transcriber,
             ephemeral: args.ephemeral,
             env: args.env,
             runtimes: args.runtimes,
@@ -304,6 +309,7 @@ impl ConversationHandler {
 
     async fn dispatch_or_reattach(
         &self,
+        delivery: &KeyedDelivery,
         k: &TurnKey<'_>,
         incoming: &Incoming,
         sender: &Sender,
@@ -311,6 +317,7 @@ impl ConversationHandler {
     ) -> DispatchLoopOutcome {
         let state = RunnerState::new(&self.home);
         let mut cached_capture: Option<Captured> = None;
+        let mut cached_attachments: Option<Vec<PreparedAttachment>> = None;
 
         loop {
             if *shutdown.borrow() {
@@ -380,6 +387,7 @@ impl ConversationHandler {
                     match self
                         .reattach_dispatched(
                             ReattachArgs {
+                                delivery,
                                 state: &state,
                                 admitted_gen: &admitted_gen,
                                 adapter: &adapter,
@@ -390,6 +398,7 @@ impl ConversationHandler {
                                 sender,
                             },
                             &mut cached_capture,
+                            &mut cached_attachments,
                             shutdown,
                         )
                         .await
@@ -398,6 +407,9 @@ impl ConversationHandler {
                             return DispatchLoopOutcome::Attached(updated);
                         }
                         ReattachDecision::RetryLoop => continue,
+                        ReattachDecision::Finish(outcome) => {
+                            return DispatchLoopOutcome::Finish(outcome);
+                        }
                         ReattachDecision::Interrupted => return DispatchLoopOutcome::Interrupted,
                     }
                 }
@@ -409,18 +421,33 @@ impl ConversationHandler {
             else {
                 return DispatchLoopOutcome::Interrupted;
             };
-            let framed = match frame_delivery(&state, &binding, incoming, sender, &captured) {
-                Ok(framed) => framed,
-                Err(error) => {
-                    if self
-                        .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
-                        .await
-                    {
-                        return DispatchLoopOutcome::Interrupted;
-                    }
-                    continue;
-                }
+            let attachments = match self
+                .prepare_attachments_cached(
+                    delivery,
+                    &admitted_gen,
+                    &binding,
+                    k,
+                    incoming,
+                    &mut cached_attachments,
+                )
+                .await
+            {
+                Ok(attachments) => attachments,
+                Err(outcome) => return DispatchLoopOutcome::Finish(outcome),
             };
+            let framed =
+                match frame_delivery(&state, &binding, incoming, sender, &captured, &attachments) {
+                    Ok(framed) => framed,
+                    Err(error) => {
+                        if self
+                            .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
+                            .await
+                        {
+                            return DispatchLoopOutcome::Interrupted;
+                        }
+                        continue;
+                    }
+                };
 
             let (home, admitted_clone, incoming_clone, sender_clone, now) = (
                 self.home.clone(),
@@ -503,9 +530,11 @@ impl ConversationHandler {
         &self,
         args: ReattachArgs<'_>,
         cached_capture: &mut Option<Captured>,
+        cached_attachments: &mut Option<Vec<PreparedAttachment>>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> ReattachDecision {
         let ReattachArgs {
+            delivery,
             state,
             admitted_gen,
             adapter,
@@ -577,7 +606,22 @@ impl ConversationHandler {
         else {
             return ReattachDecision::Interrupted;
         };
-        let framed = match frame_delivery(state, binding, incoming, sender, &captured) {
+        let attachments = match self
+            .prepare_attachments_cached(
+                delivery,
+                admitted_gen,
+                binding,
+                k,
+                incoming,
+                cached_attachments,
+            )
+            .await
+        {
+            Ok(attachments) => attachments,
+            Err(outcome) => return ReattachDecision::Finish(outcome),
+        };
+        let framed = match frame_delivery(state, binding, incoming, sender, &captured, &attachments)
+        {
             Ok(framed) => framed,
             Err(error) => {
                 return if self
@@ -803,7 +847,7 @@ impl KeyedHandler for ConversationHandler {
 
             loop {
                 let binding = match self
-                    .dispatch_or_reattach(&k, &incoming, &sender, &mut shutdown)
+                    .dispatch_or_reattach(&delivery, &k, &incoming, &sender, &mut shutdown)
                     .await
                 {
                     DispatchLoopOutcome::Attached(binding) => binding,
@@ -811,6 +855,7 @@ impl KeyedHandler for ConversationHandler {
                         self.clear_ephemeral(&k);
                         return KeyedOutcome::Ack;
                     }
+                    DispatchLoopOutcome::Finish(outcome) => return outcome,
                     DispatchLoopOutcome::Interrupted => return KeyedOutcome::Interrupted,
                 };
                 match self
@@ -863,6 +908,7 @@ impl KeyedHandler for ConversationHandler {
 }
 
 struct ReattachArgs<'a> {
+    delivery: &'a KeyedDelivery,
     state: &'a RunnerState,
     admitted_gen: &'a Admitted,
     adapter: &'a Arc<dyn RuntimeAdapter>,
@@ -882,12 +928,14 @@ enum AdmitDecision {
 enum DispatchLoopOutcome {
     Attached(Conversation),
     AlreadySettled,
+    Finish(KeyedOutcome),
     Interrupted,
 }
 
 enum ReattachDecision {
     Attached(Conversation),
     RetryLoop,
+    Finish(KeyedOutcome),
     Interrupted,
 }
 

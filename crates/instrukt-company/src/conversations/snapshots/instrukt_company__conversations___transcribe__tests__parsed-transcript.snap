@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-company/src/conversations/_transcribe.rs
+expression: parsed
+---
+Ship on Friday.

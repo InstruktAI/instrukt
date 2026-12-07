@@ -1,0 +1,15 @@
+---
+source: crates/instrukt-company/src/conversations/_attachments.rs
+expression: "format!(\"{body}\\n---\\n{file_only}\")"
+---
+Typed context.
+
+Voice message (first.m4a, audio/mp4 — transcribed speech):
+First voice note.
+
+Attached file: notes.pdf (application/pdf)
+
+Voice message (second.webm, audio/webm — transcribed speech):
+Second voice note.
+---
+Attached file: invoice.pdf (application/pdf)

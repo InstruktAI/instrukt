@@ -27,6 +27,7 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
           - chat:write
           - channels:history
           - channels:read
+          - files:read
           - groups:history
           - groups:read
           - im:history

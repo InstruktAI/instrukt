@@ -18,8 +18,9 @@ mod _values;
 pub use _connector::{Connector, Inbox, Kind, SecretResolver};
 pub use _declaration::{Declaration, Declared, Field, Rule};
 pub use _values::{
-    Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Clock, ConnectorError,
-    ConversationDisplay, DirectMessageError, DirectMessageReceipt, Earlier, Incoming, Limits,
-    Place, ReachableChannel, ReachableMember, ReachableTargets, ReadBackError, ReadBackPage,
-    RefusalReason, ResolvedTarget, Sender, Status, TargetError, TargetSpec,
+    Accompanying, Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError,
+    Captured, Clock, ConnectorError, ConversationDisplay, DirectMessageError, DirectMessageReceipt,
+    Earlier, FetchedAttachment, Incoming, Limits, PermissionCheck, Place, ReachableChannel,
+    ReachableMember, ReachableTargets, ReadBackError, ReadBackPage, RefusalReason, ResolvedTarget,
+    Sender, Status, TargetError, TargetSpec,
 };
