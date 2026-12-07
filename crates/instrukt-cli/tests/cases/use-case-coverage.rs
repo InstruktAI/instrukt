@@ -105,7 +105,7 @@ fn the_report_shows_bound_and_unbound_use_cases_orphans_and_anonymous_scenarios(
 
 // spec: project/instrukt/spec/feature/specs/use-case-coverage UC-SC2
 #[test]
-fn a_test_citing_a_missing_use_case_fails_the_check_naming_the_count_that_grew() {
+fn the_check_refuses_new_orphans_but_allows_unbound_use_cases() {
     let env = TestEnv::new();
     let repo = project(&env);
     repo.write("tests/thing.rs", &rust_tests(&[(SPEC_ID, "UC-TH1")]));
@@ -132,17 +132,8 @@ fn a_test_citing_a_missing_use_case_fails_the_check_naming_the_count_that_grew()
     check: orphans 1 above baseline 0
     check: failed
     ");
-}
 
-// spec: project/instrukt/spec/feature/specs/use-case-coverage UC-SC2
-#[test]
-fn a_change_that_only_leaves_use_cases_unbound_passes_the_check() {
-    let env = TestEnv::new();
-    let repo = project(&env);
     repo.write("tests/thing.rs", &rust_tests(&[(SPEC_ID, "UC-TH1")]));
-    env.run(repo.path(), ["specs", "coverage", "--update-baseline"])
-        .success();
-    repo.commit("record the coverage baseline");
     repo.write(
         SPEC_PATH,
         &format!("{}{}", repo.read(SPEC_PATH), use_case("UC-TH4", "fourth")),
