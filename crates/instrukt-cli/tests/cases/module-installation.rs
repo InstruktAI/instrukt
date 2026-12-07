@@ -293,13 +293,14 @@ fn repeated_install_preserves_wakeup_and_repairs_missing_definition() {
     env.run(env.home(), ["install", "--check"]).success();
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI7
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
 #[test]
-fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_preserves_data() {
+fn shared_demand_and_unreadable_projects_prevent_withdrawal() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let first = project(&env, "first", "{todos: true}");
     let second = project(&env, "second", "{todos: true}");
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     env.run(env.home(), ["install"]).success();
     first.write(
         "instrukt.yaml",
@@ -309,23 +310,75 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
         ),
     );
     env.run(env.home(), ["install"]).success();
+    assert!(env.path("runtime-bin/active").exists());
     second.write("instrukt.yaml", "invalid: [");
     env.run(env.home(), ["install"]).failure();
     assert!(env.path("runtime-bin/active").exists());
-    second.write(
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
+#[test]
+fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let repo = project(&env, "work", "{todos: true}");
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
+    env.run(env.home(), ["install"]).success();
+    assert!(env.path("runtime-bin/active").exists());
+    let retained = env.instrukt_home().join("state/retained");
+    std::fs::write(&retained, "pending work").unwrap();
+    let credentials = env.instrukt_home().join("secrets.env");
+    assert!(credentials.is_file());
+    // Redis is no longer provisioned, but a legacy store remains user data.
+    let redis = env.instrukt_home().join("state/redis/dump.rdb");
+    std::fs::create_dir_all(redis.parent().unwrap()).unwrap();
+    std::fs::write(&redis, b"legacy Redis data").unwrap();
+    let database = env.instrukt_home().join("state/instrukt.db");
+    {
+        let home = instrukt_core::home::Home::at_user_home(env.home().into());
+        let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.conn().execute_batch(
+            "INSERT INTO events (id,name,payload,envelope,logged_at)
+             VALUES ('retained-event','fixture.event','{}','{}','2026-01-01T00:00:00Z');
+             INSERT INTO procedure_activations
+               (event_id,procedure,exact_home,envelope,declaration,accepted_at,state)
+             VALUES ('retained-event','fixture/procedure','fixture','{}','{}','2026-01-01T00:00:00Z','pending');",
+        ).unwrap();
+    }
+    let foreign = env.path("runtime-bin/unit-operator-service");
+    std::fs::write(&foreign, "").unwrap();
+    let executable = env.path("runtime-bin/nats-server");
+    let retained_files = common::Snapshot::over(
+        vec![retained, credentials, redis, foreign, executable],
+        vec![],
+    );
+    repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: second\nmodules: {{todos: false}}\n",
+            "schema_version: {}\nproject: work\nmodules: {{todos: false}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
-    std::fs::write(env.instrukt_home().join("state/retained"), "pending work").unwrap();
     env.run(env.home(), ["install"]).success();
     assert!(!env.path("runtime-bin/active").exists());
-    insta::assert_json_snapshot!(std::fs::read_to_string(env.instrukt_home().join("state/retained")).unwrap(), @r#"
-"pending work"
-"#);
+    let db = instrukt_core::state_db::rusqlite::Connection::open(database).unwrap();
+    let pending: i64 = db
+        .query_row(
+            "SELECT count(*) FROM procedure_activations JOIN events ON events.id=event_id
+         WHERE event_id='retained-event' AND state='pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 1);
+    assert!(
+        retained_files.changed().is_empty(),
+        "{:?}",
+        retained_files.changed()
+    );
 }
+
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI10
 #[test]
 fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
@@ -1086,7 +1139,6 @@ fi
     "#);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
 #[test]
 fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted() {
     let mut env = TestEnv::new();
@@ -2054,7 +2106,7 @@ chmod +x "$UV_TOOL_BIN_DIR/graphify"
 #[test]
 fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     let env = blueprint_machine();
-    let _repo = project(&env, "blueprint", "{todos: true}");
+    let repo = project(&env, "blueprint", "{todos: true}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
@@ -2065,6 +2117,28 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     .unwrap();
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
+    let missing_uv = env
+        .run(env.home(), ["install", "--module", "todos", "--json"])
+        .failure();
+    let report: serde_json::Value =
+        serde_json::from_slice(&missing_uv.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(report["findings"], @r#"
+    [
+      "Graphify: uv is required to install Graphify; install uv and rerun `instrukt install`: cannot start `uv`: No such file or directory (os error 2)"
+    ]
+    "#);
+    assert!(!env.instrukt_home().join("tools/bin/graphify").exists());
+    fake_uv(&env);
+    std::fs::write(env.path("runtime-bin/uv"), "#!/bin/sh\nexit 23\n").unwrap();
+    let failed_uv = env
+        .run(env.home(), ["install", "--module", "todos", "--json"])
+        .failure();
+    let report: serde_json::Value = serde_json::from_slice(&failed_uv.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(report["findings"], @r#"
+    [
+      "Graphify: uv could not install Graphify; resolve the package prerequisite and rerun `instrukt install`: "
+    ]
+    "#);
     fake_uv(&env);
     let before = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check", "--module", "todos"])
@@ -2094,32 +2168,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
     assert_eq!(installed, std::fs::read(&binary).unwrap());
-}
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI12
-#[test]
-fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
-    let env = blueprint_machine();
-    let repo = project(&env, "blueprint", "{todos: true}");
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    let github = env.with_fake_github();
-    github.add_repo("fixture/project");
-    env.run(env.home(), ["install"]).failure();
-    assert!(!env.instrukt_home().join("tools/bin/graphify").exists());
-    fake_uv(&env);
-    std::fs::write(env.path("runtime-bin/uv"), "#!/bin/sh\nexit 23\n").unwrap();
-    env.run(env.home(), ["install"]).failure();
-    fake_uv(&env);
-    env.run(env.home(), ["install"]).success();
-    let binary = env.instrukt_home().join("tools/bin/graphify");
-    let bytes = std::fs::read(&binary).unwrap();
     repo.write(
         "instrukt.yaml",
         &format!(
@@ -2130,7 +2179,11 @@ fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(bytes, std::fs::read(binary).unwrap());
+    assert_eq!(installed, std::fs::read(&binary).unwrap());
+    std::fs::remove_file(&binary).unwrap();
+    env.run(env.home(), ["install", "--check"]).success();
+    env.run(env.home(), ["install"]).success();
+    assert!(!binary.exists());
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI15
