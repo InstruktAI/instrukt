@@ -37,7 +37,6 @@ fn fresh_status_is_complete_and_writes_nothing() {
         serde_json::from_slice(&configured.get_output().stdout).unwrap();
     assert_eq!(report["modules"]["history"]["enabled"], expected);
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI1
 #[test]
 fn inspection_converts_old_config_in_memory_without_creating_locks_or_agents() {
     let env = TestEnv::new();
@@ -312,7 +311,6 @@ fn filesystem(
         })
         .collect()
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI1
 #[test]
 fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
     let mut env = TestEnv::new();
@@ -320,7 +318,7 @@ fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
         "INSTRUKT_LOG_DIR",
         env.path("inspection-logs").to_str().unwrap(),
     );
-    // UC-MI1's Given: todos, events and history off.
+    // No background infrastructure is demanded.
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
