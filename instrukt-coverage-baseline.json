@@ -25,9 +25,6 @@
     "project/instrukt/spec/feature/runner/procedure-standing-agent": {
       "UC-PSA1": 2
     },
-    "project/instrukt/spec/feature/runner/session-continuity": {
-      "UC-SS10": 3
-    },
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
     },

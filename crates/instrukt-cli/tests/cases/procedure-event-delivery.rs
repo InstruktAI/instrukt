@@ -354,9 +354,8 @@ fn a_listing_outage_retains_the_first_event_and_recovery_starts_it_once() {
     assert_eq!(r.runtime.message_count("s1"), 1);
 }
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS9
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS10
 #[test]
-fn a_failed_send_retries_the_same_target_and_concurrent_ticks_never_create_a_replacement() {
+fn concurrent_ticks_deliver_once_to_the_existing_standing_conversation() {
     let r = Responsibility::new("");
     r.append("initial");
     r.tick();
@@ -1269,7 +1268,6 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
     }
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS10
 #[test]
 fn lost_send_acknowledgement_reconciles_visible_waiting_input_without_a_second_copy() {
     let r = Responsibility::new("");
@@ -1416,7 +1414,6 @@ fn a_standing_agent_starts_with_its_procedures_resolved_model_instead_of_project
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS10
 #[test]
 fn bound_standing_delivery_keeps_a_relabelled_threads_event_pending() {
     let r = Responsibility::new("");
