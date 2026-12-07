@@ -529,7 +529,7 @@ impl<'w> ReflectionSession<'w> {
                 Some((board, repaired))
                     if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
                 {
-                    let needs_you = Self::needs_you(&reflected.record);
+                    let needs_you = self.needs_you(&reflected);
                     (*repaired || _reflect::card_owed(&reflected, board, needs_you))
                         .then_some((board, needs_you))
                 }
@@ -593,11 +593,22 @@ impl<'w> ReflectionSession<'w> {
 
     /// Whether a todo's card shows `Needs you`. A todo shown as held already
     /// needs you: its record is not projected for approval.
-    fn needs_you(record: &super::_model::TodoRecord) -> bool {
+    fn needs_you(&self, item: &super::_store::LocalItem) -> bool {
+        let owner_gate = super::_ports::owner_gate_for_todo(
+            self.session.home(),
+            &self.session.project,
+            item.reflection.pull,
+        )
+        .ok()
+        .flatten();
         let Ok(needs) =
-            super::_ports::waits_on_person(super::_envelope::record_status(record), || {
+            super::_ports::waits_on_person(super::_envelope::record_status(&item.record), || {
                 Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
-                    &super::_ports::to_evidence(record.clone(), Vec::new()),
+                    &super::_ports::to_evidence_with_gate(
+                        item.record.clone(),
+                        Vec::new(),
+                        owner_gate,
+                    ),
                 ))
             });
         needs
@@ -609,7 +620,7 @@ impl<'w> ReflectionSession<'w> {
         let mut wanted = Vec::new();
         for item in self.session.store.items()? {
             if item.reflection.issue.is_some() || item.reflection.pending {
-                let needs_you = Self::needs_you(&item.record);
+                let needs_you = self.needs_you(&item);
                 wanted.push((item, needs_you));
             }
         }

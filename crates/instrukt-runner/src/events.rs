@@ -84,8 +84,8 @@ acquisition_events! {
     WorkflowFinalized, "workflow.finalized", "A finalize-ready todo was handed off to integration.", Occurrence, Todo {
         project: ProjectSlug, todo: TodoSlug, revision: CommitSha
     };
-    CandidateHeld, "runner.candidate_held", "The active integration candidate adds commits no review or exemption covers, and every session they name is answered: whose decisions it waits for.", Occurrence, RepositoryRef {
-        project: ProjectSlug, candidate: CommitSha, commits: Vec<HeldCommitFact>
+    CandidateHeld, "runner.candidate_held", "The active integration candidate is held: either for uncovered commits whose named sessions are answered, or for commits held by a revised change request or unsatisfied pull-request owner gate.", Occurrence, RepositoryRef {
+        project: ProjectSlug, candidate: CommitSha, commits: Vec<HeldCommitFact>, gate_holds: Vec<HeldGateFact>
     };
     ReviewNeeded, "runner.review_needed", "A commit is owed an independent review: the current head of an eligible pull request, or an integration candidate.", State, Any {
         project: ProjectSlug, pull_request: Option<u64>, head_branch: Option<String>, base_branch: Option<String>, head: CommitSha, base: CommitSha, request: u64
@@ -172,8 +172,35 @@ impl Event {
                 candidate, result, ..
             } => key.extend([candidate.as_str(), result.as_str()]),
             Self::MainFailing { head, .. } => key.push(head.as_str()),
-            // A candidate is reported held once.
-            Self::CandidateHeld { candidate, .. } => key.push(candidate.as_str()),
+            // A candidate is reported held once per hold fingerprint so a
+            // post-green or post-derivation gate hold wakes the integrator even
+            // after an earlier uncovered-commits report.
+            Self::CandidateHeld {
+                candidate,
+                gate_holds,
+                ..
+            } => {
+                if gate_holds.is_empty() {
+                    key.push(candidate.as_str());
+                } else {
+                    let mut parts: Vec<String> = gate_holds
+                        .iter()
+                        .map(|h| {
+                            format!(
+                                "{}:{}:{}",
+                                h.commit.as_str(),
+                                h.cause.as_str(),
+                                h.pull_request.map(|p| p.to_string()).unwrap_or_default()
+                            )
+                        })
+                        .collect();
+                    parts.sort();
+                    parts.dedup();
+                    key.push(candidate.as_str());
+                    key.extend(parts.iter().map(String::as_str));
+                    return occurrence_id(&key);
+                }
+            }
             Self::DependencyFailing {
                 branch,
                 head,
@@ -321,6 +348,33 @@ pub fn review_request_id(project: &ProjectSlug, head: &CommitSha, request: u64) 
 pub struct HeldCommitFact {
     pub commit: CommitSha,
     pub sessions: Vec<HeldSessionFact>,
+}
+
+/// Why a local review or owner gate holds a commit in an integration candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateHoldCause {
+    RevisedChangesRequested,
+    OwnerGate,
+}
+
+impl GateHoldCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GateHoldCause::RevisedChangesRequested => "revised_changes_requested",
+            GateHoldCause::OwnerGate => "owner_gate",
+        }
+    }
+}
+
+/// One gate-held commit of a held candidate, as `runner.candidate_held`
+/// carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HeldGateFact {
+    pub commit: CommitSha,
+    pub cause: GateHoldCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u64>,
 }
 
 /// A session an uncovered commit names, and whether it was asked.

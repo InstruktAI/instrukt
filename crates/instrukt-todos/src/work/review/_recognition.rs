@@ -16,13 +16,42 @@ use serde_json::{Value, json};
 
 use super::_publication::{
     Published, STATUS_CONTEXT, decided_last, description, parse_body, parse_description,
-    parse_link, review_event, review_verdict, status_state, status_verdict,
+    parse_link, pending_owner_description, review_event, review_verdict, status_state,
+    status_verdict,
 };
 use super::ReviewError;
 use crate::work::_github::{Fetched, GitHub, GitHubError};
 
 /// Page size for conditional GitHub list reads; a shorter page ends the listing.
 const PAGE_SIZE: usize = 100;
+
+/// Optional commit-status override when an owner gate or candidate hold
+/// governs `instrukt/review` without changing the reviewer's PR review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusOverride {
+    PendingOwnerApproval,
+    HeldRevisedChangesRequested,
+    HeldOwnerGate,
+}
+
+impl StatusOverride {
+    fn state(self) -> &'static str {
+        match self {
+            StatusOverride::PendingOwnerApproval | StatusOverride::HeldOwnerGate => "pending",
+            StatusOverride::HeldRevisedChangesRequested => "failure",
+        }
+    }
+
+    fn description(self, published: &Published) -> String {
+        match self {
+            StatusOverride::PendingOwnerApproval => {
+                pending_owner_description(&published.name, published.moment)
+            }
+            StatusOverride::HeldRevisedChangesRequested => "held: revised change request".into(),
+            StatusOverride::HeldOwnerGate => "held: awaiting owner approval".into(),
+        }
+    }
+}
 
 /// A verdict to deliver: what it is and the review body that carries it,
 /// when this computer has one.
@@ -32,6 +61,20 @@ pub(super) struct Target {
     /// A derived approval: its status is written first, and a pull request
     /// receives its review only once GitHub shows that status.
     pub status_first: bool,
+    /// Optional status override (e.g. `pending` awaiting owner approval).
+    pub status_override: Option<StatusOverride>,
+}
+
+impl Target {
+    fn desired_status(&self) -> (&'static str, String) {
+        match self.status_override {
+            Some(ov) => (ov.state(), ov.description(&self.published)),
+            None => (
+                status_state(self.published.verdict),
+                description(&self.published.name, self.published.moment),
+            ),
+        }
+    }
 }
 
 /// A verdict recognised in memory during one pass, with the review body that
@@ -362,10 +405,11 @@ impl Publication<'_> {
         {
             return Ok(());
         }
+        let (desired_state, desired_desc) = target.desired_status();
         let mut status = json!({
-            "state": status_state(target.published.verdict),
+            "state": desired_state,
             "context": STATUS_CONTEXT,
-            "description": description(&target.published.name, target.published.moment),
+            "description": desired_desc,
         });
         if let Some(link) = link {
             status["target_url"] = json!(link);
@@ -373,6 +417,33 @@ impl Publication<'_> {
         self.gh.post(&format!("/statuses/{commit}"), &status)?;
         tracing::info!(event = "review_status_written", project = %self.project, commit = %commit);
         Ok(())
+    }
+
+    /// Publishes an idempotent gate-hold status (`failure` for a revised change
+    /// request, `pending` for an unsatisfied owner gate) on `commit`,
+    /// overwriting any earlier `success` status.
+    pub(super) fn publish_gate_hold_status(
+        &self,
+        commit: &CommitSha,
+        cause: instrukt_runner::events::GateHoldCause,
+    ) -> Result<(), GitHubError> {
+        let ov = match cause {
+            instrukt_runner::events::GateHoldCause::RevisedChangesRequested => {
+                StatusOverride::HeldRevisedChangesRequested
+            }
+            instrukt_runner::events::GateHoldCause::OwnerGate => StatusOverride::HeldOwnerGate,
+        };
+        let dummy = Target {
+            published: Published {
+                verdict: super::Verdict::NeedsWork,
+                name: crate::evidence::ContentDigest::of(""),
+                moment: super::Moment::at(jiff::Timestamp::UNIX_EPOCH),
+            },
+            body: None,
+            status_first: true,
+            status_override: Some(ov),
+        };
+        self.ensure_status(commit, &dummy, None)
     }
 
     /// The verdict the reviewer bot published last for `commit`, from its
@@ -484,14 +555,20 @@ fn status_matches(
     repository: &str,
     wanted_link: Option<(u64, u64)>,
 ) -> bool {
+    let link_matches = wanted_link.is_none()
+        || status["target_url"]
+            .as_str()
+            .and_then(|link| parse_link(link, repository))
+            == wanted_link;
+    if let Some(ov) = target.status_override {
+        return status["state"].as_str() == Some(ov.state())
+            && status["description"].as_str() == Some(ov.description(&target.published).as_str())
+            && link_matches;
+    }
     status_verdict(status["state"].as_str().unwrap_or_default()) == Some(target.published.verdict)
         && status["description"].as_str().and_then(parse_description)
             == Some((target.published.name.clone(), target.published.moment))
-        && (wanted_link.is_none()
-            || status["target_url"]
-                .as_str()
-                .and_then(|link| parse_link(link, repository))
-                == wanted_link)
+        && link_matches
 }
 
 /// Whether a GitHub error is transient (retry on next tick, pause further
@@ -524,6 +601,7 @@ mod tests {
             },
             body: Some("coverage".into()),
             status_first: true,
+            status_override: None,
         };
         let status = json!({
             "state": "success",
@@ -538,5 +616,28 @@ mod tests {
             "acme/demo",
             Some((8, 42))
         ));
+
+        let pending_target = Target {
+            status_override: Some(StatusOverride::PendingOwnerApproval),
+            ..target
+        };
+        let pending_status = json!({
+            "state": "pending",
+            "description": pending_owner_description(&name, moment),
+            "target_url": "https://github.com/acme/demo/pull/7#pullrequestreview-42",
+        });
+        assert!(status_matches(
+            &pending_status,
+            &pending_target,
+            "acme/demo",
+            Some((7, 42))
+        ));
+        assert!(!status_matches(
+            &status,
+            &pending_target,
+            "acme/demo",
+            Some((7, 42))
+        ));
+        assert_eq!(status_verdict("pending"), None);
     }
 }

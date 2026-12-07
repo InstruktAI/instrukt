@@ -562,6 +562,7 @@ fn a_held_candidate_names_the_integration_branch_and_is_one_occurrence_per_candi
                 decision,
             }],
         }],
+        gate_holds: Vec::new(),
     };
     let event = held(super::HeldDecision::Asked);
     assert_eq!(
@@ -576,10 +577,26 @@ fn a_held_candidate_names_the_integration_branch_and_is_one_occurrence_per_candi
         event.occurrence_id(),
         held(super::HeldDecision::NotHeld).occurrence_id()
     );
+    let gate_held = Event::CandidateHeld {
+        project: project.clone(),
+        candidate: candidate.clone(),
+        commits: Vec::new(),
+        gate_holds: vec![super::HeldGateFact {
+            commit: CommitSha::parse(&"d".repeat(40)).unwrap(),
+            cause: super::GateHoldCause::RevisedChangesRequested,
+            pull_request: None,
+        }],
+    };
+    assert_ne!(
+        event.occurrence_id(),
+        gate_held.occurrence_id(),
+        "a post-derivation gate hold must produce a distinct occurrence ID"
+    );
     let other = Event::CandidateHeld {
         project: project.clone(),
         candidate: CommitSha::parse(&"e".repeat(40)).unwrap(),
         commits: Vec::new(),
+        gate_holds: Vec::new(),
     };
     assert_ne!(event.occurrence_id(), other.occurrence_id());
 }

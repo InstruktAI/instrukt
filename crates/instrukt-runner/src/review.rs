@@ -181,7 +181,7 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         _proposals::report(pass, company);
     }
     let recognised = match pass.port.publish(
-        project,
+        pass.project,
         pass.repository,
         &eligible,
         pass.candidate,
@@ -222,6 +222,17 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
             if held.owes_review() {
                 ask_candidate(pass, candidate, &mut fetched)?;
             }
+        }
+        (Some(candidate), Some(crate::interfaces::CandidateFinding::HeldByGate(gate_holds))) => {
+            _asks::presence_status(pass.home, project, None);
+            pass.log
+                .log(&Event::CandidateHeld {
+                    project: project.clone(),
+                    candidate: candidate.clone(),
+                    commits: Vec::new(),
+                    gate_holds: gate_holds.clone(),
+                })
+                .map_err(|error| error.to_string())?;
         }
         // A derivation that finds no held candidate, or no candidate at all.
         (_, Some(_)) | (None, None) => _asks::presence_status(pass.home, project, None),

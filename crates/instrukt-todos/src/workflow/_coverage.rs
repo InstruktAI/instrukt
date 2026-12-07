@@ -97,6 +97,186 @@ pub trait CoverageEvidence {
     fn sessions(&self, commit: &CommitSha) -> Result<Vec<String>, String>;
 }
 
+/// One active owner-gated pull request with its recorded heads and
+/// owner-approved heads, supplied locally from `state/instrukt.db`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerGatedPull {
+    pub pull_request: u64,
+    pub heads: Vec<CommitSha>,
+    pub approved_heads: Vec<CommitSha>,
+}
+
+/// Local evidence consulted by [`gate_holds`] with zero network I/O.
+pub trait GateHoldEvidence {
+    /// Every pull request that is owner-gated (recorded in `review_gates` or
+    /// governed by project `review.owner_approval: true`) with its recorded
+    /// heads and owner-approved heads.
+    fn owner_gated_pulls(&self) -> Result<Vec<OwnerGatedPull>, String>;
+
+    /// If `commit`'s current verdict is a revised change request (head verdict
+    /// `NeedsWork` superseding an earlier verdict, or todo `build_review`
+    /// `ChangesRequested` superseding an earlier `build_review` verdict on
+    /// `commit`), returns the millisecond timestamp of that revision.
+    fn revised_change_request_ms(&self, commit: &CommitSha) -> Result<Option<i64>, String>;
+
+    /// If `commit` holds a current independent approving verdict (standing head
+    /// verdict `Approve` covering canonical or current independent todo
+    /// `build_review` `Approve`), returns the millisecond timestamp when it was
+    /// recorded.
+    fn approved_ms(&self, commit: &CommitSha) -> Result<Option<i64>, String>;
+}
+
+/// Evaluates local candidate gate holds (`integration-gate`, A revised or
+/// owner-gated head) with zero network I/O:
+/// - **Owner-gate hold:** for every active owner-gated pull request `P`, expands
+///   every unmerged recorded head `H` into `commits(H) \ commits(canonical)`
+///   (failing closed if git cannot resolve `H`), holding every candidate-added
+///   commit `c` in that set unless the candidate contains an owner-approved head
+///   `H_ok` of `P` that contains `c`.
+/// - **Revised change-request hold:** holds every candidate-added commit `c`
+///   whose current verdict is a revised change request unless the candidate
+///   contains a strict descendant `H_later` holding a current independent
+///   approving verdict recorded strictly after the revision.
+pub fn gate_holds(
+    root: &Path,
+    candidate: &CommitSha,
+    canonical: &str,
+    evidence: &dyn GateHoldEvidence,
+) -> Result<Vec<instrukt_runner::events::HeldGateFact>, String> {
+    use instrukt_runner::events::{GateHoldCause, HeldGateFact};
+
+    let listing = added(root, candidate.as_str(), canonical, &["--topo-order"])?;
+    let mut candidate_commits = Vec::new();
+    let mut candidate_set = HashSet::new();
+    for line in listing.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let commit = sha(trimmed)?;
+        if candidate_set.insert(commit.clone()) {
+            candidate_commits.push(commit);
+        }
+    }
+    if candidate_commits.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut holds = Vec::new();
+
+    // 1. Owner-gate commit ancestry and release.
+    for pull in evidence.owner_gated_pulls()? {
+        let mut pull_commits = Vec::new();
+        let mut pull_seen = HashSet::new();
+        for head in &pull.heads {
+            // Fail closed if git cannot resolve a recorded head of an
+            // owner-gated pull request.
+            let verified = git::succeeds(
+                root,
+                [
+                    "rev-parse",
+                    "--verify",
+                    &format!("{}^{{commit}}", head.as_str()),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            if !verified {
+                return Err(format!(
+                    "cannot resolve recorded head {head} of owner-gated pull request #{}",
+                    pull.pull_request
+                ));
+            }
+            if contains(root, head.as_str(), canonical)? {
+                continue;
+            }
+            let expanded = added(root, head.as_str(), canonical, &[])?;
+            for line in expanded.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let commit = sha(trimmed)?;
+                if candidate_set.contains(&commit) && pull_seen.insert(commit.clone()) {
+                    pull_commits.push(commit);
+                }
+            }
+        }
+        if pull_commits.is_empty() {
+            continue;
+        }
+        let mut candidate_approved_heads = Vec::new();
+        for approved in &pull.approved_heads {
+            let verified = git::succeeds(
+                root,
+                [
+                    "rev-parse",
+                    "--verify",
+                    &format!("{}^{{commit}}", approved.as_str()),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            if verified && contains(root, approved.as_str(), candidate.as_str())? {
+                candidate_approved_heads.push(approved);
+            }
+        }
+        for commit in pull_commits {
+            let mut satisfied = false;
+            for approved in &candidate_approved_heads {
+                if contains(root, commit.as_str(), approved.as_str())? {
+                    satisfied = true;
+                    break;
+                }
+            }
+            if !satisfied {
+                holds.push(HeldGateFact {
+                    commit,
+                    cause: GateHoldCause::OwnerGate,
+                    pull_request: Some(pull.pull_request),
+                });
+            }
+        }
+    }
+
+    // 2. Revised change-request release.
+    let mut revised = Vec::new();
+    for commit in &candidate_commits {
+        if let Some(revised_ms) = evidence.revised_change_request_ms(commit)? {
+            revised.push((commit, revised_ms));
+        }
+    }
+    if !revised.is_empty() {
+        let mut approvals = Vec::new();
+        for commit in &candidate_commits {
+            if let Some(approved_ms) = evidence.approved_ms(commit)? {
+                approvals.push((commit, approved_ms));
+            }
+        }
+        for (commit, revised_ms) in revised {
+            let mut released = false;
+            for (later, approved_ms) in &approvals {
+                if *later != commit
+                    && *approved_ms > revised_ms
+                    && contains(root, commit.as_str(), later.as_str())?
+                {
+                    released = true;
+                    break;
+                }
+            }
+            if !released {
+                holds.push(HeldGateFact {
+                    commit: commit.clone(),
+                    cause: GateHoldCause::RevisedChangesRequested,
+                    pull_request: None,
+                });
+            }
+        }
+    }
+
+    holds.sort();
+    holds.dedup();
+    Ok(holds)
+}
+
 fn unanswered(error: impl std::fmt::Display) -> Coverage {
     Coverage::CannotAnswer(error.to_string())
 }
@@ -1008,5 +1188,107 @@ mod tests {
     #[test]
     fn a_reproduction_that_changes_nothing_reproduces_no_commit() {
         assert!(!same_change(&[], &[], &BTreeMap::new()));
+    }
+
+    #[test]
+    fn gate_holds_enforces_owner_gate_and_revised_change_request_release_and_fails_closed() {
+        use instrukt_runner::events::{GateHoldCause, HeldGateFact};
+
+        struct StubGateEvidence {
+            pulls: Vec<OwnerGatedPull>,
+            revised: BTreeMap<CommitSha, i64>,
+            approved: BTreeMap<CommitSha, i64>,
+        }
+        impl GateHoldEvidence for StubGateEvidence {
+            fn owner_gated_pulls(&self) -> Result<Vec<OwnerGatedPull>, String> {
+                Ok(self.pulls.clone())
+            }
+            fn revised_change_request_ms(&self, commit: &CommitSha) -> Result<Option<i64>, String> {
+                Ok(self.revised.get(commit).copied())
+            }
+            fn approved_ms(&self, commit: &CommitSha) -> Result<Option<i64>, String> {
+                Ok(self.approved.get(commit).copied())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@example.com"],
+        ] {
+            git::run(root, args).unwrap();
+        }
+        let make = |file: &str, text: &str| {
+            std::fs::write(root.join(file), text).unwrap();
+            git::run(root, ["add", "-A"]).unwrap();
+            git::run(root, ["commit", "-qm", text]).unwrap();
+            CommitSha::parse(&git::run(root, ["rev-parse", "HEAD"]).unwrap()).unwrap()
+        };
+        let _base = make("base.txt", "base");
+        git::run(root, ["checkout", "-qb", "side"]).unwrap();
+        let c1 = make("a.txt", "c1");
+        let c2 = make("b.txt", "c2");
+        git::run(root, ["checkout", "-q", "main"]).unwrap();
+
+        // Owner-gated PR with unapproved head holds c1 and c2.
+        let mut ev = StubGateEvidence {
+            pulls: vec![OwnerGatedPull {
+                pull_request: 7,
+                heads: vec![c2.clone()],
+                approved_heads: Vec::new(),
+            }],
+            revised: BTreeMap::new(),
+            approved: BTreeMap::new(),
+        };
+        let holds = gate_holds(root, &c2, "main", &ev).unwrap();
+        assert_eq!(holds.len(), 2);
+        assert!(
+            holds
+                .iter()
+                .all(|h| h.cause == GateHoldCause::OwnerGate && h.pull_request == Some(7))
+        );
+
+        // Owner approval on c1 releases c1 but still holds c2.
+        ev.pulls[0].approved_heads = vec![c1.clone()];
+        let holds = gate_holds(root, &c2, "main", &ev).unwrap();
+        assert_eq!(
+            holds,
+            vec![HeldGateFact {
+                commit: c2.clone(),
+                cause: GateHoldCause::OwnerGate,
+                pull_request: Some(7),
+            }]
+        );
+
+        // Owner approval on c2 releases both.
+        ev.pulls[0].approved_heads = vec![c2.clone()];
+        assert!(gate_holds(root, &c2, "main", &ev).unwrap().is_empty());
+
+        // Revised change request on c1 holds candidate until a strict descendant
+        // has an approval recorded strictly after the revision.
+        ev.pulls.clear();
+        ev.revised.insert(c1.clone(), 2000);
+        ev.approved.insert(c2.clone(), 1500);
+        assert_eq!(
+            gate_holds(root, &c2, "main", &ev).unwrap(),
+            vec![HeldGateFact {
+                commit: c1.clone(),
+                cause: GateHoldCause::RevisedChangesRequested,
+                pull_request: None,
+            }]
+        );
+        ev.approved.insert(c2.clone(), 2500);
+        assert!(gate_holds(root, &c2, "main", &ev).unwrap().is_empty());
+
+        // Unresolvable head of an owner-gated PR fails closed.
+        let missing = CommitSha::parse(&"f".repeat(40)).unwrap();
+        ev.pulls = vec![OwnerGatedPull {
+            pull_request: 9,
+            heads: vec![missing],
+            approved_heads: Vec::new(),
+        }];
+        assert!(gate_holds(root, &c2, "main", &ev).is_err());
     }
 }

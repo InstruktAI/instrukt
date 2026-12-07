@@ -1048,8 +1048,89 @@ fn read_sources(
 ) {
     read_upstream(state, log, considered, now);
     if let Some(observed) = observed {
-        github_pass(cx, state, log, considered, observed, clock, now);
+        let gate_hold = check_local_candidate_gate_holds(cx, log, considered, observed);
+        github_pass(
+            cx,
+            state,
+            log,
+            considered,
+            CandidateObservation {
+                observed,
+                gate_hold,
+            },
+            clock,
+            now,
+        );
     }
+}
+
+struct CandidateObservation<'a> {
+    observed: &'a sources::MainObservation,
+    gate_hold: Option<crate::events::GateHoldCause>,
+}
+
+/// Evaluates local candidate gate holds (revised change requests and
+/// unsatisfied pull-request owner gates) on every project with an active
+/// candidate regardless of `review.automatic`, with zero network I/O.
+fn check_local_candidate_gate_holds(
+    cx: &RunnerContext<'_>,
+    log: &DbEventLog,
+    considered: &Considered,
+    observed: &sources::MainObservation,
+) -> Option<crate::events::GateHoldCause> {
+    let candidate = observed.candidate.as_ref()?;
+    let port = cx.wiring.review.as_ref()?;
+    let owner_approval_required = match considered.config.review_owner_approval() {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(
+                event = "candidate_gate_holds_config_unreadable",
+                project = %considered.project.slug,
+                error = %error
+            );
+            return Some(crate::events::GateHoldCause::OwnerGate);
+        }
+    };
+    let holds =
+        match port.candidate_gate_holds(&considered.project, candidate, owner_approval_required) {
+            Ok(holds) => holds,
+            Err(error) => {
+                tracing::warn!(
+                    event = "candidate_gate_holds_unreadable",
+                    project = %considered.project.slug,
+                    candidate = %candidate,
+                    error = %error
+                );
+                // Fail closed so a candidate is never promoted while local git/db
+                // state cannot answer gate holds.
+                return Some(crate::events::GateHoldCause::OwnerGate);
+            }
+        };
+    if holds.is_empty() {
+        return None;
+    }
+    let cause = if holds
+        .iter()
+        .any(|hold| hold.cause == crate::events::GateHoldCause::RevisedChangesRequested)
+    {
+        crate::events::GateHoldCause::RevisedChangesRequested
+    } else {
+        crate::events::GateHoldCause::OwnerGate
+    };
+    if let Err(error) = log.log(&Event::CandidateHeld {
+        project: considered.project.slug.clone(),
+        candidate: candidate.clone(),
+        commits: Vec::new(),
+        gate_holds: holds,
+    }) {
+        tracing::warn!(
+            event = "event_not_logged",
+            name = "runner.candidate_held",
+            project = %considered.project.slug,
+            error = %error
+        );
+    }
+    Some(cause)
 }
 
 /// Reads the project's watched upstream repositories.
@@ -1077,10 +1158,12 @@ fn github_pass(
     state: &RunnerState,
     log: &DbEventLog,
     considered: &Considered,
-    observed: &sources::MainObservation,
+    candidate_obs: CandidateObservation<'_>,
     clock: &dyn Fn() -> Timestamp,
     now: Timestamp,
 ) {
+    let observed = candidate_obs.observed;
+    let gate_hold = candidate_obs.gate_hold;
     let project = &considered.project;
     // Canonical, candidate and selected dependency heads, and an opted-in
     // project's pull requests, share one conditional pass and the same
@@ -1130,6 +1213,7 @@ fn github_pass(
         considered,
         observed,
         readiness.as_ref().is_some_and(gates_ci),
+        gate_hold,
         &api_url,
         &repository,
         clock,
@@ -1188,6 +1272,7 @@ fn ci_read(
     considered: &Considered,
     observed: &sources::MainObservation,
     review_gate: bool,
+    gate_hold: Option<crate::events::GateHoldCause>,
     api_url: &str,
     repository: &str,
     clock: &dyn Fn() -> Timestamp,
@@ -1280,6 +1365,8 @@ fn ci_read(
                 (Some(port), Some(candidate), Some(read)) => {
                     match port.needs_work(&project.slug, candidate) {
                         Ok(needs_work) => Some(ci::ReviewGate {
+                            gate_hold,
+                            automatic_review: true,
                             needs_work,
                             status: read.review_status.clone(),
                         }),
@@ -1289,7 +1376,12 @@ fn ci_read(
                         }
                     }
                 }
-                _ => None,
+                _ => gate_hold.map(|hold| ci::ReviewGate {
+                    gate_hold: Some(hold),
+                    automatic_review: false,
+                    needs_work: false,
+                    status: None,
+                }),
             };
             let head_state = head
                 .as_ref()
