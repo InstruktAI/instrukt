@@ -6,7 +6,6 @@
 
 mod _admission;
 mod _candidate;
-mod _head_verdicts;
 mod _moment;
 mod _publication;
 mod _recognition;
@@ -22,7 +21,6 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 
-pub use _head_verdicts::HeadVerdictWork;
 pub use _moment::Moment;
 #[cfg(test)]
 pub(crate) use _publication::BODY_LIMIT;
@@ -185,8 +183,6 @@ pub enum ReviewError {
     Git(#[from] git::GitError),
     #[error(transparent)]
     Runner(#[from] instrukt_runner::review::ReviewReadError),
-    #[error(transparent)]
-    EventLog(#[from] instrukt_runner::events::EventLogError),
     #[error(transparent)]
     Machine(#[from] instrukt_core::machine::MachineError),
 }
@@ -365,14 +361,12 @@ pub struct Recorded {
 
 /// Admits and records a head verdict (`instrukt review record`). Every read
 /// that may wait happens before `state/writer.lock` is taken; the transaction
-/// reads the commit's state again, writes the verdict version, and appends
-/// `runner.review_recorded` atomically in the same transaction.
+/// reads the commit's state again and writes the verdict version in
+/// `state/instrukt.db`.
 pub fn record(
     home: &Home,
-    _env: &instrukt_core::config::Env,
     project: &ReviewProject,
     request: &RecordRequest,
-    event_log: Option<&dyn instrukt_runner::events::EventLog>,
     clock: &dyn Fn() -> Timestamp,
 ) -> Result<Recorded, ReviewError> {
     let head = project.commit(&request.head)?;
@@ -466,22 +460,6 @@ pub fn record(
             recorded_on,
         };
         _store::add_version(tx, settlement_id, &version)?;
-        if let Some(log) = event_log {
-            let event = instrukt_runner::events::Event::ReviewRecorded {
-                project: project.slug.clone(),
-                head: head.clone(),
-                base: version.base.clone(),
-                verdict: match version.verdict {
-                    Verdict::Approve => instrukt_runner::interfaces::HeadVerdictValue::Approve,
-                    Verdict::NeedsWork => instrukt_runner::interfaces::HeadVerdictValue::NeedsWork,
-                },
-                version: version.number,
-                report_digest: version.name.to_string(),
-                reviewer: version.reviewer.clone(),
-                recorded_at: version.recorded_at,
-            };
-            log.append(tx, &event)?;
-        }
         _store::retire(tx, retention_cutoff(now), &aged)?;
         Ok::<_, ReviewError>(Recorded {
             head: head.clone(),
@@ -1405,7 +1383,6 @@ mod tests {
         );
         let recorded = record(
             &fixture.home,
-            &instrukt_core::config::Env::default(),
             &fixture.project,
             &RecordRequest {
                 head: tree,
@@ -1414,7 +1391,6 @@ mod tests {
                 report: "report".into(),
                 caller: Some(SessionRef::parse("t3:reviewer").unwrap()),
             },
-            None,
             &|| at("2026-11-24T00:00:00Z"),
         );
         assert!(

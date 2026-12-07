@@ -235,14 +235,6 @@ fn handled(
     )
 }
 
-/// Whether a request is live: queued, selected or handed over.
-pub(crate) fn live(request: &Request) -> bool {
-    matches!(
-        request.standing,
-        Standing::Queued | Standing::Selected | Standing::HandedOver
-    )
-}
-
 /// Ends every queued pull-request review request of `project` whose commit
 /// is not in `owed`: it is never handed over.
 pub(crate) fn end_unowed(
