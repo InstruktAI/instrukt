@@ -132,10 +132,9 @@ pub fn commit(
     let root = _git::root(cwd)?;
     let configuration = Configuration::load(home, Some(&root))?;
     let adopted = configuration.project()?.is_some();
-    let branch = if adopted {
-        let todos_enabled = configuration.module_enabled(Module::Todos)?;
+    let branch = if adopted && configuration.module_enabled(Module::Todos)? {
         let branch = git::run(&root, ["branch", "--show-current"])?;
-        if todos_enabled && branch == crate::github::default_branch(&root)? {
+        if branch == crate::github::default_branch(&root)? {
             return Err(RepositoryError::CanonicalAuthoring);
         }
         Some(branch)
@@ -147,9 +146,8 @@ pub fn commit(
         request.routing.as_ref(),
         wiring.commit_exemption.as_deref(),
     )?;
-    if let Some(branch) = &branch {
-        let target = work_branch_target(branch);
-        doc_gate(home, &root, wiring, target.as_ref())?;
+    if adopted {
+        doc_gate(home, &root, wiring, branch.as_deref())?;
     }
     let author = author(&configuration, env, wiring)?;
     let caller = configuration.caller(env)?;
@@ -211,15 +209,16 @@ fn work_branch_target(branch: &str) -> Option<TodoSlug> {
 
 /// Runs the fail-fast documentation gate against the staged index whenever the
 /// staged diff touches any path under `docs/`: validation, compressed-unit
-/// inspection, and runtime entrypoint budgets in one aggregated pass. When
-/// `target` is `Some` (a pre-fold `<slug>/work` branch), unit and budget checks
-/// evaluate that todo's delivered view; otherwise they evaluate the current
-/// contract lens.
+/// inspection, and runtime entrypoint budgets in one aggregated pass. Unit and
+/// budget checks evaluate under `Lens::Target(<slug>)` on a pre-fold
+/// `<slug>/work` branch and `Lens::Current` on every other branch, reusing
+/// `known_branch` when the caller already queried the current branch and
+/// reading it lazily only after confirming `docs/` paths are staged.
 fn doc_gate(
     home: &Home,
     root: &Path,
     wiring: &CoreWiring,
-    target: Option<&TodoSlug>,
+    known_branch: Option<&str>,
 ) -> Result<(), RepositoryError> {
     let touched = git::run_bytes(
         root,
@@ -250,8 +249,12 @@ fn doc_gate(
     }
     drop(staged);
 
+    let target = match known_branch {
+        Some(branch) => work_branch_target(branch),
+        None => work_branch_target(&git::run(root, ["branch", "--show-current"])?),
+    };
     let view = RepositoryView::Index { root, index: None };
-    let units = publication::inspect_units_in_view(view, target)?;
+    let units = publication::inspect_units_in_view(view, target.as_ref())?;
     if units.outcome() != UnitsOutcome::NothingToCompress {
         for item in &units.stale {
             diagnostics.push(format!(
@@ -275,7 +278,7 @@ fn doc_gate(
         }
     }
 
-    let budget = publication::check_budget_in_view(view, target)?;
+    let budget = publication::check_budget_in_view(view, target.as_ref())?;
     if !budget.passed() {
         for entry in budget
             .entrypoints
