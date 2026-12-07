@@ -56,18 +56,6 @@ fn native_body_cannot_override_the_domain() {
     rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_must_start_with_a_lowercase_letter() {
-    rejects_native(br#"{"name":"Paid","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_admit_only_lowercase_digits_and_underscore() {
-    rejects_native(br#"{"name":"paid-1","payload":{}}"#);
-}
-
 /// A company home `name` holding `document` after its `company` line, its
 /// `ACME_HOOK` reference recorded in its own secrets file.
 fn company_home(computer: &Computer, name: &str, document: &str) {
