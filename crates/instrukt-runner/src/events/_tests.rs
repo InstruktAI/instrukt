@@ -298,7 +298,6 @@ fn platform_lifecycle_standing_is_carried_by_the_type() {
     assert_eq!(state.state, LifecycleState::Failed);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
 #[test]
 fn a_failing_family_requires_an_ok_state() {
     let result = EventCatalog::new(vec![lifecycle(LifecycleState::Failed)]);
@@ -308,25 +307,35 @@ fn a_failing_family_requires_an_ok_state() {
 // spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
 #[test]
 fn failure_and_recovery_for_one_thing_keep_the_subject_and_origin() {
-    let fact = finalized().envelope(&context()).unwrap();
-    let failed = ProducerEvent::new(
-        lifecycle(LifecycleState::Failed),
-        fact.subject.clone(),
-        fact.home.clone(),
-        fact.data.clone(),
-    )
-    .emit(&context(), || "failure".into())
-    .unwrap();
-    let ok = ProducerEvent::new(
-        lifecycle(LifecycleState::Recovered),
-        fact.subject,
-        fact.home,
-        fact.data,
-    )
-    .emit(&context(), || "recovery".into())
-    .unwrap();
-    assert_eq!(failed.subject, ok.subject);
-    assert_eq!(failed.home, ok.home);
+    let project = ProjectSlug::parse("demo").unwrap();
+    let todo = TodoSlug::parse("ready").unwrap();
+    let subject = EventRef::new(ReferenceKind::Todo, todo.as_str()).unwrap();
+    let home = EventHome::Project(project.clone());
+    let data = json!({"project": project, "todo": todo, "revision": "a".repeat(40)})
+        .as_object()
+        .unwrap()
+        .clone();
+    let failing = lifecycle(LifecycleState::Failed);
+    let recovered = lifecycle(LifecycleState::Recovered);
+    let catalog = EventCatalog::new(vec![failing.clone(), recovered.clone()]).unwrap();
+    let failing = catalog.get(&failing.name).unwrap();
+    let recovered = catalog.get(&recovered.name).unwrap();
+    assert_eq!(failing.subject_kind, Some(ReferenceKind::Todo));
+    assert_eq!(recovered.subject_kind, failing.subject_kind);
+    assert_eq!(
+        recovered.state.as_ref().unwrap().standing,
+        StateStanding::Ok
+    );
+    let failed = ProducerEvent::new(failing.clone(), subject.clone(), home.clone(), data.clone())
+        .emit(&context(), || "failure".into())
+        .unwrap();
+    let ok = ProducerEvent::new(recovered.clone(), subject.clone(), home.clone(), data)
+        .emit(&context(), || "recovery".into())
+        .unwrap();
+    assert_eq!(failed.subject, subject);
+    assert_eq!(failed.home, home);
+    assert_eq!(ok.subject, subject);
+    assert_eq!(ok.home, home);
 }
 
 #[test]
