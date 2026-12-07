@@ -716,7 +716,7 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         "destructive database repair",
     ]);
 
-    // Build start on plan-less fast-track bug is refused AND records IrreversibilityWait.
+    // Build start on plan-less fast-track bug is refused AND records IrreversibilityWait idempotently.
     tracked
         .env
         .instrukt(tracked.repo.path())
@@ -730,11 +730,84 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         |r| r.get(0),
     )?;
     assert_eq!(wait_count, 1);
+    let rev_after_first = show_json(&tracked, slug)?["record"]["revision"]
+        .as_u64()
+        .context("expected revision")?;
+
+    // Second refused build start must not duplicate IrreversibilityWait or advance revision.
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", slug, "--build-started"])
+        .assert()
+        .failure();
+    let wait_count_2: i64 = db.query_row(
+        "SELECT count(*) FROM stamps WHERE fact = 'irreversibility_wait'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(wait_count_2, 1);
+    assert_eq!(
+        show_json(&tracked, slug)?["record"]["revision"].as_u64(),
+        Some(rev_after_first)
+    );
+
+    // Held plan-less fast-track bug refuses on hold without writing IrreversibilityWait or advancing revision.
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args([
+            "bugs",
+            "report",
+            "--approved",
+            "Held destructive repair",
+            "--project",
+            "demo",
+            "--body",
+            "Held bug.",
+        ])
+        .assert()
+        .success();
+    let held_slug = "fix-held-destructive-repair";
+    tracked.todo(["update", held_slug, "--hold", "--reason", "manual hold"]);
+    tracked.todo([
+        "stamp",
+        held_slug,
+        "--irreversible",
+        "true",
+        "--reason",
+        "destructive database repair",
+    ]);
+    let held_rev_before = show_json(&tracked, held_slug)?["record"]["revision"]
+        .as_u64()
+        .context("expected held revision")?;
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", held_slug, "--build-started"])
+        .assert()
+        .failure();
+    assert_eq!(
+        show_json(&tracked, held_slug)?["record"]["revision"].as_u64(),
+        Some(held_rev_before)
+    );
+    let held_wait_count: i64 = db.query_row(
+        "SELECT count(*) FROM stamps WHERE fact = 'irreversibility_wait'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(held_wait_count, 1);
 
     // Tick reflects needs-sign-off and Needs you: Yes without dispatching build.
     tracked.tick();
     assert_eq!(tracked.rt.started_count(), 0);
-    let issue_num = first_issue_number(&tracked)?;
+    let issue_num = tracked
+        .github
+        .issues(REPOSITORY)
+        .into_iter()
+        .find(|issue| issue["title"].as_str() == Some(slug))
+        .and_then(|issue| issue["number"].as_u64())
+        .context("expected issue for unheld fast-track bug")?;
     let labels_waiting = issue_labels(&tracked, issue_num)?;
     assert!(labels_waiting.contains(&"needs-sign-off".to_owned()));
     assert!(!labels_waiting.contains(&"on-hold".to_owned()));
@@ -776,5 +849,321 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         |r| r.get(0),
     )?;
     assert_eq!(held_stamps, 1);
+    Ok(())
+}
+
+#[test]
+fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification() -> Result<()> {
+    let tracked = Tracked::without_nats(true);
+    let cfg = tracked.repo.read("instrukt.yaml");
+    tracked.repo.write(
+        "instrukt.yaml",
+        &cfg.replace(
+            "runner: {autostart: {enabled: true}}",
+            "runner: {autostart: {enabled: true, prep: {enabled: true}, work: {enabled: false}}}",
+        )
+        .replace(
+            "workflow: {domain: acme}",
+            "workflow: {domain: acme, irreversible_sign_off: true}",
+        ),
+    );
+    tracked
+        .repo
+        .commit("config: gate work autostart and irreversible sign-off");
+
+    let setup_classified_plan_approved = |slug: &str| {
+        tracked.todo([
+            "create",
+            slug,
+            "Planned change.",
+            "--kind",
+            "change",
+            "--approved",
+        ]);
+        tracked.todo(["artifacts", "write", slug, "implementation-plan", "Plan v1"]);
+        tracked.todo([
+            "artifacts",
+            "write",
+            slug,
+            "plan-review-findings",
+            "Looks good",
+        ]);
+        tracked.todo([
+            "stamp",
+            slug,
+            "--irreversible",
+            "true",
+            "--reason",
+            "drops table",
+        ]);
+        tracked
+            .env
+            .instrukt(tracked.repo.path())
+            .env("T3CODE_THREAD_ID", format!("plan-rev-{slug}"))
+            .args([
+                "todo",
+                "stamp",
+                slug,
+                "--verdict",
+                "approve",
+                "--phase",
+                "plan_review",
+            ])
+            .assert()
+            .success();
+    };
+
+    let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db"))?;
+    let work_gate_held_for = |slug: &str| -> Result<i64> {
+        Ok(db.query_row(
+            "SELECT count(*) FROM stamps s JOIN todos t ON t.id = s.todo_id WHERE t.slug = ?1 AND s.fact = 'work_gate_held'",
+            [slug],
+            |r| r.get(0),
+        )?)
+    };
+
+    // 1. Local sign-off transitions from deferred WorkGateHeld directly into automatic hold.
+    setup_classified_plan_approved("signed-gate");
+    assert!(show_json(&tracked, "signed-gate")?["ledger"]["hold_reason"].is_null());
+    assert_eq!(work_gate_held_for("signed-gate")?, 0);
+
+    tracked.todo([
+        "stamp",
+        "signed-gate",
+        "--irreversible-sign-off",
+        "--by",
+        "human",
+        "--session",
+        "thread-host:thread-21",
+    ]);
+    assert!(!show_json(&tracked, "signed-gate")?["ledger"]["hold_reason"].is_null());
+    assert_eq!(work_gate_held_for("signed-gate")?, 1);
+
+    // 2. Reclassifying --irreversible false also places WorkGateHeld + automatic hold atomically.
+    setup_classified_plan_approved("cleared-gate");
+    assert!(show_json(&tracked, "cleared-gate")?["ledger"]["hold_reason"].is_null());
+    assert_eq!(work_gate_held_for("cleared-gate")?, 0);
+
+    tracked.todo([
+        "stamp",
+        "cleared-gate",
+        "--irreversible",
+        "false",
+        "--reason",
+        "kept dual-write backwards-compatible",
+    ]);
+    assert!(!show_json(&tracked, "cleared-gate")?["ledger"]["hold_reason"].is_null());
+    assert_eq!(work_gate_held_for("cleared-gate")?, 1);
+    Ok(())
+}
+
+#[test]
+fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bidirectional_labels()
+-> Result<()> {
+    use crate::common::github::CannedResponse;
+
+    let tracked = Tracked::without_nats(false);
+    enable_project_sign_off(&tracked);
+
+    prepare_change(&tracked, "defer-upload", "Plan v1.");
+    tracked.todo([
+        "stamp",
+        "defer-upload",
+        "--irreversible",
+        "true",
+        "--reason",
+        "drops legacy index",
+    ]);
+
+    // First tick creates issue, uploads plan v1, and sets needs-sign-off + sign_off_reflected = 1.
+    tracked.tick();
+    let issue_num = first_issue_number(&tracked)?;
+    assert!(issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
+    let plan_versions = || -> usize {
+        tracked
+            .github
+            .artifacts(REPOSITORY, issue_num)
+            .into_iter()
+            .find(|a| a["artifact"]["name"].as_str() == Some("implementation-plan"))
+            .and_then(|a| a["versions"].as_array().map(Vec::len))
+            .unwrap_or(0)
+    };
+    assert_eq!(plan_versions(), 1);
+
+    // Write plan v2 locally (pending reflection with unuploaded artifact version),
+    // while remote issue has on-hold added and needs-sign-off removed by alice whose permission
+    // lookup fails transiently on this tick.
+    tracked.todo([
+        "artifacts",
+        "write",
+        "defer-upload",
+        "implementation-plan",
+        "Plan v2: adds extra drop.",
+    ]);
+    tracked.todo([
+        "artifacts",
+        "write",
+        "defer-upload",
+        "plan-review-findings",
+        "Plan v2 approved.",
+    ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .env("T3CODE_THREAD_ID", "plan-reviewer-v2")
+        .args([
+            "todo",
+            "stamp",
+            "defer-upload",
+            "--verdict",
+            "approve",
+            "--phase",
+            "plan_review",
+        ])
+        .assert()
+        .success();
+
+    tracked.github.edit_issue(REPOSITORY, issue_num, |issue| {
+        issue.labels.retain(|l| l != "needs-sign-off");
+        issue.labels.push("on-hold".to_owned());
+    });
+    let event_id = tracked.github.seed_event(
+        REPOSITORY,
+        issue_num,
+        serde_json::json!({
+            "event": "unlabeled",
+            "label": {"name": "needs-sign-off"},
+            "actor": {"login": "alice", "id": 301, "node_id": "U_301", "type": "User"},
+            "created_at": "2026-11-06T13:00:00Z"
+        }),
+    );
+    tracked.github.respond_once(
+        "GET",
+        "/collaborators/alice/permission",
+        CannedResponse {
+            status: 500,
+            headers: vec![],
+            body: serde_json::json!({"message": "transient error"}),
+        },
+    );
+
+    // During deferred tick: artifact upload is skipped, both remote bidirectional labels are
+    // preserved, pending remains 1, and sign_off_reflected stays 1.
+    tracked.tick();
+    assert_eq!(
+        plan_versions(),
+        1,
+        "plan v2 upload must remain deferred while bidirectional label verification is outstanding"
+    );
+    let deferred_labels = issue_labels(&tracked, issue_num)?;
+    assert!(deferred_labels.contains(&"on-hold".to_owned()));
+    assert!(!deferred_labels.contains(&"needs-sign-off".to_owned()));
+
+    let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db"))?;
+    let (pending, sign_off_reflected): (i64, i64) = db.query_row(
+        "SELECT pending, sign_off_reflected FROM reflections WHERE issue_number = ?1",
+        [issue_num],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(pending, 1);
+    assert_eq!(sign_off_reflected, 1);
+
+    // Next tick: alice resolves as admin, but plan v2 was NOT yet reflected when alice clicked,
+    // so removal is ignored, then flush uploads plan v2 and restores needs-sign-off.
+    tracked
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "admin");
+    tracked.tick();
+
+    let outcome: String = db.query_row(
+        "SELECT outcome FROM github_label_actions WHERE issue_number = ?1 AND action_id = ?2",
+        [issue_num, event_id],
+        |r| r.get(0),
+    )?;
+    assert_eq!(outcome, "ignored");
+    assert_eq!(plan_versions(), 2);
+    assert!(issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quiet() -> Result<()> {
+    let tracked = Tracked::without_nats(false);
+    // Remove board declaration so board reflection is absent (`board.is_none()`).
+    let cfg = tracked.repo.read("instrukt.yaml");
+    tracked
+        .repo
+        .write("instrukt.yaml", &cfg.replace("board: acme/1\n", ""));
+
+    prepare_change(&tracked, "toggle-held", "Plan: irreversible toggle test.");
+    tracked.todo(["update", "toggle-held", "--hold", "--reason", "manual hold"]);
+    tracked.todo([
+        "stamp",
+        "toggle-held",
+        "--irreversible",
+        "true",
+        "--reason",
+        "drops archive table",
+    ]);
+
+    // First tick with setting off: issue reflects on-hold without needs-sign-off; sign_off_reflected = 0.
+    tracked.tick();
+    let issue_num = first_issue_number(&tracked)?;
+    let initial_labels = issue_labels(&tracked, issue_num)?;
+    assert!(initial_labels.contains(&"on-hold".to_owned()));
+    assert!(!initial_labels.contains(&"needs-sign-off".to_owned()));
+
+    let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db"))?;
+    let reflected_before: i64 = db.query_row(
+        "SELECT sign_off_reflected FROM reflections WHERE issue_number = ?1",
+        [issue_num],
+        |r| r.get(0),
+    )?;
+    assert_eq!(reflected_before, 0);
+
+    // Toggle workflow.irreversible_sign_off: true mid-flight without mutating the todo record.
+    let updated_cfg = tracked.repo.read("instrukt.yaml");
+    tracked.repo.write(
+        "instrukt.yaml",
+        &updated_cfg.replace(
+            "workflow: {domain: acme}",
+            "workflow: {domain: acme, irreversible_sign_off: true}",
+        ),
+    );
+
+    tracked.tick();
+    let toggled_labels = issue_labels(&tracked, issue_num)?;
+    assert!(toggled_labels.contains(&"on-hold".to_owned()));
+    assert!(toggled_labels.contains(&"needs-sign-off".to_owned()));
+    insta::assert_snapshot!(
+        crate::fixtures::work::redact(&issue_body(&tracked, issue_num)?),
+        @"
+    <!-- instrukt:todo:<id 1> -->
+    **Kind:** change · **Status:** held
+    **On hold:** manual hold
+    **Awaiting approval:** irreversibility `217661751f5e`
+
+    ## Intent
+
+    Drop deprecated billing columns.
+    "
+    );
+    let reflected_after: i64 = db.query_row(
+        "SELECT sign_off_reflected FROM reflections WHERE issue_number = ?1",
+        [issue_num],
+        |r| r.get(0),
+    )?;
+    assert_eq!(reflected_after, 1);
+
+    // Subsequent tick with no further changes issues zero PATCH requests to the issue.
+    tracked.github.clear_requests();
+    tracked.tick();
+    let patches = tracked
+        .github
+        .requests_to("PATCH", &format!("/issues/{issue_num}"));
+    assert!(
+        patches.is_empty(),
+        "steady-state tick after mid-flight sync must issue zero issue PATCH calls: {patches:?}"
+    );
     Ok(())
 }
