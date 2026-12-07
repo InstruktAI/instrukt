@@ -81,14 +81,24 @@ impl ConversationHandler {
                     let state = RunnerState::new(&self.home);
                     let now = self.now();
                     self.mark_outage_at(k, now);
-                    let _ = record_waiting_failure(
+                    if let Err(error) = record_waiting_failure(
                         &state,
                         k,
                         &incoming.sender,
                         incoming.is_direct,
                         &unavailable.cause,
                         now,
-                    );
+                    ) {
+                        tracing::warn!(
+                            target: LOG_TARGET,
+                            event = "conversation_waiting_failure_record_failed",
+                            company = %k.company,
+                            connector = k.connector,
+                            conversation = k.conversation,
+                            message = k.message,
+                            %error,
+                        );
+                    }
                     let base = retry_delay(delivery.delivered.saturating_sub(1) as u32);
                     let gate_wait = unavailable.wait.as_ref().map_or(Duration::ZERO, |wait| {
                         wait.until().saturating_duration_since(Instant::now())
