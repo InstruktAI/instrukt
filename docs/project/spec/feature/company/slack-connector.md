@@ -172,6 +172,7 @@ in operator status and send no message to members
 refuses later is retried and reported like a lost connection.
 <!-- /planned-change:voice-message-transcription -->
 
+<!-- planned-change:voice-message-transcription -->
 Slack's answers are judged by the outside gate
 (`project/instrukt/design/architecture/outside-gate`). Beyond HTTP's own rules,
 the body code `ratelimited` limits the method that received it;
@@ -182,6 +183,21 @@ by that call alone; and a token Slack refuses is waited out for every method
 called with it. At admission a scope list Slack cannot provide and a missing scope are
 waited out as the scope check: the connector stays withheld with its finding
 and is checked again when the wait ends.
+<!-- change:voice-message-transcription -->
+Slack's answers are judged by the outside gate
+(`project/instrukt/design/architecture/outside-gate`). Beyond HTTP's own rules,
+the body code `ratelimited` limits the method that received it;
+`service_unavailable` makes Slack unavailable for every method the connector
+calls with the same token; `request_timeout`, `internal_error` and
+`fatal_error`, which say Slack could not complete that request, are waited out
+by that call alone; and a token Slack refuses is waited out for every method
+called with it. At admission a scope list Slack cannot provide and a missing
+scope that withholds the connector are waited out as the scope check: the
+connector stays withheld with its finding and is checked again when the wait
+ends. A missing `files:read` is waited out as the scope check in the same way
+while the connector serves: it is checked again when the wait ends, and its
+finding clears once Slack names the scope for the bot token.
+<!-- /planned-change:voice-message-transcription -->
 
 The Slack app is subscribed to exactly two kinds of message: mentions of the
 agent and direct messages to it. Slack sends instrukt nothing else from the
@@ -612,8 +628,8 @@ remain opaque to runner. No new required scope is introduced.
 - Files, images and reactions are not carried; a message's text is. The
   agent is not told that a message carried a file.
 <!-- change:voice-message-transcription -->
-- Reactions are not carried. A message's files are named to the agent and a
-  voice clip's speech is carried; no other file's content is
+- Reactions are not carried. A message's audio files are transcribed and its
+  other files are named to the agent without their content
   (`project/instrukt/spec/feature/company/message-attachments`).
 <!-- /planned-change:voice-message-transcription -->
 - An image the agent writes in an answer shows as a link with its text, not as
