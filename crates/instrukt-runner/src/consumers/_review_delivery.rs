@@ -389,10 +389,10 @@ mod tests {
         );
 
         let successor = Event::ReviewSuccessorNeeded {
-            project: demo,
+            project: demo.clone(),
             pull_request: 17,
-            head,
-            base,
+            head: head.clone(),
+            base: base.clone(),
             todo: None,
             comment_key: "pr_review:5".into(),
             surface_kind: crate::events::CoreviewSurface::PrReviews,
@@ -411,6 +411,23 @@ mod tests {
             suc_env.related,
             vec![EventRef::new(ReferenceKind::Session, "t3:rev-1").unwrap()]
         );
-        assert_ne!(received.occurrence_id(), successor.occurrence_id());
+        // Live-reviewer and successor routes share one occurrence id per input piece so
+        // an input handed to a successor is never delivered again via review_input_received.
+        assert_eq!(received.occurrence_id(), successor.occurrence_id());
+
+        let other_input = Event::ReviewInputReceived {
+            project: demo,
+            pull_request: 17,
+            head,
+            base,
+            todo: None,
+            comment_key: "pr_review:6".into(),
+            surface_kind: crate::events::CoreviewSurface::PrReviews,
+            thread_key: "pr:17".into(),
+            diff_path: None,
+            diff_line: None,
+            target_session: SessionRef::parse("t3:rev-2").unwrap(),
+        };
+        assert_ne!(received.occurrence_id(), other_input.occurrence_id());
     }
 }

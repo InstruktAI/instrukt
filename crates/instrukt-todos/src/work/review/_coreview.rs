@@ -658,7 +658,7 @@ pub fn observe_pull_coreview_for_project(
         .map_err(|err| refused(err.to_string()))?;
     observe_pull_coreview(&CoreviewObserveRequest {
         home,
-        project: &project.slug,
+        project,
         gh: &gh,
         project_bot: &project_bot,
         reviewer_bot: &ctx.reviewer_bot,
@@ -673,7 +673,7 @@ pub fn observe_pull_coreview_for_project(
 /// Inputs for one shared pull-request co-review observation pass.
 pub(crate) struct CoreviewObserveRequest<'a> {
     pub home: &'a Home,
-    pub project: &'a ProjectSlug,
+    pub project: &'a ReviewProject,
     pub gh: &'a GitHub,
     pub project_bot: &'a Bot,
     pub reviewer_bot: &'a Bot,
@@ -691,13 +691,14 @@ pub(crate) struct CoreviewObserveRequest<'a> {
 /// Runs all GitHub HTTP/GraphQL I/O strictly outside `state/writer.lock`, then
 /// commits `review_pull_heads`, `review_gates`, `review_owner_approvals`,
 /// Phase 1 completed `review_input_cursors`, and `coreview:*` validators in
-/// one short local WAL transaction.
+/// one short local WAL transaction. Pull requests whose head has already
+/// reached the canonical branch are skipped (`review-conversation`).
 pub(crate) fn observe_pull_coreview(
     req: &CoreviewObserveRequest<'_>,
 ) -> Result<CoreviewObservation, ReviewError> {
     let CoreviewObserveRequest {
         home,
-        project,
+        project: project_repo,
         gh,
         project_bot,
         reviewer_bot,
@@ -707,10 +708,22 @@ pub(crate) fn observe_pull_coreview(
         pulls,
         now,
     } = *req;
+    let project = &project_repo.slug;
     let mut out = CoreviewObservation::default();
     if pulls.is_empty() {
         return Ok(out);
     }
+    let canonical = match project_repo.canonical() {
+        Ok(canonical) => Some(canonical),
+        Err(error) => {
+            tracing::warn!(
+                event = "coreview_observe_canonical_unavailable",
+                project = %project,
+                error = %error
+            );
+            None
+        }
+    };
     let validators = RequestValidators::for_home(home);
 
     let mut role_cache: BTreeMap<String, CollaboratorRole> = BTreeMap::new();
@@ -724,6 +737,33 @@ pub(crate) fn observe_pull_coreview(
     let mut validator_updates: BTreeMap<String, Option<String>> = BTreeMap::new();
 
     for pull in pulls {
+        if let Some(canonical) = canonical.as_deref() {
+            match project_repo.holds(&pull.head) {
+                Ok(true) => match project_repo.contains(pull.head.as_str(), canonical) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "coreview_observe_ancestry_failed",
+                            project = %project,
+                            pull = pull.pull_number,
+                            head = %pull.head,
+                            error = %error
+                        );
+                    }
+                },
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        event = "coreview_observe_ancestry_failed",
+                        project = %project,
+                        pull = pull.pull_number,
+                        head = %pull.head,
+                        error = %error
+                    );
+                }
+            }
+        }
         heads_to_record.push(PullHeadRecord {
             pull_request: pull.pull_number,
             head_commit: pull.head.clone(),

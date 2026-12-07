@@ -681,3 +681,172 @@ fn owner_approval_setting_holds_approved_pr_head_at_pending_without_affecting_ne
         Some("success".into())
     );
 }
+
+#[test]
+fn successor_input_is_never_redelivered_after_merge_while_new_pre_merge_input_reaches_successor_once()
+ {
+    let mut project = Reviewed::opted_in();
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "write");
+
+    let base = project.repo.head();
+    let head = project.push("feature", "one.txt");
+    let pr = project.open("feature", false);
+
+    // Original reviewer approves and publishes `success`.
+    project.tick();
+    let rev1 = project.rt.native_id("s1");
+    project.record(&rev1, &head, "approve").success();
+    project.rt.consume("s1");
+    project.rt.set_status("s1", "ended ok");
+
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(2);
+    project.tick_at(t1);
+    assert_eq!(
+        newest_review_status(&project, &head).map(|(s, _)| s),
+        Some("success".into())
+    );
+
+    // Archive original reviewer and post inline comment K1 -> successor s2 starts with K1.
+    project.rt.archive("s1");
+    let k1_id = project.github.seed_pull_comment(
+        REPOSITORY,
+        pr,
+        "alice",
+        "COLLABORATOR",
+        "Please double-check this boundary condition.",
+        None,
+    );
+    let k1 = format!("pr-review-comment:{k1_id}");
+
+    let t2 = t1 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t2);
+    let successor_events = logged_events(&project, "runner.review_successor_needed");
+    assert_eq!(successor_events.len(), 1);
+    assert_eq!(
+        successor_events[0]["comment_key"].as_str(),
+        Some(k1.as_str())
+    );
+    assert!(logged_events(&project, "runner.review_input_received").is_empty());
+
+    // Successor s2 records a revised verdict and settles; subsequent tick emits nothing.
+    let successor = project.rt.native_id("s2");
+    project
+        .as_session(&successor)
+        .args([
+            "review",
+            "record",
+            "--head",
+            &head,
+            "--base",
+            &base,
+            "--verdict",
+            "needs_work",
+            "--report",
+            "-",
+        ])
+        .write_stdin("# Successor finding\n\nNeeds work on boundary.\n")
+        .assert()
+        .success();
+    project.rt.consume("s2");
+    project.rt.set_status("s2", "ended ok");
+
+    let t3 = t2 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t3);
+    assert!(logged_events(&project, "runner.review_input_received").is_empty());
+    let s2_sends_before_k2 = project.rt.sent_count("s2");
+
+    // A genuinely new unhanded inline comment K2 before merge reaches successor s2 once.
+    let k2_id = project.github.seed_pull_comment(
+        REPOSITORY,
+        pr,
+        "alice",
+        "COLLABORATOR",
+        "Actually we verified the boundary is safe after all.",
+        None,
+    );
+    let k2 = format!("pr-review-comment:{k2_id}");
+
+    let t4 = t3 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t4);
+    let received_after_k2 = logged_events(&project, "runner.review_input_received");
+    assert_eq!(received_after_k2.len(), 1);
+    assert_eq!(
+        received_after_k2[0]["comment_key"].as_str(),
+        Some(k2.as_str())
+    );
+    assert_eq!(project.rt.sent_count("s2"), s2_sends_before_k2 + 1);
+
+    // Successor s2 approves; fast-forward canonical main to head; run two ticks.
+    project
+        .as_session(&successor)
+        .args([
+            "review",
+            "record",
+            "--head",
+            &head,
+            "--base",
+            &base,
+            "--verdict",
+            "approve",
+            "--report",
+            "-",
+        ])
+        .write_stdin("# Successor approval\n\nBoundary verified; approving.\n")
+        .assert()
+        .success();
+    let t5 = t4 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t5);
+    assert_eq!(
+        newest_review_status(&project, &head).map(|(s, _)| s),
+        Some("success".into())
+    );
+
+    project.repo.git(["merge", "--ff-only", &head]);
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    let s2_sends_before_merge_ticks = project.rt.sent_count("s2");
+
+    let t6 = t5 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t6);
+    let t7 = t6 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t7);
+
+    // Neither K1 nor K2 is redelivered after merge, and s2 receives zero post-merge deliveries.
+    assert_eq!(
+        logged_events(&project, "runner.review_successor_needed").len(),
+        1
+    );
+    let received_after_merge = logged_events(&project, "runner.review_input_received");
+    assert_eq!(
+        received_after_merge.len(),
+        1,
+        "post-merge ticks must not redeliver K1 or K2 to successor: {received_after_merge:?}"
+    );
+    assert_eq!(
+        received_after_merge[0]["comment_key"].as_str(),
+        Some(k2.as_str())
+    );
+    assert_eq!(project.rt.sent_count("s2"), s2_sends_before_merge_ticks);
+
+    // A comment posted after the head has already reached canonical main produces no delivery.
+    project.github.seed_pull_comment(
+        REPOSITORY,
+        pr,
+        "alice",
+        "COLLABORATOR",
+        "Post-merge note on already-landed head.",
+        None,
+    );
+    let t8 = t7 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t8);
+    assert_eq!(
+        logged_events(&project, "runner.review_input_received").len(),
+        1
+    );
+    assert_eq!(
+        logged_events(&project, "runner.review_successor_needed").len(),
+        1
+    );
+    assert_eq!(project.rt.sent_count("s2"), s2_sends_before_merge_ticks);
+}

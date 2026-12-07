@@ -683,5 +683,18 @@ mod tests {
             types,
             vec![Event::REVIEW_INPUT_RECEIVED, Event::REVIEW_SUCCESSOR_NEEDED]
         );
+
+        // Re-routing an input already delivered via `runner.review_successor_needed`
+        // to a live successor must deduplicate in the event log (`appended == 0`)
+        // while confirming handover so the surface cursor advances cleanly.
+        let (reconfirmed, reappended) = route_coreview_wakes(
+            &project,
+            &log,
+            &presence,
+            vec![make_wake("pr_review:2", "t3:live")],
+        );
+        assert_eq!(reappended, 0);
+        assert_eq!(reconfirmed.len(), 1);
+        assert_eq!(reconfirmed[0].comment_key, "pr_review:2");
     }
 }

@@ -322,10 +322,14 @@ impl<'w> ReflectionSession<'w> {
                     return Vec::new();
                 }
             };
+        let review_project = super::review::project(
+            self.session.project.slug.clone(),
+            &self.session.project.root,
+        );
         match super::review::_coreview::observe_pull_coreview(
             &super::review::_coreview::CoreviewObserveRequest {
                 home: self.session.home(),
-                project: &self.session.project.slug,
+                project: &review_project,
                 gh,
                 project_bot: &project_bot,
                 reviewer_bot: &reviewer_bot,
