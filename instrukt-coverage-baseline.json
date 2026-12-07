@@ -48,10 +48,6 @@
       "UC-DOR2": 2,
       "UC-DOR3": 2
     },
-    "project/instrukt/spec/feature/publication/editor-schemas": {
-      "UC-ES1": 3,
-      "UC-ES2": 2
-    },
     "project/instrukt/spec/feature/publication/instrukt-status": {
       "UC-IS1": 3,
       "UC-IS2": 2
