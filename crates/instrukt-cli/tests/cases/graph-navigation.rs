@@ -133,6 +133,17 @@ fn an_endpoint_naming_no_node_is_refused_as_unknown() {
     insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"instrukt: in the blueprint graph of 0123456789abcdef0123456789abcdef01234567: unknown endpoint `nowhere`: it names no node id or source file in the graph");
 }
 
+#[test]
+fn path_reports_when_the_project_has_no_graph() {
+    let env = TestEnv::new();
+    let repo = project(&env);
+    let out = stdout(
+        env.run(repo.path(), ["blueprint", "path", "a", "b"])
+            .success(),
+    );
+    insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
+}
+
 /// Installs a process-line Graphify stand-in in this temporary instrukt home's
 /// owned binary directory: it prints the question it was asked, the arguments it
 /// received and how many nodes the graph it was given holds.
@@ -180,6 +191,22 @@ fn a_free_query_is_forwarded_to_the_shipped_engine_over_the_latest_graph() {
     insta::assert_snapshot!(out, @r"
     blueprint graph of 0123456789abcdef0123456789abcdef01234567
     graphify query [how does the cli reach the db] [--dfs] over 5 nodes
+    ");
+}
+
+#[test]
+fn an_explanation_is_forwarded_to_the_shipped_engine_over_the_latest_graph() {
+    let env = TestEnv::new();
+    with_graphify(&env);
+    let repo = project(&env);
+    seed(&env, mapped());
+    let out = stdout(
+        env.run(repo.path(), ["blueprint", "explain", "api::serve"])
+            .success(),
+    );
+    insta::assert_snapshot!(out, @r"
+    blueprint graph of 0123456789abcdef0123456789abcdef01234567
+    graphify explain [api::serve] over 5 nodes
     ");
 }
 
