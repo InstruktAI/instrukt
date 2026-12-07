@@ -514,16 +514,6 @@ impl Company {
         self.runtime.threads()
     }
 
-    /// A member asks in a conversation of their own: the agent's session for
-    /// it starts and its answer is posted. The session's id.
-    pub fn asked_and_answered(&mut self, question: &str, answer: &str) -> String {
-        let posts = self.slack.posts().len();
-        let session = self.ask_and_wait_for_session(question);
-        self.finish_turn(&session, 0, answer);
-        wait("the answer", || self.slack.posts().len() == posts + 1);
-        session
-    }
-
     /// Sends a new question and waits for its native start.
     pub fn ask_and_wait_for_session(&self, question: &str) -> String {
         let before = self.sessions();

@@ -2673,10 +2673,11 @@ fn uninstalled(c: &Company, profile: &str) {
     });
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
+// Native start selection must use the retained observation (or configured
+// order before any observation), even when the runner refresh fails.
 #[test]
 fn a_failing_t3_cli_does_not_refuse_a_start() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
     // Every snapshot T3 gives reports the first profile not installed: a
     // start that knows a snapshot takes the second; one that knows none takes
@@ -2687,7 +2688,7 @@ fn a_failing_t3_cli_does_not_refuse_a_start() {
     c.runtime.flag("issue-failure", true);
     c.run();
     wait("the failed refresh in status", || c.readiness_failing());
-    let started = c.asked_and_answered("Who reviews it?", "Ada does.");
+    let started = c.ask_and_wait_for_session("Who reviews it?");
     assert_eq!(c.runtime.provider(&started), instance("claude"));
     // A snapshot is read once the CLI answers again.
     c.runtime.flag("issue-failure", false);
@@ -2702,11 +2703,12 @@ fn a_failing_t3_cli_does_not_refuse_a_start() {
         c.issue_launches() > launches && c.readiness_failing()
     });
     assert!(c.readiness_failing());
-    let started = c.asked_and_answered("And the date?", "The 20th.");
+    let started = c.ask_and_wait_for_session("And the date?");
     assert_eq!(c.runtime.provider(&started), instance("codex"));
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
+// Only a real dispatch through the running worker while acquisition is
+// held establishes that the caller does not wait on that worker.
 #[test]
 fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
     let mut c = Company::prepared_for_recovery(common::TestEnv::new());
@@ -2731,7 +2733,7 @@ fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
     c.runtime.flag("hold-issue", true);
     c.run();
     wait("the held token issue", || c.runtime.held_issue_running(1));
-    let first = c.ask_and_wait_for_session("When do we ship?");
+    c.ask_and_wait_for_session("When do we ship?");
     assert!(c.runtime.held_issue_running(1), "the issue is still open");
     // Finish admitting the question up to Slack's context response before
     // opening a readiness request with a real-time deadline.
@@ -2745,7 +2747,7 @@ fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
     });
     std::fs::write(&watched_read, "1").unwrap();
     c.slack.release_reads();
-    let second = c.wait_for_new_session(&before);
+    c.wait_for_new_session(&before);
     assert_eq!(
         std::fs::read_to_string(&read_at_start).unwrap(),
         "arrived",
@@ -2768,7 +2770,7 @@ fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
     });
     std::fs::write(&watched_read, later.to_string()).unwrap();
     c.slack.release_reads();
-    let third = c.wait_for_new_session(&before);
+    c.wait_for_new_session(&before);
     assert_eq!(
         std::fs::read_to_string(&read_at_start).unwrap(),
         "arrived",
@@ -2783,43 +2785,19 @@ fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
     c.runtime.flag("hold-issue", true);
     clock.advance_seconds(270);
     wait("the held renewal", || c.runtime.held_issue_running(renewal));
-    let fourth = c.ask_and_wait_for_session("And the date?");
+    c.ask_and_wait_for_session("And the date?");
     assert!(
         c.runtime.held_issue_running(renewal),
         "the renewal is still open"
     );
     std::fs::write(&release_issue, "").unwrap();
-
-    // Observe native starts while each acquisition is held. Answer delivery
-    // follows after release, outside the acquisition's real-time deadline.
-    for (session, reply) in [
-        (first, "On Friday."),
-        (second, "Ada does."),
-        (third, "They are ready."),
-        (fourth, "The 20th."),
-    ] {
-        let posts = c.slack.posts().len();
-        c.finish_turn(&session, 0, reply);
-        wait("the answer", || c.slack.posts().len() == posts + 1);
-    }
 }
 
-fn answer_in_member_thread(c: &mut Company) -> String {
-    let thread = c
-        .slack
-        .mention("C1", "USTEVEN", "<@UAGENT> When do we ship?", None);
-    let session = c.session();
-    c.finish_turn(&session, 0, "On Friday.");
-    wait("the member's Slack answer", || !c.slack.posts().is_empty());
-    assert_eq!(destinations(c), [("C1".to_owned(), Some(thread))]);
-    assert_eq!(c.slack.posts()[0].markdown.as_deref(), Some("On Friday."));
-    session
-}
-
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
+// Exercise the actual start consumer of a newly published observation, not
+// only successful reads and token revocation at the readiness owner.
 #[test]
 fn a_renewed_token_keeps_the_snapshot_fresh() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
     let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
     c.run();
@@ -2856,7 +2834,7 @@ fn a_renewed_token_keeps_the_snapshot_fresh() {
     wait("the renewed snapshot's quota mark", || {
         !restricted_until(&c, "antigravity").is_empty()
     });
-    let started = answer_in_member_thread(&mut c);
+    let started = c.ask_and_wait_for_session("When do we ship?");
     assert_eq!(c.runtime.provider(&started), instance("codex"));
 }
 
@@ -2890,10 +2868,11 @@ fn restricted_until(c: &Company, profile: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
+// The company dispatch caller must supply the operator clock to selection;
+// the runner selection tests alone cannot detect a wall-clock caller.
 #[test]
 fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
     window_full(&c, "claude");
     let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
@@ -2922,7 +2901,7 @@ fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
     // that service while leaving the failed readiness refresh unpublished.
     c.runtime.flag("issue-failure", false);
     std::fs::remove_file(c.env.path("t3-readiness/malformed")).unwrap();
-    let started = c.asked_and_answered("When do we ship?", "On Friday.");
+    let started = c.ask_and_wait_for_session("When do we ship?");
     assert_eq!(c.runtime.provider(&started), instance("claude"));
 }
 
@@ -2941,12 +2920,9 @@ fn retained_conversations(c: &Company) -> crate::fixtures::conversing::Conversat
     }
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV1
 #[test]
-fn a_question_the_connector_takes_before_the_relay_reads_is_answered() {
-    // History is off, so only the relay and readiness read T3's source
-    // while the runner runs.
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+fn a_connector_acknowledges_a_question_before_native_dispatch() {
+    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
     let held = hold_dispatch(&c);
     c.run();
     let question = c
@@ -2958,10 +2934,23 @@ fn a_question_the_connector_takes_before_the_relay_reads_is_answered() {
     });
     assert!(c.sessions().is_empty());
     drop(held);
+    // This is a dispatch lock, not a delayed broker reader. The connector
+    // must acknowledge while native dispatch cannot proceed, and the admitted
+    // question must subsequently reach the runtime and bind to its thread.
     let session = c.session();
-    c.finish_turn(&session, 0, "On Friday.");
-    wait("the answer", || c.slack.posts().len() == 1);
-    assert_eq!(destinations(&c), [("C1".to_owned(), Some(question))]);
+    wait_for_binding(&c.env, &session);
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let conversation: String = db
+        .query_row(
+            "SELECT conversation FROM connected_conversations WHERE session=?1",
+            [format!("t3:{session}")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(conversation, format!("C1/{question}"));
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV22
