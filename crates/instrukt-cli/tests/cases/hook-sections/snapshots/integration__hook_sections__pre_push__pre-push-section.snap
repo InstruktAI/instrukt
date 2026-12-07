@@ -1,5 +1,5 @@
 ---
-source: crates/instrukt-cli/tests/cases/hook-sections.rs
+source: crates/instrukt-cli/tests/cases/hook-sections/pre_push.rs
 expression: with_section
 ---
 #!/bin/sh
