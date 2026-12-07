@@ -322,6 +322,25 @@ mod tests {
     }
 
     #[test]
+    fn unknown_origin_needs_no_subscription_index_to_be_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let index = home.index_file();
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(index, "invalid: [").unwrap();
+        let state = RunnerState::new(&home);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let consumer = consumer(&home, &state, tx).unwrap();
+        let now = "2026-12-06T12:00:01Z".parse().unwrap();
+        let result = (consumer.reaction)(&sample_event("unknown", "unknown"), now).unwrap();
+        assert_eq!(result["activations"], json!(0));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn activation_uses_served_generation_even_after_disk_config_changes_or_breaks() {
         let _guard = SERVED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::history::install_test_runtime();
