@@ -213,15 +213,10 @@ recorded, and `instrukt review show` names each by its number.
 The session that recorded the current version of a commit's verdict that
 stands here is that commit's reviewer of record. Work answers it with the
 commit's verdict, and `instrukt review show` names it. A verdict this computer
-handed off or set aside has no reviewer of record here. Inside the same
-`state/instrukt.db` transaction that records a verdict version,
-`instrukt review record` appends `runner.review_recorded` to `events` and
-announces it to local NATS after commit so the runner's NATS event spine
-delivers it to asking sessions and subscribed procedures without a separate
-verdict-notice writer (`project/instrukt/spec/feature/runner/requested-review`). A
-revision whose verdict equals the current one is admitted on the same terms as
-one that changes it (Admission of review evidence, Settlement). A reviewer
-records each dispute it judges as a revision
+handed off or set aside has no reviewer of record here. A revision whose
+verdict equals the current one is admitted on the same terms as one that
+changes it (Admission of review evidence, Settlement). A reviewer records each
+dispute it judges as a revision
 (`sdlc/procedure/lifecycle/work/review-commits`).
 
 A verdict and an exemption are separate facts of a commit. Recording, importing

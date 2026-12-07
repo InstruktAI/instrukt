@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/company-homes.rs
+expression: "text_from_here.replace(&home, \"[INSTRUKT_HOME]\")"
+---
+acme	[INSTRUKT_HOME]/companies/acme
+sunfield	[INSTRUKT_HOME]/companies/sunfield

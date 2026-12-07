@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
-assertion_line: 316
 expression: h.help()
 ---
 Context engineering for coding agents
@@ -13,8 +12,8 @@ Commands:
   agents     Configured profiles and expiring profile/model availability
   mcp        Reach the MCP servers declared for this caller: list them, list one's tools, call a
              tool
-  company    Send explicit replies, direct outreach, and active-turn progress updates for company
-             conversations
+  company    List companies on this computer, and send replies, outreach, and progress updates for
+             company conversations
   secrets    Store or generate protected machine-local secrets
   config     Read, edit, initialize and validate `instrukt.yaml`
   docs       Validate, list and read documentation snippets

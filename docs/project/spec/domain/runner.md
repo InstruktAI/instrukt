@@ -105,15 +105,6 @@ and stamps; workflow owns authorization and derived workflow state.
   instrukt's own initiative, answered by a standing reviewer
   (`project/instrukt/spec/feature/runner/pull-request-review`).
 
-**Requested review**
-: An independent review of an exact committed worktree head that an authoring
-  session asks for with `instrukt review start`, naming coordinates only; the
-  runner admits the coordinates and emits `runner.review_requested` on the
-  branch subject (or the continuing standing reviewer's existing responsibility
-  subject when tracing a prior report or disputing a standing verdict),
-  activating the standing `commit-reviewer`, and delivers
-  `runner.review_recorded` via NATS back to the asking session
-  (`project/instrukt/spec/feature/runner/requested-review`).
 
 **Author ask**
 : The runner's event `runner.review_decision_needed` to the authoring session
@@ -194,28 +185,26 @@ and stamps; workflow owns authorization and derived workflow state.
   (consuming runtime's non-live `ColdTextSource` for retained conversation text
   extraction and `RuntimeDeclaration`'s static legacy-history normalizer hook
   for legacy record normalization); module-aware runner execution; todo dispatch policy;
-  procedure activation from events; the admission and event emission of
-  requested reviews and NATS delivery of recorded verdicts and author-decision
-  events; operational session inspection, keyed start orchestration, and session
-  reuse behavior; unattended event/approval delivery and runner-owned execution
-  observation; time eligibility and missed-run decisions; anomaly-notification
-  routing; resolving a session's assignment from work's, its own and the
-  company context's facts; agents' access to declared MCP servers (which
-  declarations a caller sees and the login a call carries), people's sign-ins
-  to them and the logins kept from them; the meaning and writes of its tables
-  in the state database (the event log,
-  request validators, watched-ref observations, executions, authoritative
-  object bindings and generation history, pending delivery targets and per-key
-  locks, held task failures and the last wake-up, MCP client registrations,
-  signed-in logins and their generations, and pending sign-ins and their
-  waiting calls), whose schema is published in
-  `project/instrukt/spec/feature/work/state-database`; the history store with
-  its file, lock and migrations, holding retained history, source positions and
-  import progress (`project/instrukt/spec/feature/runner/history`);
-  encrypted home backup and guarded restore, its local bookkeeping and
-  staleness-notification stores, its staleness threshold and local standing
-  query, and convergence of the owned daily home backup timer
-  (`project/instrukt/spec/feature/runner/home-backup`,
+  procedure activation from events; NATS delivery of author-decision events for
+  held integration candidates; operational session inspection, keyed start
+  orchestration, and session reuse behavior; unattended event/approval delivery
+  and runner-owned execution observation; time eligibility and missed-run
+  decisions; anomaly-notification routing; resolving a session's assignment from
+  work's, its own and the company context's facts; agents' access to declared
+  MCP servers (which declarations a caller sees and the login a call carries),
+  people's sign-ins to them and the logins kept from them; the meaning and
+  writes of its tables in the state database (the event log, request validators,
+  watched-ref observations, executions, authoritative object bindings and
+  generation history, pending delivery targets and per-key locks, held task
+  failures and the last wake-up, MCP client registrations, signed-in logins and
+  their generations, and pending sign-ins and their waiting calls), whose schema
+  is published in `project/instrukt/spec/feature/work/state-database`; the
+  history store with its file, lock and migrations, holding retained history,
+  source positions and import progress
+  (`project/instrukt/spec/feature/runner/history`); encrypted home backup and
+  guarded restore, its local bookkeeping and staleness-notification stores, its
+  staleness threshold and local standing query, and convergence of the owned
+  daily home backup timer (`project/instrukt/spec/feature/runner/home-backup`,
   `project/instrukt/spec/feature/runner/module-installation`); the runner's
   per-worker failure files (`state/runner-workers/` and
   `state/computer-fleet.json`) and its wake-loop state files
@@ -240,7 +229,7 @@ and stamps; workflow owns authorization and derived workflow state.
   operational `instrukt sessions list` surface,
   `instrukt history extract|search|show`,
   `instrukt ticks status`, `instrukt mcp list|list-tools|call|sign-out`,
-  `instrukt review start`, `instrukt backup run|list|restore`,
+  `instrukt backup run|list|restore`,
   `instrukt fleet members`, `instrukt fleet check-removal`, the local-only
   home backup standing query (core-declared, CLI-wired for publication), the
   sign-in return path, and wake-up, runner-service, and daily home backup timer
@@ -1558,7 +1547,7 @@ later wake replaces them.
 | Owner | The runner; each worker owns its own file (`state/runner-workers/<id>.json` or `state/computer-fleet.json`). |
 | Loss cost | Nothing beyond resetting `since`: the next failing pass records the failure again; no work, intent or external effect is lost. |
 | Medium | One atomic JSON state file per worker under `state/runner-workers/` (and `state/computer-fleet.json`), written via temp-file + fsync + rename. |
-| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts (including `instrukt review start`), under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access); readers take no lock; none acquires `state/writer.lock`. |
+| Write isolation | One file per worker; fixed workers have one writer at a time (`state/runner.lock`), keyed-start findings serialize per key under `runtime-key-<hash>.lock` for in-guard starts, under `state/runner.lock` for standing delivery findings, and under the target input lock for delivery-project verification (with atomic write-and-rename preventing corruption on any concurrent access); readers take no lock; none acquires `state/writer.lock`. |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across restarts while failing so `since` and status survive until recovery; removed on success, shutdown or disable. |
 | Bound and retirement | Zero files while healthy; one ~250-byte file per currently failing worker or start key, removed when that worker or key recovers. |
@@ -1647,14 +1636,11 @@ in data.
 | --- | --- | --- | --- | --- |
 | `runner.review_needed` | On a project that opted in to automatic review, a commit is owed a review and has no live request: it is the current head of an eligible pull request with no recognised verdict, or workflow finds that the active integration candidate owes one | Project, the exact commit, the pinned base commit its review starts from, and the request's number for that commit; for a pull request also its number, head branch and base branch | Project, commit, request number | The procedure subscribed to it under its own published declaration; the runner guarantees the subject, the data and the placement (`project/instrukt/spec/feature/runner/pull-request-review`) |
 
-`runner.review_requested`, `runner.review_recorded`, and
-`runner.review_decision_needed` are occurrences on the runner's NATS event
+`runner.review_decision_needed` is an occurrence on the runner's NATS event
 spine:
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
-| `runner.review_requested` | `instrukt review start` admits coordinates for a one-off worktree review, re-review, or dispute | Project, kind (`review`, `re_review`, `dispute`), worktree, branch, head, base, report, optional `prior_report`, optional `disposition`, sources, optional asker, optional `routing_subject`, optional `challenged_version`, optional `prior_report_digest`, optional `disposition_digest` | Project, head, kind, canonical coordinates, challenged verdict version, and prior-report / disposition digests | Standing `commit-reviewer` (`sdlc/procedure/lifecycle/work/review-commits`) keyed by subject (`repository_ref:<project>/refs/heads/<branch>`, or the continuing reviewer's existing standing responsibility subject across branch changes) |
-| `runner.review_recorded` | `instrukt review record` commits a verdict version into `state/instrukt.db` (appended in the same transaction) | Project, head, base, verdict, version, report digest, reviewer, recorded timestamp | Project, head, version, report digest | Retained NATS `review-delivery` consumer (delivering to asking sessions) and any subscribed standing procedure |
 | `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
 
 `runner.candidate_held` is an occurrence with the integration branch,
@@ -1789,8 +1775,6 @@ reference.
   — have trusted authors' pull-request heads reviewed independently without anyone asking.
 
 
-- **Requested review** — [project/instrukt/spec/feature/runner/requested-review](../feature/runner/requested-review.md)
-  — have an exact committed worktree head reviewed independently on an assignment instrukt rendered from its coordinates.
 
 
 - **Event facts and producer declarations** — `project/instrukt/spec/feature/runner/event-envelope`.
@@ -1888,17 +1872,6 @@ integrator with `runner.candidate_held`
 (`project/instrukt/spec/domain/context-map`).
 
 
-For a requested review the runner asks work whether the head's verdict stands
-here, with the session that recorded its current version, or was handed off,
-with the export that handed it off, for the pinned base work admits its
-verdict against and, for a re-review, for the commit of that project whose
-standing verdict has a version with the prior report's digest; it reads the
-commit's review requests from its own delivery records.
-It starts the requested reviewer through the runtime adapter under its own
-start key, or wakes the existing reviewer of record under its start key; work
-admits that reviewer's verdict like any other and hands each version it records
-to the runner, which queues a verdict notice for each session that asked
-(`project/instrukt/spec/feature/runner/requested-review`).
 
 
 The event-source boundary and S3 storage adapter form runner's

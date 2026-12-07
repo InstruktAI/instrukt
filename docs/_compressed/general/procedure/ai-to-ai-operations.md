@@ -1,5 +1,5 @@
 ---
-source_sha256: ce73465540b1a37e2aae29d1bc1e7f40f05959685af1bc8bba748dd2ba514611
+source_sha256: 8833bb0a65cda28bb7c3356835f53a975bce953d54e5a16fba52c6b5cec78312
 model: gemini-4-neon
 ---
 - preconditions = established task/mandate/project; configured runtime addresses session on this computer; role-governed dispatch follows own procedure, no alternative workflow/wider mandate.
@@ -20,6 +20,8 @@ model: gemini-4-neon
 <!-- @config: runtime.read_thread -->
 - MUST discover current project conversations when assignment needs:
 <!-- @config: runtime.look_around -->
+- MUST discover adopted projects on this computer when assignment needs:
+<!-- @config: runtime.list_projects -->
 - MUST for multi-computer assignment discover/connect native addresses before assigning local brief/report destination:
 <!-- @config: runtime.discover_environments -->
 <!-- @config: runtime.connect_environment -->

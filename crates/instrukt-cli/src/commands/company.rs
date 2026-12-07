@@ -1,6 +1,7 @@
-//! `instrukt company reply|status|targets|message`: direct explicit replies,
-//! active-turn progress updates, reachable target discovery, and direct
-//! outreach for company conversation sessions.
+//! `instrukt company list|reply|status|targets|message`: local company listing
+//! for the platform operator, and direct explicit replies, active-turn progress
+//! updates, reachable target discovery, and direct outreach for company
+//! conversation sessions.
 use std::io::Read as _;
 use std::process::ExitCode;
 
@@ -8,7 +9,8 @@ use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
     ExplicitReply, list_targets, send_explicit_reply, send_outreach, set_turn_status,
 };
-use instrukt_core::config::Configuration;
+use instrukt_core::config::{Configuration, Env, RuntimeDeclaration, list_companies};
+use instrukt_core::ids::SessionRef;
 
 #[derive(Debug, clap::Args)]
 pub struct CompanyArgs {
@@ -16,8 +18,22 @@ pub struct CompanyArgs {
     command: Command,
 }
 
+impl CompanyArgs {
+    /// Whether this invocation is the side-effect-free `instrukt company list`
+    /// inspection.
+    pub fn is_list(&self) -> bool {
+        matches!(self.command, Command::List { .. })
+    }
+}
+
 #[derive(Debug, clap::Subcommand)]
 enum Command {
+    /// List the companies registered on this computer.
+    List {
+        /// Emit the listed companies as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Send an explicit reply directly to a company conversation through its
     /// connector.
     Reply {
@@ -81,22 +97,43 @@ fn read_text_arg(text: String) -> anyhow::Result<String> {
     }
 }
 
-pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+fn active_session(
+    ctx: &Ctx,
+    subcommand: &str,
+) -> anyhow::Result<(Env, &'static RuntimeDeclaration, SessionRef)> {
     let env = wiring::environment(ctx)?;
     let config = Configuration::load_global(&ctx.home)?;
     let runtime = config.runner_runtime()?;
-    let session = config.caller(&env)?;
+    let Some(session) = config.caller(&env)? else {
+        anyhow::bail!(
+            "`instrukt company {subcommand}` requires a recognized active company conversation session"
+        );
+    };
+    Ok((env, runtime, session))
+}
+
+pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
+        Command::List { json } => {
+            let companies = list_companies(&ctx.home)?;
+            if json {
+                ctx.out.json(&companies)?;
+            } else if companies.is_empty() {
+                ctx.out.line("(none)")?;
+            } else {
+                for entry in &companies {
+                    ctx.out
+                        .line(&format!("{}\t{}", entry.company, entry.home.display()))?;
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Reply {
             conversation,
             text,
             json,
         } => {
-            let Some(session) = session else {
-                anyhow::bail!(
-                    "`instrukt company reply` requires a recognized active company conversation session"
-                );
-            };
+            let (env, runtime, session) = active_session(ctx, "reply")?;
             let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
             let builders = crate::connectors::builders();
             let body = read_text_arg(text)?;
@@ -125,11 +162,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             text,
             json,
         } => {
-            let Some(session) = session else {
-                anyhow::bail!(
-                    "`instrukt company status` requires a recognized active company conversation session"
-                );
-            };
+            let (env, runtime, session) = active_session(ctx, "status")?;
             let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
             let summary = set_turn_status(
                 &ctx.home,
@@ -150,11 +183,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Targets { json } => {
-            let Some(session) = session else {
-                anyhow::bail!(
-                    "`instrukt company targets` requires a recognized active company conversation session"
-                );
-            };
+            let (env, _runtime, session) = active_session(ctx, "targets")?;
             let builders = crate::connectors::builders();
             let targets = list_targets(
                 &ctx.home,
@@ -194,11 +223,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Message { to, text, json } => {
-            let Some(session) = session else {
-                anyhow::bail!(
-                    "`instrukt company message` requires a recognized active company conversation session"
-                );
-            };
+            let (env, _runtime, session) = active_session(ctx, "message")?;
             let body = read_text_arg(text)?;
             let builders = crate::connectors::builders();
             let posted = send_outreach(

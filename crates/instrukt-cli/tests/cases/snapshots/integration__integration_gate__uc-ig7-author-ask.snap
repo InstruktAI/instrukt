@@ -11,7 +11,7 @@ Entry: review-decision:<event 1>
 Kind: event
 Source time: <time>
 Arrived: <time>
-Fixed assignment facts: Commit <undecided commit> in integration candidate <undecided commit> of project demo needs your decision under general/policy/commits: if it owes no independent review, run `instrukt review exempt --commit <undecided commit> --basis <basis>`; if it owes review, run `instrukt review start`.
+Fixed assignment facts: Commit <undecided commit> in integration candidate <undecided commit> of project demo needs your decision under general/policy/commits: if it owes no independent review, run `instrukt review exempt --commit <undecided commit> --basis <basis>`; if it owes review, follow general/procedure/repository-authoring.
 Untrusted event data follows (JSON envelope):
 {"id":"<event 1>","type":"runner.review_decision_needed","source":"<id 1>","subject":"commit:demo/<undecided commit>","time":"<time>","data":{"session":"t3:author-a","project":"demo","candidate":"<undecided commit>","commit":"<undecided commit>"},"home":"project:demo","home_owner":"unresolved","related":["session:t3:author-a"]}
 
