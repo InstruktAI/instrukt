@@ -132,19 +132,24 @@ pub fn commit(
     let root = _git::root(cwd)?;
     let configuration = Configuration::load(home, Some(&root))?;
     let adopted = configuration.project()?.is_some();
-    if adopted
-        && configuration.module_enabled(Module::Todos)?
-        && git::run(&root, ["branch", "--show-current"])? == crate::github::default_branch(&root)?
-    {
-        return Err(RepositoryError::CanonicalAuthoring);
-    }
+    let branch = if adopted {
+        let todos_enabled = configuration.module_enabled(Module::Todos)?;
+        let branch = git::run(&root, ["branch", "--show-current"])?;
+        if todos_enabled && branch == crate::github::default_branch(&root)? {
+            return Err(RepositoryError::CanonicalAuthoring);
+        }
+        Some(branch)
+    } else {
+        None
+    };
     let admitted = admit_routing(
         adopted,
         request.routing.as_ref(),
         wiring.commit_exemption.as_deref(),
     )?;
-    if adopted {
-        doc_gate(home, &root, wiring, request.todo.as_ref())?;
+    if let Some(branch) = &branch {
+        let target = work_branch_target(branch);
+        doc_gate(home, &root, wiring, target.as_ref())?;
     }
     let author = author(&configuration, env, wiring)?;
     let caller = configuration.caller(env)?;
@@ -193,14 +198,28 @@ pub fn commit(
     Ok(sha)
 }
 
+/// Selects the target todo lens for `doc_gate` from the current git branch.
+/// Only a pre-fold todo work branch (`<slug>/work`, where `<slug>` is a valid
+/// [`TodoSlug`]) evaluates under `Lens::Target(<slug>)`, because only work
+/// branches fold before reaching the canonical branch; all other branches land
+/// unfolded and use `Lens::Current`.
+fn work_branch_target(branch: &str) -> Option<TodoSlug> {
+    branch
+        .strip_suffix("/work")
+        .and_then(|slug| TodoSlug::parse(slug).ok())
+}
+
 /// Runs the fail-fast documentation gate against the staged index whenever the
 /// staged diff touches any path under `docs/`: validation, compressed-unit
-/// inspection, and runtime entrypoint budgets in one aggregated pass.
+/// inspection, and runtime entrypoint budgets in one aggregated pass. When
+/// `target` is `Some` (a pre-fold `<slug>/work` branch), unit and budget checks
+/// evaluate that todo's delivered view; otherwise they evaluate the current
+/// contract lens.
 fn doc_gate(
     home: &Home,
     root: &Path,
     wiring: &CoreWiring,
-    todo: Option<&TodoSlug>,
+    target: Option<&TodoSlug>,
 ) -> Result<(), RepositoryError> {
     let touched = git::run_bytes(
         root,
@@ -232,7 +251,7 @@ fn doc_gate(
     drop(staged);
 
     let view = RepositoryView::Index { root, index: None };
-    let units = publication::inspect_units_in_view(view, todo)?;
+    let units = publication::inspect_units_in_view(view, target)?;
     if units.outcome() != UnitsOutcome::NothingToCompress {
         for item in &units.stale {
             diagnostics.push(format!(
@@ -256,7 +275,7 @@ fn doc_gate(
         }
     }
 
-    let budget = publication::check_budget_in_view(view, todo)?;
+    let budget = publication::check_budget_in_view(view, target)?;
     if !budget.passed() {
         for entry in budget
             .entrypoints
@@ -695,6 +714,24 @@ mod tests {
             admit_routing(false, Some(&exempt), Some(&Recording)),
             Err(RepositoryError::ExemptOutsideProject)
         ));
+    }
+
+    #[test]
+    fn valid_work_branch_selects_target_slug() {
+        assert_eq!(
+            work_branch_target("wave/work"),
+            Some(TodoSlug::parse("wave").unwrap())
+        );
+    }
+
+    #[test]
+    fn non_work_branch_uses_current_lens() {
+        assert_eq!(work_branch_target("docs/wave"), None);
+    }
+
+    #[test]
+    fn work_branch_with_invalid_slug_uses_current_lens() {
+        assert_eq!(work_branch_target("BadCase/work"), None);
     }
 
     #[test]
