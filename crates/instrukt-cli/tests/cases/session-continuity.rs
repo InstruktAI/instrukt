@@ -772,7 +772,6 @@ fn releasing_a_driver_resumes_its_same_native_phase_and_tree_on_pickup() {
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
-// spec: project/instrukt/spec/feature/docs/pending-documentation UC-PD2
 #[test]
 fn renamed_target_retrieval_reads_the_retained_preparation_assignment() {
     let p = Tracked::new(true);
