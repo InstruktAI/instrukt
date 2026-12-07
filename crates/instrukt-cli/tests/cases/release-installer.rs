@@ -679,14 +679,15 @@ fn package_release_rejects_dynamic_x86_64_musl_binary() {
 
 #[test]
 fn verify_arm64_archive_rejects_missing_archive_before_docker() {
-    let (_, calls, output) = run_verify_arm64_archive("missing.tar.gz", false, "v0.1.0", None);
+    let (env, calls, output) = run_verify_arm64_archive("missing.tar.gz", false, "v0.1.0", None);
     assert!(!output.status.success());
     assert!(!calls.exists());
+    drop(env);
 }
 
 #[test]
 fn verify_arm64_archive_rejects_invalid_stable_label_before_docker() {
-    let (_, calls, output) = run_verify_arm64_archive(
+    let (env, calls, output) = run_verify_arm64_archive(
         "instrukt-0.1.0-aarch64-unknown-linux-gnu.tar.gz",
         true,
         "0.1.0",
@@ -694,11 +695,12 @@ fn verify_arm64_archive_rejects_invalid_stable_label_before_docker() {
     );
     assert!(!output.status.success());
     assert!(!calls.exists());
+    drop(env);
 }
 
 #[test]
 fn verify_arm64_archive_rejects_mismatched_edge_identity_before_docker() {
-    let (_, calls, output) = run_verify_arm64_archive(
+    let (env, calls, output) = run_verify_arm64_archive(
         "instrukt-v0.1.0-edge.bbbbbbbbbbbb-aarch64-unknown-linux-gnu.tar.gz",
         true,
         "v0.1.0-edge.bbbbbbbbbbbb",
@@ -706,6 +708,7 @@ fn verify_arm64_archive_rejects_mismatched_edge_identity_before_docker() {
     );
     assert!(!output.status.success());
     assert!(!calls.exists());
+    drop(env);
 }
 
 // Smoke/wiring: stable archive verification passes the pinned Debian 12 tag and version contract to docker.
