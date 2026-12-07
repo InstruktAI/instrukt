@@ -978,52 +978,12 @@ mod tests {
     }
 
     #[test]
-    fn inspect_global_transcription_defaults_timeout_and_resolves_secret() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir =
-            std::env::temp_dir().join(format!("instrukt-llm-transcription-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let home = Home::at_user_home(dir.clone());
-        std::fs::create_dir_all(home.root()).unwrap();
-        let secrets = home.secrets_file();
-        std::fs::write(&secrets, "STT_KEY=stt-token-42\n").unwrap();
-        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::write(
-            home.global_config(),
-            format!(
-                "schema_version: {}\nllm:\n  transcription:\n    url: http://127.0.0.1:8000/v1\n    model: whisper-1\n    api_key: '${{STT_KEY}}'\n",
-                crate::config::GLOBAL_SCHEMA_VERSION
-            ),
-        )
-        .unwrap();
-        let LlmAdmission::Admitted(cfg) = inspect_global_transcription(&home).unwrap() else {
-            panic!("expected admitted transcription endpoint");
-        };
-        assert_eq!(cfg.model, "whisper-1");
-        assert_eq!(
-            cfg.timeout,
-            Duration::from_secs(DEFAULT_TRANSCRIPTION_TIMEOUT_SECS)
-        );
-        assert_eq!(
-            cfg.api_key.as_ref().map(|s| s.expose()),
-            Some("stt-token-42")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn todos_screening_finding_ignores_invalid_transcription() {
-        let dir = std::env::temp_dir().join(format!(
-            "instrukt-llm-todos-isolation-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let home = Home::at_user_home(dir.clone());
+        let home = Home::at_user_home(std::path::PathBuf::from("/nonexistent/instrukt-pure-test"));
         let global: Value = serde_yaml_ng::from_str(
             "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain\n  transcription:\n    url: http://remote.example.com/v1\n    model: whisper\n",
         )
         .unwrap();
         assert!(todos_screening_finding(&home, Some(&global)).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

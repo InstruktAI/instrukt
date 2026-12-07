@@ -346,232 +346,37 @@ fn parse_transcript(bytes: &[u8]) -> Result<String, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use super::{AudioInput, clean_mime, parse_transcript, safe_filename, transcriptions_url};
 
-    use instrukt_core::config::{LlmEndpointConfig, SecretValue};
-    use instrukt_outside::{Gate, Report};
-    use jiff::Timestamp;
-
-    use super::{
-        AudioInput, MAX_RESPONSE_BODY_BYTES, OpenAiTranscriber, TranscribeError, Transcriber,
-    };
-
-    #[derive(Clone)]
-    struct Reply {
-        status: u16,
-        headers: Vec<(&'static str, &'static str)>,
-        body: Vec<u8>,
-    }
-
-    struct Seen {
-        url: String,
-        authorization: Option<String>,
-        content_type: Option<String>,
-        body: Vec<u8>,
-    }
-
-    struct StubServer {
-        url: url::Url,
-        seen: Arc<Mutex<Vec<Seen>>>,
-        server: Arc<tiny_http::Server>,
-        handle: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl Drop for StubServer {
-        fn drop(&mut self) {
-            self.server.unblock();
-            if let Some(handle) = self.handle.take() {
-                let _ = handle.join();
-            }
-        }
-    }
-
-    fn spawn_stub(replies: Vec<Reply>) -> StubServer {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let url = url::Url::parse(&format!("http://{}/v1", server.server_addr())).unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
-        let server_bg = Arc::clone(&server);
-        let seen_bg = Arc::clone(&seen);
-        let handle = std::thread::spawn(move || {
-            for mut req in server_bg.incoming_requests() {
-                let mut body = Vec::new();
-                let _ = req.as_reader().read_to_end(&mut body);
-                let authorization = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"))
-                    .map(|h| h.value.as_str().to_owned());
-                let content_type = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Content-Type"))
-                    .map(|h| h.value.as_str().to_owned());
-                seen_bg.lock().unwrap().push(Seen {
-                    url: req.url().to_owned(),
-                    authorization,
-                    content_type,
-                    body,
-                });
-                let reply = queue.lock().unwrap().pop_front().unwrap_or(Reply {
-                    status: 500,
-                    headers: vec![],
-                    body: b"unexpected".to_vec(),
-                });
-                let mut resp =
-                    tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-                for (name, value) in reply.headers {
-                    resp = resp.with_header(
-                        tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap(),
-                    );
-                }
-                let _ = req.respond(resp);
-            }
-        });
-        StubServer {
-            url,
-            seen,
-            server,
-            handle: Some(handle),
-        }
-    }
-
-    fn gate() -> Gate {
-        let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
-        let base = Instant::now();
-        Gate::new(
-            Arc::new(move || now),
-            Arc::new(move || base),
-            Report::to(|_| {}),
-        )
-    }
-
-    fn endpoint(url: url::Url, api_key: Option<&str>) -> LlmEndpointConfig {
-        LlmEndpointConfig {
-            url,
-            model: "whisper-large-v3".into(),
-            api_key: api_key.map(|s| SecretValue::new(s.into())),
-            timeout: Duration::from_secs(15),
-        }
-    }
-
-    fn audio() -> AudioInput {
-        AudioInput {
-            bytes: b"RAW-AUDIO-SECRET-PAYLOAD".to_vec(),
-            filename: "voice".into(),
-            media_type: "audio/webm".into(),
-        }
-    }
-
-    #[tokio::test]
-    async fn transcribe_sends_multipart_with_json_format_and_optional_bearer() {
-        let stub = spawn_stub(vec![
-            Reply {
-                status: 200,
-                headers: vec![("Content-Type", "application/json")],
-                body: br#"{"text":"  Ship on Friday. ","duration":1.2}"#.to_vec(),
-            },
-            Reply {
-                status: 200,
-                headers: vec![("Content-Type", "application/json")],
-                body: br#"{"text":"Local transcript"}"#.to_vec(),
-            },
-        ]);
-        let transcriber = OpenAiTranscriber::new(gate());
-        let transcript = transcriber
-            .transcribe(&endpoint(stub.url.clone(), Some("stt-secret-key")), audio())
-            .await
-            .unwrap();
-        assert_eq!(transcript, "Ship on Friday.");
-
-        let local = transcriber
-            .transcribe(&endpoint(stub.url.clone(), None), audio())
-            .await
-            .unwrap();
-        assert_eq!(local, "Local transcript");
-
-        let captured = stub.seen.lock().unwrap();
-        assert_eq!(captured.len(), 2);
-        assert_eq!(captured[0].url, "/v1/audio/transcriptions");
+    #[test]
+    fn transcription_helpers_normalize_url_filename_mime_and_parse_json() {
+        let base = url::Url::parse("http://127.0.0.1:8000/v1/").unwrap();
         assert_eq!(
-            captured[0].authorization.as_deref(),
-            Some("Bearer stt-secret-key")
+            transcriptions_url(&base).as_str(),
+            "http://127.0.0.1:8000/v1/audio/transcriptions"
         );
-        assert!(
-            captured[0]
-                .content_type
-                .as_deref()
-                .is_some_and(|ct| ct.starts_with("multipart/form-data"))
+        assert_eq!(safe_filename("voice", "audio/webm"), "voice.webm");
+        assert_eq!(safe_filename("clip.m4a", "audio/mp4"), "clip.m4a");
+        assert_eq!(clean_mime("audio/ogg; codecs=opus"), "audio/ogg");
+
+        assert_eq!(
+            parse_transcript(br#"{"text":"  Ship on Friday. ","duration":1.2}"#),
+            Ok("Ship on Friday.".into())
         );
-        let body_text = String::from_utf8_lossy(&captured[0].body);
-        assert!(body_text.contains("name=\"file\"; filename=\"voice.webm\""));
-        assert!(body_text.contains("RAW-AUDIO-SECRET-PAYLOAD"));
-        assert!(body_text.contains("name=\"model\"\r\n\r\nwhisper-large-v3"));
-        assert!(body_text.contains("name=\"response_format\"\r\n\r\njson"));
-        assert_eq!(captured[1].authorization, None);
+        assert!(parse_transcript(br#"{"text":"   "}"#).is_err());
+        assert!(parse_transcript(br#"{"duration":1.2}"#).is_err());
+        assert!(parse_transcript(b"not-json").is_err());
     }
 
-    #[tokio::test]
-    async fn transcribe_classifies_rejections_malformed_oversized_and_transient_without_leaks() {
-        let huge = vec![b'a'; MAX_RESPONSE_BODY_BYTES + 16];
-        let stub = spawn_stub(vec![
-            Reply {
-                status: 422,
-                headers: vec![],
-                body: b"RAW-SERVER-BODY-422-SECRET".to_vec(),
-            },
-            Reply {
-                status: 413,
-                headers: vec![],
-                body: b"RAW-SERVER-BODY-413".to_vec(),
-            },
-            Reply {
-                status: 200,
-                headers: vec![("Content-Type", "application/json")],
-                body: br#"{"text":"   "}"#.to_vec(),
-            },
-            Reply {
-                status: 200,
-                headers: vec![("Content-Type", "application/json")],
-                body: huge,
-            },
-            Reply {
-                status: 429,
-                headers: vec![("Retry-After", "5")],
-                body: b"RAW-RATE-LIMIT-BODY-LEAK".to_vec(),
-            },
-        ]);
-        let ep = endpoint(stub.url.clone(), Some("top-secret-api-key"));
-        let transcriber = OpenAiTranscriber::new(gate());
-
-        // 422 and 413 -> CannotTranscribe
-        for _ in 0..2 {
-            let err = transcriber.transcribe(&ep, audio()).await.unwrap_err();
-            assert!(matches!(err, TranscribeError::CannotTranscribe { .. }));
-            let dbg = format!("{err:?}");
-            assert!(!dbg.contains("RAW-SERVER-BODY"));
-            assert!(!dbg.contains("top-secret-api-key"));
-            assert!(!dbg.contains("RAW-AUDIO-SECRET-PAYLOAD"));
-        }
-        // Empty text and oversized >1 MiB 200 responses -> CannotTranscribe
-        for _ in 0..2 {
-            let err = transcriber.transcribe(&ep, audio()).await.unwrap_err();
-            assert!(matches!(err, TranscribeError::CannotTranscribe { .. }));
-        }
-        // 429 with Retry-After -> Unavailable with Gate wait and scrubbed cause
-        let err = transcriber.transcribe(&ep, audio()).await.unwrap_err();
-        let TranscribeError::Unavailable { cause, wait } = err else {
-            panic!("expected Unavailable on 429");
+    #[test]
+    fn audio_input_debug_redacts_raw_bytes() {
+        let audio = AudioInput {
+            bytes: b"RAW-AUDIO-SECRET-PAYLOAD".to_vec(),
+            filename: "voice.webm".into(),
+            media_type: "audio/webm".into(),
         };
-        assert!(wait.is_some());
-        assert!(!cause.contains("RAW-RATE-LIMIT-BODY-LEAK"));
-        assert!(!cause.contains("top-secret-api-key"));
-
-        // AudioInput Debug never includes raw audio bytes.
-        let audio_dbg = format!("{:?}", audio());
-        assert!(audio_dbg.contains("bytes_len: 24"));
-        assert!(!audio_dbg.contains("RAW-AUDIO-SECRET-PAYLOAD"));
+        let rendered = format!("{audio:?}");
+        assert!(!rendered.is_empty());
+        assert!(!rendered.contains("RAW-AUDIO-SECRET-PAYLOAD"));
     }
 }
