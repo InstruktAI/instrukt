@@ -176,13 +176,13 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
     computer.config(&nats, None);
     std::fs::write(
         computer.env.instrukt_home().join("agents.yaml"),
-        "schema_version: 4\nroles:\n  planner: {order: [antigravity]}\n",
+        "schema_version: 4\nroles:\n  plan-reviewer: {order: [codex]}\n",
     )
     .unwrap();
     // Work for each role: a procedure of that role answering its own fact.
     for (name, role, fact) in [
-        ("own-choice", "planner", "example.overridden"),
-        ("shipped-choice", "plan-reviewer", "example.shipped"),
+        ("own-choice", "plan-reviewer", "example.overridden"),
+        ("shipped-choice", "planner", "example.shipped"),
     ] {
         computer.project.write(
             &format!("docs/domain/reactions/procedure/{name}.md"),
@@ -228,22 +228,26 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
     };
     // A thread starts on its profile's whole tier entry: shipped effort is
     // `high`, sent as the harness's native option.
+    assert_ne!(
+        selected("plan-reviewer", Some("codex")),
+        selected("plan-reviewer", None)
+    );
     let own = answer("example.overridden", &[]);
     assert_eq!(
         (runtime.provider(&own).to_string(), runtime.model(&own)),
-        selected("planner", Some("antigravity"))
+        selected("plan-reviewer", Some("codex"))
     );
     assert_eq!(
         runtime.options(&own),
-        serde_json::json!([{"id":"thought_level","value":"high"}])
+        serde_json::json!([{"id":"reasoningEffort","value":"high"}])
     );
     let kept = answer("example.shipped", std::slice::from_ref(&own));
     assert_eq!(
         (runtime.provider(&kept).to_string(), runtime.model(&kept)),
-        selected("plan-reviewer", None)
+        selected("planner", None)
     );
     assert_eq!(
         runtime.options(&kept),
-        serde_json::json!([{"id":"reasoningEffort","value":"high"}])
+        serde_json::json!([{"id":"thought_level","value":"high"}])
     );
 }

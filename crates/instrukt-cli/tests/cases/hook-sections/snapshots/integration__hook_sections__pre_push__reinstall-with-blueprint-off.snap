@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/hook-sections/pre_push.rs
+expression: "stdout(&env, &reinstalled)"
+---
+hooks directory: [TMP]/demo/.git/hooks
+pre-commit: already current
+post-commit: already current
+post-merge: already current
+post-rewrite: already current
+post-checkout: already current
+pre-push: removed (blueprint is off because `modules.todos` is off)

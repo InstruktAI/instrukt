@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/hook-sections/pre_push.rs
+expression: "stdout(&env, &installed)"
+---
+hooks directory: [TMP]/demo/.git/hooks
+pre-commit: written
+post-commit: written
+post-merge: written
+post-rewrite: written
+post-checkout: written
+pre-push: written

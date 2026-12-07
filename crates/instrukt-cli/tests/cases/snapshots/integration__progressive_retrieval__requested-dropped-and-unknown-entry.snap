@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
+expression: "stderr(&env, &shown)"
+---
+instrukt: cannot read published snippet: acme/procedure/respond: missing field `description`; unknown snippet id: acme/procedure/unknown

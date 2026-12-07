@@ -1,6 +1,6 @@
 ---
-source_sha256: ab4a49a4f97f68bd35cf8ed4f2345e4c2282a75c885bd5968d8fffa2adde89a6
-model: gpt-6.2-sol
+source_sha256: 0ffa5dcd243483f1bdce1d3f12ae76284ff826adb8c920ed10c5dd8d40081d01
+model: gemini-4-neon
 ---
 - MUST read general/policy/commits; place, commit, hand off per `general/policy/commits`.
 - Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`sdlc/policy/todo-creation-discipline`).
@@ -14,7 +14,14 @@ model: gpt-6.2-sol
 ## 3. Commit
 - MUST use `instrukt repo commit` declaring human involvement; `--todo <slug>` when carrying pending docs for that todo.
 ## 4. Review
-- MUST decide independent review owed by `general/policy/commits` routing rule; if owed review exact head before handoff.
+- MUST decide independent review owed by `general/policy/commits` routing rule.
+- MUST when owed pick `commit-reviewer` provider/model order and options from `instrukt agents list` (honoring local availability under `instrukt agents availability`) and delegate independent `commit-reviewer` child sub-thread with shared workspace isolation before handoff.
+<!-- @config: runtime.dispatch -->
+- MUST pass concise coordinates-only assignment (`worktree`, `branch`, `base..head` against canonical main, `sdlc/procedure/lifecycle/work/review-commits`, optional `report` destination, optional widening source pointers by snippet id or `repo@commit:path`, and on re-review/dispute prior report path and any disposition file path) with no narrative summary, classification or asserted constraint (`sdlc/procedure/lifecycle/review`).
+- ad-hoc commit reviews outside a todo = no todo attempt reservation or instrukt binding; MUST delegate directly with shared isolation and resolved `commit-reviewer` provider/model/options and receive completion natively through runtime.
+- MUST on fixing-head re-review or same-head evidence-only dispute continue same child reviewer directly with coordinates only (falling back to fresh `commit-reviewer` child on re-review only if prior child unavailable).
+<!-- @config: runtime.message_child -->
+- MUST wait for reviewer's recorded verdict (`instrukt review record`, visible in `instrukt review show <head>`) before handoff.
 ## 5. Integration
 - MUST in ordinary adopted project with `modules.todos` `true` submit clean committed worktree head via `instrukt repo submit` (`general/policy/commits`); never shell-delete submitted worktree/branch -- runner mechanically reclaims declared build output while waiting, worktree/branches once merged (`general/policy/shared-machine-resources`).
 - Outputs = reviewed committed one-off head submitted, integrator merges to main, runner reclaims after merge; if `modules.todos` `false` | outside adopted project, reviewed (or exempt) commit on target branch, no integrator handoff.

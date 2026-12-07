@@ -1,0 +1,25 @@
+---
+source: crates/instrukt-cli/tests/cases/github-apps.rs
+---
+{
+  "pull_author": {
+    "login": "instruktai-author[bot]",
+    "id": 2315,
+    "node_id": "BOT_2315",
+    "type": "Bot"
+  },
+  "reviewer": {
+    "login": "instruktai-reviewer[bot]",
+    "id": 2529,
+    "node_id": "BOT_2529",
+    "type": "Bot"
+  },
+  "review_state": "APPROVED",
+  "issue_author": {
+    "login": "instruktai[bot]",
+    "id": 1611,
+    "node_id": "BOT_1611",
+    "type": "Bot"
+  },
+  "board_actor": "instruktai[bot]"
+}

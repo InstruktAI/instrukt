@@ -193,14 +193,14 @@ their answers pool.
 | work → runner | Customer / Supplier | This computer's answer to an evaluation request, through the evaluation-answer interface the runner declares, work implements and the CLI wires; the runner's responder returns it unread |
 | publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
 
-A requested review (`project/instrukt/spec/feature/runner/requested-review`)
-uses the runner's NATS event spine and published runner contracts:
+Automatic review publication and held-candidate author asks
+(`project/instrukt/spec/feature/runner/pull-request-review`) add these
+crossings:
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer (with its current version number and recording session) or was handed off, the pinned base work admits the commit's verdict against, and which commit's standing verdict has a version matching a prior report's digest (`commit_with_report`); consulted when `instrukt review start` admits and routes an ask |
-| runner → work | Customer / Supplier | Runner's published `EventLog` contract (used by `instrukt review record` to append `runner.review_recorded` inside its `state/instrukt.db` transaction) and Runner's published `RequestValidators` contract (used by review publication/recognition to read, save, and prune conditional HTTP ETag validators in Runner-owned `request_validators`) |
-| runner → reviewer / asking session | Published language | `runner.review_requested` activates the standing `commit-reviewer` (preserving the earlier verdict's continuing reviewer across branch changes on re-review and dispute), `runner.review_recorded` notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
+| runner → work | Customer / Supplier | Runner's published `RequestValidators` contract (used by review publication/recognition to read, save, and prune conditional HTTP ETag validators in Runner-owned `request_validators`) |
+| runner → authoring session | Published language | `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS (`review-delivery` consumer) |
 
 
 Worktree reclamation adds these crossings; its contract is

@@ -46,7 +46,7 @@ mod _thread_retention;
 mod _validate;
 mod _webhooks;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use _agents::{
     AgentPreference, AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
@@ -185,6 +185,44 @@ pub fn module_enabled(
 /// One folder below `~/.instrukt/companies/`: its name and its document as
 /// read, or why it is not a company.
 pub type CompanyHome = (ProjectSlug, Result<Configuration, ConfigError>);
+
+/// One recognized company on this computer: its key and home folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ListedCompany {
+    pub company: ProjectSlug,
+    pub home: PathBuf,
+}
+
+/// The recognized companies on this computer: every folder below
+/// `~/.instrukt/companies/` holding a valid company settings document
+/// (`project/instrukt/spec/feature/configuration/company-homes`), sorted by
+/// key, with its home path.
+///
+/// Valid older committed `company.yaml` documents are read converted in memory
+/// with nothing written. Folders that hold no valid company settings document
+/// are omitted; newer or below-baseline unsupported schema versions and
+/// unreadable companies directories are propagated.
+pub fn list_companies(home: &Home) -> Result<Vec<ListedCompany>, ConfigError> {
+    let mut companies = Vec::new();
+    for (company, entry) in company_homes(home)? {
+        match entry {
+            Ok(_) => companies.push(ListedCompany {
+                home: home.company_dir(&company),
+                company,
+            }),
+            Err(
+                ConfigError::NoLayer { .. }
+                | ConfigError::NotACompany { .. }
+                | ConfigError::Parse { .. }
+                | ConfigError::NotAMapping { .. }
+                | ConfigError::LinkedCompanyDocument { .. }
+                | ConfigError::Read { .. },
+            ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(companies)
+}
 
 /// The company homes on this computer: every folder below
 /// `~/.instrukt/companies/` whose name is a valid company name, with its

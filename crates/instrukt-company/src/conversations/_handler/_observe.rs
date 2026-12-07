@@ -79,15 +79,15 @@ impl ConversationHandler {
                 );
                 if delivery.delivered < u64::from(CONVERSATION_MAX_DELIVER) {
                     let state = RunnerState::new(&self.home);
-                    let now = self.now();
-                    self.mark_outage_at(k, now);
+                    let scheduled_at = self.now();
+                    self.mark_outage_at(k, scheduled_at);
                     if let Err(error) = record_waiting_failure(
                         &state,
                         k,
                         &incoming.sender,
                         incoming.is_direct,
                         &unavailable.cause,
-                        now,
+                        scheduled_at,
                     ) {
                         tracing::warn!(
                             target: LOG_TARGET,
@@ -103,7 +103,10 @@ impl ConversationHandler {
                     let gate_wait = unavailable.wait.as_ref().map_or(Duration::ZERO, |wait| {
                         wait.until().saturating_duration_since(Instant::now())
                     });
-                    Err(KeyedOutcome::RetryAfter(base.max(gate_wait)))
+                    Err(KeyedOutcome::RetryAfter {
+                        delay: base.max(gate_wait),
+                        scheduled_at,
+                    })
                 } else {
                     let failure = self
                         .settle_terminal_failure(binding, k, incoming, &unavailable.cause)
@@ -305,9 +308,13 @@ impl ConversationHandler {
                     }
                     if delivery.delivered < u64::from(CONVERSATION_MAX_DELIVER) {
                         let delay = retry_delay(turn.retry_count);
-                        let _ = mark_retry_pending(&state, &k, FAILED_TURN_CAUSE, self.now());
+                        let scheduled_at = self.now();
+                        let _ = mark_retry_pending(&state, &k, FAILED_TURN_CAUSE, scheduled_at);
                         self.mark_outage(&k);
-                        return ObserveOutcome::Finish(KeyedOutcome::RetryAfter(delay));
+                        return ObserveOutcome::Finish(KeyedOutcome::RetryAfter {
+                            delay,
+                            scheduled_at,
+                        });
                     }
                     let failure = self
                         .settle_terminal_failure(&binding, &k, incoming, RETRY_EXHAUSTED_CAUSE)

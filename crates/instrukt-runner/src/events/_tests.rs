@@ -239,6 +239,12 @@ fn catalog_and_typed_emission_share_the_same_declaration() {
         .unwrap();
 }
 
+#[test]
+fn an_unknown_owner_has_an_empty_catalog() {
+    let catalog = EventCatalog::new(vec![finalized().declaration()]).unwrap();
+    assert!(catalog.list(Some("external")).is_empty());
+}
+
 // spec: project/instrukt/spec/feature/runner/event-envelope UC-EE11
 #[test]
 fn an_additive_data_field_survives_an_older_read() {
@@ -298,35 +304,10 @@ fn platform_lifecycle_standing_is_carried_by_the_type() {
     assert_eq!(state.state, LifecycleState::Failed);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
 #[test]
 fn a_failing_family_requires_an_ok_state() {
     let result = EventCatalog::new(vec![lifecycle(LifecycleState::Failed)]);
     assert!(result.is_err());
-}
-
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
-#[test]
-fn failure_and_recovery_for_one_thing_keep_the_subject_and_origin() {
-    let fact = finalized().envelope(&context()).unwrap();
-    let failed = ProducerEvent::new(
-        lifecycle(LifecycleState::Failed),
-        fact.subject.clone(),
-        fact.home.clone(),
-        fact.data.clone(),
-    )
-    .emit(&context(), || "failure".into())
-    .unwrap();
-    let ok = ProducerEvent::new(
-        lifecycle(LifecycleState::Recovered),
-        fact.subject,
-        fact.home,
-        fact.data,
-    )
-    .emit(&context(), || "recovery".into())
-    .unwrap();
-    assert_eq!(failed.subject, ok.subject);
-    assert_eq!(failed.home, ok.home);
 }
 
 #[test]

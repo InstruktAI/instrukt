@@ -50,8 +50,32 @@ main.
    human involvement, and with `--todo <slug>` when the change carries pending
    documentation for that todo.
 4. **Route review.** Decide by the routing rule of `general/policy/commits`
-   whether independent review is owed; when it is, have the exact head
-   reviewed before handoff.
+   whether independent review is owed. When it is, pick the `commit-reviewer`
+   role's provider/model order and options from `instrukt agents list` (honoring
+   local availability under `instrukt agents availability`) and delegate an
+   independent `commit-reviewer` child sub-thread with shared workspace
+   isolation before handoff:
+
+   <!-- @config: runtime.dispatch -->
+
+   Pass a concise coordinates-only assignment naming `worktree`, `branch`,
+   `base..head` (against canonical main), `sdlc/procedure/lifecycle/work/review-commits`,
+   optional `report` destination, optional widening source pointers (snippet id
+   or `repo@commit:path`), and on re-review or dispute the prior report path
+   and any disposition file path — carrying no narrative summary,
+   classification, or asserted constraint (`sdlc/procedure/lifecycle/review`).
+   Ad-hoc commit reviews outside a todo carry no todo attempt reservation or
+   instrukt binding: delegate directly with shared isolation and the resolved
+   `commit-reviewer` provider/model/options, and receive completion natively
+   through the runtime. On re-review of a fixing head or an evidence-only
+   dispute on the same head, continue that same child reviewer directly with
+   coordinates only (falling back to a fresh `commit-reviewer` child on
+   re-review only if the prior child is unavailable):
+
+   <!-- @config: runtime.message_child -->
+
+   Wait for the reviewer's recorded verdict (`instrukt review record`, visible
+   in `instrukt review show <head>`) before handoff.
 5. **Hand off for integration.** In an ordinary adopted project where
    `modules.todos` is `true`, submit the clean committed worktree head to the
    integrator with `instrukt repo submit` (`general/policy/commits`). Do not

@@ -64,7 +64,7 @@ impl InputKind {
     }
 }
 /// SQL predicate matching session-addressed `event` inputs not owned by any
-/// standing delivery row (such as `review-delivery` notices and author asks).
+/// standing delivery row (such as `review-delivery` author decision asks).
 const UNOWNED_EVENT_SQL: &str = "kind='event' AND NOT EXISTS (SELECT 1 FROM standing_deliveries d WHERE d.input_id=runtime_inputs.input_id AND d.target=(runtime_inputs.runtime || ':' || runtime_inputs.session))";
 
 /// Pre-delivery standing and live-refresh outcome for a retained

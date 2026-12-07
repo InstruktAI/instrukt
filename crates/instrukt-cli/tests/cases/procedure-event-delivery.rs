@@ -10,10 +10,10 @@ use instrukt_runner::transport::EventScope;
 use std::os::unix::fs::PermissionsExt;
 use t3::FakeT3;
 use transport::Computer;
-struct Responsibility {
-    computer: Computer,
+pub(super) struct Responsibility {
+    pub(super) computer: Computer,
     nats: NatsServer,
-    runtime: FakeT3,
+    pub(super) runtime: FakeT3,
 }
 impl Responsibility {
     fn new(settings: &str) -> Self {
@@ -35,7 +35,7 @@ impl Responsibility {
         r.computer.tick();
         r
     }
-    fn delivery_only() -> Self {
+    pub(super) fn delivery_only() -> Self {
         let computer = Computer::without_upstream(&[(Self::PROCEDURE, Self::procedure(""))]);
         let runtime = FakeT3::create(&computer.env);
         let nats = NatsServer::new();
@@ -84,7 +84,7 @@ impl Responsibility {
         documented::sync(&self.computer.env, &self.computer.project);
     }
 
-    fn append(&self, id: &str) {
+    pub(super) fn append(&self, id: &str) {
         self.scoped(id, "todo:demo", "project:fork");
     }
 
@@ -97,12 +97,12 @@ impl Responsibility {
         );
     }
 
-    fn tick(&self) {
+    pub(super) fn tick(&self) {
         self.computer.tick();
     }
     /// The session instrukt handed the event `id` to, as its delivery
     /// record names it.
-    fn delivered_to(&self, id: &str) -> instrukt_core::ids::SessionRef {
+    pub(super) fn delivered_to(&self, id: &str) -> instrukt_core::ids::SessionRef {
         let target: String = self
             .computer
             .db()
@@ -677,34 +677,6 @@ fn keyed_standing_discovery_reuses_a_settled_thread() {
     insta::assert_snapshot!("settled-standing-thread-woken", r.conversation());
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS20
-#[test]
-fn an_older_settled_standing_agent_is_discovered_without_the_listing_window() {
-    let mut r = Responsibility::new("");
-    r.computer
-        .env
-        .set_env("INSTRUKT_NOW", "2030-01-08T00:00:00Z");
-    r.append("initial");
-    r.tick();
-    r.runtime.set_status("s1", "completed");
-    r.runtime.change("s1", "settled", true.into());
-    r.runtime
-        .change("s1", "settledAt", "2030-01-04T00:00:00Z".into());
-    r.runtime
-        .change("s1", "updatedAt", "2030-01-04T00:00:00Z".into());
-    let listed = r
-        .computer
-        .env
-        .run(r.computer.project.path(), ["sessions", "list", "--json"])
-        .success();
-    let rows: serde_json::Value = serde_json::from_slice(&listed.get_output().stdout).unwrap();
-    assert!(rows.as_array().unwrap().is_empty());
-    r.append("next");
-    r.tick();
-    assert_eq!(r.runtime.threads().len(), 1);
-    assert_eq!(r.runtime.message_count("s1"), 2);
-}
-
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED9
 #[test]
 fn an_only_at_entry_wake_rechecks_idleness_at_the_handover() {
@@ -980,17 +952,39 @@ fn a_confirmed_closed_home_gets_its_next_event_in_a_new_generation() {
 #[test]
 fn an_unrelated_broken_entry_leaves_the_successor_and_its_reading_available() {
     let r = Responsibility::new("");
-    r.append("initial");
-    r.tick();
-    r.runtime.delete("s1");
+    let broken_id = "reactions/procedure/broken";
+    r.computer.project.write(
+        "docs/domain/reactions/procedure/broken.md",
+        &documented::snippet(
+            "procedure",
+            "Broken",
+            "Handle another fact.",
+            "role: broken\nsubscription_home: project\nsubscriptions: [example.changed]\n",
+            &[],
+            "Handle a fact.\n",
+        ),
+    );
+    r.computer.project.commit("docs: publish second reaction");
+    documented::sync(&r.computer.env, &r.computer.project);
     let path = r.computer.env.instrukt_home().join("state/index.yaml");
     let mut index: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    index["snippets"].as_sequence_mut().unwrap().push(serde_yaml_ng::from_str(
-        "{id: reactions/procedure/broken, type: procedure, scope: global, domain: reactions, path: reactions/procedure/broken.md, source_project: fork, role: broken, subscription_home: project, subscriptions: ['example.changed']}",
-    ).unwrap());
+    let broken = index["snippets"]
+        .as_sequence_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"].as_str() == Some(broken_id))
+        .unwrap();
+    broken.as_mapping_mut().unwrap().remove("description");
     std::fs::write(&path, serde_yaml_ng::to_string(&index).unwrap()).unwrap();
 
+    r.append("initial");
+    r.tick();
+    assert_eq!(r.runtime.threads().len(), 1);
+    let initial = r.delivered_to("initial");
+    assert_eq!(initial.id.as_str(), r.runtime.native_id("s1"));
+    assert!(!r.runtime.input_log("s1").is_empty());
+    r.runtime.delete("s1");
     r.append("next-generation");
     r.tick();
     r.tick();
@@ -1009,6 +1003,14 @@ fn an_unrelated_broken_entry_leaves_the_successor_and_its_reading_available() {
     assert!(
         text.contains("dropped published entry reactions/procedure/broken"),
         "{text}"
+    );
+    let status = r.computer.consumers_status();
+    assert!(
+        status["subscriptions"]["dropped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"].as_str() == Some(broken_id))
     );
 }
 
