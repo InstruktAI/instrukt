@@ -162,7 +162,6 @@ fn stopped_clean_failure_preserves_commits_and_dirty_work_stays_outstanding() {
     assert!(successor.path.join("retained.txt").is_file());
     assert_eq!(successor.assignment["attempt"].as_u64(), Some(2));
 }
-// spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC1
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC6
 #[test]
 fn finalizer_release_precedes_independent_current_review_and_readiness() {
@@ -570,6 +569,35 @@ fn ledger(crew: &Crew) -> serde_json::Value {
     let shown: serde_json::Value =
         serde_json::from_str(&crew.todo(["show", SLUG, "--json"])).unwrap();
     shown["ledger"].clone()
+}
+
+// spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC1
+#[test]
+fn readiness_stamp_and_finalized_event_identify_the_approved_head() {
+    let crew = prepared();
+    let builder = approved_candidate(&crew);
+    crew.tier_0_skip(SLUG);
+    let head = crew.project.env.git(&builder.path, ["rev-parse", "HEAD"]);
+    assert!(
+        crew.project
+            .env
+            .git(&builder.path, ["status", "--porcelain"])
+            .is_empty()
+    );
+
+    lead(&crew, &["--finalize-ready"]).success();
+    let recorded = ledger(&crew);
+    assert_eq!(recorded["finalize_ready_commit"], head.as_str());
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        crew.project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let revision: String = db.query_row(
+        "SELECT json_extract(payload, '$.revision') FROM events WHERE name = 'workflow.finalized' AND json_extract(payload, '$.todo') = ?1",
+        [SLUG],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(recorded["finalize_ready_commit"], revision.as_str());
 }
 
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC10
