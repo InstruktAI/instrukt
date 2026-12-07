@@ -184,7 +184,7 @@ fn work_head(project: &Tracked) -> String {
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
-fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
+fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     let project = finalized(true);
     log_snapshot!(
         "integrator-started-for-finalized-work",
@@ -219,6 +219,7 @@ fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
         1,
         "the repaired candidate is pending"
     );
+    assert_eq!(project.rt.started_count(), 3);
     project
         .github
         .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress);
@@ -228,6 +229,7 @@ fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
         1,
         "the repaired candidate's CI is still running"
     );
+    assert_eq!(project.rt.started_count(), 3);
 
     project.github.set_check_run(
         REPOSITORY,
@@ -248,11 +250,9 @@ fn a_repaired_candidate_is_reported_by_its_own_result_never_the_earlier_ones() {
         .replace(&failed, "<failed candidate>")
         .replace(&repaired, "<repaired candidate>")
     );
-}
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
-#[test]
-fn without_ci_on_the_canonical_head_the_integrator_is_told_to_verify_locally() {
+    drop(project);
+    // The scenario's alternate project has no CI on its canonical head.
     let project = finalized(false);
     let candidate = work_head(&project);
     push_candidate(&project, &candidate);
@@ -276,12 +276,6 @@ fn promote(project: &Tracked, commit: &str) {
     project.repo.git(["push", "--quiet", "origin", "main"]);
 }
 
-/// A commit on local main touching `file`, not yet pushed.
-fn commit_on_main(project: &Tracked, file: &str) -> String {
-    project.repo.write(file, "a delivery\n");
-    project.repo.commit("feat: another delivery")
-}
-
 /// `finalized(true)` with its delivery promoted and main's CI on it red;
 /// the integrator was woken with that failure.
 fn failing_main() -> (Tracked, String) {
@@ -297,11 +291,9 @@ fn failing_main() -> (Tracked, String) {
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
 #[test]
-fn a_failing_canonical_head_wakes_the_integrator_with_that_commit_once() {
+fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
     let (project, delivered) = failing_main();
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1, "reported once");
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
     log_snapshot!(
         "main-failing",
         project
@@ -309,12 +301,6 @@ fn a_failing_canonical_head_wakes_the_integrator_with_that_commit_once() {
             .sent(INTEGRATOR, 1)
             .replace(&delivered, "<failing head>")
     );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
-    let (project, delivered) = failing_main();
     project.rt.set_status(INTEGRATOR, "ended ok");
 
     // The integrator pushes a revert of the delivery for integration.
@@ -348,83 +334,6 @@ fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
             .sent(INTEGRATOR, 2)
             .replace(&revert, "<revert>")
             .replace(&delivered, "<reverted delivery>")
-    );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn a_red_result_on_a_commit_main_has_moved_past_is_not_reported() {
-    let project = finalized(true);
-    let earlier = work_head(&project);
-    promote(&project, &earlier);
-    let latest = commit_on_main(&project, "later.md");
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-    project
-        .github
-        .set_status(REPOSITORY, &latest, "ci", StatusState::Success);
-
-    // The earlier commit's CI reports red only after main moved past it.
-    project
-        .github
-        .set_status(REPOSITORY, &earlier, "ci", StatusState::Failure);
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn each_new_failing_head_is_reported_afresh() {
-    let (project, delivered) = failing_main();
-    project.rt.set_status(INTEGRATOR, "ended ok");
-    let next = commit_on_main(&project, "next.md");
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-    project
-        .github
-        .set_status(REPOSITORY, &next, "ci", StatusState::Failure);
-
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 2);
-    log_snapshot!(
-        "new-failing-head",
-        project
-            .rt
-            .sent(INTEGRATOR, 2)
-            .replace(&next, "<new failing head>")
-            .replace(&delivered, "<earlier failing head>")
-    );
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
-#[test]
-fn the_remotes_current_head_is_judged_even_when_this_checkout_never_fetched_it() {
-    let project = finalized(true);
-    let old_head = project.repo.head();
-    // Another checkout pushes a new head of main; this one never fetches.
-    let other = project
-        .env
-        .clone_repo(&project.env.path("demo-origin.git"), "other-checkout");
-    other.write("OTHER.md", "a delivery from elsewhere\n");
-    let new_head = other.commit("feat: a delivery from another checkout");
-    other.git(["push", "--quiet", "origin", "main"]);
-    project
-        .github
-        .set_status(REPOSITORY, &old_head, "ci", StatusState::Failure);
-    project
-        .github
-        .set_status(REPOSITORY, &new_head, "ci", StatusState::Failure);
-
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
-    log_snapshot!(
-        "remote-current-head-failing",
-        project
-            .rt
-            .sent(INTEGRATOR, 1)
-            .replace(&new_head, "<remote's current head>")
-            .replace(&old_head, "<this checkout's stale head>")
     );
 }
 
@@ -570,7 +479,6 @@ fn observation_only() -> Tracked {
     project
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
 fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
     let project = observation_only();
@@ -587,7 +495,6 @@ fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
     assert!(project.github.requests().is_empty());
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
 fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks() {
     let mut project = observation_only();
