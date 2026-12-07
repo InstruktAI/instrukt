@@ -344,6 +344,23 @@ pub(super) fn move_moment(
     Ok(())
 }
 
+/// Promotes the version number of `settlement`'s current version when an
+/// imported copy of the same verdict carries revision provenance (`new > old`).
+pub(super) fn promote_version_number(
+    tx: &Transaction<'_>,
+    settlement: i64,
+    old_number: u64,
+    new_number: u64,
+) -> Result<(), ReviewError> {
+    if new_number > old_number {
+        tx.execute(
+            "UPDATE review_versions SET number=?3 WHERE settlement_id=?1 AND number=?2",
+            params![settlement, old_number, new_number],
+        )?;
+    }
+    Ok(())
+}
+
 /// Every exemption of `project`.
 pub(super) fn exemptions(
     conn: &Connection,

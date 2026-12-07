@@ -1190,6 +1190,7 @@ pub fn export(
             .iter()
             .map(|(head, version)| _transfer::ExportedVerdict {
                 head: head.to_string(),
+                number: version.number,
                 verdict: version.verdict.as_str().to_owned(),
                 name: version.name.to_string(),
                 report: version.report.clone(),
@@ -1308,7 +1309,7 @@ fn version_of(verdict: &_transfer::ExportedVerdict) -> Result<Version, ReviewErr
     };
     let session = |text: &str| SessionRef::parse(text).map_err(|_| bad("session"));
     Ok(Version {
-        number: 1,
+        number: verdict.number.max(1),
         verdict: Verdict::parse(&verdict.verdict).ok_or_else(|| bad("verdict"))?,
         name: ContentDigest::new(verdict.name.clone()),
         report: verdict.report.clone(),
@@ -1545,6 +1546,7 @@ pub fn import(
                     if let Some(later) = later {
                         _store::move_moment(tx, id, held.number, later)?;
                     }
+                    _store::promote_version_number(tx, id, held.number, version.number)?;
                     done.unchanged += 1;
                 }
                 (_transfer::Rule::Two, Some((id, held)), Some(Statement::Imported)) => {
