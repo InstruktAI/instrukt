@@ -217,9 +217,13 @@ impl ConversationHandler {
                     }
                     if delivery.delivered < u64::from(CONVERSATION_MAX_DELIVER) {
                         let delay = retry_delay(turn.retry_count);
-                        let _ = mark_retry_pending(&state, &k, FAILED_TURN_CAUSE, self.now());
+                        let scheduled_at = self.now();
+                        let _ = mark_retry_pending(&state, &k, FAILED_TURN_CAUSE, scheduled_at);
                         self.mark_outage(&k);
-                        return ObserveOutcome::Finish(KeyedOutcome::RetryAfter(delay));
+                        return ObserveOutcome::Finish(KeyedOutcome::RetryAfter {
+                            delay,
+                            scheduled_at,
+                        });
                     }
                     let failure = self
                         .settle_terminal_failure(&binding, &k, incoming, RETRY_EXHAUSTED_CAUSE)

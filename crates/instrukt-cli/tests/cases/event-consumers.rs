@@ -778,6 +778,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
         entered: Arc<Mutex<Vec<String>>>,
         retry_once_id: String,
         retried: Arc<Mutex<bool>>,
+        clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
     }
 
     impl KeyedHandler for TestKeyedHandler {
@@ -817,7 +818,10 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
                     let mut retried = self.retried.lock().unwrap();
                     if !*retried {
                         *retried = true;
-                        return KeyedOutcome::RetryAfter(Duration::from_secs(120));
+                        return KeyedOutcome::RetryAfter {
+                            delay: Duration::from_secs(120),
+                            scheduled_at: (self.clock)(),
+                        };
                     }
                 }
                 KeyedOutcome::Ack
@@ -866,6 +870,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
         entered: Arc::clone(&entered),
         retry_once_id: "a3".to_owned(),
         retried: Arc::new(Mutex::new(false)),
+        clock: Arc::clone(&clock),
     });
 
     let transport = Arc::new(EventTransport::from_config(&cfg).unwrap());
