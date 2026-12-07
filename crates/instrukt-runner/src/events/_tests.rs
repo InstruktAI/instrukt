@@ -239,6 +239,12 @@ fn catalog_and_typed_emission_share_the_same_declaration() {
         .unwrap();
 }
 
+#[test]
+fn an_unknown_owner_has_an_empty_catalog() {
+    let catalog = EventCatalog::new(vec![finalized().declaration()]).unwrap();
+    assert!(catalog.list(Some("external")).is_empty());
+}
+
 // spec: project/instrukt/spec/feature/runner/event-envelope UC-EE11
 #[test]
 fn an_additive_data_field_survives_an_older_read() {
