@@ -13,10 +13,6 @@
       "UC-DR8": 2,
       "UC-DR9": 4
     },
-    "project/instrukt/spec/feature/publication/instrukt-status": {
-      "UC-IS1": 3,
-      "UC-IS2": 2
-    },
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
