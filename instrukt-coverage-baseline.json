@@ -101,10 +101,6 @@
     "project/instrukt/spec/feature/work/approvals": {
       "UC-AP3": 2
     },
-    "project/instrukt/spec/feature/work/dependencies-and-holds": {
-      "UC-DH1": 3,
-      "UC-DH3": 5
-    },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,
       "UC-GR6": 2
