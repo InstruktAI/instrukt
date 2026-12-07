@@ -13,10 +13,6 @@
       "UC-BN1": 5,
       "UC-BN2": 3
     },
-    "project/instrukt/spec/feature/configuration/configuration-editing": {
-      "UC-CE1": 5,
-      "UC-CE2": 2
-    },
     "project/instrukt/spec/feature/configuration/layered-configuration": {
       "UC-CL1": 2,
       "UC-CL2": 2
