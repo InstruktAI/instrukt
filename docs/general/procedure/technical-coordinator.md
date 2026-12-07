@@ -93,7 +93,7 @@ coordination:
 <!-- planned:project-and-company-listing -->
    - at platform level, discover adopted projects on this computer with
      `runtime.list_projects` and read a listed project's published
-     documentation with `instrukt docs index --project <slug>`;
+     documentation by its slug with `instrukt docs index`;
 <!-- /planned:project-and-company-listing -->
    - each target repository's active work via `instrukt todo list` (from that
      repository or with `--project <slug>`) and `instrukt todo show <slug>` in
