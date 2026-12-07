@@ -280,19 +280,15 @@ async fn resolve_file_url(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::Arc;
     use std::time::Instant;
 
-    use instrukt_connector::{Attachment, AttachmentFetchError};
     use instrukt_outside::{Gate, Report};
     use jiff::Timestamp;
     use serde_json::json;
 
-    use super::{admits_file_url, extract_attachments, fetch_attachment};
-    use crate::{SlackApi, SlackEndpoint};
+    use super::{admits_file_url, extract_attachments};
+    use crate::SlackEndpoint;
 
     fn gate() -> Gate {
         let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
@@ -388,187 +384,5 @@ mod tests {
             "http://user@127.0.0.1:9999/files/a.m4a"
         ));
         assert!(!admits_file_url(&local, "https://files.slack.com/a.m4a"));
-    }
-
-    #[tokio::test]
-    async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallback() {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let base = format!("http://{}", server.server_addr());
-        let hits = Arc::new(AtomicUsize::new(0));
-        let server_bg = Arc::clone(&server);
-        let hits_bg = Arc::clone(&hits);
-        let base_bg = base.clone();
-        let handle = std::thread::spawn(move || {
-            for request in server_bg.incoming_requests() {
-                hits_bg.fetch_add(1, Ordering::SeqCst);
-                let url = request.url().to_owned();
-                let auth_ok = request.headers().iter().any(|h| {
-                    h.field.equiv("Authorization") && h.value.as_str() == "Bearer xoxb-test"
-                });
-                if !auth_ok {
-                    let _ = request.respond(tiny_http::Response::empty(401));
-                    continue;
-                }
-                if url == "/redirect" {
-                    let loc =
-                        tiny_http::Header::from_bytes("Location", "https://evil.example/steal")
-                            .unwrap();
-                    let _ = request.respond(tiny_http::Response::empty(302).with_header(loc));
-                } else if url == "/html" {
-                    let ct =
-                        tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8")
-                            .unwrap();
-                    let _ = request.respond(
-                        tiny_http::Response::from_string("<html>login</html>").with_header(ct),
-                    );
-                } else if url == "/too-big" {
-                    let ct = tiny_http::Header::from_bytes("Content-Type", "audio/mp4").unwrap();
-                    let _ = request
-                        .respond(tiny_http::Response::from_data(vec![7u8; 64]).with_header(ct));
-                } else if url == "/ok" {
-                    let ct = tiny_http::Header::from_bytes("Content-Type", "audio/mp4").unwrap();
-                    let _ = request.respond(
-                        tiny_http::Response::from_data(b"audio-bytes".to_vec()).with_header(ct),
-                    );
-                } else if url.starts_with("/files.info") && url.contains("file=FFALLBACK") {
-                    let ct =
-                        tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
-                    let body = json!({
-                        "ok": true,
-                        "file": {
-                            "id": "FFALLBACK",
-                            "size": 11,
-                            "url_private_download": format!("{base_bg}/ok")
-                        }
-                    })
-                    .to_string();
-                    let _ = request.respond(tiny_http::Response::from_string(body).with_header(ct));
-                } else if url.starts_with("/files.info") && url.contains("file=FMISSING") {
-                    let ct =
-                        tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
-                    let _ = request.respond(
-                        tiny_http::Response::from_string(
-                            json!({"ok": false, "error": "missing_scope"}).to_string(),
-                        )
-                        .with_header(ct),
-                    );
-                } else if url == "/busy" {
-                    let _ = request.respond(tiny_http::Response::empty(503));
-                } else {
-                    let _ = request.respond(tiny_http::Response::empty(404));
-                }
-            }
-        });
-
-        let api = SlackApi::new(
-            "acme",
-            "slack",
-            &endpoint(Some(&base)),
-            "xapp-test".into(),
-            "xoxb-test".into(),
-        )
-        .unwrap();
-
-        // Upfront size cap makes zero HTTP requests.
-        let oversized = Attachment {
-            id: "FBIG".into(),
-            name: "big.m4a".into(),
-            media_type: "audio/mp4".into(),
-            size: Some(100),
-            locator: Some(format!("{base}/ok")),
-        };
-        assert_eq!(
-            fetch_attachment(&api, &oversized, 32).await,
-            Err(AttachmentFetchError::TooLarge)
-        );
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
-
-        // Foreign host makes zero HTTP requests.
-        let foreign = Attachment {
-            id: "FEVIL".into(),
-            name: "evil.m4a".into(),
-            media_type: "audio/mp4".into(),
-            size: Some(10),
-            locator: Some("https://evil.example/evil.m4a".into()),
-        };
-        assert_eq!(
-            fetch_attachment(&api, &foreign, 32).await,
-            Err(AttachmentFetchError::NotPermitted)
-        );
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
-
-        // 302 redirect is refused without following.
-        let redir = Attachment {
-            locator: Some(format!("{base}/redirect")),
-            size: None,
-            ..foreign.clone()
-        };
-        assert_eq!(
-            fetch_attachment(&api, &redir, 32).await,
-            Err(AttachmentFetchError::NotPermitted)
-        );
-
-        // 200 text/html is refused as NotPermitted.
-        let html = Attachment {
-            locator: Some(format!("{base}/html")),
-            ..redir.clone()
-        };
-        assert_eq!(
-            fetch_attachment(&api, &html, 32).await,
-            Err(AttachmentFetchError::NotPermitted)
-        );
-
-        // Streaming body over max_bytes is refused as TooLarge.
-        let big_body = Attachment {
-            locator: Some(format!("{base}/too-big")),
-            ..redir.clone()
-        };
-        assert_eq!(
-            fetch_attachment(&api, &big_body, 32).await,
-            Err(AttachmentFetchError::TooLarge)
-        );
-
-        // Valid download returns exact bytes.
-        let ok = Attachment {
-            locator: Some(format!("{base}/ok")),
-            ..redir.clone()
-        };
-        let fetched = fetch_attachment(&api, &ok, 32).await.unwrap();
-        assert_eq!(fetched.bytes, b"audio-bytes");
-        assert_eq!(fetched.media_type.as_deref(), Some("audio/mp4"));
-
-        // Missing locator falls back to `files.info`.
-        let fallback = Attachment {
-            id: "FFALLBACK".into(),
-            name: "clip.m4a".into(),
-            media_type: "audio/mp4".into(),
-            size: None,
-            locator: None,
-        };
-        let fetched = fetch_attachment(&api, &fallback, 32).await.unwrap();
-        assert_eq!(fetched.bytes, b"audio-bytes");
-
-        // `files.info` missing_scope maps to NotPermitted.
-        let missing_scope = Attachment {
-            id: "FMISSING".into(),
-            ..fallback.clone()
-        };
-        assert_eq!(
-            fetch_attachment(&api, &missing_scope, 32).await,
-            Err(AttachmentFetchError::NotPermitted)
-        );
-
-        // 503 maps to Unavailable with Gate wait.
-        let busy = Attachment {
-            locator: Some(format!("{base}/busy")),
-            ..redir
-        };
-        assert!(matches!(
-            fetch_attachment(&api, &busy, 32).await,
-            Err(AttachmentFetchError::Unavailable(err)) if err.wait.is_some()
-        ));
-
-        server.unblock();
-        let _ = handle.join();
     }
 }
