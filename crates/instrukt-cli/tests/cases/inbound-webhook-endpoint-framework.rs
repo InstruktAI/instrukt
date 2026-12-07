@@ -300,17 +300,6 @@ fn native_names_cannot_contain_empty_segments() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
 #[test]
-fn append_failure_never_leaves_a_completed_claim_that_swallows_retry() {
-    let (_computer, mut nats, receiver) = setup();
-    nats.stop();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 502);
-    nats.restart();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
-    assert_eq!(events(&nats).len(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
-#[test]
 fn disconnected_cluster_is_a_transient_failure_not_local_acceptance() {
     let (computer, mut nats, receiver) = setup();
     nats.stop();
