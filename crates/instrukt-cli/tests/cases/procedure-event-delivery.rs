@@ -239,7 +239,6 @@ fn a_busy_runtime_accepts_one_message_and_combines_more_events_after_observed_co
 }
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED2
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED4
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED9
 #[test]
 fn only_at_entry_holds_work_and_supplies_the_pending_batch_at_entry() {
     let r = Responsibility::new("interruptible: false\n");
@@ -262,10 +261,13 @@ fn only_at_entry_holds_work_and_supplies_the_pending_batch_at_entry() {
 }
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED10
 #[test]
-fn an_initialized_only_at_entry_assignment_keeps_its_settings_after_publication_changes() {
+fn an_initialized_assignment_keeps_its_settings_until_a_successor_is_created() {
     let r = Responsibility::new("interruptible: false\n");
     r.append("initial");
     r.tick();
+    r.append("before-edit");
+    r.tick();
+    assert_eq!(r.runtime.message_count("s1"), 1);
     r.publish("interruptible: true\n");
     r.append("next");
     r.append("last");
@@ -274,9 +276,64 @@ fn an_initialized_only_at_entry_assignment_keeps_its_settings_after_publication_
     r.runtime.set_status("s1", "idle");
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
+    let wake = r.runtime.message("s1", 1);
+    for event in ["before-edit", "next", "last"] {
+        assert!(wake.contains(&format!("Entry: event:{event}:")));
+    }
+    assert!(wake.contains("\"interruptible\":false"));
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
-    insta::assert_snapshot!("fixed-assignment-settings", r.conversation());
+
+    r.runtime.set_status("s1", "completed");
+    r.runtime.change("s1", "settled", true.into());
+    r.runtime
+        .change("s1", "settledAt", "2026-11-06T10:00:00Z".into());
+    r.append("settled-wake");
+    r.tick();
+    assert_eq!(r.runtime.threads().len(), 1);
+    assert_eq!(r.runtime.message_count("s1"), 3);
+    let wake = r.runtime.message("s1", 2);
+    assert!(wake.contains("Entry: event:settled-wake:"));
+    assert!(wake.contains("\"interruptible\":false"));
+
+    r.runtime.consume("s1");
+    r.tick();
+    r.runtime.delete("s1");
+    r.append("successor");
+    r.tick();
+    r.tick();
+    assert_eq!(r.runtime.threads().len(), 1);
+    let opening = r.runtime.message("s2", 0);
+    assert!(opening.contains("Entry: event:successor:"));
+    assert!(opening.contains("\"interruptible\":true"));
+    r.append("successor-busy");
+    r.tick();
+    assert_eq!(r.runtime.message_count("s2"), 2);
+    assert!(
+        r.runtime
+            .message("s2", 1)
+            .contains("Entry: event:successor-busy:")
+    );
+
+    let db = r.computer.db();
+    for (event, interruptible) in [
+        ("initial", false),
+        ("before-edit", false),
+        ("next", true),
+        ("last", true),
+        ("settled-wake", true),
+        ("successor", true),
+        ("successor-busy", true),
+    ] {
+        let accepted: bool = db
+            .query_row(
+                "SELECT json_extract(declaration,'$.interruptible') FROM procedure_activations WHERE event_id=?1",
+                [event],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(accepted, interruptible, "{event}");
+    }
 }
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED7
 #[test]
@@ -712,17 +769,26 @@ fn an_only_at_entry_wake_rechecks_idleness_at_the_handover() {
     r.append("initial");
     r.tick();
     r.append("next");
+    r.append("later");
     r.runtime.set_status("s1", "idle");
     r.runtime.flag("busy-before-entry", true);
+    r.tick();
+    assert_eq!(r.runtime.message_count("s1"), 1);
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 1);
     r.runtime.set_status("s1", "idle");
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
+    let wake = r.runtime.message("s1", 1);
+    for event in ["next", "later"] {
+        assert!(wake.contains(&format!("Entry: event:{event}:")));
+    }
+    r.tick();
+    assert_eq!(r.runtime.message_count("s1"), 2);
 }
+
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS8
 // spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA10
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED10
 #[test]
 fn lost_local_caches_and_a_listing_outage_preserve_the_keyed_assignment_and_its_fixed_intent() {
     let r = Responsibility::new("interruptible: false\n");
