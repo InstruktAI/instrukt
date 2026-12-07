@@ -366,13 +366,12 @@ whole-head path invariants apply.
   Also owns provider-neutral message-attachment routing (`audio/*` classified as
   voice messages and transcribed in message order; non-audio files named by name
   and media type without fetching content), the code-owned in-memory audio size
-  cap (`25_000_000` bytes), the internal `Transcriber` port and its direct
-  OpenAI-compatible multipart HTTP adapter (`POST {url}/audio/transcriptions`
-  through the host-constructed `instrukt-outside::Gate`,
-  `project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client`),
-  member-envelope transcript and attachment framing, and bounded JetStream retry
-  (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on transient
-  attachment fetch or transcription unavailability.
+  cap, the internal `Transcriber` port and its direct OpenAI-compatible
+  multipart HTTP adapter (`POST {url}/audio/transcriptions` through the
+  host-constructed `instrukt-outside::Gate`), member-envelope transcript and
+  attachment framing, and bounded JetStream retry (`CONVERSATION_MAX_DELIVER`)
+  with exhaustion settlement on transient attachment fetch or transcription
+  unavailability.
 <!-- /planned:voice-message-transcription -->
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
@@ -410,7 +409,7 @@ whole-head path invariants apply.
     values, permitting absent upfront `size` when a provider omits byte lengths
     in message metadata, and keeping `locator` strictly credential-free (never
     placing pre-authenticated bearer URLs or secrets on NATS JetStream). The
-    interface adds `fetch_attachment(conversation, message, attachment, max_bytes)`
+    interface defines `fetch_attachment(conversation, message, attachment, max_bytes)`
     returning `Result<FetchedAttachment, AttachmentFetchError>` (`TooLarge`,
     `NotPermitted`, or transient `Unavailable(ConnectorError)`), passing full
     `(conversation, message, attachment)` context so connectors resolve
@@ -621,8 +620,7 @@ The company context emits no events.
   `POST {url}/audio/transcriptions` endpoint behind its internal `Transcriber`
   port, bringing every try through the host-constructed
   `instrukt-outside::Gate`
-  (`project/instrukt/design/architecture/outside-gate`,
-  `project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client`).
+  (`project/instrukt/design/architecture/outside-gate`).
 <!-- /planned:voice-message-transcription -->
 
 ## Known caveats

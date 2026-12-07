@@ -349,7 +349,7 @@ defines.
 Company's audio transcription adapter translates the configured OpenAI-compatible
 `POST {url}/audio/transcriptions` endpoint (`llm.transcription`) behind its
 internal `Transcriber` port through the host-supplied outside gate
-(`project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client`).
+(`project/instrukt/design/architecture/outside-gate`).
 <!-- /planned:voice-message-transcription -->
 
 Distribution is **Conformist** to the Agent Skills format,

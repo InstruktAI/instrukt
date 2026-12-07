@@ -556,8 +556,8 @@ This context emits no events.
   Configuration also supplies the computer's admitted global
   `llm.transcription` declaration under top-level `llm` (`url`, `model`,
   optional `${NAME}` `api_key` resolved from `~/.instrukt/secrets.env` and
-  shareable across `llm.*`, and optional `timeout` in `1..=600` seconds
-  defaulting to `120` seconds in the global configuration schema), enforcing
+  shareable across `llm.*`, and optional `timeout` within the bounds and
+  default declared by the global configuration schema), enforcing
   per-purpose isolated withholding so findings under `llm.transcription`
   withhold transcription alone without affecting `llm.screening`,
   `modules.todos`, or company conversations, and findings under `llm.screening`
