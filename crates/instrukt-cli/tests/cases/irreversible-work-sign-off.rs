@@ -251,7 +251,18 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     let issue_num = first_issue_number(&tracked)?;
     assert!(issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
     assert!(marked_needs_you(&tracked, issue_num)?);
-    assert!(issue_body(&tracked, issue_num)?.contains("**Awaiting approval:** irreversibility `"));
+    insta::assert_snapshot!(
+        crate::fixtures::work::redact(&issue_body(&tracked, issue_num)?),
+        @"
+    <!-- instrukt:todo:<id 1> -->
+    **Kind:** change · **Status:** active
+    **Awaiting approval:** irreversibility `1e3fa66ef86e`
+
+    ## Intent
+
+    Drop deprecated billing columns.
+    "
+    );
 
     // Build start is refused until human sign-off is recorded.
     let worktree = setup_build_workspace(&tracked, "drop-legacy", "lead", "b1")?;

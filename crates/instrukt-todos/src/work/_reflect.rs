@@ -1417,12 +1417,12 @@ mod tests {
             .collect();
         assert!(labels.contains(&super::NEEDS_SIGN_OFF_LABEL));
         assert!(labels.contains(&"on-hold"));
-        assert!(
-            patch_body["body"]
-                .as_str()
-                .unwrap()
-                .contains("**Awaiting approval:** irreversibility `")
-        );
+        insta::assert_snapshot!(patch_body["body"].as_str().unwrap(), @"
+        <!-- instrukt:todo:22222222222222222222222222222222 -->
+        **Kind:** change · **Status:** held
+        **On hold:** manual hold
+        **Awaiting approval:** irreversibility `88b4311694cd`
+        ");
         assert!(item.reflection.sign_off_reflected);
         assert!(item.reflection.etag.is_none());
         assert!(!item.reflection.pending);
