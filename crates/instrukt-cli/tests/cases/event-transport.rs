@@ -10,7 +10,10 @@ use common::nats::{
     LoopbackProxy, NatsServer, TlsTestPki, client_with_seed, localhost_probe_addrs, probe_tls_first,
 };
 use common::nats_proxy::{NatsGate, Rule};
-use instrukt_runner::transport::EventScope;
+use instrukt_core::config::Configuration;
+use instrukt_core::home::Home;
+use instrukt_runner::events::{EventEnvelope, occurrence_id};
+use instrukt_runner::transport::{EventScope, EventTransport};
 use transport_support::Computer;
 
 fn envelope(computer: &Computer, id: &str, name: &str) -> String {
@@ -66,11 +69,14 @@ fn fallback_is_reported_only_for_an_unconfigured_cluster_endpoint() {
     // A cluster event is carried on the local server.
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    server.publish(
-        EventScope::Cluster.subject(),
-        "cluster-on-local",
-        envelope(&computer, "cluster-on-local", "erp.invoice.paid").as_bytes(),
-    );
+    let home = Home::at_user_home(computer.env.home().into());
+    let publish = |id: &str| {
+        let config = Configuration::load(&home, None).unwrap();
+        let transport = EventTransport::from_config(&config).unwrap();
+        let fact = EventEnvelope::decode(&envelope(&computer, id, "erp.invoice.paid")).unwrap();
+        transport.publish(EventScope::Cluster, &fact)
+    };
+    publish("cluster-on-local").unwrap();
     computer.tick();
     assert_eq!(
         (
@@ -83,15 +89,13 @@ fn fallback_is_reported_only_for_an_unconfigured_cluster_endpoint() {
     let mut cluster = NatsServer::new();
     computer.config(&cluster, Some(&server));
     computer.tick();
-    cluster.publish(
-        EventScope::Cluster.subject(),
-        "explicit-cluster",
-        envelope(&computer, "explicit-cluster", "erp.invoice.paid").as_bytes(),
-    );
+    publish("explicit-cluster").unwrap();
     computer.tick();
     let position = computer.reader(&cluster, EventScope::Cluster);
     assert_eq!(position.position, 1);
     cluster.stop();
+    assert!(publish("cluster-offline").is_err());
+    assert_eq!(server.messages(EventScope::Cluster.stream()).len(), 1);
     server.publish(
         EventScope::Cluster.subject(),
         "not-a-fallback",
@@ -271,23 +275,21 @@ fn independent_source_positions_are_never_compared_across_scopes() {
         (2, 2)
     );
     let db = computer.db();
-    let source_count: u64 = db
-        .query_row(
-            "SELECT count(DISTINCT source) FROM event_coordinates",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(source_count, 2);
+    let local_source = occurrence_id(&["nats", &local.url]);
+    let cluster_source = occurrence_id(&["nats", &cluster.url]);
     let mut statement = db.prepare(
-        "SELECT e.id, c.stream, CAST(c.entry_id AS INTEGER) FROM event_coordinates c JOIN events e ON e.seq = c.seq ORDER BY e.id",
+        "SELECT e.id,
+                CASE c.source WHEN ?1 THEN 'local endpoint' WHEN ?2 THEN 'cluster endpoint' ELSE 'unexpected endpoint' END,
+                c.stream, CAST(c.entry_id AS INTEGER)
+         FROM event_coordinates c JOIN events e ON e.seq = c.seq ORDER BY e.id",
     ).unwrap();
     let coordinates = statement
-        .query_map([], |row| {
+        .query_map([local_source, cluster_source], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, u64>(2)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, u64>(3)?,
             ))
         })
         .unwrap()
@@ -297,21 +299,25 @@ fn independent_source_positions_are_never_compared_across_scopes() {
         [
             (
                 "cluster-first",
+                "cluster endpoint",
                 "INSTRUKT_EVENTS",
                 1,
             ),
             (
                 "cluster-next",
+                "cluster endpoint",
                 "INSTRUKT_EVENTS",
                 2,
             ),
             (
                 "local",
+                "local endpoint",
                 "INSTRUKT_LOCAL",
                 1,
             ),
             (
                 "local-next",
+                "local endpoint",
                 "INSTRUKT_LOCAL",
                 2,
             ),
