@@ -194,6 +194,7 @@ agent files against each runtime's declared vendor instruction-file size cap
   (`project/instrukt/spec/feature/repository/attributed-commit`). Standalone
   `instrukt docs units`, `instrukt docs validate` and `instrukt docs render`
   still do not fail on a global-file runtime budget overrun.
+<!-- planned-change:fix-written-ahead-pending-snippet-unit-gate -->
 - **Target todo lens.** Given a todo's slug (`--target <slug>`), it evaluates
   the checkout as that todo will deliver it: each source, position index,
   listing, and triggered procedure with that todo's pending documentation in
@@ -202,6 +203,17 @@ agent files against each runtime's declared vendor instruction-file size cap
   A unit written for a source the todo changes is held compressed there rather
   than falling back to prose before the delivery folds; read without the slug,
   the same unit is stale and renders in prose until the fold.
+<!-- change:fix-written-ahead-pending-snippet-unit-gate -->
+- **Target todo lens.** Given a todo's slug (`--target <slug>`), it evaluates
+  the checkout as that todo will deliver it: each source, position index,
+  listing, and triggered procedure with that todo's pending documentation in
+  the checkout applied (and other todos' pending material withheld), matching
+  `instrukt docs units --target <slug>` and `instrukt repo commit` on a
+  pre-fold `<slug>/work` branch (`project/instrukt/spec/feature/repository/attributed-commit`).
+  A unit written for a source the todo changes is held compressed there rather
+  than falling back to prose before the delivery folds; read without the slug,
+  the same unit is stale and renders in prose until the fold.
+<!-- /planned-change:fix-written-ahead-pending-snippet-unit-gate -->
 
 ### Structural rules
 
