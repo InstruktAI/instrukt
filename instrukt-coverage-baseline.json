@@ -74,9 +74,6 @@
       "UC-TD2": 2,
       "UC-TD8": 2
     },
-    "project/instrukt/spec/feature/workflow/delivery-cycle": {
-      "UC-DC1": 2
-    },
     "project/instrukt/spec/feature/workflow/integration-gate": {
       "UC-IG4": 4
     }
