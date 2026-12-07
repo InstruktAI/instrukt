@@ -18,6 +18,7 @@ use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_outside::CallerWait;
+use instrukt_runner::events::CoreviewSurface;
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
 use instrukt_runner::validators::{COREVIEW_PREFIX, RequestValidators};
 use instrukt_screening::{SafeOutcome, is_safe};
@@ -43,8 +44,6 @@ use crate::work::_mentions::{
 use crate::work::_mentions_db::compare_cursor_tuple;
 use crate::work::_store::Store as WorkStore;
 
-const COREVIEW_SURFACES: [&str; 3] = ["pr_issue_comments", "pr_reviews", "pr_review_comments"];
-
 /// One open pull request inspected by shared co-review observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedPull {
@@ -66,7 +65,7 @@ pub struct PendingCoreviewInput {
     pub base: CommitSha,
     pub todo_slug: Option<TodoSlug>,
     pub comment_key: String,
-    pub surface_kind: String,
+    pub surface_kind: CoreviewSurface,
     pub thread_key: String,
     pub diff_path: Option<String>,
     pub diff_line: Option<u64>,
@@ -90,7 +89,7 @@ enum PostWakeItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingCoreviewSurface {
     pull_request: u64,
-    surface_kind: &'static str,
+    surface_kind: CoreviewSurface,
     validator_key: String,
     fetched_since: Option<String>,
     candidate_etag: Option<String>,
@@ -130,7 +129,7 @@ pub enum ReadContextEntry {
 pub struct ReadCoreviewItem {
     pub comment_key: String,
     pub comment_url: String,
-    pub surface_kind: String,
+    pub surface_kind: CoreviewSurface,
     pub thread_key: String,
     pub diff_path: Option<String>,
     pub diff_line: Option<u64>,
@@ -225,11 +224,11 @@ struct PullMeta {
     author_login: String,
 }
 
-fn coreview_validator_key(pull_request: u64, surface_kind: &str) -> String {
+pub(super) fn coreview_validator_key(pull_request: u64, surface_kind: CoreviewSurface) -> String {
     format!("{COREVIEW_PREFIX}{pull_request}:{surface_kind}")
 }
 
-fn coreview_scope_key(surface_kind: &str) -> String {
+fn coreview_scope_key(surface_kind: CoreviewSurface) -> String {
     format!("surface:{surface_kind}")
 }
 
@@ -311,7 +310,7 @@ pub(crate) fn fetch_open_pull_commits(
 }
 
 fn decode_surface_item(
-    surface_kind: &'static str,
+    surface_kind: CoreviewSurface,
     pull_request: u64,
     value: &Value,
 ) -> Option<SurfaceItem> {
@@ -341,7 +340,7 @@ fn decode_surface_item(
         .unwrap_or(&created_at)
         .to_owned();
     match surface_kind {
-        "pr_issue_comments" => Some(SurfaceItem {
+        CoreviewSurface::PrIssueComments => Some(SurfaceItem {
             key: CommentKey::IssueComment(id),
             thread_key: format!("pr:{pull_request}"),
             thread_ref: ThreadRef::PullConversation(pull_request),
@@ -358,7 +357,7 @@ fn decode_surface_item(
             created_at,
             effective_at,
         }),
-        "pr_reviews" => Some(SurfaceItem {
+        CoreviewSurface::PrReviews => Some(SurfaceItem {
             key: CommentKey::PrReview(id),
             thread_key: format!("pr:{pull_request}"),
             thread_ref: ThreadRef::PullConversation(pull_request),
@@ -375,7 +374,7 @@ fn decode_surface_item(
             created_at,
             effective_at,
         }),
-        "pr_review_comments" => {
+        CoreviewSurface::PrReviewComments => {
             let in_reply_to_id = value["in_reply_to_id"].as_u64();
             let top_level = in_reply_to_id.unwrap_or(id);
             Some(SurfaceItem {
@@ -404,24 +403,24 @@ fn decode_surface_item(
                 effective_at,
             })
         }
-        _ => None,
     }
 }
 
 fn fetch_surface(
     gh: &GitHub,
-    surface_kind: &'static str,
+    surface_kind: CoreviewSurface,
     pull_request: u64,
     etag: Option<&str>,
     since: Option<&str>,
 ) -> Result<Option<SurfaceFetch>, GitHubError> {
     let response = match surface_kind {
-        "pr_issue_comments" => gh.list_issue_comments_conditional(pull_request, etag, since)?,
-        "pr_reviews" => gh.list_pr_reviews_conditional(pull_request, etag)?,
-        "pr_review_comments" => {
+        CoreviewSurface::PrIssueComments => {
+            gh.list_issue_comments_conditional(pull_request, etag, since)?
+        }
+        CoreviewSurface::PrReviews => gh.list_pr_reviews_conditional(pull_request, etag)?,
+        CoreviewSurface::PrReviewComments => {
             gh.list_pr_review_comments_conditional(pull_request, etag, since)?
         }
-        _ => return Ok(None),
     };
     let ConditionalList::Fresh {
         items,
@@ -436,7 +435,7 @@ fn fetch_surface(
         .iter()
         .filter_map(|item| decode_surface_item(surface_kind, pull_request, item))
         .collect();
-    if surface_kind == "pr_reviews" && !parsed.is_empty() {
+    if surface_kind == CoreviewSurface::PrReviews && !parsed.is_empty() {
         let node_ids: Vec<String> = parsed.iter().map(|r| r.node_id.clone()).collect();
         let updated_map = gh.fetch_pr_review_updated_at(&node_ids)?;
         for review in &mut parsed {
@@ -676,7 +675,7 @@ pub(crate) fn observe_pull_coreview(
         });
         let mut root_cache: BTreeMap<u64, bool> = BTreeMap::new();
 
-        for surface_kind in COREVIEW_SURFACES {
+        for surface_kind in CoreviewSurface::ALL {
             let scope_key = coreview_scope_key(surface_kind);
             let validator_key = coreview_validator_key(pull.pull_number, surface_kind);
             let active_cursor = match _store::reader(home)? {
@@ -691,7 +690,7 @@ pub(crate) fn observe_pull_coreview(
             let stored_etag = validators
                 .get_etag(project, &validator_key)
                 .map_err(|err| refused(err.to_string()))?;
-            let fetched_since = if surface_kind == "pr_reviews" {
+            let fetched_since = if surface_kind == CoreviewSurface::PrReviews {
                 None
             } else {
                 active_cursor.as_ref().map(|c| c.last_comment_at.clone())
@@ -711,7 +710,7 @@ pub(crate) fn observe_pull_coreview(
                         event = "coreview_surface_fetch_failed",
                         project = %project,
                         pull = pull.pull_number,
-                        surface = surface_kind,
+                        surface = surface_kind.as_str(),
                         error = %err
                     );
                     validator_updates.insert(validator_key, None);
@@ -719,7 +718,9 @@ pub(crate) fn observe_pull_coreview(
                 }
             };
 
-            if surface_kind == "pr_issue_comments" && fetched_since.is_none() && !fetched.incomplete
+            if surface_kind == CoreviewSurface::PrIssueComments
+                && fetched_since.is_none()
+                && !fetched.incomplete
             {
                 issue_comments_cache.insert(pull.pull_number, fetched.raw_json.clone());
             }
@@ -972,7 +973,7 @@ pub(crate) fn observe_pull_coreview(
                             base: pull.base.clone(),
                             todo_slug: pull.todo_slug.clone(),
                             comment_key,
-                            surface_kind: surface_kind.to_owned(),
+                            surface_kind,
                             thread_key: raw.thread_key,
                             diff_path: raw.diff_path,
                             diff_line: raw.diff_line,
@@ -991,7 +992,7 @@ pub(crate) fn observe_pull_coreview(
             }
 
             if !saw_waking && !fetched.incomplete && !held_back && !fetched.multi_page {
-                let since_advanced = surface_kind != "pr_reviews"
+                let since_advanced = surface_kind != CoreviewSurface::PrReviews
                     && cursor_at_changed(&fetched_since, phase1_last_at.as_deref());
                 let put_etag = if since_advanced {
                     None
@@ -1059,7 +1060,7 @@ pub fn confirm_coreview_handovers(
     home: &Home,
     project: &ProjectSlug,
     pending_surfaces: &[PendingCoreviewSurface],
-    confirmed: &BTreeSet<(u64, String, String)>,
+    confirmed: &BTreeSet<(u64, CoreviewSurface, String)>,
 ) -> Result<(), ReviewError> {
     if pending_surfaces.is_empty() {
         return Ok(());
@@ -1088,7 +1089,7 @@ pub fn confirm_coreview_handovers(
                 } => {
                     let key = (
                         surface.pull_request,
-                        surface.surface_kind.to_owned(),
+                        surface.surface_kind,
                         comment_key.clone(),
                     );
                     if confirmed.contains(&key) {
@@ -1110,7 +1111,7 @@ pub fn confirm_coreview_handovers(
             ));
         }
         let put_etag = if all_confirmed && !surface.multi_page {
-            let since_advanced = surface.surface_kind != "pr_reviews"
+            let since_advanced = surface.surface_kind != CoreviewSurface::PrReviews
                 && cursor_at_changed(&surface.fetched_since, last_at.as_deref());
             if since_advanced {
                 None
@@ -1378,12 +1379,15 @@ pub fn read_review_inputs(
         };
         let (surface_kind, thread_ref) = match key {
             CommentKey::IssueComment(_) => (
-                "pr_issue_comments",
+                CoreviewSurface::PrIssueComments,
                 ThreadRef::PullConversation(pull_request),
             ),
-            CommentKey::PrReview(_) => ("pr_reviews", ThreadRef::PullConversation(pull_request)),
+            CommentKey::PrReview(_) => (
+                CoreviewSurface::PrReviews,
+                ThreadRef::PullConversation(pull_request),
+            ),
             CommentKey::PrReviewComment(_) => (
-                "pr_review_comments",
+                CoreviewSurface::PrReviewComments,
                 ThreadRef::PullReviewThread {
                     pr_number: pull_request,
                     top_level_comment_id: fetched.top_level_comment_id.unwrap_or_else(|| key.id()),
@@ -1400,7 +1404,7 @@ pub fn read_review_inputs(
         items.push(ReadCoreviewItem {
             comment_key: key.to_string(),
             comment_url: fetched.html_url,
-            surface_kind: surface_kind.to_owned(),
+            surface_kind,
             thread_key: fetched.thread_key,
             diff_path: fetched.diff_path,
             diff_line: fetched.diff_line,
@@ -1415,7 +1419,7 @@ pub fn read_review_inputs(
         });
     } else {
         let mut root_cache: BTreeMap<u64, bool> = BTreeMap::new();
-        for surface_kind in COREVIEW_SURFACES {
+        for surface_kind in CoreviewSurface::ALL {
             let scope_key = coreview_scope_key(surface_kind);
             let cursor = match _store::reader(home)? {
                 Some(conn) => _coreview_store::load_input_cursor(
@@ -1494,7 +1498,7 @@ pub fn read_review_inputs(
                 items.push(ReadCoreviewItem {
                     comment_key: raw.key.to_string(),
                     comment_url: raw.html_url,
-                    surface_kind: surface_kind.to_owned(),
+                    surface_kind,
                     thread_key: raw.thread_key,
                     diff_path: raw.diff_path,
                     diff_line: raw.diff_line,

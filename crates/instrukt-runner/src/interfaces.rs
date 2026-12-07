@@ -486,7 +486,7 @@ pub struct PendingCoreviewWake {
     pub base: instrukt_core::ids::CommitSha,
     pub todo_slug: Option<TodoSlug>,
     pub comment_key: String,
-    pub surface_kind: String,
+    pub surface_kind: crate::events::CoreviewSurface,
     pub thread_key: String,
     pub diff_path: Option<String>,
     pub diff_line: Option<u64>,
@@ -497,7 +497,7 @@ pub struct PendingCoreviewWake {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ConfirmedCoreviewWake {
     pub pull_request: u64,
-    pub surface_kind: String,
+    pub surface_kind: crate::events::CoreviewSurface,
     pub comment_key: String,
 }
 
