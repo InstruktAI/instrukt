@@ -300,30 +300,18 @@ fn a_developer_gives_their_computer_its_doctrine() {
 
 // spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR2
 #[test]
-fn a_second_docs_repository_claiming_a_published_domain_is_refused_naming_the_owner() {
-    let env = machine();
-    let doctrine = docs_repository(&env, "doctrine", &["general", "sdlc"], "Test first.");
-    adopt(&env, &doctrine, "doctrine").1.success();
-    let own = docs_repository(&env, "mydocs", &["sdlc"], "Ship daily.");
-
-    let (mine, refused) = adopt(&env, &own, "mydocs");
-    let refused = refused.failure();
-    insta::assert_snapshot!(
-        "claim-refused",
-        stderr(&env, &refused).replace(&mine.head(), "[SHA]")
-    );
-}
-
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR2
-#[test]
-fn after_the_first_owner_retracts_a_domain_projects_read_the_new_owners_version() {
+fn a_developer_brings_their_own_doctrine() {
     let env = machine();
     let doctrine = docs_repository(&env, "doctrine", &["general", "sdlc"], "Test first.");
     let (first, synced) = adopt(&env, &doctrine, "doctrine");
     synced.success();
     let own = docs_repository(&env, "mydocs", &["sdlc"], "Ship daily.");
     let (mine, refused) = adopt(&env, &own, "mydocs");
-    refused.failure();
+    let refused = refused.failure();
+    insta::assert_snapshot!(
+        "claim-refused",
+        stderr(&env, &refused).replace(&mine.head(), "[SHA]")
+    );
 
     first.write("instrukt.yaml", &layer("doctrine", ""));
     std::fs::remove_dir_all(first.path().join("docs/domain/sdlc")).unwrap();
@@ -366,7 +354,7 @@ fn workflow_consumer(env: &TestEnv) -> Repo {
 
 // spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
 #[test]
-fn validating_or_publishing_a_project_whose_workflow_domain_is_unpublished_names_it() {
+fn a_project_needing_unpublished_doctrine_is_told_what_to_adopt() {
     let env = machine();
     let app = workflow_consumer(&env);
 
@@ -374,6 +362,20 @@ fn validating_or_publishing_a_project_whose_workflow_domain_is_unpublished_names
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
+
+    // Required reads are another way a project can need a domain.
+    let env = machine();
+    let app = dependent_consumer(&env);
+    let refused = env.run(app.path(), ["docs", "validate"]).failure();
+    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
+    let refused = env.run(app.path(), ["sync"]).failure();
+    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
+}
+
+#[test]
+fn publication_checks_workflow_domain_using_committed_todos_switch() {
+    let env = machine();
+    let app = workflow_consumer(&env);
 
     // Publishing reads the todos switch from committed main, not the
     // working tree.
@@ -405,16 +407,4 @@ fn dependent_consumer(env: &TestEnv) -> Repo {
         );
     app.commit("app");
     app
-}
-
-// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR3
-#[test]
-fn validating_or_publishing_a_snippet_that_requires_an_unpublished_domain_names_it() {
-    let env = machine();
-    let app = dependent_consumer(&env);
-
-    let refused = env.run(app.path(), ["docs", "validate"]).failure();
-    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
-    let refused = env.run(app.path(), ["sync"]).failure();
-    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }
