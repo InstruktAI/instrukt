@@ -71,6 +71,57 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Step(migrate_v49_github_mentions),
         Migration::Step(consolidate_review_schema),
         Migration::StepWithContext(migrate_v51_company_inbound_nats),
+        Migration::Sql(
+            "CREATE TABLE review_gates (
+                 project      TEXT NOT NULL,
+                 pull_request INTEGER NOT NULL,
+                 cause        TEXT NOT NULL CHECK (cause IN ('owner_asked', 'owner_involved')),
+                 asked_by     TEXT,
+                 owner_actor  TEXT,
+                 source_ref   TEXT NOT NULL,
+                 head_commit  TEXT NOT NULL,
+                 involved_at  TEXT NOT NULL,
+                 todo_id      TEXT,
+                 PRIMARY KEY (project, pull_request)
+             );
+             CREATE TABLE review_owner_approvals (
+                 id                 INTEGER PRIMARY KEY,
+                 project            TEXT NOT NULL,
+                 pull_request       INTEGER NOT NULL,
+                 head_commit        TEXT NOT NULL,
+                 owner_actor        TEXT NOT NULL,
+                 source_kind        TEXT NOT NULL CHECK (source_kind IN ('native_review', 'comment_words', 'carried')),
+                 source_ref         TEXT NOT NULL,
+                 source_url         TEXT,
+                 writers            TEXT NOT NULL,
+                 decision_words     TEXT,
+                 carried_from_head  TEXT,
+                 carried_by_session TEXT,
+                 recorded_at        TEXT NOT NULL,
+                 UNIQUE (project, pull_request, head_commit)
+             );
+             CREATE TABLE review_pull_heads (
+                 project      TEXT NOT NULL,
+                 pull_request INTEGER NOT NULL,
+                 head_commit  TEXT NOT NULL,
+                 todo_id      TEXT,
+                 observed_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, pull_request, head_commit)
+             );
+             CREATE INDEX review_pull_heads_head
+                 ON review_pull_heads (project, head_commit);
+             CREATE INDEX review_pull_heads_todo
+                 ON review_pull_heads (project, todo_id)
+                 WHERE todo_id IS NOT NULL;
+             CREATE TABLE review_input_cursors (
+                 project          TEXT NOT NULL,
+                 pull_request     INTEGER NOT NULL,
+                 scope_key        TEXT NOT NULL,
+                 last_comment_key TEXT NOT NULL,
+                 last_comment_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, pull_request, scope_key)
+             );",
+        ),
     ],
 };
 
