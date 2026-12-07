@@ -1045,7 +1045,6 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS13
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS20
 #[test]
 fn legacy_key_only_thread_is_reused_after_a_lost_start() {
     let p = Tracked::new(true);
@@ -1428,4 +1427,38 @@ fn an_unaccepted_pickup_idle_in_another_runtime_project_rolls_over_to_the_checko
         .filter(|worker| worker["worker"] == start.as_str())
         .collect();
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS20
+#[test]
+fn an_older_settled_standing_agent_is_discovered_without_the_listing_window() {
+    use super::procedure_event_delivery::Responsibility;
+    let mut r = Responsibility::delivery_only();
+    r.computer
+        .env
+        .set_env("INSTRUKT_NOW", "2030-01-08T00:00:00Z");
+    r.append("initial");
+    r.tick();
+    let original = r.delivered_to("initial");
+    r.runtime
+        .change("s1", "title", "Renamed standing agent".into());
+    r.runtime.set_status("s1", "completed");
+    r.runtime.change("s1", "settled", true.into());
+    r.runtime
+        .change("s1", "settledAt", "2030-01-04T00:00:00Z".into());
+    r.runtime
+        .change("s1", "updatedAt", "2030-01-04T00:00:00Z".into());
+    let listed = r
+        .computer
+        .env
+        .run(r.computer.project.path(), ["sessions", "list", "--json"])
+        .success();
+    let rows: serde_json::Value = serde_json::from_slice(&listed.get_output().stdout).unwrap();
+    assert!(rows.as_array().unwrap().is_empty());
+    r.append("next");
+    r.tick();
+    assert_eq!(r.runtime.threads().len(), 1);
+    assert_eq!(r.runtime.message_count("s1"), 2);
+    assert_eq!(r.delivered_to("next"), original);
+    assert!(!r.runtime.settled("s1"));
 }
