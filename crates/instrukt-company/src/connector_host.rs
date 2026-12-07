@@ -252,6 +252,34 @@ struct ConnectorStatusState {
     permission_finding: Option<String>,
 }
 
+impl ConnectorStatusState {
+    fn record_state(&mut self, status: ConnectionState, failure: Option<&str>) -> Option<String> {
+        self.status = Some(status);
+        self.runtime_failure = failure.map(str::to_owned);
+        if status == ConnectionState::Stopped {
+            self.permission_finding = None;
+        }
+        combine_failures(
+            self.runtime_failure.as_deref(),
+            self.permission_finding.as_deref(),
+        )
+    }
+
+    fn record_permission_finding(
+        &mut self,
+        finding: Option<String>,
+    ) -> Option<(ConnectionState, Option<String>)> {
+        self.permission_finding = finding;
+        self.status.map(|status| {
+            let effective = combine_failures(
+                self.runtime_failure.as_deref(),
+                self.permission_finding.as_deref(),
+            );
+            (status, effective)
+        })
+    }
+}
+
 fn combine_failures(runtime: Option<&str>, permission: Option<&str>) -> Option<String> {
     match (runtime, permission) {
         (Some(runtime), Some(permission)) => Some(format!("{runtime}; {permission}")),
@@ -285,21 +313,11 @@ impl Connection {
     }
 
     fn state(&self, status: ConnectionState, failure: Option<&str>) {
-        let effective = {
-            let mut guard = self
-                .status_state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.status = Some(status);
-            guard.runtime_failure = failure.map(str::to_owned);
-            if status == ConnectionState::Stopped {
-                guard.permission_finding = None;
-            }
-            combine_failures(
-                guard.runtime_failure.as_deref(),
-                guard.permission_finding.as_deref(),
-            )
-        };
+        let effective = self
+            .status_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_state(status, failure);
         block_in_place(|| {
             state(
                 &self.home,
@@ -312,20 +330,11 @@ impl Connection {
     }
 
     pub(super) fn set_permission_finding(&self, finding: Option<String>) {
-        let update = {
-            let mut guard = self
-                .status_state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.permission_finding = finding;
-            guard.status.map(|status| {
-                let effective = combine_failures(
-                    guard.runtime_failure.as_deref(),
-                    guard.permission_finding.as_deref(),
-                );
-                (status, effective)
-            })
-        };
+        let update = self
+            .status_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_permission_finding(finding);
         if let Some((status, effective)) = update {
             block_in_place(|| {
                 state(
@@ -685,5 +694,35 @@ mod tests {
         let declared = declared_values(&entry);
         assert_eq!(declared.text("app_token"), Some("${A}"));
         assert_eq!(declared.count("context_messages"), Some(5));
+    }
+
+    #[test]
+    fn status_state_preserves_permission_finding_until_cleared_or_stopped() {
+        let mut status = ConnectorStatusState::default();
+        assert_eq!(
+            status.record_permission_finding(Some("degraded".into())),
+            None
+        );
+        assert!(
+            status
+                .record_state(ConnectionState::Connecting, None)
+                .is_some()
+        );
+        assert!(
+            status
+                .record_state(ConnectionState::Connected, None)
+                .is_some()
+        );
+        assert_eq!(
+            status.record_permission_finding(None),
+            Some((ConnectionState::Connected, None))
+        );
+        assert!(
+            status
+                .record_permission_finding(Some("degraded".into()))
+                .is_some_and(|(s, f)| s == ConnectionState::Connected && f.is_some())
+        );
+        assert_eq!(status.record_state(ConnectionState::Stopped, None), None);
+        assert_eq!(status.record_state(ConnectionState::Connecting, None), None);
     }
 }
