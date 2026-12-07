@@ -40,11 +40,6 @@
     "project/instrukt/spec/feature/runner/event-envelope": {
       "UC-EE15": 2
     },
-    "project/instrukt/spec/feature/runner/event-transport": {
-      "UC-ET3": 2,
-      "UC-ET5": 2,
-      "UC-ET7": 2
-    },
     "project/instrukt/spec/feature/runner/github-webhook-normalization": {
       "UC-GH4": 2,
       "UC-GH8": 2
