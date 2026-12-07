@@ -15,9 +15,6 @@
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
       "UC-IF23": 2,
       "UC-IF26": 4,
-      "UC-IF28": 3,
-      "UC-IF31": 4,
-      "UC-IF32": 5,
       "UC-IF8": 3
     },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {

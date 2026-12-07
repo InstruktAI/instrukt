@@ -753,3 +753,19 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::route;
+
+    #[test]
+    fn route_ends_at_the_declared_domain() {
+        assert!(route("/hooks/inbound/project/fork/erp/extra").is_none());
+        assert!(route("/hooks/inbound/project/fork/erp?key=value").is_none());
+    }
+
+    #[test]
+    fn route_names_only_supported_home_kinds() {
+        assert!(route("/hooks/inbound/person/fork/erp").is_none());
+    }
+}
