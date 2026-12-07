@@ -844,93 +844,42 @@ struct ValidatedMultipart {
     file_bytes: Vec<u8>,
 }
 
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-fn parse_quoted_param(header: &str, key: &str) -> Option<String> {
-    let needle = format!("{key}=\"");
-    let start = header.find(&needle)? + needle.len();
-    let rest = &header[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_owned())
-}
-
-fn validate_multipart(
+async fn validate_multipart(
     content_type: &str,
-    body: &[u8],
+    body: Vec<u8>,
     expected_model: Option<&str>,
 ) -> Option<ValidatedMultipart> {
-    let boundary = content_type
-        .split(';')
-        .skip(1)
-        .find_map(|part| part.trim().strip_prefix("boundary="))?
-        .trim()
-        .trim_matches('"');
-    if !content_type
-        .split(';')
-        .next()?
-        .trim()
-        .eq_ignore_ascii_case("multipart/form-data")
-        || boundary.is_empty()
-    {
-        return None;
-    }
-    let delimiter = format!("--{boundary}").into_bytes();
-    let mut cursor = find_bytes(body, &delimiter)?;
+    let boundary = multer::parse_boundary(content_type).ok()?;
+    let stream = futures_util::stream::once(async move {
+        Ok::<multer::bytes::Bytes, std::convert::Infallible>(multer::bytes::Bytes::from(body))
+    });
+    let mut multipart = multer::Multipart::new(stream, boundary);
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut model: Option<String> = None;
     let mut response_format: Option<String> = None;
 
-    loop {
-        cursor += delimiter.len();
-        if body.get(cursor..cursor + 2) == Some(b"--") {
-            break;
-        }
-        if body.get(cursor..cursor + 2) != Some(b"\r\n") {
-            return None;
-        }
-        cursor += 2;
-        let next_rel = find_bytes(&body[cursor..], &delimiter)?;
-        let part = &body[cursor..cursor + next_rel];
-        cursor += next_rel;
-        let part = part.strip_suffix(b"\r\n").unwrap_or(part);
-        let sep = find_bytes(part, b"\r\n\r\n")?;
-        let headers = std::str::from_utf8(&part[..sep]).ok()?;
-        let data = &part[sep + 4..];
-
-        let mut name = None;
-        let mut filename = None;
-        let mut part_mime = None;
-        for line in headers.split("\r\n") {
-            let Some((k, v)) = line.split_once(':') else {
-                continue;
-            };
-            if k.trim().eq_ignore_ascii_case("content-disposition") {
-                name = parse_quoted_param(v, "name");
-                filename = parse_quoted_param(v, "filename");
-            } else if k.trim().eq_ignore_ascii_case("content-type") {
-                part_mime = Some(v.trim().to_owned());
-            }
-        }
-        match name.as_deref() {
+    while let Some(field) = multipart.next_field().await.ok()? {
+        match field.name() {
             Some("file") => {
-                let has_filename = filename.as_deref().is_some_and(|f| !f.is_empty());
-                let is_audio = part_mime
-                    .as_deref()
-                    .is_some_and(|m| m.to_ascii_lowercase().starts_with("audio/"));
-                if !has_filename || !is_audio || data.is_empty() {
+                let has_filename = field.file_name().is_some_and(|f| !f.is_empty());
+                let is_audio = field
+                    .content_type()
+                    .is_some_and(|ct| ct.type_().as_str() == "audio");
+                let bytes = field.bytes().await.ok()?;
+                if !has_filename || !is_audio || bytes.is_empty() {
                     return None;
                 }
-                file_bytes = Some(data.to_vec());
+                file_bytes = Some(bytes.to_vec());
             }
             Some("model") => {
-                model = Some(std::str::from_utf8(data).ok()?.trim().to_owned());
+                model = Some(field.text().await.ok()?.trim().to_owned());
             }
             Some("response_format") => {
-                response_format = Some(std::str::from_utf8(data).ok()?.trim().to_owned());
+                response_format = Some(field.text().await.ok()?.trim().to_owned());
             }
-            _ => {}
+            _ => {
+                let _ = field.bytes().await.ok()?;
+            }
         }
     }
 
@@ -949,7 +898,7 @@ fn validate_multipart(
 /// Programmable loopback OpenAI-compatible audio transcription endpoint for
 /// real-binary integration scenarios. Enforces `POST /v1/audio/transcriptions`,
 /// expected Bearer authorization, and multipart `file`, `model`, and
-/// `response_format=json` fields.
+/// `response_format=json` fields decoded with `multer`.
 pub struct TranscriptionStub {
     base_url: String,
     policy: std::sync::Arc<std::sync::Mutex<StubPolicy>>,
@@ -974,6 +923,9 @@ impl TranscriptionStub {
         let replies_bg = std::sync::Arc::clone(&replies);
         let requests_bg = std::sync::Arc::clone(&requests);
         let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
             for mut req in server_bg.incoming_requests() {
                 let mut body = Vec::new();
                 let _ = req.as_reader().read_to_end(&mut body);
@@ -1006,9 +958,11 @@ impl TranscriptionStub {
                         content_type: "application/json",
                         body: br#"{"error":"unauthorized"}"#.to_vec(),
                     }
-                } else if let Some(valid) =
-                    validate_multipart(&content_type, &body, expected_model.as_deref())
-                {
+                } else if let Some(valid) = rt.block_on(validate_multipart(
+                    &content_type,
+                    body,
+                    expected_model.as_deref(),
+                )) {
                     requests_bg.lock().unwrap().push(TranscriptionRequest {
                         file_bytes: valid.file_bytes,
                     });
