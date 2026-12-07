@@ -74,7 +74,7 @@ fn deliver_review_decision_needed(
     let source_at = event.time.timestamp().to_string();
     let input_id = format!("review-decision:{}", event.id);
     let assignment = format!(
-        "Commit {commit} in integration candidate {candidate} of project {project} needs your decision under general/policy/commits: if it owes no independent review, run `instrukt review exempt --commit {commit} --basis <basis>`; if it owes review, delegate an independent commit-reviewer sub-thread under general/procedure/repository-authoring so it records a verdict via `instrukt review record`."
+        "Commit {commit} in integration candidate {candidate} of project {project} needs your decision under general/policy/commits: if it owes no independent review, run `instrukt review exempt --commit {commit} --basis <basis>`; if it owes review, follow general/procedure/repository-authoring."
     );
     state
         .write::<_, StateError>(|tx| {
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(kind, InputKind::Event.name());
         insta::assert_snapshot!(
             assignment.unwrap(),
-            @"Commit dddddddddddddddddddddddddddddddddddddddd in integration candidate cccccccccccccccccccccccccccccccccccccccc of project demo needs your decision under general/policy/commits: if it owes no independent review, run `instrukt review exempt --commit dddddddddddddddddddddddddddddddddddddddd --basis <basis>`; if it owes review, delegate an independent commit-reviewer sub-thread under general/procedure/repository-authoring so it records a verdict via `instrukt review record`."
+            @"Commit dddddddddddddddddddddddddddddddddddddddd in integration candidate cccccccccccccccccccccccccccccccccccccccc of project demo needs your decision under general/policy/commits: if it owes no independent review, run `instrukt review exempt --commit dddddddddddddddddddddddddddddddddddddddd --basis <basis>`; if it owes review, follow general/procedure/repository-authoring."
         );
     }
 

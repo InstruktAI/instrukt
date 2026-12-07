@@ -256,11 +256,9 @@ commit, session)`, so each authoring session is asked once per commit without a
 separate attempt table. The runner's retained NATS `review-delivery` consumer
 delivers the event envelope to `session` through `runtime_inputs` (`kind:
 event`) with fixed guidance naming `general/policy/commits`,
-`instrukt review exempt --commit <commit> --basis <basis>`, and delegating an
-independent `commit-reviewer` child sub-thread under
-`general/procedure/repository-authoring` (which records its verdict via
-`instrukt review record`). No `review_asks` table or `review_ask` input kind
-exists.
+`instrukt review exempt --commit <commit> --basis <basis>`, and
+`general/procedure/repository-authoring`. No `review_asks` table or
+`review_ask` input kind exists.
 <!-- /planned-change:native-subthread-commit-review -->
 
 **Telling the integrator.** For a held candidate the runner emits
