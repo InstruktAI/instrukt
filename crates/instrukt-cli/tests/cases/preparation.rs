@@ -12,9 +12,8 @@ use instrukt_todos::evidence::artifact_names;
 use support::redact;
 use workflow::Crew;
 
-// spec: project/instrukt/spec/feature/docs/pending-documentation UC-PD2
 #[test]
-fn pending_docs_reads_use_the_todo_worktree_and_fall_back_after_delivery() {
+fn pending_docs_reads_use_the_todo_worktree_before_publication() {
     let crew = Crew::new();
     let project = &crew.project;
     let slug = "docs-first";
