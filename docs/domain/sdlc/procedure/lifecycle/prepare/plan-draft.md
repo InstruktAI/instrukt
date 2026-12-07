@@ -491,7 +491,7 @@ utility, or current file location without establishing that context as owner
 are also defective, even when the proposed layer is otherwise correct.
 
 <!-- planned:hitl-irreversibility-gate -->
-**Irreversibility and rollback analysis (repository todos).** Re-evaluate irreversibility against the grounded blast radius and concrete file, storage, and contract changes (never for `kind: task`; `general/principle/intelligence-boundaries`). Record or update the classification via `instrukt todo stamp {slug} --irreversible <true|false> --reason "<grounded basis>"`. Whenever the todo is classified irreversible, include explicit mitigation steps, pre-change safeguards, and concrete rollback/recovery procedures in the plan so independent review and build execute and verify them without guesswork (`general/policy/leadership`).
+**Irreversibility and rollback analysis (repository todos).** Re-evaluate irreversibility against the grounded blast radius and concrete file, storage, and contract changes (never for `kind: task`; `general/principle/intelligence-boundaries`). Record or update the irreversibility classification and grounded basis through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`). Whenever the todo is classified irreversible, include explicit mitigation steps, pre-change safeguards, and concrete rollback/recovery procedures in the plan so independent review and build execute and verify them without guesswork (`general/policy/leadership`).
 <!-- /planned:hitl-irreversibility-gate -->
 
 ### 3b. Intelligence-boundary check

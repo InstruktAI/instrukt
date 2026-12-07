@@ -1,5 +1,5 @@
 ---
-source_sha256: e7458a550347fe6ef9abd8c886bef85cd751312ee9237ebe2ad7745d39a78222
+source_sha256: a03861cb8d42accb498b6f1dafb9a3e01baf6517fc88a12e750cb7818cde3262
 model: gemini-4-neon
 ---
 - entry = active undelivered slug, approved independently reviewed and human-approved PRD (`instrukt todo artifacts read {slug} prd`), architecture exists (`instrukt todo artifacts read {slug} architecture`).
@@ -22,7 +22,7 @@ model: gemini-4-neon
 - Critical = wrong context, duplicated consumer policy, host-as-owner, or dependency bypassing owner's contract, even in correct layer or following adjacent pattern.
 - MUST reject unclassified durable state and storage breaching `sdlc/policy/state-storage` | `sdlc/policy/substrate-anchoring`. Critical = no persisted home, durable state in derived store, unwarranted persistence of transient/diagnostic/IPC state (incl. durable request receipts/queues not required by approved intent), unwarranted local outbox, pre-effect intent store, shadow mirror or additional database for external handoff. Other storage breach = Important (medium mismatch, undeclared scope, bound or transfer).
 - MUST confine documentation edits to `architecture` structural design (`sdlc/procedure/lifecycle/prepare/architecture`); consequential reflection -> plan drafting; feature-spec changes -> intake, never edit intake's pending block in place.
-- MUST for repository todos independently judge whether technical design crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or contradicted classification -> record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly; classified design omitting concrete mitigation or rollback/recovery mechanics -> finding (`general/policy/leadership`).
+- MUST for repository todos independently judge whether technical design crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or contradicted classification -> record/revise irreversibility classification and evidence directly via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`); classified design omitting concrete mitigation or rollback/recovery mechanics -> finding (`general/policy/leadership`).
 ### 4. Write complete review report
 - MUST before stamping every pass write `architecture-review-findings` via `instrukt todo artifacts write {slug} architecture-review-findings <content>`; include every executed lane, arithmetic verdict and clean-pass analysis when no findings; apply shared severity schema and policy citations.
 ### 5. Stamp verdict

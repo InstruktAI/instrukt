@@ -145,7 +145,7 @@ reflection updates belong to plan drafting, and a needed feature-spec change
 returns to intake rather than editing intake's pending block in place.
 
 <!-- planned:hitl-irreversibility-gate -->
-**Irreversibility and mitigation check (repository todos).** Independently judge whether the technical design crosses a one-way door whose harm reverting a commit cannot undo (`general/principle/intelligence-boundaries`). When the recorded classification is missing or contradicted by the design, record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly, and file a finding if a classified design omits concrete mitigation or rollback/recovery mechanics (`general/policy/leadership`).
+**Irreversibility and mitigation check (repository todos).** Independently judge whether the technical design crosses a one-way door whose harm reverting a commit cannot undo (`general/principle/intelligence-boundaries`). When the recorded classification is missing or contradicted by the design, record or revise the irreversibility classification and evidence directly through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`), and file a finding if a classified design omits concrete mitigation or rollback/recovery mechanics (`general/policy/leadership`).
 <!-- /planned:hitl-irreversibility-gate -->
 
 ### 4. Write the complete review report

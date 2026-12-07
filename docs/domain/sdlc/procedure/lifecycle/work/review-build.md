@@ -144,7 +144,7 @@ For this invocation:
   substitute for independent review of the diff.
 
 <!-- planned:hitl-irreversibility-gate -->
-- **Post-build irreversibility check (repository todos):** Verify that the committed diff implements the prepared mitigation and rollback/recovery safeguards for classified todos, and check whether the implementation introduced a previously unseen one-way door (`general/principle/intelligence-boundaries`). When the diff crosses an unclassified one-way door, record `instrukt todo stamp {slug} --irreversible true --reason "<one-way door>"` directly so the opt-in sign-off gate stops hand-off until human sign-off (`general/policy/leadership`), and file findings when mitigation or rollback coverage is missing.
+- **Post-build irreversibility check (repository todos):** Verify that the committed diff implements the prepared mitigation and rollback/recovery safeguards for classified todos, and check whether the implementation introduced a previously unseen one-way door (`general/principle/intelligence-boundaries`). When the diff crosses an unclassified one-way door, record the irreversible classification and one-way-door reason directly through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) so the opt-in sign-off gate stops hand-off until human sign-off (`general/policy/leadership`), and file findings when mitigation or rollback coverage is missing.
 <!-- /planned:hitl-irreversibility-gate -->
 
 ### 4. Persist the build-review result
@@ -168,7 +168,7 @@ the configured runtime conversation read instruction.
 <!-- planned-change:hitl-irreversibility-gate -->
 The reviewer writes no other artifact and makes no source change.
 <!-- change:hitl-irreversibility-gate -->
-The reviewer writes no other artifact, makes no source change, and records no other stamp beyond the verdict and any warranted `--irreversible` classification.
+The reviewer writes no other artifact, makes no source change, and records no other stamp beyond the verdict and any warranted irreversibility classification through `instrukt todo stamp`.
 <!-- /planned-change:hitl-irreversibility-gate -->
 
 ## Outputs

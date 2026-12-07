@@ -493,7 +493,7 @@ Classify each violation by the severity tiers in
 `sdlc/procedure/lifecycle/review`.
 
 <!-- planned:hitl-irreversibility-gate -->
-**Irreversibility and mitigation check (repository todos).** Independently judge whether the grounded change path crosses a one-way door whose harm reverting a commit cannot undo (`general/principle/intelligence-boundaries`). When the recorded classification is missing or inaccurate, record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly, and file a finding if a classified plan omits concrete mitigation steps or rollback/recovery procedures (`general/policy/leadership`).
+**Irreversibility and mitigation check (repository todos).** Independently judge whether the grounded change path crosses a one-way door whose harm reverting a commit cannot undo (`general/principle/intelligence-boundaries`). When the recorded classification is missing or inaccurate, record or revise the irreversibility classification and evidence directly through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`), and file a finding if a classified plan omits concrete mitigation steps or rollback/recovery procedures (`general/policy/leadership`).
 <!-- /planned:hitl-irreversibility-gate -->
 
 ### 8. Preserve reviewer separation
@@ -507,7 +507,7 @@ artifact for every pass and the `plan_review` verdict stamp.
 Plan reviewers evaluate; they do not author. A plan reviewer must not edit the
 `implementation-plan`, upstream prepare artifacts, documentation snippets, source
 files, tests, config, or generated files. The only writes a plan reviewer owns are the complete `plan-review-findings`
-artifact for every pass, the `plan_review` verdict stamp, and an attributed `--irreversible` classification stamp when warranted by the review.
+artifact for every pass, the `plan_review` verdict stamp, and an attributed irreversibility classification stamp through `instrukt todo stamp` when warranted by the review.
 <!-- /planned-change:hitl-irreversibility-gate -->
 
 When the plan has a localized defect, record it as a finding and stamp

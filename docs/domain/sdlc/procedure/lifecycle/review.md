@@ -251,7 +251,7 @@ that downstream live verification has not run yet.
   is a finding.
 
 <!-- planned:hitl-irreversibility-gate -->
-**Irreversibility verification (repository todos).** Verify that any one-way-door crossing in the reviewed artifact or diff matches the todo's recorded irreversibility classification (`general/principle/intelligence-boundaries`) and carries adequate mitigation and rollback/recovery safeguards (`general/policy/leadership`). When a review uncovers an unclassified one-way door — including after build has started — or refutes an existing classification, record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly without editing source or preparation artifacts; classifying a todo irreversible after build starts engages the opt-in sign-off gate before hand-off (`general/principle/trust-and-guardrails`).
+**Irreversibility verification (repository todos).** Verify that any one-way-door crossing in the reviewed artifact or diff matches the todo's recorded irreversibility classification (`general/principle/intelligence-boundaries`) and carries adequate mitigation and rollback/recovery safeguards (`general/policy/leadership`). When a review uncovers an unclassified one-way door — including after build has started — or refutes an existing classification, record or revise the irreversibility classification and evidence directly through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) without editing source or preparation artifacts; classifying a todo irreversible after build starts engages the opt-in sign-off gate before hand-off (`general/principle/trust-and-guardrails`).
 <!-- /planned:hitl-irreversibility-gate -->
 
 ### 3. Preserve reviewer separation
