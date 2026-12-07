@@ -310,6 +310,14 @@ Inside an isolated company guest
 guest's own, so a speech-to-text service running on the host box is reachable
 only at an `https` address.
 
+<!-- planned:local-transcription-server -->
+On a macOS computer whose company home declares a connector and whose global
+layer declares no `llm.transcription`, installation writes the entry itself,
+naming the local speech-to-text service it keeps and recording that the entry is
+installation's own; a declaration the operator sets is kept unchanged
+(`project/instrukt/spec/feature/runner/local-speech-to-text`).
+<!-- /planned:local-transcription-server -->
+
 ### Machine release channel configuration
 
 The machine's release channel is allowed in the global layer only; a project
