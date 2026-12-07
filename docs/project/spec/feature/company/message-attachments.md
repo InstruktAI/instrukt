@@ -92,13 +92,14 @@ nor a credential appears in a log or in operator status.
   message that could not be transcribed, naming it as any other file is named,
   so the agent can ask the member to type it. For each untranscribable voice
   message, the conversation handler emits one structured WARNING log record
-  (`event=conversation_attachment_untranscribable`) carrying the full company,
-  connector, conversation, message and attachment identifiers and a closed
-  `reason` distinguishing those four causes (`transcription_not_admitted`,
-  `too_large`, `fetch_not_permitted`, or `transcription_rejected`, with the
-  transcriber's static `detail` when rejected), readable via
-  `instrukt-ai-logs instrukt` (`sdlc/policy/observability`,
-  `project/instrukt/spec/feature/configuration/logging`).
+  under the conversations logger carrying the full company, connector,
+  conversation, message and attachment identifiers and a closed reason
+  distinguishing those four causes (with the transcriber's static rejection
+  detail when rejected), readable via `instrukt-ai-logs instrukt`
+  (`sdlc/policy/observability`,
+  `project/instrukt/spec/feature/configuration/logging`;
+  `crates/instrukt-company/src/conversations/_attachments.rs` owns the event
+  name and closed reason values).
 - **Briefly unreachable:** when the provider or the speech-to-text service
   cannot be reached or answers that it is busy, the message stays saved and is
   delivered again within the conversation's bounded retry, with the member
