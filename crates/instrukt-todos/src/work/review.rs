@@ -379,8 +379,10 @@ pub fn record(
     home: &Home,
     project: &ReviewProject,
     request: &RecordRequest,
+    presence: &dyn instrukt_runner::review::SessionPresence,
     clock: &dyn Fn() -> Timestamp,
 ) -> Result<Recorded, ReviewError> {
+    use instrukt_runner::review::PresenceAnswer;
     let head = project.commit(&request.head)?;
     let Some(reviewer) = request.caller.clone() else {
         return Err(refused(
@@ -395,18 +397,42 @@ pub fn record(
     let state = RunnerState::new(home);
     let requests = instrukt_runner::review::requests(&state, &project.slug, &head)?;
     let held = held_here(home, &project.slug, &head)?;
+    let (canonical, pinned) = pinned_base(project, &head, &held, &requests)?;
+    let report_name = ContentDigest::of(&request.report);
     let answers = match &held {
         Held::HandedOff { export } => return Err(handed_off(&head, export)),
-        Held::Stands { current, .. } if current.reviewer != reviewer => {
-            return Err(refused(format!(
-                "{head} is settled by session {}'s verdict; see `instrukt review show {head}`",
-                current.reviewer
-            )));
+        Held::Stands { current, .. } => {
+            if project.contains(head.as_str(), &canonical)? {
+                return Err(refused(format!(
+                    "the canonical branch {canonical} already contains {head}; a verdict revision is admitted only before the commit reaches the canonical branch"
+                )));
+            }
+            if current.verdict == request.verdict && current.name == report_name {
+                return Err(refused(format!(
+                    "revision of {head} changes neither verdict nor report; answers and rejected co-review points use `instrukt review reply` without recording a new version"
+                )));
+            }
+            if current.reviewer != reviewer {
+                match presence.presence(&current.reviewer.to_string()) {
+                    PresenceAnswer::NotHeld => {}
+                    PresenceAnswer::Held => {
+                        return Err(refused(format!(
+                            "{head} is settled by session {}'s verdict, which is still held by the runtime; see `instrukt review show {head}`",
+                            current.reviewer
+                        )));
+                    }
+                    PresenceAnswer::CannotSay => {
+                        return Err(refused(format!(
+                            "cannot confirm whether session {} is absent; failing closed on revision order for {head}",
+                            current.reviewer
+                        )));
+                    }
+                }
+            }
+            None
         }
-        Held::Stands { .. } => None,
         Held::Nothing => _admission::answered_request(&requests, &reviewer),
     };
-    let (canonical, pinned) = pinned_base(project, &head, &held, &requests)?;
     let Some(pinned) = pinned else {
         return Err(refused(format!(
             "{head} shares no history with the canonical branch {canonical}; there is no pinned base to review it from"
@@ -1577,6 +1603,13 @@ mod tests {
             matches!(resolved, Err(ReviewError::Refused(_))),
             "{resolved:?}"
         );
+        struct FixedPresence(instrukt_runner::review::PresenceAnswer);
+        impl instrukt_runner::review::SessionPresence for FixedPresence {
+            fn presence(&self, _: &str) -> instrukt_runner::review::PresenceAnswer {
+                self.0
+            }
+        }
+        let presence = FixedPresence(instrukt_runner::review::PresenceAnswer::NotHeld);
         let recorded = record(
             &fixture.home,
             &fixture.project,
@@ -1587,6 +1620,7 @@ mod tests {
                 report: "report".into(),
                 caller: Some(SessionRef::parse("t3:reviewer").unwrap()),
             },
+            &presence,
             &|| at("2026-11-24T00:00:00Z"),
         );
         assert!(
@@ -1970,5 +2004,112 @@ mod tests {
         assert_eq!(held(&withdrawn), None);
         assert_eq!(held(&past), None);
         assert!(held(&active).is_some());
+    }
+
+    #[test]
+    fn record_revises_standing_verdict_enforces_revision_order_noop_and_canonical_window() {
+        use instrukt_runner::review::{PresenceAnswer, SessionPresence};
+        struct FixedPresence(PresenceAnswer);
+        impl SessionPresence for FixedPresence {
+            fn presence(&self, _: &str) -> PresenceAnswer {
+                self.0
+            }
+        }
+        let fixture = fixture();
+        let base = git(&fixture.project.root, &["rev-parse", "main"]);
+        let rev1 = SessionRef::parse("t3:reviewer-1").unwrap();
+        let rev2 = SessionRef::parse("t3:reviewer-2").unwrap();
+        let call = |caller: &SessionRef,
+                    verdict: Verdict,
+                    report: &str,
+                    answer: PresenceAnswer,
+                    ts: &str| {
+            let presence = FixedPresence(answer);
+            record(
+                &fixture.home,
+                &fixture.project,
+                &RecordRequest {
+                    head: fixture.side.to_string(),
+                    base: base.clone(),
+                    verdict,
+                    report: report.into(),
+                    caller: Some(caller.clone()),
+                },
+                &presence,
+                &|| at(ts),
+            )
+        };
+
+        let first = call(
+            &rev1,
+            Verdict::Approve,
+            "initial approval",
+            PresenceAnswer::Held,
+            "2026-12-01T10:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(first.version, 1);
+
+        // Identical (verdict, report) is refused as a no-op.
+        assert!(matches!(
+            call(
+                &rev1,
+                Verdict::Approve,
+                "initial approval",
+                PresenceAnswer::Held,
+                "2026-12-01T10:01:00Z",
+            ),
+            Err(ReviewError::Refused(_))
+        ));
+
+        // Different reviewer is refused while original reviewer is Held or CannotSay.
+        assert!(matches!(
+            call(
+                &rev2,
+                Verdict::NeedsWork,
+                "found defect",
+                PresenceAnswer::Held,
+                "2026-12-01T10:02:00Z",
+            ),
+            Err(ReviewError::Refused(_))
+        ));
+        assert!(matches!(
+            call(
+                &rev2,
+                Verdict::NeedsWork,
+                "found defect",
+                PresenceAnswer::CannotSay,
+                "2026-12-01T10:03:00Z",
+            ),
+            Err(ReviewError::Refused(_))
+        ));
+
+        // Successor is admitted once original reviewer is NotHeld.
+        let second = call(
+            &rev2,
+            Verdict::NeedsWork,
+            "found defect",
+            PresenceAnswer::NotHeld,
+            "2026-12-01T10:04:00Z",
+        )
+        .unwrap();
+        assert_eq!(second.version, 2);
+
+        // Once the commit reaches canonical main, further revisions are refused.
+        git(&fixture.project.root, &["checkout", "-q", "main"]);
+        git(
+            &fixture.project.root,
+            &["merge", "--ff-only", fixture.side.as_str()],
+        );
+        assert!(matches!(
+            call(
+                &rev2,
+                Verdict::Approve,
+                "after merge",
+                PresenceAnswer::Held,
+                "2026-12-01T10:05:00Z",
+            ),
+            Err(ReviewError::Refused(_))
+        ));
     }
 }

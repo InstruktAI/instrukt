@@ -434,9 +434,17 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
         recorded_workspace_is_cwd(ctx, &assignment)
     };
     use Action::*;
+    let reviewer_post_attempt = in_project
+        && is_reviewer_role(&ctx.home, assignment.role.as_str())?
+        && ((path == ["todo", "stamp"]
+            && raw("phase") == Some("build_review")
+            && raw("commit").is_some())
+            || (path == ["todo", "artifacts", "write"]
+                && raw("name") == Some(instrukt_todos::evidence::artifact_names::REVIEW_FINDINGS)));
     let owned = match action {
         // Review evidence addresses the project the caller stands in.
         ArtifactRead | Stamp if path.first() == Some(&"review") => in_project,
+        ArtifactWrite | Stamp if reviewer_post_attempt => true,
         ArtifactRead | ArtifactWrite | Stamp | AssignmentWrite | Integration
         | TodoOrchestration => own_todo,
         TodoRead | TodoWrite => {
@@ -547,6 +555,22 @@ pub fn check_workspace(
         .into());
     }
     Ok(())
+}
+
+/// Whether `role` selects the configured reviewer GitHub App in `agents.yaml`
+/// (e.g. `build-reviewer`, `commit-reviewer`).
+fn is_reviewer_role(home: &instrukt_core::home::Home, role: &str) -> anyhow::Result<bool> {
+    let inspection = home.opened(Opening::Diagnostic);
+    let agents = Agents::load(&inspection)?;
+    let reviewer_app = agents
+        .roles
+        .get(instrukt_core::config::REVIEW_ROLE)
+        .and_then(|entry| entry.github_app.as_deref());
+    let caller_app = agents
+        .roles
+        .get(role)
+        .and_then(|entry| entry.github_app.as_deref());
+    Ok(reviewer_app.is_some() && caller_app == reviewer_app)
 }
 
 /// Whether the caller stands in the workspace its assignment records: the

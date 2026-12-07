@@ -78,7 +78,7 @@ pub use _model::{
 };
 pub use _ops::{
     CreateRequest, ListEntry, Listing, Outcome, PrerequisiteView, RecordedWork, Selection,
-    TodoView, UpdateReport, UpdateRequest,
+    StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;

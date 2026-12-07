@@ -428,8 +428,21 @@ fn record(args: RecordArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         report,
         caller: caller(ctx, &config)?,
     };
+    let env = crate::wiring::environment(ctx)?;
+    let runtimes = crate::runtimes::registry();
+    let state = RunnerState::new(&ctx.home);
+    let work = crate::wiring::work_instance(ctx)?;
+    let presence = RuntimePresence::new(
+        &ctx.home,
+        &env,
+        &runtimes,
+        &state,
+        Some(&work),
+        &project.slug,
+        ctx.clock.now(),
+    );
     let clock = ctx.clock.clone();
-    let recorded = review::record(&ctx.home, &project, &request, &|| clock.now())?;
+    let recorded = review::record(&ctx.home, &project, &request, &presence, &|| clock.now())?;
     ctx.out.line(&format!(
         "recorded {} version {}: {} {} {}",
         recorded.head,

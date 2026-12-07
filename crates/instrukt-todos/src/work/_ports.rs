@@ -721,6 +721,31 @@ impl SessionBindings for Work {
             )
             .optional()
             .map_err(|error| store(error.to_string()))?;
+        let row = match row {
+            Some(found) => Some(found),
+            None => db
+                .conn()
+                .query_row(
+                    "SELECT b.semantic_key,t.project,b.worktree
+                     FROM session_bindings b
+                     JOIN todos t ON t.id = b.todo_id
+                     WHERE b.session = ?1
+                       AND b.released_at IS NOT NULL
+                       AND t.status NOT IN ('delivered', 'removed')
+                     ORDER BY b.released_at DESC, b.rowid DESC
+                     LIMIT 1",
+                    [session.to_string()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|error| store(error.to_string()))?,
+        };
         row.map(|(key, project, worktree)| {
             Ok(SessionOwner {
                 key,
@@ -1054,7 +1079,7 @@ impl OpenWorkSessions for Work {
             &self.home().opened(instrukt_core::home::Opening::Quiet),
             &project.slug,
         )
-        .open_work_sessions()?)
+        .open_work_sessions_at(Some(&project.root))?)
     }
 }
 

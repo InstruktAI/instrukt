@@ -937,7 +937,7 @@ pub(crate) fn handoff_disposition(
 }
 
 /// The latest finalize-ready commit if it still stands (no later build
-/// completion or kickback).
+/// completion, kickback, or `changes_requested` build-review revision).
 pub(crate) fn current_finalize_ready(evidence: &TodoEvidence) -> Option<&CommitSha> {
     evidence
         .stamps
@@ -945,7 +945,12 @@ pub(crate) fn current_finalize_ready(evidence: &TodoEvidence) -> Option<&CommitS
         .rev()
         .find_map(|s| match &s.fact {
             StampFact::FinalizeReady { commit } => Some(Some(commit)),
-            StampFact::BuildComplete { .. } | StampFact::Kickback { .. } => Some(None),
+            StampFact::BuildComplete { .. }
+            | StampFact::Kickback { .. }
+            | StampFact::BuildVerdict {
+                verdict: BuildVerdict::ChangesRequested,
+                ..
+            } => Some(None),
             _ => None,
         })
         .flatten()
@@ -1853,6 +1858,24 @@ mod tests {
             .push(stamp(StampFact::BuildComplete { head: head.clone() }, 2));
         assert_eq!(current_finalize_ready(&rebuilt), None);
         assert!(!finalize_handoff_pending(&rebuilt, &observed));
+
+        let mut revised = todo(TodoKind::Change).build();
+        revised.stamps.push(stamp(
+            StampFact::FinalizeReady {
+                commit: head.clone(),
+            },
+            1,
+        ));
+        revised.stamps.push(stamp(
+            StampFact::BuildVerdict {
+                verdict: BuildVerdict::ChangesRequested,
+                target: head.clone(),
+                report: digest("findings"),
+            },
+            2,
+        ));
+        assert_eq!(current_finalize_ready(&revised), None);
+        assert!(!finalize_handoff_pending(&revised, &observed));
     }
 
     fn phase_stamp(fact: StampFact, seq: u64) -> crate::evidence::StampRecord {

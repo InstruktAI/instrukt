@@ -739,6 +739,12 @@ mod tests {
         let now: Timestamp = "2026-12-05T12:00:00Z".parse().unwrap();
         let project = super::super::project(ProjectSlug::parse("demo").unwrap(), &root);
 
+        struct TestPresence;
+        impl instrukt_runner::review::SessionPresence for TestPresence {
+            fn presence(&self, _: &str) -> instrukt_runner::review::PresenceAnswer {
+                instrukt_runner::review::PresenceAnswer::NotHeld
+            }
+        }
         let recorded = super::super::record(
             &home,
             &project,
@@ -749,6 +755,7 @@ mod tests {
                 report: "# Review\n\nLooks good.\n".into(),
                 caller: Some(SessionRef::parse("t3:reviewer-1").unwrap()),
             },
+            &TestPresence,
             &|| now,
         )
         .unwrap();
