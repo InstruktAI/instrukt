@@ -133,7 +133,22 @@ fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{WebhookSource, decode};
+    use super::{SigningSecrets, WebhookProtocol, WebhookSource, decode, verify};
+
+    #[test]
+    fn generic_verification_requires_a_decodable_digest() {
+        let keys = SigningSecrets {
+            current: "current-test-key".into(),
+            previous: None,
+        };
+        assert!(!verify(b"{}", None, &keys, WebhookProtocol::HmacSha256));
+        assert!(!verify(
+            b"{}",
+            Some("invalid"),
+            &keys,
+            WebhookProtocol::HmacSha256
+        ));
+    }
 
     #[test]
     fn a_fixed_name_does_not_admit_a_nonobject_body() -> Result<(), serde_yaml_ng::Error> {
