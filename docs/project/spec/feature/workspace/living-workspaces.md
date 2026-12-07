@@ -137,15 +137,21 @@ and what it produced, none when it produced none.
   moved on since is answered with plain git against the clone cache
   (`general/procedure/git-repo-ingestion`), never by the workspace; the
   workspace's linked repositories stay the discovery link to it.
+- **Extraction from the workspace's own prose is an extraction entry.** Its
+  record names the entry document or note extracted from, when, and the
+  snippets it produced. It is never material: it is neither compared with the
+  material place nor reported as new, changed, unchanged or removed. An
+  extraction recorded before the record existed keeps the snippets it
+  produced, with its source and time recorded as unknown.
 - **Asking changes nothing.** Asked what changed since its record, the
   workspace reports each recorded or present material file as new, changed,
-  unchanged or removed, with what each recorded source produced, and lists
-  recorded repository sources with their revisions; it alters neither files
-  nor record.
-- **Recording is explicit.** A source enters or updates the record only when
-  an agent records it as taken in, with what it produced. Snippets extracted
-  from the workspace's own prose are recorded the same way, so the record is
-  the workspace's one account of what was extracted and when.
+  unchanged or removed, with what each recorded source produced; it lists
+  recorded repository sources with their revisions and extraction entries
+  with their outcomes; it alters neither files nor record.
+- **Recording is explicit.** A source or extraction enters or updates the
+  record only when an agent records it, with what it produced, so the record
+  is the workspace's one account of what was taken in or extracted and
+  when.
 - **Removal keeps history.** A recorded file no longer present stays in the
   record with what it produced, reported as removed.
 
@@ -257,11 +263,13 @@ Then removal is refused
 
 ```gherkin
 Given a developer's workspace holds material an agent acting for the developer took in earlier, recorded with the snippets each source produced
+And an extraction from its entry document was recorded with the snippets it produced
 And since then one material file was added, one recorded file was changed, one was renamed without changing its content, and one was deleted
 And the workspace's entry document and notes were revised
 When an agent acting for the developer asks the workspace what changed since its record
 Then the added file is reported new, the changed file changed, the renamed file unchanged and the deleted file removed, each recorded one with the snippets it produced
 And the entry document and notes are not reported as material
+And extractions recorded from the entry document are listed with the snippets they produced
 And neither the workspace's files nor its record change
 When the agent records the new and changed files as taken in, with the snippets they produced
 Then asking again reports no new or changed source
