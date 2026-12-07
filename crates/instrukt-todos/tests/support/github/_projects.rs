@@ -299,8 +299,9 @@ impl FakeGitHub {
             .unwrap()
             .field_details()
     }
-    pub fn drift_project_option(&self, owner: &str, number: u64, name: &str) {
+    pub fn drift_project_options(&self, owner: &str, number: u64, name: &str, extra: &str) {
         let mut state = self.lock();
+        let extra_id = format!("OPT_{}", state.next_id());
         let field = state
             .projects
             .iter_mut()
@@ -314,6 +315,12 @@ impl FakeGitHub {
             option.color = "BLUE".into();
             option.description = "drifted".into();
         }
+        field.options.push(FieldOption {
+            id: extra_id,
+            name: extra.into(),
+            color: "BLUE".into(),
+            description: String::new(),
+        });
     }
     pub fn seed_project_workflow(&self, owner: &str, number: u64, workflow: Value) {
         self.lock()
