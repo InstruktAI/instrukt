@@ -5,9 +5,6 @@
     "project/instrukt/spec/feature/configuration/roles-and-capabilities": {
       "UC-RCAP1": 6
     },
-    "project/instrukt/spec/feature/docs/pending-documentation": {
-      "UC-PD2": 3
-    },
     "project/instrukt/spec/feature/docs/progressive-retrieval": {
       "UC-DR1": 5,
       "UC-DR2": 5,
