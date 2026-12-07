@@ -506,7 +506,11 @@ restart. Invalid changes do not replace a working validated listener config.
 The receiver's invocation is written on every install and the receiver is
 restarted; the receiver validates the invocation it reads at its boundary.
 Same-port restarts retain the registered listening socket; health establishes
-that the receiver rejects an unsigned request. See the
+that the receiver rejects an unsigned request on a declared signed webhook
+route, or, on a sign-in-only ingress with no declared webhook source, that the
+sign-in return route answers a non-`GET` probe with the sign-in handler's own
+method refusal (`project/instrukt/spec/feature/runner/mcp-access`) without
+issuing a sign-in or publishing an event. See the
 [receiver activation implementation](../../../../../crates/instrukt-runner/src/installation/_launch.rs)
 for the concrete mechanism. A port change
 registers and checks the replacement listener before withdrawing the prior owned

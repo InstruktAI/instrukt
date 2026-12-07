@@ -221,3 +221,194 @@ fn live_process(scheduler: Scheduler, unit: &str) -> anyhow::Result<u32> {
     pid.filter(|pid| *pid != 0)
         .ok_or_else(|| anyhow::anyhow!("receiver process is not running; run instrukt install"))
 }
+
+/// Which receiver route installation probes to verify live HTTP health without
+/// publishing an event or issuing a sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ReceiverProbe {
+    /// A declared signed webhook route (`/hooks/inbound/<kind>/<slug>/<domain>`):
+    /// an unsigned `POST` must be rejected with `401`.
+    SignedWebhook { route: String },
+    /// The reserved sign-in return route on a sign-in-only ingress with no
+    /// declared webhook source: `POST` must receive the sign-in handler's own
+    /// `405` refusal (`GET required`) and privacy headers (`no-store`,
+    /// `no-referrer`).
+    SignInReturn,
+}
+
+impl ReceiverProbe {
+    fn route(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::SignedWebhook { route } => std::borrow::Cow::Borrowed(route),
+            Self::SignInReturn => std::borrow::Cow::Owned(format!(
+                "{}00000000000000000000000000000000",
+                crate::webhooks::SIGN_IN_RETURN_PREFIX
+            )),
+        }
+    }
+}
+
+pub(super) fn receiver_health(port: u16, probe: &ReceiverProbe) -> anyhow::Result<()> {
+    let timeout = Duration::from_secs(3);
+    let mut connection = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        timeout,
+    )
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "receiver loopback socket is unavailable; inspect the owned service and rerun instrukt install"
+        )
+    })?;
+    connection.set_read_timeout(Some(timeout))?;
+    connection.set_write_timeout(Some(timeout))?;
+    let route = probe.route();
+    // Rejection exercises the real receiver without publishing an event or
+    // issuing a sign-in.
+    connection.write_all(
+        format!(
+            "POST {route} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    )?;
+    let mut response = String::new();
+    connection
+        .take(4096)
+        .read_to_string(&mut response)
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "receiver health timed out or failed; inspect the owned receiver and rerun instrukt install"
+            )
+        })?;
+    validate_receiver_health_response(probe, &response)
+}
+
+fn validate_receiver_health_response(probe: &ReceiverProbe, response: &str) -> anyhow::Result<()> {
+    let (head, body) = response.split_once("\r\n\r\n").ok_or_else(|| {
+        anyhow::anyhow!(
+            "receiver health returned a malformed HTTP response; inspect the owned receiver and rerun instrukt install"
+        )
+    })?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1));
+    match probe {
+        ReceiverProbe::SignedWebhook { .. } => {
+            anyhow::ensure!(
+                status == Some("401"),
+                "receiver health did not reject an unsigned request; inspect placement, source secrets and the owned service before rerunning instrukt install"
+            );
+        }
+        ReceiverProbe::SignInReturn => {
+            let matched = status == Some("405")
+                && body == crate::webhooks::SIGN_IN_METHOD_NOT_ALLOWED_BODY
+                && has_header(
+                    head,
+                    "Cache-Control",
+                    crate::webhooks::SIGN_IN_CACHE_CONTROL,
+                )
+                && has_header(
+                    head,
+                    "Referrer-Policy",
+                    crate::webhooks::SIGN_IN_REFERRER_POLICY,
+                );
+            anyhow::ensure!(
+                matched,
+                "receiver health did not receive the sign-in handler's 405 refusal; inspect placement, ingress.url and the owned service before rerunning instrukt install"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn has_header(head: &str, name: &str, expected: &str) -> bool {
+    head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(header, value)| {
+            header.trim().eq_ignore_ascii_case(name) && value.trim() == expected
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReceiverProbe, validate_receiver_health_response};
+    use crate::webhooks::{
+        SIGN_IN_CACHE_CONTROL, SIGN_IN_METHOD_NOT_ALLOWED_BODY, SIGN_IN_REFERRER_POLICY,
+    };
+
+    fn sign_in_refusal_response() -> String {
+        format!(
+            "HTTP/1.1 405 Method Not Allowed\r\nCache-Control: {SIGN_IN_CACHE_CONTROL}\r\nReferrer-Policy: {SIGN_IN_REFERRER_POLICY}\r\n\r\n{SIGN_IN_METHOD_NOT_ALLOWED_BODY}"
+        )
+    }
+
+    #[test]
+    fn sign_in_probe_accepts_sign_in_handlers_405_refusal_with_privacy_headers() {
+        let result = validate_receiver_health_response(
+            &ReceiverProbe::SignInReturn,
+            &sign_in_refusal_response(),
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn sign_in_probe_rejects_foreign_405_without_sign_in_handler_body() {
+        let response = format!(
+            "HTTP/1.1 405 Method Not Allowed\r\nCache-Control: {SIGN_IN_CACHE_CONTROL}\r\nReferrer-Policy: {SIGN_IN_REFERRER_POLICY}\r\n\r\n<html>405 Not Allowed</html>"
+        );
+        let result = validate_receiver_health_response(&ReceiverProbe::SignInReturn, &response);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn sign_in_probe_rejects_405_missing_cache_control_no_store() {
+        let response = format!(
+            "HTTP/1.1 405 Method Not Allowed\r\nReferrer-Policy: {SIGN_IN_REFERRER_POLICY}\r\n\r\n{SIGN_IN_METHOD_NOT_ALLOWED_BODY}"
+        );
+        let result = validate_receiver_health_response(&ReceiverProbe::SignInReturn, &response);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn sign_in_probe_rejects_405_missing_referrer_policy_no_referrer() {
+        let response = format!(
+            "HTTP/1.1 405 Method Not Allowed\r\nCache-Control: {SIGN_IN_CACHE_CONTROL}\r\n\r\n{SIGN_IN_METHOD_NOT_ALLOWED_BODY}"
+        );
+        let result = validate_receiver_health_response(&ReceiverProbe::SignInReturn, &response);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn sign_in_probe_rejects_non_405_status() {
+        let response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nCache-Control: {SIGN_IN_CACHE_CONTROL}\r\nReferrer-Policy: {SIGN_IN_REFERRER_POLICY}\r\n\r\n{SIGN_IN_METHOD_NOT_ALLOWED_BODY}"
+        );
+        let result = validate_receiver_health_response(&ReceiverProbe::SignInReturn, &response);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn signed_webhook_probe_accepts_401() {
+        let probe = ReceiverProbe::SignedWebhook {
+            route: "/hooks/inbound/project/demo/github".into(),
+        };
+        let response = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+        assert!(validate_receiver_health_response(&probe, response).is_ok());
+    }
+
+    #[test]
+    fn signed_webhook_probe_rejects_sign_in_405_refusal() {
+        let probe = ReceiverProbe::SignedWebhook {
+            route: "/hooks/inbound/project/demo/github".into(),
+        };
+        assert!(validate_receiver_health_response(&probe, &sign_in_refusal_response()).is_err());
+    }
+
+    #[test]
+    fn receiver_health_rejects_malformed_http_response() {
+        assert!(
+            validate_receiver_health_response(&ReceiverProbe::SignInReturn, "HTTP/1.1 405")
+                .is_err()
+        );
+    }
+}
