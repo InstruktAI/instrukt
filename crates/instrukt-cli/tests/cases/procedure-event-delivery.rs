@@ -980,17 +980,39 @@ fn a_confirmed_closed_home_gets_its_next_event_in_a_new_generation() {
 #[test]
 fn an_unrelated_broken_entry_leaves_the_successor_and_its_reading_available() {
     let r = Responsibility::new("");
-    r.append("initial");
-    r.tick();
-    r.runtime.delete("s1");
+    let broken_id = "reactions/procedure/broken";
+    r.computer.project.write(
+        "docs/domain/reactions/procedure/broken.md",
+        &documented::snippet(
+            "procedure",
+            "Broken",
+            "Handle another fact.",
+            "role: broken\nsubscription_home: project\nsubscriptions: [example.changed]\n",
+            &[],
+            "Handle a fact.\n",
+        ),
+    );
+    r.computer.project.commit("docs: publish second reaction");
+    documented::sync(&r.computer.env, &r.computer.project);
     let path = r.computer.env.instrukt_home().join("state/index.yaml");
     let mut index: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    index["snippets"].as_sequence_mut().unwrap().push(serde_yaml_ng::from_str(
-        "{id: reactions/procedure/broken, type: procedure, scope: global, domain: reactions, path: reactions/procedure/broken.md, source_project: fork, role: broken, subscription_home: project, subscriptions: ['example.changed']}",
-    ).unwrap());
+    let broken = index["snippets"]
+        .as_sequence_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"].as_str() == Some(broken_id))
+        .unwrap();
+    broken.as_mapping_mut().unwrap().remove("description");
     std::fs::write(&path, serde_yaml_ng::to_string(&index).unwrap()).unwrap();
 
+    r.append("initial");
+    r.tick();
+    assert_eq!(r.runtime.threads().len(), 1);
+    let initial = r.delivered_to("initial");
+    assert_eq!(initial.id.as_str(), r.runtime.native_id("s1"));
+    assert!(!r.runtime.input_log("s1").is_empty());
+    r.runtime.delete("s1");
     r.append("next-generation");
     r.tick();
     r.tick();
@@ -1009,6 +1031,14 @@ fn an_unrelated_broken_entry_leaves_the_successor_and_its_reading_available() {
     assert!(
         text.contains("dropped published entry reactions/procedure/broken"),
         "{text}"
+    );
+    let status = r.computer.consumers_status();
+    assert!(
+        status["subscriptions"]["dropped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"].as_str() == Some(broken_id))
     );
 }
 

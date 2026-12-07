@@ -1150,3 +1150,50 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
         )
     );
 }
+
+// A requested dropped entry differs from an entirely unknown ID.
+#[test]
+fn docs_get_reports_why_a_requested_published_entry_was_dropped() {
+    let env = TestEnv::new();
+    let demo = project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/acme/procedure/respond.md",
+            snippet(
+                "procedure",
+                "Respond",
+                "Respond to a request.",
+                "",
+                &[],
+                "Respond.\n",
+            ),
+        )],
+    );
+    sync(&env, &demo);
+    let path = env.instrukt_home().join("state/index.yaml");
+    let mut index: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let id = "acme/procedure/respond";
+    let entry = index["snippets"]
+        .as_sequence_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"].as_str() == Some(id))
+        .unwrap();
+    entry.as_mapping_mut().unwrap().remove("description");
+    std::fs::write(&path, serde_yaml_ng::to_string(&index).unwrap()).unwrap();
+
+    let shown = env
+        .run(demo.path(), ["docs", "get", id, "acme/procedure/unknown"])
+        .failure();
+    let error = stderr(&env, &shown);
+    assert!(
+        error.contains("unknown snippet id: acme/procedure/unknown"),
+        "{error}"
+    );
+    assert!(
+        error.contains(id) && error.contains("missing field `description`"),
+        "{error}"
+    );
+}
