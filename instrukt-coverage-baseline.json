@@ -78,8 +78,6 @@
       "UC-DC1": 2
     },
     "project/instrukt/spec/feature/workflow/integration-gate": {
-      "UC-IG1": 4,
-      "UC-IG2": 5,
       "UC-IG4": 4
     }
   }
