@@ -116,16 +116,22 @@ runs only with a mutating workspace command.
 <!-- planned:restore-company-analysis -->
 ### Source records
 
-A workspace keeps one record of the material taken into it and what came of
-it, so a later session continues a body of intake work from what was already
-done instead of redoing it. For each source taken in, the record holds the
-source's identity, where it was when taken in, when it was taken in, and the
-canonical snippet identities it produced, none when it produced none.
+A workspace keeps one record of what was taken into it and what came of it,
+so a later session continues a body of intake work from what was already done
+instead of redoing it. The record is the one shared content-identity record
+over a folder, which in itself knows nothing of workspaces or snippets; the
+workspace surfaces it for its material and gives each entry's outcomes their
+meaning as canonical snippet identities. For each source taken in, the record
+holds the source's identity, where it was when taken in, when it was taken in,
+and what it produced, none when it produced none.
 
-- **Workspace material is identified by content.** A file among the
-  workspace's material whose content is already recorded is unchanged
-  wherever it now lies or whatever it is now called; a recorded location whose
-  content differs is changed.
+- **Material has one place.** A workspace's material lies in its one material
+  place, apart from its entry document and notes; only files there are
+  material, so the workspace's own prose is never taken for material.
+- **Material is identified by content.** A material file whose content is
+  already recorded is unchanged wherever it now lies in the material place or
+  whatever it is now called; a recorded location whose content differs is
+  changed.
 - **An external repository is identified by the revision read.** Its record
   names the repository and the revision the work read. Whether the repository
   moved on since is answered with plain git against the clone cache
@@ -133,17 +139,17 @@ canonical snippet identities it produced, none when it produced none.
   workspace's linked repositories stay the discovery link to it.
 - **Asking changes nothing.** Asked what changed since its record, the
   workspace reports each recorded or present material file as new, changed,
-  unchanged or removed, with the snippets each recorded source produced, and
-  lists recorded repository sources with their revisions; it alters neither
-  files nor record.
+  unchanged or removed, with what each recorded source produced, and lists
+  recorded repository sources with their revisions; it alters neither files
+  nor record.
 - **Recording is explicit.** A source enters or updates the record only when
   an agent records it as taken in, with what it produced. Snippets extracted
   from the workspace's own prose are recorded the same way, so the record is
   the workspace's one account of what was extracted and when.
 - **Removal keeps history.** A recorded file no longer present stays in the
-  record with the snippets it produced, reported as removed.
+  record with what it produced, reported as removed.
 
-The record is structured data only the workspace command writes, apart from
+The record is structured data only instrukt's commands write, apart from
 prose and material, which stay native files
 (`general/principle/intelligence-boundaries`).
 <!-- /planned:restore-company-analysis -->
@@ -251,9 +257,11 @@ Then removal is refused
 
 ```gherkin
 Given a developer's workspace holds material an agent acting for the developer took in earlier, recorded with the snippets each source produced
-And since then one file was added, one recorded file was changed, one was renamed without changing its content, and one was deleted
+And since then one material file was added, one recorded file was changed, one was renamed without changing its content, and one was deleted
+And the workspace's entry document and notes were revised
 When an agent acting for the developer asks the workspace what changed since its record
 Then the added file is reported new, the changed file changed, the renamed file unchanged and the deleted file removed, each recorded one with the snippets it produced
+And the entry document and notes are not reported as material
 And neither the workspace's files nor its record change
 When the agent records the new and changed files as taken in, with the snippets they produced
 Then asking again reports no new or changed source
