@@ -30,9 +30,13 @@ ledger. The ledger and write commands expose three integrity checks.
    of that SHA with the current `verification-findings` digest. It records
    the commit and appends `workflow.finalized` atomically.
 3. **Human-owned approval gates.** A feature or todo with a PRD checks for a
-   human PRD approval at build start and finalize readiness. Task firing
-   checks for a human task-plan approval. Both checks bind the current
-   artifact digest.
+   human PRD approval at build start and finalize readiness. A repository todo
+   classified irreversible while the project's effective
+   `workflow.irreversible_sign_off` setting is on checks for a human
+   irreversibility sign-off at build start and finalize readiness
+   (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`). Task
+   firing checks for a human task-plan approval. Each check binds its current
+   evidence digest.
 
 <!-- planned:github-pr-coreview -->
 ### Pull-request owner gate and post-handoff verdict revision

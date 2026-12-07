@@ -455,6 +455,7 @@ impl Work {
                 decision_words: Some(decision_words),
                 source_comment_url: Some(source_comment_url),
                 writers: Some(writer_logins),
+                source_action: None,
             },
             GitHubDecisionKind::RequestChanges(gate) => StampFact::ChangesRequested {
                 gate,
@@ -480,13 +481,40 @@ impl Work {
             model_provenance: ModelProvenance::OutsideSession,
         };
 
+        let autostart = s.config.runner_autostart()?;
+        let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
+        let is_irreversibility_approval = matches!(
+            request.kind,
+            GitHubDecisionKind::Approve(ApprovalGate::Irreversibility)
+        );
+        let gate_meta = super::_ops::WorkGateMeta {
+            actor: stamp.actor.clone(),
+            now: s.now,
+            role: None,
+            eval_fingerprint: stamp.eval_fingerprint.clone(),
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+        };
         let mut recorded_stamp = None;
         s.commit("stamped", |s| {
             let record = &mut s.items[index].record;
+            let was_in_active_build = crate::evidence::in_active_build(
+                &record.stamps,
+                &super::_ops::artifact_histories(record),
+            );
             let mut stamp = stamp;
             stamp.sequence = record.next_sequence();
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
+            if is_irreversibility_approval {
+                super::_ops::maybe_place_work_gate_hold(
+                    record,
+                    &autostart,
+                    irreversible_sign_off,
+                    was_in_active_build,
+                    &gate_meta,
+                );
+            }
             Ok(())
         })?;
         let recorded = recorded_stamp
@@ -781,12 +809,11 @@ impl OwnerVerifyContext<'_> {
                     writer.login
                 )));
             }
-            let is_owner = role.permission.is_admin()
-                || (role.permission.can_write()
-                    && self
-                        .configured_approvers
-                        .iter()
-                        .any(|approver| approver.eq_ignore_ascii_case(&writer.login)));
+            let is_owner = super::_github_surfaces::is_project_owner(
+                role,
+                &writer.login,
+                self.configured_approvers,
+            );
             if !is_owner {
                 return Err(WorkError::refused(format!(
                     "{label} comment `{key}` writer `@{}` is not a project owner (must be a repository admin or a listed `github.approvers` collaborator with write access)",

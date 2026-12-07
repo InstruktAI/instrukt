@@ -73,7 +73,7 @@ fn global_patch_persists_yaml_11_boolean_words_as_strings() -> Result<()> {
     assert_eq!(previous, initial);
     let written = fs::read_to_string(path)?;
     insta::assert_snapshot!(written, @r"
-    schema_version: 13
+    schema_version: 14
     ticks: 'off'
     ");
     Ok(())

@@ -84,6 +84,8 @@ pub enum StampRequest {
         reason: Option<String>,
         occurrence: Option<Timestamp>,
     },
+    /// `--irreversible <true|false> --reason <text>`.
+    Irreversibility { irreversible: bool, reason: String },
 }
 
 /// What resolving a form needs besides the record.
@@ -199,6 +201,7 @@ pub(crate) fn resolve(
                     decision_words: None,
                     source_comment_url: None,
                     writers: None,
+                    source_action: None,
                 },
                 branch: None,
                 actor: session.map(Actor::Session),
@@ -207,6 +210,11 @@ pub(crate) fn resolve(
             }
         }
         StampRequest::CarriedApproval { gate, from } => {
+            if *gate == ApprovalGate::Irreversibility {
+                return Err(WorkError::refused(
+                    "an irreversibility sign-off is never carried; a human signs off the current preparation directly",
+                ));
+            }
             let target = approval_target(record, *gate)?;
             let earlier = record
                 .stamps
@@ -253,6 +261,8 @@ pub(crate) fn resolve(
                     match gate {
                         ApprovalGate::Prd => artifact_names::PRD,
                         ApprovalGate::Task => artifact_names::TASK_PLAN,
+                        ApprovalGate::Irreversibility =>
+                            unreachable!("irreversibility sign-off is never carried"),
                     }
                 )));
             }
@@ -266,6 +276,7 @@ pub(crate) fn resolve(
                     decision_words: None,
                     source_comment_url: None,
                     writers: None,
+                    source_action: None,
                 },
                 branch: None,
                 // The original approver stays attributed.
@@ -506,6 +517,20 @@ pub(crate) fn resolve(
                 })
             }
         }
+        StampRequest::Irreversibility {
+            irreversible,
+            reason,
+        } => {
+            if record.kind == TodoKind::Task {
+                return Err(WorkError::refused(
+                    "a task todo is outside irreversibility classification; approve its task plan with `--task-approved`",
+                ));
+            }
+            plain(StampFact::Irreversibility {
+                irreversible: *irreversible,
+                reason: required(reason, "--reason")?,
+            })
+        }
     })
 }
 
@@ -560,6 +585,24 @@ pub(super) fn approval_target(
                 ));
             }
             current(record, artifact_names::TASK_PLAN)
+        }
+        ApprovalGate::Irreversibility => {
+            if record.kind == TodoKind::Task {
+                return Err(WorkError::refused(
+                    "a task todo is outside the irreversibility sign-off gate; approve its task plan with `--task-approved`",
+                ));
+            }
+            if !crate::evidence::latest_irreversibility(&record.stamps)
+                .is_some_and(|(_, irreversible, _)| irreversible)
+            {
+                return Err(WorkError::refused(
+                    "this todo is not currently classified as irreversible",
+                ));
+            }
+            let histories = super::_ops::artifact_histories(record);
+            crate::evidence::preparation_digest(&histories).ok_or_else(|| {
+                WorkError::refused("this todo has no preparation artifact to sign off")
+            })
         }
     }
 }
@@ -638,6 +681,9 @@ fn review_of(gate: ApprovalGate) -> PreparationReview {
     match gate {
         ApprovalGate::Prd => PreparationReview::PrdReview,
         ApprovalGate::Task => PreparationReview::PlanReview,
+        ApprovalGate::Irreversibility => {
+            unreachable!("irreversibility sign-off is never carried")
+        }
     }
 }
 
@@ -912,6 +958,7 @@ mod tests {
             decision_words: None,
             source_comment_url: None,
             writers: None,
+            source_action: None,
         };
         stamp(&mut record, 4, approval(ApprovedBy::Human));
         stamp(&mut record, 5, approval(ApprovedBy::Peer));
@@ -954,6 +1001,7 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             })
         );
         assert!(refused(carry(5)));
@@ -1090,5 +1138,115 @@ mod tests {
                 conversation: None,
             }
         );
+    }
+
+    #[test]
+    fn irreversibility_classification_and_sign_off_resolution_rules() {
+        let mut rec = record();
+        rec.kind = TodoKind::Change;
+        rec.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::INPUT),
+            address: None,
+            versions: vec![Version {
+                digest: ContentDigest::of("Change intent."),
+                writer: Actor::Person { name: "dev".into() },
+                created: Timestamp::from_second(5).unwrap(),
+                derived_from: Vec::new(),
+                sequence: 1,
+                grounding: Grounding::default(),
+                remote: None,
+                content: None,
+            }],
+        });
+        let inputs = StampInputs {
+            cwd: Path::new(NOWHERE),
+            project_root: Path::new(NOWHERE),
+            base_branch: "main",
+            session: None,
+            now: Timestamp::from_second(9).unwrap(),
+            follow_up: None,
+            completion: None,
+            workspace_head: None,
+        };
+
+        let run = |req: &StampRequest, rec: &TodoRecord| resolve(req, rec, &inputs).map(|r| r.fact);
+
+        // Blank reason refused.
+        assert!(refused(run(
+            &StampRequest::Irreversibility {
+                irreversible: true,
+                reason: "   ".into(),
+            },
+            &rec,
+        )));
+
+        // Sign-off refused before classification.
+        assert!(refused(run(
+            &StampRequest::Approval {
+                gate: ApprovalGate::Irreversibility,
+                session: None,
+                reasoning: None,
+            },
+            &rec,
+        )));
+
+        // Classification admitted and does not complete an attempt.
+        let req = StampRequest::Irreversibility {
+            irreversible: true,
+            reason: "drops legacy column".into(),
+        };
+        assert!(!super::super::_attempts::completes_attempt(&req));
+        let classified = run(&req, &rec).unwrap();
+        assert_eq!(
+            classified,
+            StampFact::Irreversibility {
+                irreversible: true,
+                reason: "drops legacy column".into(),
+            }
+        );
+
+        // Once classified, sign-off binds canonical preparation_digest; carry is always refused.
+        stamp(&mut rec, 2, classified);
+        let expected_target =
+            crate::evidence::preparation_digest(&super::super::_ops::artifact_histories(&rec))
+                .unwrap();
+        let approved = run(
+            &StampRequest::Approval {
+                gate: ApprovalGate::Irreversibility,
+                session: None,
+                reasoning: None,
+            },
+            &rec,
+        )
+        .unwrap();
+        assert!(matches!(
+            approved,
+            StampFact::Approval {
+                gate: ApprovalGate::Irreversibility,
+                by: ApprovedBy::Human,
+                target,
+                source_action: None,
+                ..
+            } if target == expected_target
+        ));
+        assert!(refused(run(
+            &StampRequest::CarriedApproval {
+                gate: ApprovalGate::Irreversibility,
+                from: 2,
+            },
+            &rec,
+        )));
+
+        // Task kind refused for both classification and sign-off.
+        rec.kind = TodoKind::Task;
+        assert!(refused(run(&req, &rec)));
+        assert!(refused(run(
+            &StampRequest::Approval {
+                gate: ApprovalGate::Irreversibility,
+                session: None,
+                reasoning: None,
+            },
+            &rec,
+        )));
     }
 }

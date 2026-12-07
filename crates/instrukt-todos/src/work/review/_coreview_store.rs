@@ -1,6 +1,6 @@
 //! Forge-agnostic SQLite storage for pull-request co-review tables in
 //! `state/instrukt.db` (`project/instrukt/spec/feature/work/state-database`,
-//! schema v52): `review_gates`, `review_owner_approvals`, `review_pull_heads`,
+//! schema v53): `review_gates`, `review_owner_approvals`, `review_pull_heads`,
 //! and `review_input_cursors`.
 //!
 //! All reads are lock-free WAL snapshots; all writes commit in short local
