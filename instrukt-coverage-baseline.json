@@ -2,10 +2,6 @@
   "orphans": 0,
   "anonymous": 0,
   "bindings": {
-    "project/instrukt/spec/feature/blueprint/graph-engine": {
-      "UC-BE1": 2,
-      "UC-BE2": 2
-    },
     "project/instrukt/spec/feature/blueprint/graph-generation": {
       "UC-BG1": 7
     },
