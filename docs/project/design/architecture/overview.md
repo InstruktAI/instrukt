@@ -880,6 +880,7 @@ commits (todo, one-off worktree), or a trusted account or configured App bot
 with no session of ours behind its pull request, for which instrukt decides; an
 outside author's work is not reviewed.
 
+<!-- planned-change:github-pr-coreview -->
 | Author kind | Who decides review | The review | A revised head | Where the verdict reaches | The human gate |
 | --- | --- | --- | --- | --- | --- |
 | Todo (a session of ours in a todo's lifecycle) | The lifecycle: every delivery is build-reviewed, and each commit carries its author's choice from the commit (`project/instrukt/spec/feature/repository/attributed-commit`) | Build review of the finalized head (`project/instrukt/spec/feature/workflow/delivery-cycle`) | The lifecycle's fix and re-review loop (`sdlc/procedure/lifecycle/fix-review-findings`) | The todo's record, reflected on its pull request (`project/instrukt/spec/feature/work/github-record`); the finalized head's approval covers it in the candidate | The approval gates the workflow configures |
@@ -898,6 +899,26 @@ review itself belongs to the procedure that answers the request.
 | work | Review evidence and its admission, the exemption a commit's author records when committing among it, which evidence is current, its publication and transfer, and the two identities' readiness | `project/instrukt/spec/feature/work/github-apps` |
 | workflow | Whether a candidate's content is covered, commit by commit, and what follows an uncovered commit: its author is asked, or the candidate owes a review | `project/instrukt/spec/feature/workflow/integration-gate` |
 | configuration | The per-project opt-in and where its prerequisites are refused | `project/instrukt/spec/feature/configuration/layered-configuration` |
+<!-- change:github-pr-coreview -->
+| Author kind | Who decides review | The review | A revised head | Where the verdict reaches | The human gate |
+| --- | --- | --- | --- | --- | --- |
+| Todo (a session of ours in a todo's lifecycle) | The lifecycle: every delivery is build-reviewed, and each commit carries its author's choice from the commit (`project/instrukt/spec/feature/repository/attributed-commit`) | Build review of the finalized head (`project/instrukt/spec/feature/workflow/delivery-cycle`), plus co-review and pre-delivery revision on the todo's pull request (`project/instrukt/spec/feature/work/review-conversation`) | The lifecycle's fix and re-review loop (`sdlc/procedure/lifecycle/fix-review-findings`); a revised `changes_requested` clears finalize readiness and returns work to `todo-orchestrator` | The todo's record, reflected on its pull request (`project/instrukt/spec/feature/work/github-record`); the finalized head's approval covers it in the candidate unless held by revision or owner gate | Workflow's approval gates, plus the pull-request owner gate when an owner is involved or `review.owner_approval` is on |
+| One-off worktree (a session of ours outside a todo) | Its author, per commit, when committing: it delegates an independent `commit-reviewer` child sub-thread for a head that contains the commit, or records the exemption with its basis (`general/procedure/repository-authoring`) | A natively delegated `commit-reviewer` child sub-thread with shared workspace isolation running `sdlc/procedure/lifecycle/work/review-commits` | The authoring session continues the same child reviewer with coordinates only (falling back to a fresh `commit-reviewer` child on re-review only if the prior child is unavailable) | Work's head verdict in `state/instrukt.db` (`project/instrukt/spec/feature/work/github-apps`) and native runtime completion delivery to the delegating session | None of its own (outside a pull request) |
+| Trusted pull request no session of ours authored | instrukt: the runner asks for every eligible head (`project/instrukt/spec/feature/runner/pull-request-review`) | A standing reviewer answering `runner.review_needed`, plus co-review and pre-delivery revision (`project/instrukt/spec/feature/work/review-conversation`) | A new push is a new head, reviewed in its own right; co-review can revise the current head's verdict until it reaches the canonical branch | The reviewer bot's pull-request review and commit status (`project/instrukt/spec/feature/work/github-apps`; `pending` status while owner-gated without owner approval) | Branch protection requiring the review status, plus the pull-request owner gate when an owner is involved or `review.owner_approval` is on |
+| Outside pull request | Nobody: it is not reviewed (`project/instrukt/spec/feature/runner/pull-request-review`, Which heads are reviewed) | None | None | None | None |
+| Integration gate (the candidate) | The record: each commit the candidate adds is checked against revised-change-request and pull-request owner-gate holds first, then covered by evidence or returned to its author; instrukt decides only for uncovered commits no author of ours can decide (`project/instrukt/spec/feature/workflow/integration-gate`) | A review of the exact candidate, asked only when no commit is gate-held and no uncovered commit has an author of ours who can decide | A changed candidate is a new commit, derived afresh; a post-green revision or owner-gate hold withdraws an already-published derived approval and notifies the integrator | The derived approval, or the candidate's own verdict, as its review status (`project/instrukt/spec/feature/work/github-apps`), replaced by `failure` or `pending` when gate-held | Branch protection's required checks and review status |
+
+Five contexts take part in the gate and each keeps its own decision; the
+review itself belongs to the procedure that answers the request.
+
+| Context | Decides | Contract |
+| --- | --- | --- |
+| repository | The routing choice the commit command takes from the author, and handing a no-review choice to work as the commit's exemption | `project/instrukt/spec/feature/repository/attributed-commit` |
+| runner | Which pull-request heads are owed a review; one `runner.review_needed` per owed commit (with NATS JetStream retry/DLQ); whether the runtime holds a named session; routing coordinates-only co-review wakes (`runner.review_input_received` / `runner.review_successor_needed`); asking a held candidate's authors and telling the integrator | `project/instrukt/spec/feature/runner/pull-request-review` |
+| work | Review evidence, forge-agnostic co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`, `review_input_cursors`), live co-review reading/replying/owner-approval recording, revision admission, publication (including `pending` owner-gate status and gate-held derived-approval withdrawal), transfer, protected reviewer sessions, and App readiness | `project/instrukt/spec/feature/work/github-apps`, `project/instrukt/spec/feature/work/review-conversation` |
+| workflow | Whether a candidate is held by a revised change request or pull-request owner gate, whether its remaining content is covered commit by commit, `--finalize-ready` owner-gate refusal, `waiting_for_human_approval` owner-gate wait, and what follows an uncovered commit | `project/instrukt/spec/feature/workflow/integration-gate`, `project/instrukt/spec/feature/workflow/delivery-cycle` |
+| configuration | Per-project `review.automatic` opt-in (with its prerequisites) and forge-agnostic `review.owner_approval` | `project/instrukt/spec/feature/configuration/layered-configuration` |
+<!-- /planned-change:github-pr-coreview -->
 
 ```mermaid
 sequenceDiagram
@@ -990,6 +1011,22 @@ per project, commit and session through the event log and NATS JetStream), and
 the integrator receives `runner.candidate_held` once per candidate
 (`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held
 candidate's authors).
+
+<!-- planned:github-pr-coreview -->
+Pull-request co-review, owner gates and pre-delivery verdict revision compose
+over these same homes (`project/instrukt/design/architecture/homes`,
+`project/instrukt/spec/feature/work/review-conversation`): forge-agnostic
+co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`,
+`review_input_cursors`) lives in `state/instrukt.db` decoupled from `todos.id`
+and `reflections`; co-review inputs wake the live reviewer via coordinates-only
+`runner.review_input_received` (`review-delivery`) or a keyed `review-commits`
+successor via `runner.review_successor_needed` (which reads prior transcripts
+through `@config: runtime.read_thread` without vendor-specific transcript code);
+reviewers read admitted input via `instrukt review read`, reply in-thread as
+the reviewer bot via `instrukt review reply`, and record verbal or carried
+owner approvals via `instrukt review owner-approve` (never using user-credential
+runtime PR tools for bot writes or untrusted-text screening).
+<!-- /planned:github-pr-coreview -->
 
 ### Home backup and restore
 
@@ -1123,10 +1160,18 @@ reading runner's files or contacting remote storage.
   company conversations never depend on native database change notifications
   and observe turn progress directly through `runtime`'s live `read_state`.
 
+<!-- planned-change:github-pr-coreview -->
 - **A reviewer's turn ends without a verdict for a head it was handed:** the
   head stays owed. While it is still current the runner asks again at growing
   intervals; the head carries no review status meanwhile and, where the status
   is required, cannot merge.
+<!-- change:github-pr-coreview -->
+- **A reviewer's turn ends without a verdict for a head it was handed:** the
+  head stays owed and carries no review status (where the status is required,
+  it cannot merge); delivery retries and dead-letter parking belong to NATS
+  JetStream and `instrukt events status`, with no per-commit re-emit schedule
+  in the review pass (`project/instrukt/spec/feature/runner/pull-request-review`).
+<!-- /planned-change:github-pr-coreview -->
 - **A review request is accepted by the runtime and never seen entering a
   turn:** the request ends as unconfirmed and the commit is asked for again.
   If the first handover enters after the commit was settled, its procedure

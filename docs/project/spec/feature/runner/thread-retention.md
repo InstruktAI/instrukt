@@ -89,8 +89,18 @@ Whatever its age or category, a thread is never deleted when:
 - a person pinned it;
 - a standing responsibility holds it through a current binding, standing runtime
   binding or manual reservation; or
+<!-- planned-change:github-pr-coreview -->
 - work associates it with a non-terminal todo, including that todo's recorded
   creator session, role bindings and execution claim.
+<!-- change:github-pr-coreview -->
+- work associates it with a non-terminal todo, including that todo's recorded
+  creator session, role bindings and execution claim; or
+- work records it as the reviewing session (`review_versions.reviewer`) of a
+  standing head verdict whose commit is not yet contained in the project's
+  canonical branch (`project/instrukt/spec/feature/work/review-conversation`,
+  Revision of the verdict; failing closed and keeping the thread protected if
+  git cannot answer canonical containment).
+<!-- /planned-change:github-pr-coreview -->
 
 Work owns which todos are non-terminal and their recorded session identities
 (`project/instrukt/spec/domain/work`). Standing binding ownership is
