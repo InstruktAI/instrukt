@@ -285,17 +285,21 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
     fixture.create(&work, &slug)?;
     assert!(fixture.reflect(&work)?.pending.is_empty());
 
-    let refuse = |method, endpoint: &str| {
+    let refuse = |method, endpoint: &str, documentation_url: Option<&str>| {
+        let mut body = json!({
+            "message": "Validation Failed",
+            "errors": [{"resource": "IssueArtifact", "field": "body", "code": "too_long"}],
+        });
+        if let Some(url) = documentation_url {
+            body["documentation_url"] = json!(url);
+        }
         github.respond_once(
             method,
             endpoint,
             github::CannedResponse {
                 status: 422,
                 headers: vec![],
-                body: json!({
-                    "message": "Validation Failed",
-                    "errors": [{"resource": "IssueArtifact", "field": "body", "code": "too_long"}],
-                }),
+                body,
             },
         );
     };
@@ -307,14 +311,18 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
             ["commit", "--allow-empty", "-qm", "moved"],
         )
     };
-    refuse("POST", "/issues/1/artifacts");
+    refuse(
+        "POST",
+        "/issues/1/artifacts",
+        Some("https://docs.github.com/rest/issues/artifacts"),
+    );
     let first = write(FIRST)?.value;
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
     let refused = show()?;
-    assert!(
-        matches!(refused.reflection, ReflectionStatus::Pending(ref reason)
-        if describe(reason).contains("Validation Failed (IssueArtifact.body: too_long)"))
-    );
+    let ReflectionStatus::Pending(reason) = &refused.reflection else {
+        return Err("refused artifact was incorrectly marked reflected".into());
+    };
+    insta::assert_snapshot!(describe(reason), @"GitHub refused artifact `prd` version 2: Validation Failed (IssueArtifact.body: too_long); see https://docs.github.com/rest/issues/artifacts");
     assert_eq!(
         refused
             .record
@@ -365,13 +373,13 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
         .and_then(|a| a.address)
         .ok_or("missing reflected artifact")?;
     let endpoint = format!("/issues/1/artifacts/{number}");
-    refuse("PATCH", &endpoint);
+    refuse("PATCH", &endpoint, None);
     write(LATER)?;
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
-    assert!(
-        matches!(show()?.reflection, ReflectionStatus::Pending(ref reason)
-        if describe(reason).contains("Validation Failed (IssueArtifact.body: too_long)"))
-    );
+    let ReflectionStatus::Pending(reason) = &show()?.reflection else {
+        return Err("refused artifact was incorrectly marked reflected".into());
+    };
+    insta::assert_snapshot!(describe(reason), @"GitHub refused artifact `prd` version 5: Validation Failed (IssueArtifact.body: too_long)");
     write(FINAL)?;
     assert!(fixture.reflect(&work)?.pending.is_empty());
     let patches = github.requests_to("PATCH", &endpoint).len();

@@ -365,20 +365,16 @@ fn recording_work_continues_through_delayed_github_reflection() {
 
     let requests_before = project.github.requests().len();
     let recorded = project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
-    assert!(recorded.contains("reflection: pending: not yet reflected"));
+    insta::assert_snapshot!(redact(&recorded), @r"
+    wrote prd of nested-lists: <digest 1>
+    reflection: pending: not yet reflected
+    ");
     assert_eq!(project.github.requests().len(), requests_before);
     project.github.stop();
     project.tick();
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(
-        shown.contains("reflection: pending: GitHub is unreachable"),
-        "{shown}"
-    );
-    assert!(
-        project
-            .ok(["artifacts", "read", "nested-lists", "prd"])
-            .contains(PRD)
-    );
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub is unreachable");
+    insta::assert_snapshot!(project.ok(["artifacts", "read", "nested-lists", "prd"]), @"Lists keep their depth through parse and render.");
     assert_eq!(project.github.artifacts(REPOSITORY, 1), reflected_before);
     project.github.resume();
 
@@ -395,17 +391,8 @@ fn recording_work_continues_through_delayed_github_reflection() {
     project.ok(["artifacts", "write", "nested-lists", "log", "Started."]);
     project.tick();
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(
-        shown.contains(
-            "reflection: pending: GitHub App setup incomplete: selected App key unavailable"
-        ),
-        "{shown}"
-    );
-    assert!(
-        project
-            .ok(["artifacts", "read", "nested-lists", "log"])
-            .contains("Started.")
-    );
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub App setup incomplete: selected App key unavailable in owner-only secrets.env; use instrukt secrets set; repair github.apps and its repository installation with the configuration skill");
+    insta::assert_snapshot!(project.ok(["artifacts", "read", "nested-lists", "log"]), @"Started.");
     assert_eq!(project.github.requests().len(), requests_before);
     std::fs::rename(&saved_secrets, &secrets_path).unwrap();
     project.env.set_env("GITHUB_TOKEN", "test-token");
@@ -413,18 +400,12 @@ fn recording_work_continues_through_delayed_github_reflection() {
     project.github.rate_limit_next(1, 0);
     project.tick();
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(
-        shown.contains("reflection: pending: GitHub rate limited until"),
-        "{shown}"
-    );
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub rate limited until <time>");
     project.tick();
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(shown.contains("reflection: reflected to GitHub"), "{shown}");
-    let reflected = retained_artifacts(&project);
-    assert!(
-        reflected.contains(PRD) && reflected.contains("Started."),
-        "{reflected}"
-    );
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: reflected to GitHub");
+    assert_eq!(reflected_body(&project, "prd"), PRD);
+    assert_eq!(reflected_body(&project, "log"), "Started.");
 
     let artifact = project
         .github
@@ -442,6 +423,7 @@ fn recording_work_continues_through_delayed_github_reflection() {
             body: serde_json::json!({
                 "message": "Validation Failed",
                 "errors": [{"resource": "IssueArtifact", "field": "body", "code": "too_long"}],
+                "documentation_url": "https://docs.github.com/rest/issues/artifacts",
             }),
         },
     );
@@ -449,19 +431,8 @@ fn recording_work_continues_through_delayed_github_reflection() {
     project.ok(["artifacts", "write", "nested-lists", "prd", REVISED]);
     project.tick();
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(
-        shown.contains("reflection: pending: GitHub refused artifact"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("Validation Failed (IssueArtifact.body: too_long)"),
-        "{shown}"
-    );
-    assert!(
-        project
-            .ok(["artifacts", "read", "nested-lists", "prd"])
-            .contains(REVISED)
-    );
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub refused artifact `prd` version 4: Validation Failed (IssueArtifact.body: too_long); see https://docs.github.com/rest/issues/artifacts");
+    insta::assert_snapshot!(project.ok(["artifacts", "read", "nested-lists", "prd"]), @"Lists keep their depth, and numbering restarts per level.");
 
     project.ok([
         "artifacts",
@@ -472,7 +443,7 @@ fn recording_work_continues_through_delayed_github_reflection() {
     ]);
     project.tick();
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(shown.contains("reflection: reflected to GitHub"), "{shown}");
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: reflected to GitHub");
 
     // Another process (the runner tick) is reflecting: its reflection stops at
     // its issue update. A concurrent todo command records its progress and
@@ -524,21 +495,17 @@ fn recording_work_continues_through_delayed_github_reflection() {
     drop(fields);
     let first = first.wait_with_output().unwrap();
     assert!(first.status.success(), "{first:?}");
-    assert!(!retained_artifacts(&project).contains("Rendered the depth."));
+    assert_eq!(reflected_body(&project, "log"), "Joined the cases.");
     // The next runner tick reflects what the second command left pending.
     project.tick();
 
-    assert!(
-        while_reflecting.contains("reflection: pending: not yet reflected"),
-        "{while_reflecting}"
-    );
-    let reflected = retained_artifacts(&project);
-    assert!(
-        reflected.contains("current: Rendered the depth."),
-        "{reflected}"
-    );
+    insta::assert_snapshot!(redact(&while_reflecting), @r"
+    wrote log of nested-lists: <digest 1>
+    reflection: pending: not yet reflected
+    ");
+    assert_eq!(reflected_body(&project, "log"), "Rendered the depth.");
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(shown.contains("reflection: reflected to GitHub"), "{shown}");
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: reflected to GitHub");
 }
 
 /// Waits for `child` to exit within `bound`; `None` when it is still
@@ -781,30 +748,21 @@ fn told(env: &TestEnv, assert: &assert_cmd::assert::Assert) -> String {
     .replace(base.trim_end_matches('/'), "[TMP]")
 }
 
-/// Every artifact GitHub retains for issue #1, each version's body in
-/// version order, the current one last.
-fn retained_artifacts(project: &Project) -> String {
-    let mut out = String::new();
-    for artifact in project.github.artifacts(REPOSITORY, 1) {
-        out.push_str(&format!(
-            "{}\n",
-            artifact["artifact"]["name"].as_str().unwrap()
-        ));
-        let mut versions: Vec<&Value> = artifact["versions"].as_array().unwrap().iter().collect();
-        versions.reverse();
-        for version in versions {
-            out.push_str(&format!(
-                "  v{}: {}\n",
-                version["version"],
-                version["body"].as_str().unwrap()
-            ));
-        }
-        out.push_str(&format!(
-            "  current: {}\n",
-            artifact["artifact"]["body"].as_str().unwrap()
-        ));
-    }
-    out
+fn reflected_body(project: &Project, name: &str) -> String {
+    let artifacts = project.github.artifacts(REPOSITORY, 1);
+    let matched = artifacts
+        .iter()
+        .find(|entry| entry["artifact"]["name"] == name)
+        .unwrap();
+    matched["artifact"]["body"].as_str().unwrap().to_owned()
+}
+
+fn reflection_lines(output: &str) -> String {
+    let lines = output
+        .lines()
+        .filter(|line| line.starts_with("reflection:"))
+        .collect::<Vec<_>>();
+    redact(&lines.join("\n"))
 }
 
 /// What a collaborator sees on GitHub: each issue and pull request with
