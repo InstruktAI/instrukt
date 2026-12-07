@@ -12,9 +12,7 @@
       "UC-DR1": 5,
       "UC-DR2": 5,
       "UC-DR3": 4,
-      "UC-DR4": 3,
-      "UC-DR8": 2,
-      "UC-DR9": 4
+      "UC-DR4": 3
     },
     "project/instrukt/spec/feature/publication/instrukt-status": {
       "UC-IS1": 3,
