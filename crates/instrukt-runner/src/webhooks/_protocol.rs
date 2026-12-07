@@ -142,4 +142,22 @@ mod tests {
         assert!(decode(&source, "erp", b"[]", None, None).is_err());
         Ok(())
     }
+
+    #[test]
+    fn an_unrecognized_event_type_is_not_inferred_from_the_document()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source: WebhookSource =
+            serde_yaml_ng::from_str("{verify: github, secret: '${HOOK_KEY}'}")?;
+        let (name, data) = decode(
+            &source,
+            "github",
+            br#"{"ref":"refs/heads/main"}"#,
+            None,
+            Some("push invalid"),
+        )
+        .map_err(|()| "GitHub document was rejected")?;
+        assert_eq!(name, "github.unknown");
+        assert_eq!(data["ref"], "refs/heads/main");
+        Ok(())
+    }
 }
