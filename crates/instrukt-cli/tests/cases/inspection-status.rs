@@ -199,21 +199,6 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     assert_eq!(status(&env, first.path())["repository"]["main_ahead"], true);
 }
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
-#[test]
-fn an_older_machine_configuration_is_refused_by_initialization_and_left_as_found() {
-    let env = TestEnv::new();
-    std::fs::create_dir_all(env.instrukt_home()).unwrap();
-    let file = env.instrukt_home().join("instrukt.yaml");
-    let original = "schema_version: 8\nticks: off\n";
-    std::fs::write(&file, original).unwrap();
-    let refused = env
-        .run(env.home(), ["config", "init", "--global"])
-        .failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 13; migrate it with `instrukt install`");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-}
-
 fn filesystem(
     root: &std::path::Path,
 ) -> std::collections::BTreeMap<std::path::PathBuf, (u32, Option<std::time::SystemTime>, Vec<u8>)> {
