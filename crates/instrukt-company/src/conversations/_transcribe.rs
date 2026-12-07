@@ -17,6 +17,10 @@ use super::LOG_TARGET;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
+/// Maximum pre-existing `Gate` backoff absorbed before making the single HTTP
+/// attempt for this delivery (avoids wasting a JetStream redelivery on a brief
+/// host backoff set by an earlier delivery or another conversation).
+const BRIEF_GATE_WAIT: Duration = Duration::from_secs(2);
 
 /// Bounded in-memory audio payload for one transcription request.
 /// `Debug` prints only the byte length so audio bytes never enter logs.
@@ -104,86 +108,116 @@ impl Transcriber for OpenAiTranscriber {
         let settings = Settings::default();
         let file_name = safe_filename(&audio.filename, &audio.media_type);
         let mime_type = clean_mime(&audio.media_type);
-        let bytes = audio.bytes;
+        let mut payload = Some((audio.bytes, file_name));
 
-        let attempted = self
-            .gate
-            .attempt_async(&key, &settings, || async {
-                let part = Part::bytes(bytes).file_name(file_name);
-                let part = match part.mime_str(&mime_type) {
-                    Ok(typed) => typed,
-                    Err(_) => {
+        let send_once = |bytes: Vec<u8>, file_name: String| async {
+            let part = Part::bytes(bytes).file_name(file_name);
+            let part = match part.mime_str(&mime_type) {
+                Ok(typed) => typed,
+                Err(_) => {
+                    return Tried::Defect(AttemptFailure::CannotTranscribe(
+                        "invalid audio MIME type",
+                    ));
+                }
+            };
+            // `mlx-audio` defaults `response_format` to `ndjson`, so send
+            // `response_format=json` explicitly for OpenAI-compatible
+            // `{"text": "..."}` responses across local and cloud servers.
+            let form = Form::new()
+                .part("file", part)
+                .text("model", endpoint.model.clone())
+                .text("response_format", "json");
+            let mut request = client.post(request_url.as_str()).multipart(form);
+            if let Some(secret) = endpoint.api_key.as_ref() {
+                request = request.bearer_auth(secret.expose());
+            }
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    let scrubbed = error.without_url();
+                    return match judge_reqwest_error(&scrubbed, &settings) {
+                        Judgment::Unavailable(unavailable) => Tried::Unavailable(
+                            unavailable,
+                            AttemptFailure::Transport(scrubbed.to_string()),
+                        ),
+                        Judgment::Defect | Judgment::Success => Tried::Defect(
+                            AttemptFailure::CannotTranscribe("transcription transport error"),
+                        ),
+                    };
+                }
+            };
+            // Judge `(status, headers, received_at)` BEFORE reading any body.
+            let received_at = self.gate.now();
+            let status = response.status().as_u16();
+            if status == 200 {
+                let body = match read_bounded_body(response, MAX_RESPONSE_BODY_BYTES).await {
+                    Ok(body) => body,
+                    Err(BodyReadError::TooLarge { .. }) => {
                         return Tried::Defect(AttemptFailure::CannotTranscribe(
-                            "invalid audio MIME type",
+                            "transcription response exceeded maximum size",
                         ));
                     }
-                };
-                // `mlx-audio` defaults `response_format` to `ndjson`, so send
-                // `response_format=json` explicitly for OpenAI-compatible
-                // `{"text": "..."}` responses across local and cloud servers.
-                let form = Form::new()
-                    .part("file", part)
-                    .text("model", endpoint.model.clone())
-                    .text("response_format", "json");
-                let mut request = client.post(request_url.as_str()).multipart(form);
-                if let Some(secret) = endpoint.api_key.as_ref() {
-                    request = request.bearer_auth(secret.expose());
-                }
-                let response = match request.send().await {
-                    Ok(response) => response,
-                    Err(error) => {
-                        let scrubbed = error.without_url();
-                        return match judge_reqwest_error(&scrubbed, &settings) {
+                    Err(BodyReadError::Transport(error)) => {
+                        return match judge_reqwest_error(&error, &settings) {
                             Judgment::Unavailable(unavailable) => Tried::Unavailable(
                                 unavailable,
-                                AttemptFailure::Transport(scrubbed.to_string()),
+                                AttemptFailure::Transport(error.to_string()),
                             ),
-                            Judgment::Defect | Judgment::Success => Tried::Defect(
-                                AttemptFailure::CannotTranscribe("transcription transport error"),
-                            ),
+                            Judgment::Defect | Judgment::Success => {
+                                Tried::Defect(AttemptFailure::CannotTranscribe(
+                                    "unreadable transcription response",
+                                ))
+                            }
                         };
                     }
                 };
-                // Judge `(status, headers, received_at)` BEFORE reading any body.
-                let received_at = self.gate.now();
-                let status = response.status().as_u16();
-                if status == 200 {
-                    let body = match read_bounded_body(response, MAX_RESPONSE_BODY_BYTES).await {
-                        Ok(body) => body,
-                        Err(BodyReadError::TooLarge { .. }) => {
-                            return Tried::Defect(AttemptFailure::CannotTranscribe(
-                                "transcription response exceeded maximum size",
-                            ));
-                        }
-                        Err(BodyReadError::Transport(error)) => {
-                            return match judge_reqwest_error(&error, &settings) {
-                                Judgment::Unavailable(unavailable) => Tried::Unavailable(
-                                    unavailable,
-                                    AttemptFailure::Transport(error.to_string()),
-                                ),
-                                Judgment::Defect | Judgment::Success => {
-                                    Tried::Defect(AttemptFailure::CannotTranscribe(
-                                        "unreadable transcription response",
-                                    ))
-                                }
-                            };
-                        }
-                    };
-                    return match parse_transcript(&body) {
-                        Ok(text) => Tried::Done(text),
-                        Err(detail) => Tried::Defect(AttemptFailure::CannotTranscribe(detail)),
-                    };
+                return match parse_transcript(&body) {
+                    Ok(text) => Tried::Done(text),
+                    Err(detail) => Tried::Defect(AttemptFailure::CannotTranscribe(detail)),
+                };
+            }
+            match judge_response(status, response.headers(), received_at, None, &settings) {
+                Judgment::Unavailable(unavailable) => {
+                    Tried::Unavailable(unavailable, AttemptFailure::Status(status))
                 }
-                match judge_response(status, response.headers(), received_at, None, &settings) {
-                    Judgment::Unavailable(unavailable) => {
-                        Tried::Unavailable(unavailable, AttemptFailure::Status(status))
-                    }
-                    Judgment::Defect | Judgment::Success => Tried::Defect(
-                        AttemptFailure::CannotTranscribe("transcription endpoint rejected request"),
-                    ),
-                }
+                Judgment::Defect | Judgment::Success => Tried::Defect(
+                    AttemptFailure::CannotTranscribe("transcription endpoint rejected request"),
+                ),
+            }
+        };
+
+        let mut attempted = self
+            .gate
+            .attempt_async(&key, &settings, || async {
+                let Some((bytes, file_name)) = payload.take() else {
+                    return Tried::Defect(AttemptFailure::CannotTranscribe(
+                        "missing transcription payload",
+                    ));
+                };
+                send_once(bytes, file_name).await
             })
             .await;
+
+        if let Attempted::Wait {
+            ref wait,
+            error: None,
+        } = attempted
+            && payload.is_some()
+            && wait.until().saturating_duration_since(Instant::now()) <= BRIEF_GATE_WAIT
+        {
+            tokio::time::sleep_until(wait.until().into()).await;
+            attempted = self
+                .gate
+                .attempt_async(&key, &settings, || async {
+                    let Some((bytes, file_name)) = payload.take() else {
+                        return Tried::Defect(AttemptFailure::CannotTranscribe(
+                            "missing transcription payload",
+                        ));
+                    };
+                    send_once(bytes, file_name).await
+                })
+                .await;
+        }
 
         let duration_ms = started.elapsed().as_millis() as u64;
         match attempted {
