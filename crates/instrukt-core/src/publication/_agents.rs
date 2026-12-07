@@ -37,7 +37,7 @@ pub(super) struct Destination {
     pub loading: Option<LoadingKey>,
 }
 
-/// Codex global instruction-file byte cap (32 KiB).
+/// Codex global instruction-file byte cap.
 const CODEX_GLOBAL_MAX_BYTES: usize = 32_768;
 
 /// Native file metadata for established loader families, independent of name admission.
