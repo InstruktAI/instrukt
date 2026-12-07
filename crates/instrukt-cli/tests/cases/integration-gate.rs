@@ -337,21 +337,64 @@ fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
     );
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
-#[test]
-fn a_tick_publishes_contracts_integrated_on_another_computer() {
-    use instrukt_core::{home::Home, ids::ProjectSlug, publication::PublishedRecord};
-    use std::time::Duration;
-    let p = Tracked::new(false); // todos on, events off: maintenance still runs.
+/// A published canonical checkout and its local bare remote, without workflow
+/// or GitHub fixtures: this journey receives an already integrated commit.
+fn published_checkout() -> (common::TestEnv, common::Repo) {
+    let env = common::TestEnv::new();
     std::os::unix::fs::symlink(
         env!("CARGO_BIN_EXE_instrukt"),
-        p.env.path("runtime-bin/instrukt"),
+        env.path("runtime-bin/instrukt"),
     )
     .unwrap();
-    p.env.run(p.repo.path(), ["hooks", "install"]).success();
-    let other = p
-        .env
-        .clone_repo(&p.env.path("demo-origin.git"), "integrator");
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/project/concept/baseline.md",
+            documented::snippet(
+                "concept",
+                "Baseline",
+                "Previous contract.",
+                "",
+                &[],
+                "Before.\n",
+            ),
+        )],
+    );
+    env.run(repo.path(), ["hooks", "install"]).success();
+    documented::sync(&env, &repo);
+    if !repo.git(["status", "--porcelain"]).is_empty() {
+        repo.commit("fixture: include generated publication files");
+    }
+    let origin = env.bare_remote("demo-origin");
+    repo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
+    repo.git(["push", "--quiet", "-u", "origin", "main"]);
+    (env, repo)
+}
+
+fn sync_refusals(env: &common::TestEnv, repo: &common::Repo) -> String {
+    std::fs::read_to_string(env.log_dir().join("tick.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
+        .map(|l| {
+            l.split_once(' ')
+                .unwrap()
+                .1
+                .replace(repo.path().to_str().unwrap(), "[PROJECT]")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
+#[test]
+fn a_tick_preserves_dirty_work_then_publishes_integrated_contracts_on_retry() {
+    use instrukt_core::{home::Home, ids::ProjectSlug, publication::PublishedRecord};
+    use std::time::Duration;
+    let (env, repo) = published_checkout();
+    let old = repo.head();
+    let other = env.clone_repo(&env.path("demo-origin.git"), "integrator");
     other.write(
         "docs/project/concept/remote-contract.md",
         &documented::snippet(
@@ -365,96 +408,61 @@ fn a_tick_publishes_contracts_integrated_on_another_computer() {
     );
     let delivered = other.commit("integrator: publish reviewed contract");
     other.git(["push", "--quiet", "origin", "main"]);
-    assert_ne!(p.repo.head(), delivered);
-    p.tick();
-    assert_eq!(p.repo.head(), delivered);
-    let home = Home::at_user_home(p.env.home().to_path_buf());
+    let home = Home::at_user_home(env.home().to_path_buf());
     let slug = ProjectSlug::parse("demo").unwrap();
+
+    repo.write("uncommitted.txt", "owned by another session");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(repo.head(), old);
+    assert_eq!(
+        std::fs::read(repo.path().join("uncommitted.txt")).unwrap(),
+        b"owned by another session"
+    );
+    assert_eq!(
+        PublishedRecord::load(&home, &slug)
+            .unwrap()
+            .unwrap()
+            .commit
+            .as_str(),
+        old
+    );
+    insta::assert_snapshot!("dirty-main-sync-refused", sync_refusals(&env, &repo));
+
+    std::fs::remove_file(repo.path().join("uncommitted.txt")).unwrap();
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(repo.head(), delivered);
     crate::common::wait_until("post-merge publication", Duration::from_secs(30), || {
         !PublishedRecord::load(&home, &slug)
             .unwrap()
             .is_none_or(|r| r.commit.as_str() != delivered)
     });
-    let out = p
-        .env
+    let out = env
         .run(
-            p.repo.path(),
+            repo.path(),
             ["docs", "get", "project/demo/concept/remote-contract"],
         )
         .success();
     let text = String::from_utf8_lossy(&out.get_output().stdout).replace(
-        p.env.path("").to_str().unwrap().trim_end_matches('/'),
+        env.path("").to_str().unwrap().trim_end_matches('/'),
         "[TMP]",
     );
     insta::assert_snapshot!("contracts-from-other-computer", text);
-    assert_eq!(p.rt.started_count(), 0);
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
-#[test]
-fn a_tick_preserves_a_dirty_canonical_checkout_and_retries_after_clearance() {
-    let p = Tracked::new(false);
-    let old = p.repo.head();
-    let other = p
-        .env
-        .clone_repo(&p.env.path("demo-origin.git"), "integrator");
-    other.write("integrated.txt", "green");
-    let delivered = other.commit("integrator: promote candidate");
-    other.git(["push", "--quiet", "origin", "main"]);
-    p.repo.write("uncommitted.txt", "owned by another session");
-    p.tick();
-    assert_eq!(p.repo.head(), old);
-    assert_eq!(
-        std::fs::read(p.repo.path().join("uncommitted.txt")).unwrap(),
-        b"owned by another session"
-    );
-    let log = std::fs::read_to_string(p.env.log_dir().join("tick.log")).unwrap();
-    let lines = log
-        .lines()
-        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
-        .map(|l| {
-            l.split_once(' ')
-                .unwrap()
-                .1
-                .replace(p.repo.path().to_str().unwrap(), "[PROJECT]")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("dirty-main-sync-refused", lines);
-    std::fs::remove_file(p.repo.path().join("uncommitted.txt")).unwrap();
-    p.tick();
-    assert_eq!(p.repo.head(), delivered);
-}
-
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
 #[test]
 fn a_tick_preserves_diverged_local_history_instead_of_forcing_main() {
-    let p = Tracked::new(false);
-    let other = p
-        .env
-        .clone_repo(&p.env.path("demo-origin.git"), "integrator");
+    let (env, repo) = published_checkout();
+    let other = env.clone_repo(&env.path("demo-origin.git"), "integrator");
     other.write("remote.txt", "green");
     let delivered = other.commit("integrator: promote candidate");
     other.git(["push", "--quiet", "origin", "main"]);
-    p.repo.write("local.txt", "unexpected history");
-    let local = p.repo.commit("fixture: unexpected local commit");
-    p.tick();
-    assert_eq!(p.repo.head(), local);
+    repo.write("local.txt", "unexpected history");
+    let local = repo.commit("fixture: unexpected local commit");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(repo.head(), local);
     assert_ne!(local, delivered);
-    assert_eq!(p.repo.git(["rev-parse", "origin/main"]), delivered);
-    let log = std::fs::read_to_string(p.env.log_dir().join("tick.log")).unwrap();
-    let lines = log
-        .lines()
-        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
-        .map(|l| {
-            l.split_once(' ')
-                .unwrap()
-                .1
-                .replace(p.repo.path().to_str().unwrap(), "[PROJECT]")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("diverged-main-sync-refused", lines);
+    assert_eq!(repo.git(["rev-parse", "origin/main"]), delivered);
+    insta::assert_snapshot!("diverged-main-sync-refused", sync_refusals(&env, &repo));
 }
 
 fn observation_only() -> Tracked {
