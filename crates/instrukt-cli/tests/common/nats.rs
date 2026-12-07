@@ -192,6 +192,20 @@ impl NatsServer {
         })
     }
 
+    /// Shortens the duplicate window on a disposable stream for expiry tests.
+    pub fn shorten_duplicate_window(&self, stream: &str) {
+        self.run(async move |js| {
+            let mut stream = js.get_stream(stream).await.unwrap();
+            let mut config = stream.info().await.unwrap().config.clone();
+            assert_eq!(
+                config.duplicate_window,
+                Duration::from_secs(7 * 24 * 60 * 60)
+            );
+            config.duplicate_window = Duration::from_millis(200);
+            js.update_stream(config).await.unwrap();
+        });
+    }
+
     /// The messages `stream` holds, oldest first; none when it does not exist.
     pub fn messages(&self, stream: &str) -> Vec<Vec<u8>> {
         self.run(async move |js| {
