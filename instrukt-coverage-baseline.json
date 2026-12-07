@@ -82,11 +82,8 @@
       "UC-PSA1": 2
     },
     "project/instrukt/spec/feature/runner/procedure-subscription-routing": {
-      "UC-PSR1": 3,
       "UC-PSR12": 2,
       "UC-PSR16": 2,
-      "UC-PSR2": 2,
-      "UC-PSR3": 3,
       "UC-PSR7": 2
     },
     "project/instrukt/spec/feature/runner/session-continuity": {
