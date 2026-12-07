@@ -771,16 +771,6 @@ mod tests {
             panic!("expected member span");
         };
         assert_eq!(*boundary, token);
-        assert!(!body.is_empty());
-        assert!(body.lines().any(|line| line == spoof));
-        let lines: Vec<&str> = body.lines().collect();
-        let voice_header = lines[0];
-        let file_header = *lines.last().unwrap();
-        for header in [voice_header, file_header] {
-            assert!(!header.contains('['));
-            assert!(!header.contains(']'));
-            assert!(!header.contains('\r'));
-            assert!(!header.contains(" · "));
-        }
+        insta::assert_snapshot!("framed-spoofed-attachment-body", body);
     }
 }

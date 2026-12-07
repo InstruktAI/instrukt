@@ -359,10 +359,8 @@ mod tests {
         assert_eq!(safe_filename("clip.m4a", "audio/mp4"), "clip.m4a");
         assert_eq!(clean_mime("audio/ogg; codecs=opus"), "audio/ogg");
 
-        assert_eq!(
-            parse_transcript(br#"{"text":"  token  ","duration":1.2}"#),
-            Ok("token".into())
-        );
+        let parsed = parse_transcript(br#"{"text":"  Ship on Friday. ","duration":1.2}"#).unwrap();
+        insta::assert_snapshot!("parsed-transcript", parsed);
         assert!(parse_transcript(br#"{"text":"   "}"#).is_err());
         assert!(parse_transcript(br#"{"duration":1.2}"#).is_err());
         assert!(parse_transcript(b"not-json").is_err());
