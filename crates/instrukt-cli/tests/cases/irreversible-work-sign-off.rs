@@ -957,6 +957,12 @@ fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification(
     Ok(())
 }
 
+fn sorted_issue_labels_text(tracked: &Tracked, number: u64) -> Result<String> {
+    let mut labels = issue_labels(tracked, number)?;
+    labels.sort();
+    Ok(labels.join(", "))
+}
+
 #[test]
 fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bidirectional_labels()
 -> Result<()> {
@@ -978,13 +984,19 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
     // First tick creates issue, uploads plan v1, and sets needs-sign-off + sign_off_reflected = 1.
     tracked.tick();
     let issue_num = first_issue_number(&tracked)?;
-    assert!(issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
+    insta::assert_snapshot!(
+        sorted_issue_labels_text(&tracked, issue_num)?,
+        @"instrukt, kind:change, needs-sign-off, status:active"
+    );
     let plan_versions = || -> usize {
         tracked
             .github
             .artifacts(REPOSITORY, issue_num)
             .into_iter()
-            .find(|a| a["artifact"]["name"].as_str() == Some("implementation-plan"))
+            .find(|a| {
+                a["artifact"]["name"].as_str()
+                    == Some(instrukt_todos::evidence::artifact_names::IMPLEMENTATION_PLAN)
+            })
             .and_then(|a| a["versions"].as_array().map(Vec::len))
             .unwrap_or(0)
     };
@@ -1055,9 +1067,10 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
         1,
         "plan v2 upload must remain deferred while bidirectional label verification is outstanding"
     );
-    let deferred_labels = issue_labels(&tracked, issue_num)?;
-    assert!(deferred_labels.contains(&"on-hold".to_owned()));
-    assert!(!deferred_labels.contains(&"needs-sign-off".to_owned()));
+    insta::assert_snapshot!(
+        sorted_issue_labels_text(&tracked, issue_num)?,
+        @"instrukt, kind:change, on-hold, status:active"
+    );
 
     let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db"))?;
     let (pending, sign_off_reflected): (i64, i64) = db.query_row(
@@ -1069,20 +1082,29 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
     assert_eq!(sign_off_reflected, 1);
 
     // Next tick: alice resolves as admin, but plan v2 was NOT yet reflected when alice clicked,
-    // so removal is ignored, then flush uploads plan v2 and restores needs-sign-off.
+    // so the action is recorded without an approval stamp, flush uploads plan v2, and needs-sign-off is restored.
     tracked
         .github
         .set_collaborator_permission(REPOSITORY, "alice", "admin");
     tracked.tick();
 
-    let outcome: String = db.query_row(
-        "SELECT outcome FROM github_label_actions WHERE issue_number = ?1 AND action_id = ?2",
+    let recorded_actions: i64 = db.query_row(
+        "SELECT count(*) FROM github_label_actions WHERE issue_number = ?1 AND action_id = ?2",
         [issue_num, event_id],
         |r| r.get(0),
     )?;
-    assert_eq!(outcome, "ignored");
+    assert_eq!(recorded_actions, 1);
+    let approval_stamps: i64 = db.query_row(
+        "SELECT count(*) FROM stamps WHERE fact = 'approval'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(approval_stamps, 0);
     assert_eq!(plan_versions(), 2);
-    assert!(issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
+    insta::assert_snapshot!(
+        sorted_issue_labels_text(&tracked, issue_num)?,
+        @"instrukt, kind:change, needs-sign-off, status:active"
+    );
     Ok(())
 }
 
@@ -1109,9 +1131,10 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     // First tick with setting off: issue reflects on-hold without needs-sign-off; sign_off_reflected = 0.
     tracked.tick();
     let issue_num = first_issue_number(&tracked)?;
-    let initial_labels = issue_labels(&tracked, issue_num)?;
-    assert!(initial_labels.contains(&"on-hold".to_owned()));
-    assert!(!initial_labels.contains(&"needs-sign-off".to_owned()));
+    insta::assert_snapshot!(
+        sorted_issue_labels_text(&tracked, issue_num)?,
+        @"instrukt, kind:change, on-hold, status:active"
+    );
 
     let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db"))?;
     let reflected_before: i64 = db.query_row(
@@ -1132,12 +1155,14 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     );
 
     tracked.tick();
-    let toggled_labels = issue_labels(&tracked, issue_num)?;
-    assert!(toggled_labels.contains(&"on-hold".to_owned()));
-    assert!(toggled_labels.contains(&"needs-sign-off".to_owned()));
     insta::assert_snapshot!(
-        crate::fixtures::work::redact(&issue_body(&tracked, issue_num)?),
+        format!(
+            "labels: {}\n{}",
+            sorted_issue_labels_text(&tracked, issue_num)?,
+            crate::fixtures::work::redact(&issue_body(&tracked, issue_num)?)
+        ),
         @"
+    labels: instrukt, kind:change, needs-sign-off, on-hold, status:active
     <!-- instrukt:todo:<id 1> -->
     **Kind:** change · **Status:** held
     **On hold:** manual hold
