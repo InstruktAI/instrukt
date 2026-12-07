@@ -271,6 +271,27 @@ finding withholding `todos` admission as well: capability-free calls,
 configuration/secrets door without disclosing secret or embedded credential
 material, while every other capability the global layer admits runs unchanged.
 
+<!-- planned:voice-message-transcription -->
+`llm.transcription` (`project/instrukt/spec/feature/company/message-attachments`)
+declares the same fields under the same rules as `llm.screening`, with `url`
+the base address of an OpenAI-compatible audio transcription service, `model`
+a speech-to-text model that service serves, and `timeout` within the bounds and
+default the global configuration schema declares for it
+(`instrukt config schema --global llm.transcription`). An unknown subkey under
+`llm.transcription`, a missing or invalid field, a literal `api_key` or an
+out-of-range `timeout` is the same finding at `llm`. When absent, transcription
+is unconfigured and voice messages reach agents as ones that could not be
+transcribed. An invalid `llm.transcription` in a loaded global layer (including
+an unresolved or blank `api_key` secret) withholds transcription alone, with
+the same effect as absence; screening, `modules.todos` and company
+conversations run unchanged.
+
+Inside an isolated company guest
+(`project/instrukt/design/architecture/company-hosting`) loopback is the
+guest's own, so a speech-to-text service running on the host box is reachable
+only at an `https` address.
+<!-- /planned:voice-message-transcription -->
+
 ### Machine release channel configuration
 
 The machine's release channel is allowed in the global layer only; a project
@@ -294,6 +315,7 @@ layer or company home never decides or overrides a machine's release channel
 
 ### Layer rules
 
+<!-- planned-change:voice-message-transcription -->
 | Key | Layer | Meaning owned by |
 | --- | --- | --- |
 | `schema_version` | each document | configuration |
@@ -328,6 +350,43 @@ layer or company home never decides or overrides a machine's release channel
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+<!-- change:voice-message-transcription -->
+| Key | Layer | Meaning owned by |
+| --- | --- | --- |
+| `schema_version` | each document | configuration |
+| `agents.<name>.git_author` | global only | commit composition |
+| `backup` (required `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`, `age_recipient`; optional `prefix`, `keep`, `time`) | global only | runner home backup |
+| `modules: {blueprint, todos, events, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint and events default off; core has no switch) | both (project overrides global; either overrides defaults) | each module |
+| `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
+| `events.watch: [{remote, ref}]` | project only | runner |
+| `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
+| `company` | company home only; equals the home folder's name | configuration |
+| `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
+| `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |
+| `connectors.<name>` (required non-blank `handle`, optional non-blank `purpose`, optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
+| `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
+| `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
+| `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
+| `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
+| `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
+| `llm.transcription` (under top-level `llm` map; the same fields and rules as `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
+| `ticks` | global only | the runner |
+| `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
+| `runner.notify` | global only | the runner |
+| `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
+| `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
+| `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
+| `runner.autostart` (mapping `{enabled, prep: {enabled, feature, change, bug, task}, work: {enabled, feature, change, bug, task}}`, every leaf boolean, no extra keys) | both; the project overrides | runner and work build-entry gate |
+| `project` | project only | docs and publication |
+| `requires` (modules the flavor needs) | project only | publication |
+| `board` (GitHub project `<owner>/<number>`; automatically set up and repaired with views) | project only | the `todos` module |
+| `github.apps` (App/bot public identities and protected private-key references), `github.project_app` (fallback App reference) | global only | work GitHub boundary; configuration stores and validates declarations |
+| `github.approvers` (GitHub logins) | project only | work |
+| `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
+| `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
+| `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+| `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+<!-- /planned-change:voice-message-transcription -->
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
