@@ -248,8 +248,11 @@ impl Event {
                 comment_key,
                 ..
             } => {
+                // Each co-review input piece `(project, pull_request, comment_key)` is
+                // delivered at most once across both live-reviewer and successor routes
+                // (`review-conversation`, "Each piece reaches the reviewer once").
                 return occurrence_id(&[
-                    self.name(),
+                    "runner.review_coreview_input",
                     project.as_str(),
                     &pull_request.to_string(),
                     comment_key.as_str(),
