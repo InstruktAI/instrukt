@@ -694,7 +694,14 @@ mod tests {
             vec![make_wake("pr_review:2", "t3:live")],
         );
         assert_eq!(reappended, 0);
-        assert_eq!(reconfirmed.len(), 1);
-        assert_eq!(reconfirmed[0].comment_key, "pr_review:2");
+        insta::assert_debug_snapshot!(reconfirmed, @r#"
+        [
+            ConfirmedCoreviewWake {
+                pull_request: 12,
+                surface_kind: PrReviews,
+                comment_key: "pr_review:2",
+            },
+        ]
+        "#);
     }
 }
