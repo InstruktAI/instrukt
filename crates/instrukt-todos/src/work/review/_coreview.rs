@@ -252,25 +252,81 @@ fn owner_actor_json(login: &str) -> String {
     json!({ "login": login }).to_string()
 }
 
+fn parse_comment_key(raw_key: &str) -> Result<CommentKey, ReviewError> {
+    CommentKey::parse(raw_key).ok_or_else(|| {
+        refused(format!(
+            "invalid `--comment` key `{raw_key}`; expected `issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`"
+        ))
+    })
+}
+
+struct CoreviewContext {
+    repository: String,
+    owner_approval_setting: bool,
+    configured_approvers: Vec<String>,
+    reviewer_bot: Bot,
+    reviewer_slug: String,
+    configured_app_logins: Vec<String>,
+}
+
+impl CoreviewContext {
+    fn load(
+        home: &Home,
+        project: &ReviewProject,
+        access: &GitHubAccess,
+    ) -> Result<Self, ReviewError> {
+        let config = Configuration::load(home, Some(&project.root))
+            .map_err(|err| refused(err.to_string()))?;
+        let repository = config
+            .github_repository()
+            .map_err(|err| refused(err.to_string()))?
+            .ok_or_else(|| refused("this project has no `github.repository` configured"))?
+            .to_owned();
+        let owner_approval_setting = config
+            .review_owner_approval()
+            .map_err(|err| refused(err.to_string()))?;
+        let configured_approvers = config
+            .github_approvers()
+            .map_err(|err| refused(err.to_string()))?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let reviewer_bot = access
+            .review_identities()
+            .map_err(|err| refused(err.to_string()))?
+            .reviewer;
+        let reviewer_slug = access
+            .author_app_slug(Some(REVIEW_ROLE))
+            .map_err(|err| refused(err.to_string()))?;
+        let configured_app_logins = access
+            .configured_app_logins()
+            .map_err(|err| refused(err.to_string()))?;
+        Ok(Self {
+            repository,
+            owner_approval_setting,
+            configured_approvers,
+            reviewer_bot,
+            reviewer_slug,
+            configured_app_logins,
+        })
+    }
+}
+
+fn parse_pull_commits(value: &Value) -> Option<(CommitSha, CommitSha)> {
+    let head = CommitSha::parse(value["head"]["sha"].as_str()?).ok()?;
+    let base = CommitSha::parse(value["base"]["sha"].as_str()?).ok()?;
+    Some((head, base))
+}
+
 fn fetch_pull_meta(gh: &GitHub, pull_request: u64) -> Result<PullMeta, ReviewError> {
-    let path = format!("/pulls/{pull_request}");
-    let value = gh.read(&path).map_err(|err| refused(err.to_string()))?;
-    let head = value["head"]["sha"]
-        .as_str()
-        .and_then(|s| CommitSha::parse(s).ok())
-        .ok_or_else(|| {
-            refused(format!(
-                "pull request #{pull_request} missing valid head SHA"
-            ))
-        })?;
-    let base = value["base"]["sha"]
-        .as_str()
-        .and_then(|s| CommitSha::parse(s).ok())
-        .ok_or_else(|| {
-            refused(format!(
-                "pull request #{pull_request} missing valid base SHA"
-            ))
-        })?;
+    let value = gh
+        .read(&format!("/pulls/{pull_request}"))
+        .map_err(|err| refused(err.to_string()))?;
+    let (head, base) = parse_pull_commits(&value).ok_or_else(|| {
+        refused(format!(
+            "pull request #{pull_request} missing valid head or base SHA"
+        ))
+    })?;
     let author_login = value["user"]["login"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -289,24 +345,13 @@ pub(crate) fn fetch_open_pull_commits(
     gh: &GitHub,
     pull_request: u64,
 ) -> Result<Option<(CommitSha, CommitSha)>, ReviewError> {
-    let path = format!("/pulls/{pull_request}");
-    let value = gh.read(&path).map_err(|err| refused(err.to_string()))?;
+    let value = gh
+        .read(&format!("/pulls/{pull_request}"))
+        .map_err(|err| refused(err.to_string()))?;
     if value["state"].as_str() != Some("open") {
         return Ok(None);
     }
-    let Some(head) = value["head"]["sha"]
-        .as_str()
-        .and_then(|s| CommitSha::parse(s).ok())
-    else {
-        return Ok(None);
-    };
-    let Some(base) = value["base"]["sha"]
-        .as_str()
-        .and_then(|s| CommitSha::parse(s).ok())
-    else {
-        return Ok(None);
-    };
-    Ok(Some((head, base)))
+    Ok(parse_pull_commits(&value))
 }
 
 fn decode_surface_item(
@@ -505,6 +550,45 @@ fn root_authored_by_reviewer(
 /// - is a native PR review (`CommentKey::PrReview`),
 /// - is an inline diff comment (`CommentKey::PrReviewComment` with no
 ///   `in_reply_to_id`, part of a PR review, or in a thread started by `reviewer_bot`).
+struct AddressedCheck<'a> {
+    gh: &'a GitHub,
+    reviewer_bot: &'a Bot,
+    reviewer_slug: &'a str,
+    key: CommentKey,
+    in_reply_to_id: Option<u64>,
+    pull_request_review_id: Option<u64>,
+    stripped_body: &'a str,
+    raw_items: &'a [Value],
+}
+
+fn addressed_to_reviewer(
+    check: &AddressedCheck<'_>,
+    root_cache: &mut BTreeMap<u64, bool>,
+) -> Result<bool, GitHubError> {
+    if mentions_handle(check.stripped_body, check.reviewer_slug) {
+        return Ok(true);
+    }
+    match check.key {
+        CommentKey::IssueComment(_) => Ok(false),
+        CommentKey::PrReview(_) => Ok(true),
+        CommentKey::PrReviewComment(_) => {
+            if check.in_reply_to_id.is_none() || check.pull_request_review_id.is_some() {
+                return Ok(true);
+            }
+            if let Some(root_id) = check.in_reply_to_id {
+                return root_authored_by_reviewer(
+                    check.gh,
+                    check.reviewer_bot,
+                    root_id,
+                    check.raw_items,
+                    root_cache,
+                );
+            }
+            Ok(false)
+        }
+    }
+}
+
 fn is_addressed_to_reviewer(
     gh: &GitHub,
     reviewer_bot: &Bot,
@@ -514,22 +598,19 @@ fn is_addressed_to_reviewer(
     raw_items: &[Value],
     root_cache: &mut BTreeMap<u64, bool>,
 ) -> Result<bool, GitHubError> {
-    if mentions_handle(stripped_body, reviewer_slug) {
-        return Ok(true);
-    }
-    match item.key {
-        CommentKey::IssueComment(_) => Ok(false),
-        CommentKey::PrReview(_) => Ok(true),
-        CommentKey::PrReviewComment(_) => {
-            if item.in_reply_to_id.is_none() || item.pull_request_review_id.is_some() {
-                return Ok(true);
-            }
-            if let Some(root_id) = item.in_reply_to_id {
-                return root_authored_by_reviewer(gh, reviewer_bot, root_id, raw_items, root_cache);
-            }
-            Ok(false)
-        }
-    }
+    addressed_to_reviewer(
+        &AddressedCheck {
+            gh,
+            reviewer_bot,
+            reviewer_slug,
+            key: item.key,
+            in_reply_to_id: item.in_reply_to_id,
+            pull_request_review_id: item.pull_request_review_id,
+            stripped_body,
+            raw_items,
+        },
+        root_cache,
+    )
 }
 
 fn is_fetched_addressed_to_reviewer(
@@ -539,23 +620,20 @@ fn is_fetched_addressed_to_reviewer(
     fetched: &FetchedComment,
     stripped_body: &str,
 ) -> Result<bool, GitHubError> {
-    if mentions_handle(stripped_body, reviewer_slug) {
-        return Ok(true);
-    }
-    match fetched.key {
-        CommentKey::IssueComment(_) => Ok(false),
-        CommentKey::PrReview(_) => Ok(true),
-        CommentKey::PrReviewComment(_) => {
-            if fetched.in_reply_to_id.is_none() || fetched.pull_request_review_id.is_some() {
-                return Ok(true);
-            }
-            if let Some(root_id) = fetched.in_reply_to_id {
-                let mut cache = BTreeMap::new();
-                return root_authored_by_reviewer(gh, reviewer_bot, root_id, &[], &mut cache);
-            }
-            Ok(false)
-        }
-    }
+    let mut cache = BTreeMap::new();
+    addressed_to_reviewer(
+        &AddressedCheck {
+            gh,
+            reviewer_bot,
+            reviewer_slug,
+            key: fetched.key,
+            in_reply_to_id: fetched.in_reply_to_id,
+            pull_request_review_id: fetched.pull_request_review_id,
+            stripped_body,
+            raw_items: &[],
+        },
+        &mut cache,
+    )
 }
 
 /// Public entry point for shared co-review observation using work's
@@ -571,43 +649,22 @@ pub fn observe_pull_coreview_for_project(
     if pulls.is_empty() {
         return Ok(CoreviewObservation::default());
     }
-    let config =
-        Configuration::load(home, Some(&project.root)).map_err(|err| refused(err.to_string()))?;
-    let repository = config
-        .github_repository()
-        .map_err(|err| refused(err.to_string()))?
-        .ok_or_else(|| refused("this project has no `github.repository` configured"))?;
-    let configured_approvers: Vec<String> = config
-        .github_approvers()
-        .unwrap_or_default()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let ctx = CoreviewContext::load(home, project, access)?;
     let project_bot = access
         .project_bot()
         .map_err(|err| refused(err.to_string()))?;
-    let reviewer_bot = access
-        .review_identities()
-        .map_err(|err| refused(err.to_string()))?
-        .reviewer;
-    let reviewer_slug = access
-        .author_app_slug(Some(REVIEW_ROLE))
-        .map_err(|err| refused(err.to_string()))?;
-    let configured_app_logins = access
-        .configured_app_logins()
-        .map_err(|err| refused(err.to_string()))?;
     let gh = access
-        .review_observe_client(repository, clock)
+        .review_observe_client(&ctx.repository, clock)
         .map_err(|err| refused(err.to_string()))?;
     observe_pull_coreview(&CoreviewObserveRequest {
         home,
         project: &project.slug,
         gh: &gh,
         project_bot: &project_bot,
-        reviewer_bot: &reviewer_bot,
-        reviewer_slug: &reviewer_slug,
-        configured_app_logins: &configured_app_logins,
-        configured_approvers: &configured_approvers,
+        reviewer_bot: &ctx.reviewer_bot,
+        reviewer_slug: &ctx.reviewer_slug,
+        configured_app_logins: &ctx.configured_app_logins,
+        configured_approvers: &ctx.configured_approvers,
         pulls,
         now,
     })
@@ -1287,33 +1344,9 @@ pub fn read_review_inputs(
     comment_key_raw: Option<&str>,
     clock: &dyn Fn() -> Timestamp,
 ) -> Result<ReviewReadResult, ReviewError> {
-    let config =
-        Configuration::load(home, Some(&project.root)).map_err(|err| refused(err.to_string()))?;
-    let repository = config
-        .github_repository()
-        .map_err(|err| refused(err.to_string()))?
-        .ok_or_else(|| refused("this project has no `github.repository` configured"))?;
-    let owner_approval_setting = config
-        .review_owner_approval()
-        .map_err(|err| refused(err.to_string()))?;
-    let configured_approvers: Vec<String> = config
-        .github_approvers()
-        .unwrap_or_default()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let reviewer_bot = access
-        .review_identities()
-        .map_err(|err| refused(err.to_string()))?
-        .reviewer;
-    let reviewer_slug = access
-        .author_app_slug(Some(REVIEW_ROLE))
-        .map_err(|err| refused(err.to_string()))?;
-    let configured_app_logins = access
-        .configured_app_logins()
-        .map_err(|err| refused(err.to_string()))?;
+    let ctx = CoreviewContext::load(home, project, access)?;
     let gh = access
-        .review_read_client(repository, clock)
+        .review_read_client(&ctx.repository, clock)
         .map_err(|err| refused(err.to_string()))?;
 
     let pr = fetch_pull_meta(&gh, pull_request)?;
@@ -1321,7 +1354,7 @@ pub fn read_review_inputs(
         home,
         &project.slug,
         pull_request,
-        owner_approval_setting,
+        ctx.owner_approval_setting,
     )?;
     let owner_approved_on_head = approved_heads.contains(&pr.head);
 
@@ -1330,7 +1363,7 @@ pub fn read_review_inputs(
     let screening_gate = access.gate().map_err(|err| refused(err.to_string()))?;
     let context_cx = ContextAssembly {
         gh: &gh,
-        configured_app_logins: &configured_app_logins,
+        configured_app_logins: &ctx.configured_app_logins,
         screening_admission: &screening_admission,
         screening_gate: &screening_gate,
     };
@@ -1338,19 +1371,15 @@ pub fn read_review_inputs(
     let mut items = Vec::new();
 
     if let Some(raw_key) = comment_key_raw {
-        let key = CommentKey::parse(raw_key).ok_or_else(|| {
-            refused(format!(
-                "invalid `--comment` key `{raw_key}`; expected `issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`"
-            ))
-        })?;
+        let key = parse_comment_key(raw_key)?;
         let fetched = gh
             .fetch_comment_by_key(key, None, Some(pull_request))
             .map_err(|err| refused(err.to_string()))?;
         let stripped_body = strip_html_comments(&fetched.body);
         let addressed = is_fetched_addressed_to_reviewer(
             &gh,
-            &reviewer_bot,
-            &reviewer_slug,
+            &ctx.reviewer_bot,
+            &ctx.reviewer_slug,
             &fetched,
             &stripped_body,
         )
@@ -1364,7 +1393,7 @@ pub fn read_review_inputs(
             .fetch_comment_writers(&fetched.node_id)
             .map_err(|err| refused(err.to_string()))?;
         ensure_roles(&gh, &writers, &mut role_cache).map_err(|err| refused(err.to_string()))?;
-        let owners_only = match classify_writers(&writers, &role_cache, &configured_approvers) {
+        let owners_only = match classify_writers(&writers, &role_cache, &ctx.configured_approvers) {
             WriterClass::TrustedCollaborator { owners_only } => owners_only,
             WriterClass::Bot => {
                 return Err(refused(format!(
@@ -1450,7 +1479,8 @@ pub fn read_review_inputs(
                 {
                     continue;
                 }
-                if configured_app_logins
+                if ctx
+                    .configured_app_logins
                     .iter()
                     .any(|login| login.eq_ignore_ascii_case(&raw.author_login))
                 {
@@ -1459,8 +1489,8 @@ pub fn read_review_inputs(
                 let stripped_body = strip_html_comments(&raw.body);
                 if !is_addressed_to_reviewer(
                     &gh,
-                    &reviewer_bot,
-                    &reviewer_slug,
+                    &ctx.reviewer_bot,
+                    &ctx.reviewer_slug,
                     &raw,
                     &stripped_body,
                     &fetched.raw_json,
@@ -1484,7 +1514,7 @@ pub fn read_review_inputs(
                 ensure_roles(&gh, &writers, &mut role_cache)
                     .map_err(|err| refused(err.to_string()))?;
                 let WriterClass::TrustedCollaborator { owners_only } =
-                    classify_writers(&writers, &role_cache, &configured_approvers)
+                    classify_writers(&writers, &role_cache, &ctx.configured_approvers)
                 else {
                     continue;
                 };
@@ -1678,14 +1708,9 @@ pub fn reply_review(
         ));
     }
 
-    let config =
-        Configuration::load(home, Some(&project.root)).map_err(|err| refused(err.to_string()))?;
-    let repository = config
-        .github_repository()
-        .map_err(|err| refused(err.to_string()))?
-        .ok_or_else(|| refused("this project has no `github.repository` configured"))?;
+    let ctx = CoreviewContext::load(home, project, access)?;
     let read_gh = access
-        .review_read_client(repository, clock)
+        .review_read_client(&ctx.repository, clock)
         .map_err(|err| refused(err.to_string()))?;
     let pr = fetch_pull_meta(&read_gh, request.pull_request)?;
 
@@ -1700,20 +1725,8 @@ pub fn reply_review(
         presence,
     })?;
 
-    let reviewer_bot = access
-        .review_identities()
-        .map_err(|err| refused(err.to_string()))?
-        .reviewer;
-    let reviewer_slug = access
-        .author_app_slug(Some(REVIEW_ROLE))
-        .map_err(|err| refused(err.to_string()))?;
-
     let target_comment = if let Some(raw_key) = request.comment.as_deref() {
-        let key = CommentKey::parse(raw_key).ok_or_else(|| {
-            refused(format!(
-                "invalid `--comment` key `{raw_key}`; expected `issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`"
-            ))
-        })?;
+        let key = parse_comment_key(raw_key)?;
         let fetched = read_gh
             .fetch_comment_by_key(key, None, Some(request.pull_request))
             .map_err(|err| refused(err.to_string()))?;
@@ -1725,8 +1738,8 @@ pub fn reply_review(
         let stripped = strip_html_comments(&fetched.body);
         if !is_fetched_addressed_to_reviewer(
             &read_gh,
-            &reviewer_bot,
-            &reviewer_slug,
+            &ctx.reviewer_bot,
+            &ctx.reviewer_slug,
             &fetched,
             &stripped,
         )
@@ -1743,7 +1756,7 @@ pub fn reply_review(
     };
 
     let reply_gh = access
-        .review_reply_client(repository, role.as_str(), clock)
+        .review_reply_client(&ctx.repository, role.as_str(), clock)
         .map_err(|err| refused(err.to_string()))?;
     let (posted, is_inline) = match target_comment.as_ref() {
         Some(fetched) if matches!(fetched.key, CommentKey::PrReviewComment(_)) => {
@@ -1780,8 +1793,8 @@ pub fn reply_review(
         .map(str::to_owned)
         .unwrap_or_else(|| {
             format!(
-                "https://github.com/{repository}/pull/{}#issuecomment-{comment_id}",
-                request.pull_request
+                "https://github.com/{}/pull/{}#issuecomment-{comment_id}",
+                ctx.repository, request.pull_request
             )
         });
 
@@ -1858,32 +1871,10 @@ pub fn record_owner_approval(
 
     match &request.mode {
         OwnerApproveMode::Comment(raw_key) => {
-            let key = CommentKey::parse(raw_key).ok_or_else(|| {
-                refused(format!(
-                    "invalid `--comment` key `{raw_key}`; expected `issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`"
-                ))
-            })?;
-            let config = Configuration::load(home, Some(&project.root))
-                .map_err(|err| refused(err.to_string()))?;
-            let repository = config
-                .github_repository()
-                .map_err(|err| refused(err.to_string()))?
-                .ok_or_else(|| refused("this project has no `github.repository` configured"))?;
-            let configured_approvers: Vec<String> = config
-                .github_approvers()
-                .unwrap_or_default()
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            let reviewer_bot = access
-                .review_identities()
-                .map_err(|err| refused(err.to_string()))?
-                .reviewer;
-            let reviewer_slug = access
-                .author_app_slug(Some(REVIEW_ROLE))
-                .map_err(|err| refused(err.to_string()))?;
+            let key = parse_comment_key(raw_key)?;
+            let ctx = CoreviewContext::load(home, project, access)?;
             let read_gh = access
-                .review_read_client(repository, clock)
+                .review_read_client(&ctx.repository, clock)
                 .map_err(|err| refused(err.to_string()))?;
 
             let pr = fetch_pull_meta(&read_gh, request.pull_request)?;
@@ -1899,8 +1890,8 @@ pub fn record_owner_approval(
             }
             if !is_fetched_addressed_to_reviewer(
                 &read_gh,
-                &reviewer_bot,
-                &reviewer_slug,
+                &ctx.reviewer_bot,
+                &ctx.reviewer_slug,
                 &fetched,
                 &stripped,
             )
@@ -1923,7 +1914,7 @@ pub fn record_owner_approval(
             let mut role_cache = BTreeMap::new();
             ensure_roles(&read_gh, &writers, &mut role_cache)
                 .map_err(|err| refused(err.to_string()))?;
-            match classify_writers(&writers, &role_cache, &configured_approvers) {
+            match classify_writers(&writers, &role_cache, &ctx.configured_approvers) {
                 WriterClass::TrustedCollaborator { owners_only: true } => {}
                 WriterClass::TrustedCollaborator { owners_only: false } => {
                     return Err(refused(format!(
