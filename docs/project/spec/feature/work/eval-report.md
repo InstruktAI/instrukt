@@ -14,16 +14,26 @@ or opt-out setting. Reporting is an on-demand view of that evidence.
 
 ### Evidence source
 
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 `instrukt eval report` produces HTML from the work record of each computer the
 report covers. The report uses recorded evidence rather than a separate eval
 log. There is only something to evaluate where
 work passes through the record.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+`instrukt eval report` produces HTML from the work record, governed activity
+(`project/instrukt/spec/feature/work/governed-activity`) and runtime activity
+(`project/instrukt/spec/feature/work/runtime-activity`) of each computer the
+report covers. The report uses recorded evidence rather than a separate eval
+log. Delivery outcomes exist only where work passes through the record;
+behavior measures exist wherever agents act.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 `--since <date>` selects the history range. `--out <path>` selects the HTML
 destination, defaulting to the current project’s
 `.instrukt/eval/index.html`. With no recorded work, the report says
 so.
 
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 One report covers every project known to the publication state of each
 contributing computer, grouped by project, with the current project first. A
 project recorded on several computers under the same project slug is one
@@ -32,6 +42,19 @@ from that computer's own work record; the report reads nothing from GitHub,
 from an agent runtime's own state or from history. Beyond `--since` and
 `--out`, the report takes only the computers to narrow it to, named by their
 instrukt computer identities.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+One report covers every project known to the publication state of each
+contributing computer, grouped by project, with the current project first,
+and each company whose governed or runtime activity a contributing computer
+holds, grouped by company. A
+project recorded on several computers under the same project slug is one
+project in the report. Each computer's part of a project's record is read
+from that computer's own work record, governed activity and runtime activity;
+the report reads nothing from GitHub, from an agent runtime's own store or
+from history. Beyond `--since` and
+`--out`, the report takes only the computers to narrow it to, named by their
+instrukt computer identities.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 Model identity, version and eval fingerprint come from the stamps owned by
 `project/instrukt/spec/feature/work/stamps`. Report generation does not
@@ -80,6 +103,15 @@ separate logging service.
   rounds that end `needs_work` are not counted again here.
 - **Human intervention:** stamps marked `human_involved`, human approvals,
   change requests, and acts whose actor is a person or a GitHub actor.
+
+<!-- planned:domain-event-ledger-and-behavioral-evals -->
+- **Behavior:** governed actions taken, the share of sessions with runtime
+  activity in which no governed action preceded their first runtime act, and
+  the refusal and failure rates of governed actions, per model, as
+  `project/instrukt/spec/feature/work/eval-query` defines them for its
+  `summary` lens. A computer or runtime without runtime activity is a
+  limitation of the measures that need it, never a zero.
+<!-- /planned:domain-event-ledger-and-behavioral-evals -->
 
 ### Computers in a report
 
@@ -178,6 +210,16 @@ written from the answers it has.
   Then the report is still written from the computers that answered
   And it names the offline computer, with when it was last seen, as a limitation of the comparison
 ```
+
+<!-- planned:domain-event-ledger-and-behavioral-evals -->
+### UC-ER3: Compare agent behavior beside delivery outcomes
+
+```gherkin
+  Given a developer's agents worked across two process fingerprints on a runtime that offers behavioral activity
+  When they request an evaluation report
+  Then each window shows, beside its delivery outcomes and per model, the governed actions taken, the share of sessions acting before any governed step and the refusal rate
+```
+<!-- /planned:domain-event-ledger-and-behavioral-evals -->
 
 ## See Also
 - [project/instrukt/spec/domain/work](../../domain/work.md)
