@@ -190,13 +190,18 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     )
     .unwrap();
     let before = filesystem(&env.instrukt_home());
-    let project_before = std::fs::read(first.path().join("instrukt.yaml")).unwrap();
+    let checkout_files = || {
+        [&first, &second].map(|repo| {
+            (
+                repo.read("instrukt.yaml"),
+                filesystem(&repo.path().join(".git/hooks")),
+            )
+        })
+    };
+    let checkouts_before = checkout_files();
     let report = status(&env, first.path());
     assert_eq!(before, filesystem(&env.instrukt_home()));
-    assert_eq!(
-        project_before,
-        std::fs::read(first.path().join("instrukt.yaml")).unwrap()
-    );
+    assert_eq!(checkouts_before, checkout_files());
     assert_eq!(report["instrukt"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(report["machine"]["configured"], true);
     insta::assert_json_snapshot!(report["runtime"]["selected"], @r#""t3""#);
@@ -251,21 +256,26 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     );
     assert_eq!(report["projects"].as_array().unwrap().len(), 1);
     assert_eq!(report["projects"][0]["commit"], second.head());
-    assert_eq!(
-        report["runtime"]["agent_instructions"]["instances"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        report["runtime"]["agent_instructions"]["instances"][0]["outcome"],
-        "file_present"
-    );
-    assert_eq!(
-        report["runtime"]["agent_instructions"]["instances"][1]["reason"],
+    let delivery: Vec<_> = report["runtime"]["agent_instructions"]["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| (&target["instance"], &target["outcome"], &target["reason"]))
+        .collect();
+    insta::assert_json_snapshot!(delivery, @r#"
+    [
+      [
+        "codex",
+        "file_present",
+        null
+      ],
+      [
+        "muse",
+        "not_delivered",
         "mechanism_unestablished"
-    );
+      ]
+    ]
+    "#);
 }
 
 fn filesystem(
