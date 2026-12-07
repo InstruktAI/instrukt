@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 51);
+    assert_eq!(current, 52);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,13 +359,18 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 through v49, v50, and v51: a pre-v49
+    // Golden forward migration from v48 through v49, v50, v51, and v52: a pre-v49
     // reader refuses with `instrukt install`, and the upgrade boundary runs the
-    // full chain through schema v51 (also dropping retired conversation tables).
+    // full chain through schema v52 (dropping retired conversation tables and
+    // creating the co-review tables).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS conversation_turns;
+        "DROP TABLE IF EXISTS review_gates;
+         DROP TABLE IF EXISTS review_owner_approvals;
+         DROP TABLE IF EXISTS review_pull_heads;
+         DROP TABLE IF EXISTS review_input_cursors;
+         DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
          CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
@@ -403,7 +408,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        51
+        52
     );
     assert_eq!(
         db.query_row(
@@ -511,7 +516,11 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS conversation_turns;
+        "DROP TABLE IF EXISTS review_gates;
+         DROP TABLE IF EXISTS review_owner_approvals;
+         DROP TABLE IF EXISTS review_pull_heads;
+         DROP TABLE IF EXISTS review_input_cursors;
+         DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
          CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
@@ -563,7 +572,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        51
+        52
     );
     for retired in [
         "conversation_messages",
