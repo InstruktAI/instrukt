@@ -476,6 +476,40 @@ mod tests {
         assert_eq!(scan.anonymous.len(), 1);
     }
 
+    fn inventory(extra: &str, body: &str) -> Inventory {
+        let corpus = Corpus::from_sources(
+            Some(crate::ids::ProjectSlug::parse("demo").unwrap()),
+            None,
+            [crate::docs::SourceFile {
+                path: "docs/project/spec/feature/things/thing.md".into(),
+                text: format!("---\ndescription: A thing.\n{extra}---\n\n# Thing\n\n{body}"),
+            }],
+        );
+        Inventory::read(&corpus)
+    }
+
+    #[test]
+    fn a_whole_pending_file_claims_each_use_case_for_its_delivering_todo() {
+        let inventory = inventory(
+            "delivered_by: [other-work]\n",
+            "#### UC-TH1: first\n\n```gherkin\nWhen x\n```\n\n#### UC-TH2: second\n\n```gherkin\nWhen y\n```\n",
+        );
+        assert_eq!(inventory.use_cases().len(), 2);
+        for case in inventory.use_cases() {
+            assert_eq!(case.claim(), &Claim::Held(slug("other-work")));
+        }
+    }
+
+    #[test]
+    fn a_marker_around_only_an_inheriting_scenario_does_not_claim_its_use_case() {
+        let inventory = inventory(
+            "",
+            "#### UC-TH1: goal\n\n```gherkin\n<!-- planned:other-work -->\nScenario: the goal\n  Given a thing\n  When it is used\n  Then it works\n<!-- /planned:other-work -->\n```\n",
+        );
+        assert_eq!(inventory.use_cases().len(), 1);
+        assert_eq!(inventory.use_cases()[0].claim(), &Claim::Unclaimed);
+    }
+
     fn slug(text: &str) -> TodoSlug {
         TodoSlug::parse(text).unwrap()
     }
