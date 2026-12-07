@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: "work::redact(&format!(\"{capability_refusal}---\\n{claim_refusal}\"))"
+---
+instrukt: role `builder` (focused) cannot perform assignment-write on todo attempt (parser) with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
+---
+instrukt: `parser` is claimed elsewhere; only the claim holder or the bound execution of an unassigned task claim releases it
