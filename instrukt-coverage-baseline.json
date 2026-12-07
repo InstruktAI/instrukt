@@ -20,9 +20,6 @@
       "UC-IF32": 5,
       "UC-IF8": 3
     },
-    "project/instrukt/spec/feature/runner/module-installation": {
-      "UC-MI8": 4
-    },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {
       "UC-PED3": 3,
       "UC-PED6": 2,
