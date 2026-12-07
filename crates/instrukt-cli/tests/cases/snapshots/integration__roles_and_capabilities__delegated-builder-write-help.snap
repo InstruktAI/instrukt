@@ -1,0 +1,18 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: 'lines.join("\n")'
+---
+Append a version to an artifact; a write that changes nothing records none
+
+Usage: instrukt todo artifacts write <SLUG> <NAME> <CONTENT>
+
+Arguments:
+  <SLUG>
+  <NAME>
+  <CONTENT>
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+Action: artifact-write · scope: own. Object claims, phase and writer constraints apply.

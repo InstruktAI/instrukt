@@ -189,29 +189,14 @@ fn a_delegated_builder_can_inspect_and_record_its_work_without_releasing_another
             .assert()
     };
     let help = run(&["todo", "--help"]).success();
-    let shown = String::from_utf8_lossy(&help.get_output().stdout);
-    assert!(
-        shown
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some("artifacts")),
-        "{shown}"
-    );
-    assert!(
-        !shown
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some("attempt")),
-        "{shown}"
+    insta::assert_snapshot!(
+        "delegated-builder-todo-help",
+        String::from_utf8_lossy(&help.get_output().stdout)
     );
     let help = run(&["todo", "artifacts", "write", "--help"]).success();
-    let shown = String::from_utf8_lossy(&help.get_output().stdout);
-    assert!(
-        shown.contains("Action: artifact-write · scope: own"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("Object claims, phase and writer constraints apply."),
-        "{shown}"
-    );
+    let leaf_help = String::from_utf8_lossy(&help.get_output().stdout);
+    let lines: Vec<_> = leaf_help.lines().map(str::trim_end).collect();
+    insta::assert_snapshot!("delegated-builder-write-help", lines.join("\n"));
     run(&[
         "todo",
         "artifacts",
@@ -221,31 +206,19 @@ fn a_delegated_builder_can_inspect_and_record_its_work_without_releasing_another
         "Build evidence.",
     ])
     .success();
-    assert_eq!(
-        crew.todo(["artifacts", "read", "parser", "build-findings"])
-            .trim(),
-        "Build evidence."
-    );
+    insta::assert_snapshot!(crew.todo(["artifacts", "read", "parser", "build-findings"]), @"Build evidence.");
     let before = crew.todo(["show", "parser", "--json"]);
     let refused = run(&[
         "todo", "attempt", "parser", "--role", "verifier", "--brief", "Verify.",
     ])
     .failure();
-    let err = String::from_utf8_lossy(&refused.get_output().stderr);
-    assert!(
-        err.contains("role `builder` (focused) cannot perform assignment-write"),
-        "{err}"
-    );
-    assert!(
-        err.contains("return the required action to the dispatcher"),
-        "{err}"
-    );
+    let capability_refusal = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
     assert_eq!(crew.todo(["show", "parser", "--json"]), before);
     let refused = run(&["todo", "update", "parser", "--unclaim"]).failure();
-    let err = String::from_utf8_lossy(&refused.get_output().stderr);
-    assert!(
-        err.contains("claimed elsewhere; only the claim holder"),
-        "{err}"
+    let claim_refusal = String::from_utf8_lossy(&refused.get_output().stderr);
+    insta::assert_snapshot!(
+        "delegated-builder-refusals",
+        work::redact(&format!("{capability_refusal}---\n{claim_refusal}"))
     );
     assert_eq!(crew.todo(["show", "parser", "--json"]), before);
 }
