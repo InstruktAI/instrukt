@@ -71,11 +71,6 @@ all three supported targets (`aarch64-apple-darwin`,
 
 ### Platforms
 
-<!-- planned-change:arm64-release-glibc-baseline -->
-Linux releases statically link musl and carry no ELF interpreter or shared-library
-dependencies. The published Linux archive names retain their original GNU target
-labels so installed versions can discover and verify their updates.
-<!-- change:arm64-release-glibc-baseline -->
 Linux x86-64 releases statically link musl and carry no ELF interpreter or
 shared-library dependencies, retaining the `x86_64-unknown-linux-gnu` archive
 label so installed versions can discover and verify their updates. Linux ARM64
@@ -83,7 +78,6 @@ releases dynamically link GNU/glibc against a Debian 12-compatible (glibc 2.36)
 baseline under the `aarch64-unknown-linux-gnu` archive label; release packaging
 rejects unexpected symbol-version floor increases and verifies the packaged
 executable in a Debian 12 runtime environment before publication.
-<!-- /planned-change:arm64-release-glibc-baseline -->
 
 | `uname -s` / `uname -m` | Target |
 | --- | --- |
