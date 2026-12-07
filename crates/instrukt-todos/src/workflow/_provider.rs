@@ -845,10 +845,46 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
             && ledger.current(artifact_names::PRD_REVIEW_FINDINGS) == Some(report)
     });
     let awaiting_pr_owner = evidence.owner_gate.as_ref().is_some_and(|gate| {
-        gate.owner_gated
-            && current_build_verdict(evidence).is_some_and(|(verdict, target, _)| {
-                verdict == BuildVerdict::Approve && !gate.approved_heads.contains(target)
+        if !gate.owner_gated || current_finalize_ready(evidence).is_some() {
+            return false;
+        }
+        let empty_writers = BTreeSet::new();
+        let current_approved_build = evidence
+            .stamps
+            .iter()
+            .rev()
+            .find_map(|s| match &s.fact {
+                StampFact::BuildVerdict {
+                    verdict,
+                    target,
+                    report,
+                } => Some(Some((s, *verdict, target, report))),
+                StampFact::BuildComplete { .. } | StampFact::Kickback { .. } => Some(None),
+                _ => None,
             })
+            .flatten()
+            .filter(|(stamp, verdict, _, report)| {
+                *verdict == BuildVerdict::Approve
+                    && ledger.current(artifact_names::REVIEW_FINDINGS) == Some(*report)
+                    && is_independent_reviewer(evidence, &stamp.actor, &empty_writers)
+            });
+        let Some((_, _, target, _)) = current_approved_build else {
+            return false;
+        };
+        if gate.approved_heads.contains(target) {
+            return false;
+        }
+        let disposition_fresh = evidence
+            .stamps
+            .iter()
+            .rev()
+            .find_map(|s| match &s.fact {
+                StampFact::VerificationDisposition { .. } => Some(true),
+                StampFact::BuildComplete { .. } | StampFact::Kickback { .. } => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        disposition_fresh && handoff_disposition(evidence, target, &empty_writers).is_ok()
     });
     eligible_prd
         && needs(
@@ -2064,45 +2100,136 @@ mod tests {
     #[test]
     fn waiting_for_human_approval_reflects_owner_gated_pr_approval_state() {
         let head = sha('a');
-        let mut evidence = todo(TodoKind::Bug).build();
+        let review_stamp =
+            |verdict, report: &str, actor: &str, seq: u64| crate::evidence::StampRecord {
+                source_comment_key: None,
+                fact: StampFact::BuildVerdict {
+                    verdict,
+                    target: head.clone(),
+                    report: digest(report),
+                },
+                at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+                actor: Actor::Session(session(actor)),
+                model: None,
+                eval_fingerprint: None,
+                role: Some(RoleName::parse("build-reviewer").unwrap()),
+                human_involved: None,
+                sequence: seq,
+                model_provenance: Default::default(),
+            };
+        let verify_stamp =
+            |disposition, report: &str, actor: &str, seq: u64| crate::evidence::StampRecord {
+                source_comment_key: None,
+                fact: StampFact::VerificationDisposition {
+                    disposition,
+                    commit: head.clone(),
+                    report: digest(report),
+                    follow_up: None,
+                },
+                at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+                actor: Actor::Session(session(actor)),
+                model: None,
+                eval_fingerprint: None,
+                role: Some(RoleName::parse("verifier").unwrap()),
+                human_involved: None,
+                sequence: seq,
+                model_provenance: Default::default(),
+            };
+
+        let mut evidence = todo(TodoKind::Bug)
+            .claimed()
+            .artifact(artifact_names::REVIEW_FINDINGS, "findings-v1")
+            .artifact(artifact_names::VERIFICATION_FINDINGS, "verify-v1")
+            .build();
         evidence.owner_gate = Some(crate::evidence::PullRequestOwnerGate {
             owner_gated: true,
             approved_heads: std::collections::BTreeSet::new(),
         });
         assert!(!waiting_for_human_approval(&evidence));
 
-        // Approved build verdict on unapproved owner-gated head -> waits for human.
-        evidence.stamps.push(phase_stamp(
-            StampFact::BuildVerdict {
-                verdict: BuildVerdict::Approve,
-                target: head.clone(),
-                report: digest("findings"),
-            },
+        // Build review approval alone (before verification) must NOT wait on owner.
+        evidence.stamps.push(review_stamp(
+            BuildVerdict::Approve,
+            "findings-v1",
+            "rev-1",
             1,
         ));
-        assert!(waiting_for_human_approval(&evidence));
+        assert!(!waiting_for_human_approval(&evidence));
 
-        // Revised changes_requested -> no longer waiting on owner.
-        evidence.stamps.push(phase_stamp(
-            StampFact::BuildVerdict {
-                verdict: BuildVerdict::ChangesRequested,
-                target: head.clone(),
-                report: digest("findings-v2"),
-            },
+        // Non-handoff verification disposition (Fail) must NOT wait on owner.
+        evidence.stamps.push(verify_stamp(
+            VerificationDisposition::Fail,
+            "verify-v1",
+            "ver-1",
             2,
         ));
         assert!(!waiting_for_human_approval(&evidence));
 
-        // Re-approved, then owner approves head -> no longer waiting on owner.
-        evidence.stamps.push(phase_stamp(
-            StampFact::BuildVerdict {
-                verdict: BuildVerdict::Approve,
-                target: head.clone(),
-                report: digest("findings-v3"),
-            },
+        // Self-verified Pass by claim holder ("orchestrator") must NOT wait on owner.
+        evidence.stamps.push(verify_stamp(
+            VerificationDisposition::Pass,
+            "verify-v1",
+            "orchestrator",
             3,
         ));
+        assert!(!waiting_for_human_approval(&evidence));
+
+        // Independent Pass on exact head with current findings -> waits on owner.
+        evidence.stamps.push(verify_stamp(
+            VerificationDisposition::Pass,
+            "verify-v1",
+            "ver-1",
+            4,
+        ));
         assert!(waiting_for_human_approval(&evidence));
+
+        // Stale review-findings digest clears owner wait.
+        let mut stale_review = evidence.clone();
+        stale_review
+            .artifacts
+            .iter_mut()
+            .find(|a| a.name.as_str() == artifact_names::REVIEW_FINDINGS)
+            .unwrap()
+            .versions
+            .push(crate::evidence::ArtifactVersion {
+                digest: digest("findings-v2"),
+                writer: Actor::Session(session("rev-1")),
+                created: jiff::Timestamp::from_second(1_800_000_050).unwrap(),
+                derived_from: Vec::new(),
+                sequence: 5,
+                grounding: Default::default(),
+            });
+        assert!(!waiting_for_human_approval(&stale_review));
+
+        // Later BuildComplete clears owner wait.
+        let mut rebuilt = evidence.clone();
+        rebuilt.stamps.push(phase_stamp(
+            StampFact::BuildComplete { head: head.clone() },
+            6,
+        ));
+        assert!(!waiting_for_human_approval(&rebuilt));
+
+        // Already finalized todo must NOT show waiting on owner.
+        let mut finalized = evidence.clone();
+        finalized.stamps.push(phase_stamp(
+            StampFact::FinalizeReady {
+                commit: head.clone(),
+            },
+            6,
+        ));
+        assert!(!waiting_for_human_approval(&finalized));
+
+        // Revised changes_requested clears owner wait.
+        let mut revised = evidence.clone();
+        revised.stamps.push(review_stamp(
+            BuildVerdict::ChangesRequested,
+            "findings-v1",
+            "rev-1",
+            6,
+        ));
+        assert!(!waiting_for_human_approval(&revised));
+
+        // Owner approval on exact head clears owner wait.
         evidence
             .owner_gate
             .as_mut()
