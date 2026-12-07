@@ -113,7 +113,11 @@ impl Receiver {
             "webhook receiver readiness",
             Duration::from_secs(15),
             || {
-                if receiver.child.try_wait().unwrap().is_some() {
+                if let Some(status) = receiver.child.try_wait().unwrap() {
+                    assert!(
+                        !status.success(),
+                        "receiver exited successfully before listening"
+                    );
                     let mut error = String::new();
                     receiver
                         .child
