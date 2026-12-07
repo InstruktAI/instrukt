@@ -66,12 +66,7 @@ fn a_folders_schema_shows_each_section_with_what_imposes_it_and_a_skeleton() {
 #[test]
 fn a_position_root_shows_the_schema_of_every_type() {
     let env = TestEnv::new();
-    let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
-        .write(
-            "docs/project/schema.yaml",
-            "spec/feature:\n  required: [Use cases]\n",
-        );
+    let repo = project(&env);
     let run = instrukt(&env, &repo, &["docs", "schema", "docs/project"]);
     assert!(run.success, "{}", run.err);
     insta::assert_snapshot!("position_root", run.out);
@@ -111,7 +106,7 @@ fn a_folder_schema_requires_its_added_sections_without_weakening_inherited_rules
     repo.write("docs/project/spec/feature/billing.md", &spec(&[]))
         .write("docs/project/spec/feature/payments/refunds.md", &spec(&[]))
         .write("docs/project/spec/feature/payments/charges.md", &spec(&["Use cases", "Examples"]))
-        .write("docs/project/spec/domain/ledger.md", &spec(&[]))
+        .write("docs/project/spec/domain/ledger.md", &spec(&["Examples"]))
         .write(
             "docs/project/index.yaml",
             "listed: [project/demo/spec/feature/billing, project/demo/spec/feature/payments/refunds, project/demo/spec/feature/payments/charges, project/demo/spec/domain/ledger]\n",

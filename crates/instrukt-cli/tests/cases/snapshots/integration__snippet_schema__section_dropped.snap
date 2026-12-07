@@ -4,5 +4,6 @@ expression: run.out
 ---
 docs/project/schema.yaml: schema-section-dropped: spec/feature/legacy: optional Canonical fields, required by instrukt root rules
 docs/project/schema.yaml: schema-section-dropped: spec/feature/legacy: optional Use cases, required by docs/project/schema.yaml spec/feature
+docs/project/spec/domain/ledger.md: structure-section-unknown: Examples, outside the schema of docs/project/spec/domain; see `instrukt docs schema docs/project/spec/domain`
 docs/project/spec/feature/billing.md: structure-section-missing: Use cases, required by docs/project/schema.yaml spec/feature
 docs/project/spec/feature/payments/refunds.md: structure-section-missing: Use cases, required by docs/project/schema.yaml spec/feature
