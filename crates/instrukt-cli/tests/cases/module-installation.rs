@@ -776,6 +776,12 @@ impl ReceiverHealth {
         Self::with_response(env, 401)
     }
     fn with_response(env: &TestEnv, code: u16) -> Self {
+        Self::serve(env, code == 401, code)
+    }
+    fn with_probe_and_response(env: &TestEnv, code: u16) -> Self {
+        Self::serve(env, true, code)
+    }
+    fn serve(env: &TestEnv, answer_launch_probe: bool, code: u16) -> Self {
         let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -786,7 +792,7 @@ impl ReceiverHealth {
             while !stopping.load(std::sync::atomic::Ordering::Acquire) {
                 match reader.recv() {
                     Ok(request) => {
-                        if request.url() == "/_instrukt/receiver" && code == 401 {
+                        if request.url() == "/_instrukt/receiver" && answer_launch_probe {
                             use sha2::{Digest, Sha256};
                             let bytes =
                                 std::fs::read(home.join(format!("state/receiver/{port}.json")))
@@ -3877,4 +3883,78 @@ fn provisioning_an_existing_consumer_applies_changed_settings() {
         (changed.config.ack_wait, changed.ack_floor.stream_sequence),
         (Duration::from_secs(45), 1)
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI14
+#[test]
+fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sources() {
+    use instrukt_runner::transport::EventScope;
+
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let global = env.instrukt_home().join("instrukt.yaml");
+    let base = format!(
+        "schema_version: {}\nmodules: {{history: false}}\n{}",
+        instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+        env.nats_declaration()
+    );
+    std::fs::write(&global, &base).unwrap();
+    // Record this computer's machine-id on a clean receive-only ingress with no
+    // adopted projects, no company homes, and no webhook sources anywhere.
+    let machine = "0123456789abcdef";
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/machine-id"),
+        format!("{machine}\n"),
+    )
+    .unwrap();
+    env.set_env("INSTRUKT_DEVELOPMENT", "1");
+    let receiver = crate::fixtures::webhooks::Receiver::start_sign_in_only_ingress(
+        &env,
+        machine,
+        "1111111111111111",
+    );
+    env.set_env("SERVICE_PID", &receiver.pid().to_string());
+
+    env.run(env.home(), ["install"]).success();
+    let unit = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name(&format!("ai.instrukt.webhooks-{}.plist", receiver.port())))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name(&format!("instrukt-webhooks-{}.socket", receiver.port())))
+    };
+    assert!(unit.is_file());
+    env.run(env.home(), ["install", "--check"]).success();
+
+    // The health probe issued no sign-in entry and published no event.
+    assert_eq!(env.nats_cluster_events(), 0);
+    let cluster = nats_endpoints(&env).endpoint(EventScope::Cluster).unwrap();
+    assert!(cluster.stream_info("INSTRUKT_SIGN_IN").unwrap().is_none());
+
+    // The installed receiver serves sign-in returns on GET without a webhook source.
+    let (status, _) = receiver.request(
+        "GET",
+        "/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef",
+        b"",
+        &[],
+    );
+    assert_eq!(status, 200);
+
+    // A non-sign-in listener returning a bare 405 without the sign-in handler's
+    // refusal must still be rejected by receiver health.
+    drop(receiver);
+    let impostor = ReceiverHealth::with_probe_and_response(&env, 405);
+    env.set_env("SERVICE_PID", &std::process::id().to_string());
+    std::fs::write(
+        &global,
+        format!(
+            "{base}ingress: {{computer: '{machine}', reactions: '1111111111111111', port: {}, url: 'http://127.0.0.1:{}'}}\n",
+            impostor.port, impostor.port
+        ),
+    )
+    .unwrap();
+    env.run(env.home(), ["install"]).failure();
 }
