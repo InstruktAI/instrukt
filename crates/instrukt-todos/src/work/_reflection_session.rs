@@ -62,6 +62,10 @@ pub(super) struct ReflectionSession<'w> {
     /// Co-review waking-surface state held in memory until runner confirms or
     /// defers PR co-review wakes.
     pub(super) pending_coreview_surfaces: Vec<super::review::_coreview::PendingCoreviewSurface>,
+    /// Reflected todo PR numbers observed open on GitHub during this pass.
+    observed_open_todo_pulls: BTreeSet<u64>,
+    /// Reflected todo PR numbers observed closed or merged on GitHub during this pass.
+    observed_closed_todo_pulls: BTreeSet<u64>,
 }
 
 impl<'w> ReflectionSession<'w> {
@@ -85,6 +89,8 @@ impl<'w> ReflectionSession<'w> {
             defer_on_hold: HashSet::new(),
             pending_surface_watermarks: Vec::new(),
             pending_coreview_surfaces: Vec::new(),
+            observed_open_todo_pulls: BTreeSet::new(),
+            observed_closed_todo_pulls: BTreeSet::new(),
         })
     }
 
@@ -188,6 +194,8 @@ impl<'w> ReflectionSession<'w> {
 
     fn pull_coreview_inbound(&mut self, live: &[usize]) -> Vec<PendingCoreviewWake> {
         self.pending_coreview_surfaces.clear();
+        self.observed_open_todo_pulls.clear();
+        self.observed_closed_todo_pulls.clear();
         let Some(Remote::Client { gh, down: None }) = &self.remote else {
             return Vec::new();
         };
@@ -200,8 +208,14 @@ impl<'w> ReflectionSession<'w> {
             };
             let (head, base) =
                 match super::review::_coreview::fetch_open_pull_commits(gh, pull_number) {
-                    Ok(Some(commits)) => commits,
-                    Ok(None) => continue,
+                    Ok(Some(commits)) => {
+                        self.observed_open_todo_pulls.insert(pull_number);
+                        commits
+                    }
+                    Ok(None) => {
+                        self.observed_closed_todo_pulls.insert(pull_number);
+                        continue;
+                    }
                     Err(error) => {
                         tracing::warn!(
                             event = "todo_coreview_pull_meta_failed",
@@ -385,6 +399,41 @@ impl<'w> ReflectionSession<'w> {
     /// under `reflection.lock`, returning the pass report.
     pub(super) fn finish(mut self) -> Result<ReflectionReport, WorkError> {
         self.flush_pass()?;
+        // Todo-only projects (`review.automatic = false`) never run
+        // `review::publish`, so their reflection pass executes co-review
+        // pruning and aged commit-history retirement here strictly outside
+        // `reflection.lock`. Projects with `review.automatic = true` delegate
+        // full-repository co-review lifecycle maintenance to `review::publish`.
+        match self.session.config.review_automatic() {
+            Ok(false) => {
+                let review_project = super::review::project(
+                    self.session.project.slug.clone(),
+                    &self.session.project.root,
+                );
+                if let Err(error) = super::review::maintain_coreview_lifecycle(
+                    self.session.home(),
+                    &review_project,
+                    &self.observed_open_todo_pulls,
+                    &self.observed_closed_todo_pulls,
+                    self.session.now,
+                ) {
+                    tracing::warn!(
+                        event = "todo_coreview_lifecycle_failed",
+                        project = %self.session.project.slug,
+                        error = %error
+                    );
+                }
+            }
+            Ok(true) => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_config_unreadable",
+                    project = %self.session.project.slug,
+                    stage = "review_automatic",
+                    error = %error
+                );
+            }
+        }
         if let Some(cause) = &self.board_setup_failure {
             return Err(WorkError::refused(format!(
                 "cockpit setup pending: {cause}"

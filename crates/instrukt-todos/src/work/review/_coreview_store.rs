@@ -713,6 +713,47 @@ pub(crate) fn prune_contained_and_closed(
     Ok(())
 }
 
+/// Commits referenced by co-review tables whose timestamps aged past `cutoff`.
+fn aged_coreview_commits(
+    conn: &Connection,
+    project: &ProjectSlug,
+    cutoff: Timestamp,
+) -> Result<Vec<CommitSha>, ReviewError> {
+    let cutoff = cutoff.to_string();
+    let mut stmt = conn.prepare(
+        "SELECT head_commit FROM review_owner_approvals WHERE project = ?1 AND recorded_at < ?2
+         UNION SELECT head_commit FROM review_gates WHERE project = ?1 AND involved_at < ?2
+         UNION SELECT head_commit FROM review_pull_heads WHERE project = ?1 AND observed_at < ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![project.as_str(), cutoff], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.iter()
+        .map(|sha| CommitSha::parse(sha).map_err(|_| ReviewError::Record("commit".into())))
+        .collect()
+}
+
+/// Prunes co-review pull-head associations and owner gates whose commits have
+/// reached the canonical branch, prunes `review_input_cursors` and `coreview:*`
+/// validators for closed or merged pull requests, and retires aged co-review
+/// commit history past the retention window (`state-database`).
+///
+/// Runs all Git ancestry queries outside `state/writer.lock`, then commits
+/// table prunes and retirement in one short WAL transaction. Invoked by both
+/// automatic-review publication passes (`review.automatic = true`) and
+/// todo-only reflection passes (`review.automatic = false`).
+pub fn maintain_coreview_lifecycle(
+    home: &Home,
+    project: &super::ReviewProject,
+    open_pulls: &BTreeSet<u64>,
+    closed_pulls: &BTreeSet<u64>,
+    now: Timestamp,
+) -> Result<(), ReviewError> {
+    maintain_coreview_lifecycle_inner(home, project, open_pulls, closed_pulls, Some(now))
+}
+
 /// Prunes co-review pull-head associations and owner gates whose commits have
 /// reached the canonical branch, plus `review_input_cursors` and `coreview:*`
 /// validators for closed or merged pull requests (`state-database`).
@@ -724,12 +765,27 @@ pub fn prune_coreview_state(
     project: &super::ReviewProject,
     open_pulls: &BTreeSet<u64>,
 ) -> Result<(), ReviewError> {
+    maintain_coreview_lifecycle_inner(home, project, open_pulls, &BTreeSet::new(), None)
+}
+
+fn maintain_coreview_lifecycle_inner(
+    home: &Home,
+    project: &super::ReviewProject,
+    open_pulls: &BTreeSet<u64>,
+    closed_pulls: &BTreeSet<u64>,
+    retire_at: Option<Timestamp>,
+) -> Result<(), ReviewError> {
     let Some(conn) = _store::reader(home)? else {
         return Ok(());
     };
     let pull_heads = load_pull_heads(&conn, &project.slug)?;
     let gates = load_gates(&conn, &project.slug)?;
     let active_todo_pulls = active_todo_pulls(&conn, &project.slug)?;
+    let cutoff = retire_at.map(super::retention_cutoff);
+    let aged_commits = match cutoff {
+        Some(cutoff) => aged_coreview_commits(&conn, &project.slug, cutoff)?,
+        None => Vec::new(),
+    };
     drop(conn);
 
     let mut unique_heads: BTreeSet<CommitSha> =
@@ -737,7 +793,8 @@ pub fn prune_coreview_state(
     unique_heads.extend(gates.iter().map(|g| g.head_commit.clone()));
 
     let mut contained_set: BTreeSet<CommitSha> = BTreeSet::new();
-    if !unique_heads.is_empty() {
+    let mut aged = _store::Aged::default();
+    if !unique_heads.is_empty() || !aged_commits.is_empty() {
         match project.canonical() {
             Ok(canonical) => {
                 for head in &unique_heads {
@@ -767,6 +824,48 @@ pub fn prune_coreview_state(
                         }
                     }
                 }
+                for commit in &aged_commits {
+                    match project.holds(commit) {
+                        Ok(false) => {
+                            aged.unreached.push((project.slug.clone(), commit.clone()));
+                        }
+                        Ok(true) => match project.contains(commit.as_str(), &canonical) {
+                            Ok(true) => {
+                                aged.contained.push((project.slug.clone(), commit.clone()));
+                            }
+                            Ok(false) => match project.reached(commit) {
+                                Ok(false) => {
+                                    aged.unreached.push((project.slug.clone(), commit.clone()));
+                                }
+                                Ok(true) => {}
+                                Err(error) => {
+                                    tracing::warn!(
+                                        event = "coreview_retire_ancestry_failed",
+                                        project = %project.slug,
+                                        head = %commit,
+                                        error = %error
+                                    );
+                                }
+                            },
+                            Err(error) => {
+                                tracing::warn!(
+                                    event = "coreview_retire_ancestry_failed",
+                                    project = %project.slug,
+                                    head = %commit,
+                                    error = %error
+                                );
+                            }
+                        },
+                        Err(error) => {
+                            tracing::warn!(
+                                event = "coreview_retire_ancestry_failed",
+                                project = %project.slug,
+                                head = %commit,
+                                error = %error
+                            );
+                        }
+                    }
+                }
             }
             Err(error) => {
                 tracing::warn!(
@@ -779,7 +878,11 @@ pub fn prune_coreview_state(
     }
 
     let mut keep_pulls: BTreeSet<u64> = BTreeSet::new();
-    for pr in open_pulls.iter().copied().chain(active_todo_pulls) {
+    for pr in open_pulls.iter().copied().chain(
+        active_todo_pulls
+            .into_iter()
+            .filter(|pr| !closed_pulls.contains(pr)),
+    ) {
         let pr_heads: Vec<&CommitSha> = pull_heads
             .iter()
             .filter(|h| h.pull_request == pr)
@@ -794,7 +897,15 @@ pub fn prune_coreview_state(
 
     let contained_heads: Vec<CommitSha> = contained_set.into_iter().collect();
     let mut db = _store::open(home)?;
-    db.write(|tx| prune_contained_and_closed(tx, &project.slug, &contained_heads, &keep_pulls))?;
+    db.write(|tx| {
+        prune_contained_and_closed(tx, &project.slug, &contained_heads, &keep_pulls)?;
+        if let Some(cutoff) = cutoff
+            && (!aged.contained.is_empty() || !aged.unreached.is_empty())
+        {
+            retire_commit_history(tx, cutoff, &aged)?;
+        }
+        Ok::<_, ReviewError>(())
+    })?;
     drop(db);
 
     let keep_validator_keys: BTreeSet<String> = keep_pulls

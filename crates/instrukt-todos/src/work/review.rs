@@ -31,7 +31,7 @@ pub use _coreview::{
 };
 pub use _coreview_store::{
     GateCause, OwnerApprovalRecord, OwnerApprovalSourceKind, PullHeadRecord, ReviewGateRecord,
-    head_lacks_owner_approval, prune_coreview_state,
+    head_lacks_owner_approval, maintain_coreview_lifecycle, prune_coreview_state,
 };
 pub use _moment::Moment;
 #[cfg(test)]
@@ -544,7 +544,7 @@ fn handed_off(head: &CommitSha, export: &str) -> ReviewError {
 
 /// The cutoff before which history is retired: the work record's recovery
 /// window.
-fn retention_cutoff(now: Timestamp) -> Timestamp {
+pub(super) fn retention_cutoff(now: Timestamp) -> Timestamp {
     now.checked_sub(super::_session::RECOVERY_WINDOW)
         .unwrap_or(Timestamp::MIN)
 }
@@ -1116,7 +1116,7 @@ fn publish(
     let keep_pulls: BTreeSet<u64> = eligible.iter().map(|(number, _)| *number).collect();
     publication.prune_validators(&keep_commits, &keep_pulls);
     let review_project = self::project(project_ref.slug.clone(), &project_ref.root);
-    prune_coreview_state(home, &review_project, &keep_pulls)?;
+    maintain_coreview_lifecycle(home, &review_project, &keep_pulls, &BTreeSet::new(), now)?;
     Ok(recognised_commits)
 }
 
