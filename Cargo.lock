@@ -2224,14 +2224,17 @@ dependencies = [
  "instrukt-runner",
  "instrukt-runtime",
  "jiff 0.2.39",
+ "reqwest",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "tiny_http",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -3580,6 +3583,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
