@@ -1,5 +1,5 @@
 ---
-source_sha256: fe3be423355dc07317fa732bc7eaa8709ff8e446d2d7a9f95b782c747579e0a6
+source_sha256: a3e0e3f945d3b6f2730bb3115fb972e0f8df95266f13ea59d81180c8513baf60
 model: gemini-4-neon
 ---
 - adopted project with `modules.todos` = `true` (default): integrator only writer of main; all other authoring/commits in exclusive placements below.
@@ -22,7 +22,7 @@ model: gemini-4-neon
 - MUST commit through `instrukt repo commit`; stages nothing, stage with `git add` first.
 - MUST when human intends full commit inspect entire change set then commit full working tree as-is, no selective scope, clear meaningful intent-based message.
 - MUST commit functional code/tests in worktree first; author routes every commit by cost of wrong change: independent review | recorded exemption with basis (mutually exclusive); `instrukt repo commit` asks choice, or if deciding to exempt after committing record via `instrukt review exempt`.
-- MUST request independent review for consequence author cannot establish alone: new/changed logic, state/data shape, inter-component contract, concurrency, security, governed snippet's agent directions; live check/branch removal changes logic and owes review. For ad-hoc worktree commits, authoring session picks `commit-reviewer` from `instrukt agents list`, delegates native child sub-thread with shared workspace isolation on coordinates-only assignment (`general/procedure/repository-authoring`), and awaits native completion and recorded verdict (`instrukt review record`) regardless who shaped intent.
+- MUST request independent review for consequence author cannot establish alone: new/changed logic, state/data shape, inter-component contract, concurrency, security, governed snippet's agent directions (goes to review whoever shaped it -- shaping intent does not establish effect on rest of system); live check/branch removal changes logic and owes review; ad-hoc worktree commits owing review route independent review before handoff under `general/procedure/repository-authoring`.
 - MUST otherwise record exemption and ask no reviewer: dead code/files/obsolete snippet removal, merge already-reviewed work, validation/mechanical repair, rename/move incl. snippet relocation, doc curation unchanged semantics and no expanded ambient set (demote `index.yaml` `expanded` to `listed`, remove `index.yaml` entry or `activation_trigger`, reorder index entries, wire `Required reads` outside every `expanded` or `agents` closure, structural validity via `instrukt docs validate`), formatting, wording/prompt prose with presentation effect; presentation wording judged by owner while writing incl. human-shaped already reviewed there.
 - NEVER route review by touched paths or human ratification; review = technical stewardship; mechanical changes need green CI only.
 - author-decided routing = listed in general baseline, on demand | procedure required reads; no extra checkpoint gate beyond commit choice.

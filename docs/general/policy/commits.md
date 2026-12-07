@@ -134,11 +134,9 @@ All Committizen types are allowed.
   recorded with `instrukt review exempt`. Review is owed when the change carries a consequence its author cannot
   establish alone: new or changed logic, a state or data shape, a contract
   between components, concurrency, security, or what a governed snippet
-  directs other agents to do. For ad-hoc worktree commits, the authoring session
-  picks `commit-reviewer` from `instrukt agents list`, delegates it as its own
-  native child sub-thread with shared workspace isolation on a coordinates-only
-  assignment (`general/procedure/repository-authoring`), and waits for native
-  completion and the recorded verdict (`instrukt review record`). Every other commit owes no review: the
+  directs other agents to do. For ad-hoc worktree commits that owe review, the
+  authoring session routes independent review before handoff under
+  `general/procedure/repository-authoring`. Every other commit owes no review: the
   author asks no reviewer and records the exemption with its basis instead. That covers removal of dead code, files, or obsolete snippets, a merge of work already reviewed where it was written, a
   validation or mechanical repair, a rename or move (including snippet relocation),
   documentation curation that leaves rule semantics unchanged and does not expand any ambient set (demoting an `index.yaml` entry from `expanded` to `listed`, removing an `index.yaml` entry or `activation_trigger`, reordering index entries, or wiring `Required reads` on snippets outside every `expanded` or `agents` closure, where `instrukt docs validate` checks structural validity),
