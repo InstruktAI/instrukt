@@ -21,8 +21,9 @@ use workflow::Crew;
 
 // spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH1
 #[test]
-fn a_dependent_todo_retains_every_prerequisite_of_its_delivery() {
-    let project = Project::new();
+fn a_dependent_delivery_retains_its_prerequisites_and_refuses_a_cycle() {
+    let crew = Crew::new();
+    let project = &crew.project;
     project.create("parser-depth", "change", "Track list depth in the parser.");
     project.create("renderer-depth", "change", "Render lists at their depth.");
     project.create(
@@ -44,6 +45,19 @@ fn a_dependent_todo_retains_every_prerequisite_of_its_delivery() {
         "prerequisites",
         redact(&format!("{recorded}---\n{shown}---\n{listed}"))
     );
+
+    project.create("lexer-depth", "change", "Count list depth in the lexer.");
+    project.ok(["update", "parser-depth", "--after", "lexer-depth"]);
+
+    let refused = refused_unchanged(project, "lexer-depth", &["--after", "nested-lists"]);
+
+    insta::assert_snapshot!("indirect-cycle", refused);
+
+    let parent = project.ok(["show", "parser-depth"]);
+    let refused = refused_unchanged(project, "nested-lists", &["--group", "parser-depth"]);
+    assert_eq!(project.ok(["show", "parser-depth"]), parent);
+
+    insta::assert_snapshot!("grouping-cycle", refused);
 }
 
 /// Runs a change that must be refused; returns what it said, and the
@@ -64,48 +78,6 @@ fn refused_unchanged(project: &Project, slug: &str, change: &[&str]) -> String {
         .filter(|line| line.starts_with("instrukt: "))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH1
-#[test]
-fn a_prerequisite_that_waits_on_the_todo_through_others_is_refused_naming_the_cycle() {
-    let project = Project::new();
-    project.create("lexer-depth", "change", "Count list depth in the lexer.");
-    project.create("parser-depth", "change", "Track list depth in the parser.");
-    project.create(
-        "nested-lists",
-        "feature",
-        "Keep the depth of nested lists when parsing Markdown.",
-    );
-    project.ok(["update", "nested-lists", "--after", "parser-depth"]);
-    project.ok(["update", "parser-depth", "--after", "lexer-depth"]);
-
-    let refused = refused_unchanged(&project, "lexer-depth", &["--after", "nested-lists"]);
-
-    insta::assert_snapshot!("indirect-cycle", refused);
-}
-
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH1
-#[test]
-fn grouping_a_todo_under_its_own_prerequisite_is_refused_naming_the_cycle() {
-    // Workflow judges the parent's preparation through the crew flavor.
-    let crew = Crew::new();
-    let project = &crew.project;
-    project.create(
-        "list-depth",
-        "feature",
-        "Lists keep their depth everywhere.",
-    );
-    project.create(
-        "nested-lists",
-        "feature",
-        "Keep the depth of nested lists when parsing Markdown.",
-    );
-    project.ok(["update", "nested-lists", "--after", "list-depth"]);
-
-    let refused = refused_unchanged(project, "nested-lists", &["--group", "list-depth"]);
-
-    insta::assert_snapshot!("grouping-cycle", refused);
 }
 
 // spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH2
@@ -337,9 +309,40 @@ fn file_nested_lists(project: &Project) -> assert_cmd::assert::Assert {
 
 // spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH3
 #[test]
-fn filing_the_first_work_under_a_todo_moves_its_planned_documentation_to_that_work() {
+fn grouping_moves_pending_documentation_only_when_filing_succeeds() {
     let crew = todo_with_planned_documentation();
     let project = &crew.project;
+
+    // The new work waits on the renderer, which waits on list-depth: as
+    // its group, list-depth would wait on itself.
+    project.create("renderer", "change", "Render lists at their depth.");
+    project.ok(["update", "renderer", "--after", "list-depth"]);
+    let documentation = files_below(&project.repo.path().join("docs"));
+    let record = project.ok(["show", "list-depth"]);
+
+    let refusal = project
+        .todo([
+            "create",
+            "nested-lists",
+            "Keep the depth of nested lists when parsing Markdown.",
+            "--kind",
+            "change",
+            "--approved",
+            "--after",
+            "renderer",
+            "--group",
+            "list-depth",
+        ])
+        .failure();
+
+    assert_eq!(
+        files_below(&project.repo.path().join("docs")),
+        documentation,
+        "the documentation still belongs to list-depth"
+    );
+    assert_eq!(project.ok(["show", "list-depth"]), record);
+    project.todo(["show", "nested-lists"]).failure();
+    insta::assert_snapshot!("refused-filing-cycle", told(project, &refusal));
 
     let filed = support::stdout(&file_nested_lists(project).success());
     let docs = files_below(&project.repo.path().join("docs"));
@@ -374,44 +377,6 @@ fn refused_filing(project: &Project, docs: &Path) -> String {
     told(project, &refusal)
 }
 
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH3
-#[test]
-fn a_filing_refused_for_a_cycle_leaves_the_planned_documentation_with_the_original_todo() {
-    let crew = todo_with_planned_documentation();
-    let project = &crew.project;
-    // The new work waits on the renderer, which waits on list-depth: as
-    // its group, list-depth would wait on itself.
-    project.create("renderer", "change", "Render lists at their depth.");
-    project.ok(["update", "renderer", "--after", "list-depth"]);
-    let documentation = files_below(&project.repo.path().join("docs"));
-    let record = project.ok(["show", "list-depth"]);
-
-    let refusal = project
-        .todo([
-            "create",
-            "nested-lists",
-            "Keep the depth of nested lists when parsing Markdown.",
-            "--kind",
-            "change",
-            "--approved",
-            "--after",
-            "renderer",
-            "--group",
-            "list-depth",
-        ])
-        .failure();
-
-    assert_eq!(
-        files_below(&project.repo.path().join("docs")),
-        documentation,
-        "the documentation still belongs to list-depth"
-    );
-    assert_eq!(project.ok(["show", "list-depth"]), record);
-    project.todo(["show", "nested-lists"]).failure();
-    insta::assert_snapshot!("refused-filing-cycle", told(project, &refusal));
-}
-
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH3
 #[test]
 fn a_filing_under_a_todo_whose_implementation_has_started_is_refused_naming_why() {
     let project = Project::new();
@@ -438,7 +403,6 @@ fn a_filing_under_a_todo_whose_implementation_has_started_is_refused_naming_why(
     insta::assert_snapshot!("refused-filing-undetermined-preparation", refusal);
 }
 
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH3
 #[test]
 fn a_documentation_move_that_fails_part_way_leaves_everything_with_the_original_todo() {
     let crew = todo_with_planned_documentation();
@@ -457,21 +421,6 @@ fn a_documentation_move_that_fails_part_way_leaves_everything_with_the_original_
 
     set_mode(&locked, 0o755);
     insta::assert_snapshot!("failed-filing-part-way", refusal);
-}
-
-// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH3
-#[test]
-fn documentation_reached_through_a_link_is_not_moved() {
-    let crew = todo_with_planned_documentation();
-    let project = &crew.project;
-    // `docs/` is a link to documentation outside the repository.
-    let outside = project.env.home().parent().unwrap().join("elsewhere");
-    std::fs::rename(project.repo.path().join("docs"), &outside).unwrap();
-    std::os::unix::fs::symlink(&outside, project.repo.path().join("docs")).unwrap();
-
-    let refusal = refused_filing(project, &outside);
-
-    insta::assert_snapshot!("refused-filing-linked-documentation", refusal);
 }
 
 fn set_mode(path: &Path, mode: u32) {

@@ -1,0 +1,532 @@
+//! Provider-neutral message attachment classification, bounded post-admission
+//! audio preparation, and member-envelope body composition
+//! (`project/instrukt/spec/feature/company/message-attachments`).
+use instrukt_connector::{Attachment, AttachmentFetchError, Connector};
+use instrukt_core::config::LlmAdmission;
+use instrukt_outside::Wait;
+
+use super::_envelopes::control_field;
+use super::_transcribe::{AudioInput, TranscribeError, Transcriber};
+
+/// Maximum audio attachment size (bytes) accepted for transcription (25 MB).
+pub(super) const MAX_TRANSCRIPTION_AUDIO_BYTES: usize = 25_000_000;
+
+/// Whether a normalized media type routes to speech-to-text transcription.
+/// Only `audio/*` routes to transcription; `video/*` and all other types stay
+/// non-audio files named by name and type.
+pub(super) fn is_audio_media_type(media_type: &str) -> bool {
+    let trimmed = media_type.trim();
+    trimmed
+        .get(..6)
+        .is_some_and(|head| head.eq_ignore_ascii_case("audio/"))
+}
+
+/// Prepared attachment ready to render inside the member envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PreparedAttachment {
+    Transcribed {
+        name: String,
+        media_type: String,
+        transcript: String,
+    },
+    Untranscribable {
+        name: String,
+        media_type: String,
+    },
+    Named {
+        name: String,
+        media_type: String,
+    },
+}
+
+/// Transient failure while fetching or transcribing an audio attachment; rides
+/// the conversation consumer's bounded JetStream redelivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AttachmentPrepUnavailable {
+    pub cause: String,
+    pub wait: Option<Wait>,
+}
+
+/// Prepare every attachment on an admitted message in message order:
+/// - Non-audio files are named without fetching.
+/// - Audio files check `llm.transcription` admission and upfront size bounds
+///   before fetching, then stream in memory under `MAX_TRANSCRIPTION_AUDIO_BYTES`
+///   into `transcriber` and drop the audio bytes immediately afterwards.
+pub(super) async fn prepare_attachments(
+    connector: &dyn Connector,
+    transcriber: &dyn Transcriber,
+    transcription_admission: &LlmAdmission,
+    conversation: &str,
+    message: &str,
+    attachments: &[Attachment],
+) -> Result<Vec<PreparedAttachment>, AttachmentPrepUnavailable> {
+    let mut prepared = Vec::with_capacity(attachments.len());
+    for attachment in attachments {
+        if !is_audio_media_type(&attachment.media_type) {
+            prepared.push(PreparedAttachment::Named {
+                name: attachment.name.clone(),
+                media_type: attachment.media_type.clone(),
+            });
+            continue;
+        }
+        let LlmAdmission::Admitted(endpoint) = transcription_admission else {
+            prepared.push(PreparedAttachment::Untranscribable {
+                name: attachment.name.clone(),
+                media_type: attachment.media_type.clone(),
+            });
+            continue;
+        };
+        if attachment
+            .size
+            .is_some_and(|size| size > MAX_TRANSCRIPTION_AUDIO_BYTES as u64)
+        {
+            prepared.push(PreparedAttachment::Untranscribable {
+                name: attachment.name.clone(),
+                media_type: attachment.media_type.clone(),
+            });
+            continue;
+        }
+        let fetched = match connector
+            .fetch_attachment(
+                conversation,
+                message,
+                attachment,
+                MAX_TRANSCRIPTION_AUDIO_BYTES,
+            )
+            .await
+        {
+            Ok(fetched) => fetched,
+            Err(AttachmentFetchError::TooLarge | AttachmentFetchError::NotPermitted) => {
+                prepared.push(PreparedAttachment::Untranscribable {
+                    name: attachment.name.clone(),
+                    media_type: attachment.media_type.clone(),
+                });
+                continue;
+            }
+            Err(AttachmentFetchError::Unavailable(error)) => {
+                return Err(AttachmentPrepUnavailable {
+                    cause: error.cause,
+                    wait: error.wait,
+                });
+            }
+        };
+        let audio = AudioInput {
+            bytes: fetched.bytes,
+            filename: fetched.name.unwrap_or_else(|| attachment.name.clone()),
+            media_type: fetched
+                .media_type
+                .filter(|ct| is_audio_media_type(ct))
+                .unwrap_or_else(|| attachment.media_type.clone()),
+        };
+        match transcriber.transcribe(endpoint, audio).await {
+            Ok(transcript) => prepared.push(PreparedAttachment::Transcribed {
+                name: attachment.name.clone(),
+                media_type: attachment.media_type.clone(),
+                transcript,
+            }),
+            Err(TranscribeError::CannotTranscribe { .. }) => {
+                prepared.push(PreparedAttachment::Untranscribable {
+                    name: attachment.name.clone(),
+                    media_type: attachment.media_type.clone(),
+                });
+            }
+            Err(TranscribeError::Unavailable { cause, wait }) => {
+                return Err(AttachmentPrepUnavailable { cause, wait });
+            }
+        }
+    }
+    Ok(prepared)
+}
+
+/// Compose the body inside `[Member (...)]` from typed text and prepared
+/// attachments in message order. When `attachments` is empty, returns
+/// `typed_text` verbatim.
+pub(super) fn compose_member_body(typed_text: &str, attachments: &[PreparedAttachment]) -> String {
+    if attachments.is_empty() {
+        return typed_text.to_owned();
+    }
+    let mut parts = Vec::with_capacity(attachments.len() + usize::from(!typed_text.is_empty()));
+    if !typed_text.is_empty() {
+        parts.push(typed_text.to_owned());
+    }
+    for attachment in attachments {
+        match attachment {
+            PreparedAttachment::Transcribed {
+                name,
+                media_type,
+                transcript,
+            } => {
+                let (safe_name, safe_type) = safe_metadata(name, media_type);
+                parts.push(format!(
+                    "Voice message ({safe_name}, {safe_type} — transcribed speech):\n{transcript}"
+                ));
+            }
+            PreparedAttachment::Untranscribable { name, media_type } => {
+                let (safe_name, safe_type) = safe_metadata(name, media_type);
+                parts.push(format!(
+                    "Voice message ({safe_name}, {safe_type}): could not be transcribed."
+                ));
+            }
+            PreparedAttachment::Named { name, media_type } => {
+                let (safe_name, safe_type) = safe_metadata(name, media_type);
+                parts.push(format!("Attached file: {safe_name} ({safe_type})"));
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
+fn safe_metadata(name: &str, media_type: &str) -> (String, String) {
+    let safe_name = control_field(name);
+    let safe_type = control_field(media_type);
+    (
+        if safe_name.is_empty() {
+            "file".to_owned()
+        } else {
+            safe_name
+        },
+        if safe_type.is_empty() {
+            "application/octet-stream".to_owned()
+        } else {
+            safe_type
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use instrukt_connector::{
+        Admission, Attachment, AttachmentFetchError, Captured, Connector, ConnectorError,
+        FetchedAttachment, Inbox, Limits, Place, Status,
+    };
+    use instrukt_core::config::{LlmAdmission, LlmEndpointConfig};
+    use tokio::sync::watch;
+
+    use super::{
+        MAX_TRANSCRIPTION_AUDIO_BYTES, PreparedAttachment, compose_member_body,
+        is_audio_media_type, prepare_attachments,
+    };
+    use crate::conversations::_transcribe::{AudioInput, TranscribeError, Transcriber};
+
+    struct StubConnector {
+        fetches: AtomicUsize,
+        replies: Mutex<VecDeque<Result<FetchedAttachment, AttachmentFetchError>>>,
+    }
+
+    impl StubConnector {
+        fn new(replies: Vec<Result<FetchedAttachment, AttachmentFetchError>>) -> Self {
+            Self {
+                fetches: AtomicUsize::new(0),
+                replies: Mutex::new(VecDeque::from(replies)),
+            }
+        }
+
+        fn fetch_count(&self) -> usize {
+            self.fetches.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl Connector for StubConnector {
+        fn limits(&self) -> Limits {
+            Limits {
+                message_chars: 1000,
+                working_refresh: None,
+            }
+        }
+        async fn listen(
+            &self,
+            _: Arc<dyn Inbox>,
+            _: watch::Receiver<bool>,
+        ) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn admit(&self, _: &str) -> Admission {
+            Admission::NotOwn
+        }
+        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
+            Ok(Captured {
+                display: None,
+                text: text.to_owned(),
+                accompanying: Default::default(),
+            })
+        }
+        async fn answer(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
+            Ok(Default::default())
+        }
+        async fn turn_away(
+            &self,
+            _: &str,
+            _: instrukt_connector::RefusalReason,
+        ) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        fn place(&self, c: &str, m: &str) -> Place {
+            Place(c.into(), m.into())
+        }
+        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn fetch_attachment(
+            &self,
+            _: &str,
+            _: &str,
+            _: &Attachment,
+            _: usize,
+        ) -> Result<FetchedAttachment, AttachmentFetchError> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Err(AttachmentFetchError::NotPermitted))
+        }
+    }
+
+    struct StubTranscriber {
+        calls: AtomicUsize,
+        replies: Mutex<VecDeque<Result<String, TranscribeError>>>,
+    }
+
+    impl StubTranscriber {
+        fn new(replies: Vec<Result<String, TranscribeError>>) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                replies: Mutex::new(VecDeque::from(replies)),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl Transcriber for StubTranscriber {
+        async fn transcribe(
+            &self,
+            _: &LlmEndpointConfig,
+            _: AudioInput,
+        ) -> Result<String, TranscribeError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.replies.lock().unwrap().pop_front().unwrap_or(Err(
+                TranscribeError::CannotTranscribe {
+                    detail: "unexpected",
+                },
+            ))
+        }
+    }
+
+    fn admitted() -> LlmAdmission {
+        LlmAdmission::Admitted(Box::new(LlmEndpointConfig {
+            url: url::Url::parse("http://127.0.0.1:8000/v1").unwrap(),
+            model: "whisper".into(),
+            api_key: None,
+            timeout: Duration::from_secs(30),
+        }))
+    }
+
+    #[test]
+    fn audio_media_type_classification_excludes_video() {
+        assert!(is_audio_media_type("audio/mp4"));
+        assert!(is_audio_media_type("  AUDIO/WEBM "));
+        assert!(!is_audio_media_type("video/mp4"));
+        assert!(!is_audio_media_type("application/pdf"));
+    }
+
+    #[tokio::test]
+    async fn unconfigured_withheld_oversized_and_non_audio_make_zero_fetches() {
+        let connector = StubConnector::new(vec![]);
+        let transcriber = StubTranscriber::new(vec![]);
+        let audio_att = Attachment {
+            id: "F1".into(),
+            name: "clip.m4a".into(),
+            media_type: "audio/mp4".into(),
+            size: Some(128),
+            locator: None,
+        };
+        let video_att = Attachment {
+            id: "F2".into(),
+            name: "demo.mp4".into(),
+            media_type: "video/mp4".into(),
+            size: Some(128),
+            locator: None,
+        };
+        let oversized_att = Attachment {
+            id: "F3".into(),
+            name: "huge.m4a".into(),
+            media_type: "audio/mp4".into(),
+            size: Some((MAX_TRANSCRIPTION_AUDIO_BYTES + 1) as u64),
+            locator: None,
+        };
+
+        // Unconfigured skips fetch for audio and names video.
+        let unconf = prepare_attachments(
+            &connector,
+            &transcriber,
+            &LlmAdmission::Unconfigured,
+            "D1",
+            "1.0",
+            &[audio_att.clone(), video_att.clone()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unconf,
+            vec![
+                PreparedAttachment::Untranscribable {
+                    name: "clip.m4a".into(),
+                    media_type: "audio/mp4".into(),
+                },
+                PreparedAttachment::Named {
+                    name: "demo.mp4".into(),
+                    media_type: "video/mp4".into(),
+                },
+            ]
+        );
+
+        // Withheld skips fetch for audio.
+        let withheld = prepare_attachments(
+            &connector,
+            &transcriber,
+            &LlmAdmission::Withheld(vec![]),
+            "D1",
+            "1.0",
+            &[audio_att],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            withheld,
+            vec![PreparedAttachment::Untranscribable {
+                name: "clip.m4a".into(),
+                media_type: "audio/mp4".into(),
+            }]
+        );
+
+        // Oversized skips fetch even when admitted.
+        let oversized = prepare_attachments(
+            &connector,
+            &transcriber,
+            &admitted(),
+            "D1",
+            "1.0",
+            &[oversized_att],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            oversized,
+            vec![PreparedAttachment::Untranscribable {
+                name: "huge.m4a".into(),
+                media_type: "audio/mp4".into(),
+            }]
+        );
+        assert_eq!(connector.fetch_count(), 0);
+        assert_eq!(transcriber.call_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn prepare_attachments_preserves_order_and_surfaces_transient_errors() {
+        let connector = StubConnector::new(vec![
+            Ok(FetchedAttachment {
+                bytes: b"clip1".to_vec(),
+                media_type: Some("audio/mp4".into()),
+                name: Some("first.m4a".into()),
+            }),
+            Ok(FetchedAttachment {
+                bytes: b"clip2".to_vec(),
+                media_type: Some("audio/webm".into()),
+                name: Some("second.webm".into()),
+            }),
+        ]);
+        let transcriber = StubTranscriber::new(vec![
+            Ok("First voice note.".into()),
+            Ok("Second voice note.".into()),
+        ]);
+        let prepared = prepare_attachments(
+            &connector,
+            &transcriber,
+            &admitted(),
+            "D1",
+            "1.0",
+            &[
+                Attachment {
+                    id: "F1".into(),
+                    name: "first.m4a".into(),
+                    media_type: "audio/mp4".into(),
+                    size: Some(5),
+                    locator: None,
+                },
+                Attachment {
+                    id: "F2".into(),
+                    name: "notes.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    size: Some(100),
+                    locator: None,
+                },
+                Attachment {
+                    id: "F3".into(),
+                    name: "second.webm".into(),
+                    media_type: "audio/webm".into(),
+                    size: Some(5),
+                    locator: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        let body = compose_member_body("Typed context.", &prepared);
+        let file_only = compose_member_body(
+            "",
+            &[PreparedAttachment::Named {
+                name: "invoice.pdf".into(),
+                media_type: "application/pdf".into(),
+            }],
+        );
+        insta::assert_snapshot!("composed-member-body", format!("{body}\n---\n{file_only}"));
+
+        // Transient transcription error propagates as Err.
+        let c2 = StubConnector::new(vec![Ok(FetchedAttachment {
+            bytes: b"clip".to_vec(),
+            media_type: None,
+            name: None,
+        })]);
+        let t2 = StubTranscriber::new(vec![Err(TranscribeError::Unavailable {
+            cause: "HTTP 503".into(),
+            wait: None,
+        })]);
+        let err = prepare_attachments(
+            &c2,
+            &t2,
+            &admitted(),
+            "D1",
+            "1.0",
+            &[Attachment {
+                id: "F4".into(),
+                name: "v.m4a".into(),
+                media_type: "audio/mp4".into(),
+                size: Some(4),
+                locator: None,
+            }],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.cause, "HTTP 503");
+    }
+}

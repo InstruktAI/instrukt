@@ -37,6 +37,23 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
     shown(env, &assert.get_output().stderr)
 }
 
+#[test]
+fn public_app_configuration_does_not_resolve_private_keys() {
+    let env = TestEnv::new();
+    let github = common::github::FakeGitHub::start();
+    github.configure(&env);
+    let repo = env.git_repo("demo");
+    let config = env
+        .instrukt(repo.path())
+        .env("TEST_APP_KEY", "must-not-expand")
+        .args(["config", "get", "github.apps", "--json"])
+        .assert()
+        .success();
+    let public: serde_json::Value = serde_json::from_slice(&config.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!("public-app-configuration", public);
+    assert!(github.requests().is_empty());
+}
+
 const MACHINE: &str = "schema_version: 13\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
@@ -50,23 +67,30 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let own = project(
         &env,
         "own",
-        "schema_version: 8\nproject: own\nblueprint:\n  engine: graphify\nmodules:\n  todos: false\n",
+        "schema_version: 8\nproject: own\nblueprint:\n  engine: graphify\n",
     );
     let other = project(&env, "other", "schema_version: 8\nproject: other\n");
 
     let read = |repo: &Repo, args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     insta::assert_snapshot!(read(&own, &["config", "get", "blueprint.engine"]), @"graphify");
-    insta::assert_snapshot!(read(&own, &["config", "get", "modules.todos"]), @"false");
     insta::assert_snapshot!(read(&other, &["config", "get", "blueprint.engine"]), @"machine-engine");
-    insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"true");
     insta::assert_snapshot!(
         read(&own, &["config", "get", "--global", "blueprint.engine"]),
         @"machine-engine"
     );
+}
 
-    // Adopted projects default `modules.todos` on while unadopted / global-only reads
-    // default off; `modules.history` is global-only and defaults on.
+#[test]
+fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
+    let env = TestEnv::new();
     write_global(&env, "schema_version: 13\n");
+    let own = project(
+        &env,
+        "own",
+        "schema_version: 8\nproject: own\nmodules:\n  todos: false\n",
+    );
+    let other = project(&env, "other", "schema_version: 8\nproject: other\n");
+    let read = |repo: &Repo, args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
     let unadopted = env.git_repo("unadopted");
     let opt_in = project(
         &env,
@@ -126,7 +150,6 @@ fn a_cloned_project_cannot_declare_what_runs_on_the_machine() {
         .success();
 }
 
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL2
 #[test]
 fn a_cloned_project_cannot_decide_which_engine_command_runs_on_a_push() {
     let env = mapped::machine();

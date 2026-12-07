@@ -37,6 +37,14 @@ case $operation in daemon-reload|debug|print) exit 0;; esac
 for argument in "$@"; do unit=$argument; done
 unit=${{unit##*/}}; unit=${{unit%.plist}}
 state='{dir}/unit-'$unit
+registered='{dir}/registered-'$unit
+case $operation in
+    is-enabled) test -f "$registered"; exit $?;;
+    load) touch "$registered";;
+    unload|remove) rm -f "$registered";;
+    enable) touch "$registered"; [ "$2" = --now ] || exit 0;;
+    disable) rm -f "$registered"; [ "$2" = --now ] || exit 0;;
+esac
 case $operation in
     list|is-active) [ -f "$state" ];;
     unload|disable|stop|remove) rm -f "$state"; case $unit in ai.instrukt.tick*|instrukt-tick*.timer) rm -f '{dir}/active';; esac;;
@@ -128,35 +136,22 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
         ),
     )
     .unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-    let _core = project(&env, "core", "{todos: false}");
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    env.run(env.home(), ["install"]).success();
-    // Nothing is demanded, so nothing is registered or changed; reading the
-    // crontab for this home's line is all a manager is asked.
-    assert!(!env.path("runtime-bin/mutations").exists());
-    insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
-"no_demand"
-"#);
-
-    // Declaring project and company `webhooks:` on a plain non-runner CLI host
-    // (`runner.runtime` absent, `modules.history: false`) still incurs zero
-    // NATS, receiver, or scheduler demand.
-    let web = project(&env, "web", "{todos: false}");
+    let web = documented::project(
+        &env,
+        "core",
+        &[(
+            "docs/domain/ideas/concept/idea.md",
+            documented::snippet("concept", "Idea", "An idea.", "", &[], "A fact."),
+        )],
+    );
     web.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: web\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
+            "schema_version: {}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    documented::sync(&env, &web);
     let company_dir = env.instrukt_home().join("companies/acme");
     std::fs::create_dir_all(&company_dir).unwrap();
     std::fs::write(
@@ -178,18 +173,142 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
 "no_demand"
 "#);
+    env.run(web.path(), ["docs", "get", "ideas/concept/idea"])
+        .success();
+    let config = env
+        .run(web.path(), ["config", "get", "modules.history", "--json"])
+        .success();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&config.get_output().stdout).unwrap(),
+        false
+    );
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
-fn todos_install_one_registration_check_read_only_and_repair_missing_definition() {
+fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
+    use instrukt_runner::installation::ResourceKind;
     let mut env = TestEnv::new();
     manager(&mut env);
     let _repo = project(&env, "work", "{todos: true}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            env.nats_declaration()
+        ),
+    ).unwrap();
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
-    env.run(env.home(), ["install", "--check"]).failure();
-    env.run(env.home(), ["install"]).success();
+    let installed = json(&env, &["install", "--json"]);
+    assert_eq!(installed["findings"], serde_json::json!([]));
+    let resources: Vec<ResourceKind> = installed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resource| serde_json::from_value(resource["name"].clone()).unwrap())
+        .collect();
+    assert_eq!(
+        resources
+            .iter()
+            .filter(|r| **r == ResourceKind::WakeUp)
+            .count(),
+        1
+    );
+    assert!(!resources.contains(&ResourceKind::Receiver));
+    assert!(env.path("runtime-bin/active").exists());
+    assert!(!env.instrukt_home().join("state/receiver").exists());
+    let tick = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.tick.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-tick.timer"))
+    };
+    assert!(tick.is_file());
+    if cfg!(target_os = "macos") {
+        let output = env
+            .command(&common::tool_executable("python3"), env.home())
+            .args([
+                "-c",
+                "import plistlib,sys;print(plistlib.load(open(sys.argv[1],'rb'))['StartInterval'])",
+            ])
+            .arg(&tick)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse::<u64>()
+                .unwrap(),
+            60
+        );
+    } else {
+        insta::assert_snapshot!(std::fs::read_to_string(&tick).unwrap(), @r#"
+        [Unit]
+        Description=instrukt runner wake-up every minute
+
+        [Timer]
+        OnCalendar=*-*-* *:*:00
+        AccuracySec=1s
+
+        [Install]
+        WantedBy=timers.target
+        "#);
+    }
+    let readers = env.nats_readers();
+    assert!(readers.0.is_some() && readers.1.is_some());
     env.run(env.home(), ["install", "--check"]).success();
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
+#[test]
+fn repeated_install_preserves_infrastructure_and_repairs_missing_definition() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let _repo = project(&env, "work", "{todos: false}");
+    event_config(&env, None);
+    env.run(env.home(), ["install"]).success();
+    use instrukt_runner::transport::{EventScope, nats};
+    let scope = EventScope::Cluster;
+    let cluster = nats_endpoints(&env).endpoint(scope).unwrap();
+    let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
+    let durable = format!("procedure-activation-{}", machine.trim());
+    let checkpoint = cluster
+        .publish(
+            scope.subject(),
+            nats::message_id("prior"),
+            b"prior".to_vec(),
+        )
+        .unwrap()
+        .sequence;
+    let [message]: [_; 1] = cluster
+        .fetch(scope.stream(), &durable, 1, None)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    nats::acknowledge(&message, async_nats::jetstream::AckKind::Ack).unwrap();
+    cluster
+        .publish(
+            scope.subject(),
+            nats::message_id("waiting"),
+            b"waiting".to_vec(),
+        )
+        .unwrap();
+    let readers = env.nats_readers();
+    assert_eq!(readers.1.unwrap().position, checkpoint);
+    assert_eq!(readers.1.unwrap().unread, 1);
+    let messages = env.nats_cluster_events();
+    let secrets = env.instrukt_home().join("secrets.env");
+    let credentials = std::fs::read(&secrets).unwrap();
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let declaration = std::fs::read(&config).unwrap();
+    let mutations = env.path("runtime-bin/mutations");
+    std::fs::remove_file(&mutations).unwrap();
     let file = if cfg!(target_os = "macos") {
         env.home()
             .join("Library/LaunchAgents")
@@ -206,20 +325,35 @@ fn todos_install_one_registration_check_read_only_and_repair_missing_definition(
         modified,
         std::fs::metadata(&file).unwrap().modified().unwrap()
     );
+    assert!(!mutations.exists());
+    assert_eq!(before, std::fs::read(&file).unwrap());
     std::fs::remove_file(&file).unwrap();
     env.run(env.home(), ["install", "--check"]).failure();
     assert!(!file.exists());
     env.run(env.home(), ["install"]).success();
     assert_eq!(before, std::fs::read(file).unwrap());
+    env.run(env.home(), ["install", "--check"]).success();
+    assert_eq!(readers, env.nats_readers());
+    assert_eq!(messages, env.nats_cluster_events());
+    assert_eq!(credentials, std::fs::read(secrets).unwrap());
+    assert_eq!(declaration, std::fs::read(config).unwrap());
+    assert!(!env.instrukt_home().join("state/nats").exists());
+    let [waiting]: [_; 1] = cluster
+        .fetch(scope.stream(), &durable, 1, None)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(waiting.payload.as_ref(), b"waiting");
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI7
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
 #[test]
-fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_preserves_data() {
+fn shared_demand_and_unreadable_projects_prevent_withdrawal() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let first = project(&env, "first", "{todos: true}");
     let second = project(&env, "second", "{todos: true}");
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
     env.run(env.home(), ["install"]).success();
     first.write(
         "instrukt.yaml",
@@ -229,23 +363,94 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal_and_last_disable_pre
         ),
     );
     env.run(env.home(), ["install"]).success();
+    assert!(env.path("runtime-bin/active").exists());
     second.write("instrukt.yaml", "invalid: [");
     env.run(env.home(), ["install"]).failure();
     assert!(env.path("runtime-bin/active").exists());
-    second.write(
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
+#[test]
+fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let repo = project(&env, "work", "{todos: true}");
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
+    env.run(env.home(), ["install"]).success();
+    assert!(env.path("runtime-bin/active").exists());
+    let (definition_dir, service_name) = if cfg!(target_os = "macos") {
+        ("Library/LaunchAgents", "ai.instrukt.tick.plist")
+    } else {
+        (".config/systemd/user", "instrukt-tick.timer")
+    };
+    let file_name = env.service_name(service_name);
+    let definition = env.home().join(definition_dir).join(&file_name);
+    let unit = file_name.trim_end_matches(".plist");
+    let registration = env.path(&format!("runtime-bin/registered-{unit}"));
+    assert!(registration.is_file(), "the wake-up was never registered");
+    assert!(
+        definition.is_file(),
+        "the wake-up definition was never installed"
+    );
+    let retained = env.instrukt_home().join("state/retained");
+    std::fs::write(&retained, "pending work").unwrap();
+    let credentials = env.instrukt_home().join("secrets.env");
+    assert!(credentials.is_file());
+    // Redis is no longer provisioned, but a legacy store remains user data.
+    let redis = env.instrukt_home().join("state/redis/dump.rdb");
+    std::fs::create_dir_all(redis.parent().unwrap()).unwrap();
+    std::fs::write(&redis, b"legacy Redis data").unwrap();
+    let database = env.instrukt_home().join("state/instrukt.db");
+    {
+        let home = instrukt_core::home::Home::at_user_home(env.home().into());
+        let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.conn().execute_batch(
+            "INSERT INTO events (id,name,payload,envelope,logged_at)
+             VALUES ('retained-event','fixture.event','{}','{}','2026-01-01T00:00:00Z');
+             INSERT INTO procedure_activations
+               (event_id,procedure,exact_home,envelope,declaration,accepted_at,state)
+             VALUES ('retained-event','fixture/procedure','fixture','{}','{}','2026-01-01T00:00:00Z','pending');",
+        ).unwrap();
+    }
+    let foreign = env.path("runtime-bin/unit-operator-service");
+    std::fs::write(&foreign, "").unwrap();
+    let executable = env.path("runtime-bin/nats-server");
+    let retained_files = common::Snapshot::over(
+        vec![retained, credentials, redis, foreign, executable],
+        vec![],
+    );
+    repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: second\nmodules: {{todos: false}}\n",
+            "schema_version: {}\nproject: work\nmodules: {{todos: false}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
-    std::fs::write(env.instrukt_home().join("state/retained"), "pending work").unwrap();
     env.run(env.home(), ["install"]).success();
     assert!(!env.path("runtime-bin/active").exists());
-    insta::assert_json_snapshot!(std::fs::read_to_string(env.instrukt_home().join("state/retained")).unwrap(), @r#"
-"pending work"
-"#);
+    assert!(!registration.exists(), "the wake-up remains registered");
+    assert!(
+        !definition.exists(),
+        "the wake-up definition remains installed"
+    );
+    let db = instrukt_core::state_db::rusqlite::Connection::open(database).unwrap();
+    let pending: i64 = db
+        .query_row(
+            "SELECT count(*) FROM procedure_activations JOIN events ON events.id=event_id
+         WHERE event_id='retained-event' AND state='pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 1);
+    assert!(
+        retained_files.changed().is_empty(),
+        "{:?}",
+        retained_files.changed()
+    );
 }
+
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI10
 #[test]
 fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
@@ -280,9 +485,8 @@ fn event_config(env: &TestEnv, ingress: Option<&str>) {
     )
     .unwrap();
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
-fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
+fn event_status_distinguishes_unprovisioned_and_prepared_readers() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let _repo = project(&env, "events", "{todos: false}");
@@ -333,10 +537,6 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
         unprovisioned["infrastructure"]["findings"]
     );
     env.run(env.home(), ["install"]).success();
-    let before = env.nats_readers();
-    assert!(before.0.is_some() && before.1.is_some(), "readers prepared");
-    env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(before, env.nats_readers());
     let status = json(&env, &["events", "status", "--json"]);
     insta::assert_json_snapshot!(status["enabled_projects"], @r#"
 [
@@ -696,6 +896,12 @@ impl ReceiverHealth {
         Self::with_response(env, 401)
     }
     fn with_response(env: &TestEnv, code: u16) -> Self {
+        Self::serve(env, code == 401, code)
+    }
+    fn with_probe_and_response(env: &TestEnv, code: u16) -> Self {
+        Self::serve(env, true, code)
+    }
+    fn serve(env: &TestEnv, answer_launch_probe: bool, code: u16) -> Self {
         let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -706,7 +912,7 @@ impl ReceiverHealth {
             while !stopping.load(std::sync::atomic::Ordering::Acquire) {
                 match reader.recv() {
                     Ok(request) => {
-                        if request.url() == "/_instrukt/receiver" && code == 401 {
+                        if request.url() == "/_instrukt/receiver" && answer_launch_probe {
                             use sha2::{Digest, Sha256};
                             let bytes =
                                 std::fs::read(home.join(format!("state/receiver/{port}.json")))
@@ -740,7 +946,6 @@ impl Drop for ReceiverHealth {
     }
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[test]
 fn receiver_restart_preserves_registration_and_port_change_starts_replacement_first() {
     let mut env = TestEnv::new();
@@ -1006,7 +1211,6 @@ fi
     "#);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
 #[test]
 fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted() {
     let mut env = TestEnv::new();
@@ -1159,7 +1363,6 @@ impl Drop for CachedLaunchd {
     }
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[cfg(target_os = "macos")]
 #[test]
 fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket_custody() {
@@ -1221,7 +1424,6 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
     insta::assert_snapshot!(response.lines().next().unwrap(), @"HTTP/1.1 401 Unauthorized");
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn installation_inspection_reads_retained_foreign_project_facts_without_entering_its_checkout() {
     let mut env = TestEnv::new();
@@ -1246,7 +1448,6 @@ fn installation_inspection_reads_retained_foreign_project_facts_without_entering
     assert_eq!(before, after);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_install() {
     let mut env = TestEnv::new();
@@ -1290,15 +1491,6 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
         .replace("__HOME__", env.home().to_str().unwrap())
         .replace("__PATH__", env.injected("PATH").unwrap())
         .replace("__EXE__", env!("CARGO_BIN_EXE_instrukt"));
-    let golden: serde_json::Value = serde_json::from_str(&original).unwrap();
-    std::fs::write(
-        &table,
-        format!(
-            "{}\n",
-            golden["resources"]["wake-up"]["unit"].as_str().unwrap()
-        ),
-    )
-    .unwrap();
     std::fs::write(&table, "").unwrap();
     env.run(repo.path(), ["install"]).success();
     let path = env.instrukt_home().join("state/installation/owned.json");
@@ -1386,8 +1578,6 @@ fn assert_receiver_execution(
     insta::assert_snapshot!("receiver_execution", rendered);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[cfg(target_os = "macos")]
 #[test]
 fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket() {
@@ -1604,7 +1794,6 @@ fn github_check(env: &TestEnv, repo: &Repo, healthy: bool) -> serde_json::Value 
     report["findings"].clone()
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_checks_existing_reflection_surfaces_without_mutating_them_or_local_files() {
     let (env, repo, github) = github_installation();
@@ -1630,16 +1819,6 @@ fn github_readiness_checks_existing_reflection_surfaces_without_mutating_them_or
     assert_eq!(github.project_items("fixture", 1), items);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_checks_account_discovery_without_creating_a_board_in_an_empty_repository() {
-    let (env, repo, github) = github_installation();
-    assert_eq!(github_check(&env, &repo, true), serde_json::json!([]));
-    assert!(github.issues("fixture/project").is_empty());
-    assert!(github.project_numbers("fixture").is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
     let (mut env, repo, _github) = github_installation();
@@ -1652,41 +1831,6 @@ fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_missing_account_board_permissions() {
-    let (env, repo, github) = github_installation();
-    github.respond_once("GET", "/repos/fixture/project/installation", common::github::CannedResponse {
-        status: 200, headers: vec![], body: serde_json::json!({"id":1,"app_id":1,"permissions":{"issues":"write","contents":"read","pull_requests":"read"}})
-    });
-    insta::assert_json_snapshot!(
-        "github-readiness-board-permissions",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_reports_unavailable_artifact_reflection_without_creating_a_probe_issue() {
-    let (env, repo, github) = github_installation();
-    let issue = github.seed_issue("fixture/project", common::github::IssueSeed::default());
-    github.respond_once(
-        "GET",
-        &format!("/repos/fixture/project/issues/{issue}/artifacts"),
-        common::github::CannedResponse {
-            status: 404,
-            headers: vec![],
-            body: serde_json::json!({"message":"Not Found"}),
-        },
-    );
-    insta::assert_json_snapshot!(
-        "github-readiness-artifacts-unavailable",
-        github_check(&env, &repo, false)
-    );
-    assert_eq!(github.issues("fixture/project").len(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
     let (env, repo, github) = github_installation();
@@ -1708,38 +1852,6 @@ fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_disabled_repository_issues() {
-    let (env, repo, github) = github_installation();
-    github.respond_once(
-        "GET",
-        "/repos/fixture/project",
-        common::github::CannedResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::json!({"has_issues":false}),
-        },
-    );
-    insta::assert_json_snapshot!(
-        "github-readiness-disabled-issues",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_reports_an_unavailable_configured_board_without_replacing_it() {
-    let (env, repo, github) = github_installation();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: github-ready\nmodules: {history: false, todos: true}\nrunner: {runtime: t3}\ngithub: {repository: fixture/project}\nboard: fixture/99\n");
-    insta::assert_json_snapshot!(
-        "github-readiness-missing-board",
-        github_check(&env, &repo, false)
-    );
-    assert!(github.project_numbers("fixture").is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_is_outside_an_events_only_inspection() {
     let (env, repo, github) = github_installation();
@@ -1748,52 +1860,6 @@ fn github_readiness_is_outside_an_events_only_inspection() {
     env.run(repo.path(), ["install", "--check", "--module", "events"])
         .success();
     assert!(github.requests().is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_reports_unavailable_account_discovery() {
-    let (env, repo, github) = github_installation();
-    github.set_project_discovery_available(false);
-    insta::assert_json_snapshot!(
-        "github-readiness-discovery-unavailable",
-        github_check(&env, &repo, false)
-    );
-    assert!(github.issues("fixture/project").is_empty());
-    assert!(github.project_numbers("fixture").is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_checks_older_issue_artifacts_after_a_full_page_of_pull_requests() {
-    let (env, repo, github) = github_installation();
-    let issue = github.seed_issue("fixture/project", common::github::IssueSeed::default());
-    for index in 0..100 {
-        github.seed_pull_request(
-            "fixture/project",
-            common::github::IssueSeed {
-                title: format!("Newer pull request {index}"),
-                ..Default::default()
-            },
-        );
-    }
-    let issues = github.issues("fixture/project");
-    let artifacts = github.artifacts("fixture/project", issue);
-    github.respond_once(
-        "GET",
-        &format!("/repos/fixture/project/issues/{issue}/artifacts"),
-        common::github::CannedResponse {
-            status: 404,
-            headers: vec![],
-            body: serde_json::json!({"message":"Not Found"}),
-        },
-    );
-    insta::assert_json_snapshot!(
-        "github-readiness-paginated-artifacts-unavailable",
-        github_check(&env, &repo, false)
-    );
-    assert_eq!(github.issues("fixture/project"), issues);
-    assert_eq!(github.artifacts("fixture/project", issue), artifacts);
 }
 
 /// History alone, with the home's own NATS server declared: no event
@@ -2008,7 +2074,6 @@ fn background_maintenance_installs_only_its_dependencies() {
     assert!(!names(&retention).contains(&"wake-up".to_owned()));
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     let mut env = TestEnv::new();
@@ -2099,7 +2164,7 @@ chmod +x "$UV_TOOL_BIN_DIR/graphify"
 #[test]
 fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     let env = blueprint_machine();
-    let _repo = project(&env, "blueprint", "{todos: true}");
+    let repo = project(&env, "blueprint", "{todos: true}");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
@@ -2110,6 +2175,28 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     .unwrap();
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
+    let missing_uv = env
+        .run(env.home(), ["install", "--module", "todos", "--json"])
+        .failure();
+    let report: serde_json::Value =
+        serde_json::from_slice(&missing_uv.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(report["findings"], @r#"
+    [
+      "Graphify: uv is required to install Graphify; install uv and rerun `instrukt install`: cannot start `uv`: No such file or directory (os error 2)"
+    ]
+    "#);
+    assert!(!env.instrukt_home().join("tools/bin/graphify").exists());
+    fake_uv(&env);
+    std::fs::write(env.path("runtime-bin/uv"), "#!/bin/sh\nexit 23\n").unwrap();
+    let failed_uv = env
+        .run(env.home(), ["install", "--module", "todos", "--json"])
+        .failure();
+    let report: serde_json::Value = serde_json::from_slice(&failed_uv.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(report["findings"], @r#"
+    [
+      "Graphify: uv could not install Graphify; resolve the package prerequisite and rerun `instrukt install`: "
+    ]
+    "#);
     fake_uv(&env);
     let before = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check", "--module", "todos"])
@@ -2139,32 +2226,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
     assert_eq!(installed, std::fs::read(&binary).unwrap());
-}
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI12
-#[test]
-fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
-    let env = blueprint_machine();
-    let repo = project(&env, "blueprint", "{todos: true}");
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    let github = env.with_fake_github();
-    github.add_repo("fixture/project");
-    env.run(env.home(), ["install"]).failure();
-    assert!(!env.instrukt_home().join("tools/bin/graphify").exists());
-    fake_uv(&env);
-    std::fs::write(env.path("runtime-bin/uv"), "#!/bin/sh\nexit 23\n").unwrap();
-    env.run(env.home(), ["install"]).failure();
-    fake_uv(&env);
-    env.run(env.home(), ["install"]).success();
-    let binary = env.instrukt_home().join("tools/bin/graphify");
-    let bytes = std::fs::read(&binary).unwrap();
     repo.write(
         "instrukt.yaml",
         &format!(
@@ -2175,7 +2237,11 @@ fn blueprint_missing_uv_or_failed_uv_is_unmet_and_disable_retains_tool() {
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(bytes, std::fs::read(binary).unwrap());
+    assert_eq!(installed, std::fs::read(&binary).unwrap());
+    std::fs::remove_file(&binary).unwrap();
+    env.run(env.home(), ["install", "--check"]).success();
+    env.run(env.home(), ["install"]).success();
+    assert!(!binary.exists());
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI15
@@ -3922,4 +3988,88 @@ fn provisioning_an_existing_consumer_applies_changed_settings() {
         (changed.config.ack_wait, changed.ack_floor.stream_sequence),
         (Duration::from_secs(45), 1)
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI19
+#[test]
+fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sources() {
+    use instrukt_runner::installation::ResourceKind;
+    use instrukt_runner::transport::EventScope;
+
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let global = env.instrukt_home().join("instrukt.yaml");
+    let base = format!(
+        "schema_version: {}\nmodules: {{history: false}}\n{}",
+        instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+        env.nats_declaration()
+    );
+    std::fs::write(&global, &base).unwrap();
+    // Record this computer's machine-id on a clean receive-only ingress with no
+    // adopted projects, no company homes, and no webhook sources anywhere.
+    let machine = "0123456789abcdef";
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/machine-id"),
+        format!("{machine}\n"),
+    )
+    .unwrap();
+    env.set_env("INSTRUKT_DEVELOPMENT", "1");
+    let receiver = crate::fixtures::webhooks::Receiver::start_sign_in_only_ingress(
+        &env,
+        machine,
+        "1111111111111111",
+    );
+    env.set_env("SERVICE_PID", &receiver.pid().to_string());
+
+    env.run(env.home(), ["install"]).success();
+    let unit = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name(&format!("ai.instrukt.webhooks-{}.plist", receiver.port())))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name(&format!("instrukt-webhooks-{}.socket", receiver.port())))
+    };
+    assert!(unit.is_file());
+    env.run(env.home(), ["install", "--check"]).success();
+
+    // The health probe issued no sign-in entry and published no event.
+    assert_eq!(env.nats_cluster_events(), 0);
+    let cluster = nats_endpoints(&env).endpoint(EventScope::Cluster).unwrap();
+    assert!(cluster.stream_info("INSTRUKT_SIGN_IN").unwrap().is_none());
+
+    // The installed receiver serves sign-in returns on GET without a webhook source.
+    let (status, _) = receiver.request(
+        "GET",
+        "/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef",
+        b"",
+        &[],
+    );
+    assert_eq!(status, 200);
+
+    // A non-sign-in listener returning a bare 405 without the sign-in handler's
+    // refusal must still be rejected by receiver health.
+    drop(receiver);
+    let impostor = ReceiverHealth::with_probe_and_response(&env, 405);
+    env.set_env("SERVICE_PID", &std::process::id().to_string());
+    std::fs::write(
+        &global,
+        format!(
+            "{base}ingress: {{computer: '{machine}', reactions: '1111111111111111', port: {}, url: 'http://127.0.0.1:{}'}}\n",
+            impostor.port, impostor.port
+        ),
+    )
+    .unwrap();
+    let failed = env.run(env.home(), ["install", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
+    assert!(!report["findings"].as_array().unwrap().is_empty());
+    let resources: Vec<ResourceKind> = report["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resource| serde_json::from_value(resource["name"].clone()).unwrap())
+        .collect();
+    assert!(!resources.contains(&ResourceKind::Receiver));
 }

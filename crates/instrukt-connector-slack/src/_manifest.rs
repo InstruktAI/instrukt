@@ -2,11 +2,18 @@
 //! spec, The Slack app), and the bot scopes it requests.
 
 /// The manifest the company's Slack app is created from, in full; its bot
-/// scopes are the ones admission requires.
+/// scopes are the inventory checked at admission (all withhold serving except
+/// [`NON_WITHHOLDING_SCOPES`]).
 pub(crate) const MANIFEST: &str = include_str!("app-manifest.yaml");
 
-/// The bot scopes the app's manifest requests: the scopes admission requires
-/// the bot token to hold (`slack-connector` spec, Connection).
+/// Manifest bot scopes whose absence does not withhold serving: the connector
+/// serves while surfacing a standing finding until the app is reinstalled.
+pub(crate) const NON_WITHHOLDING_SCOPES: [&str; 1] = ["files:read"];
+
+/// The bot scopes the app's manifest requests: scopes outside
+/// [`NON_WITHHOLDING_SCOPES`] withhold serving when absent, while missing
+/// non-withholding scopes admit the connector with a standing finding
+/// (`slack-connector` spec, Connection).
 pub(crate) fn manifest_bot_scopes() -> Result<Vec<String>, serde_yaml_ng::Error> {
     #[derive(serde::Deserialize)]
     struct Manifest {
@@ -28,7 +35,7 @@ mod tests {
     use super::manifest_bot_scopes;
 
     #[test]
-    fn the_shipped_manifest_names_the_bot_scopes_admission_requires() {
+    fn the_shipped_manifest_names_the_requested_bot_scopes() {
         assert!(!manifest_bot_scopes().unwrap().is_empty());
     }
 }

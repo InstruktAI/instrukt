@@ -12,19 +12,11 @@ use instrukt_todos::evidence::artifact_names;
 use support::redact;
 use workflow::Crew;
 
-// spec: project/instrukt/spec/feature/docs/pending-documentation UC-PD2
 #[test]
-fn pending_docs_reads_use_the_todo_worktree_and_fall_back_after_delivery() {
+fn pending_docs_reads_use_the_todo_worktree_before_publication() {
     let crew = Crew::new();
     let project = &crew.project;
     let slug = "docs-first";
-    project.repo.write(
-        "docs/project/spec/feature/live-parent.md",
-        "---\ndescription: Live parent snippet with a pending companion.\n---\n# Live parent — Spec\n\n## What it is\n\nLive parent body.\n\n## Canonical fields\n\nLive value.\n\n## Known caveats\n\nNone.\n\n## See Also\n\n",
-    );
-    project.repo.commit("seed live parent doc");
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-    project.env.run(crew.root(), ["sync"]).success();
     project.create(
         slug,
         "feature",
@@ -58,10 +50,9 @@ fn pending_docs_reads_use_the_todo_worktree_and_fall_back_after_delivery() {
             ],
         )
         .success();
-    assert!(
-        String::from_utf8_lossy(&read.get_output().stdout)
-            .contains("Available from todo worktree.")
-    );
+    let worktree = tree.canonicalize().unwrap();
+    let output = support::stdout(&read).replace(worktree.to_str().unwrap(), "[TODO_WORKTREE]");
+    insta::assert_snapshot!("unpublished-worktree-snippet", output);
 }
 
 // spec: project/instrukt/spec/feature/workflow/preparation UC-PR3

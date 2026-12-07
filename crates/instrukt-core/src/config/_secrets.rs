@@ -302,3 +302,18 @@ fn literal_values(text: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::literal_values;
+
+    #[test]
+    fn dotenv_values_preserve_literal_dollar_signs() -> Result<(), Box<dyn std::error::Error>> {
+        let value = "literal$EXPAND_ME";
+        let document = literal_values(&format!("VALUE=\"{value}\"\n"));
+        let entries =
+            dotenvy::from_read_iter(document.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(entries, [("VALUE".to_owned(), value.to_owned())]);
+        Ok(())
+    }
+}

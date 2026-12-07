@@ -185,6 +185,19 @@ llm.screening` for its bounds and default). Tell the operator to bring a plain
 model with no built-in search or browsing; instrukt performs no runtime check
 on which model is configured.
 
+For voice-message transcription (`llm.transcription` in the global layer of
+`~/.instrukt/instrukt.yaml`), record `url` (`https://...` or loopback
+`http://...` with no embedded credentials, query, or fragment), `model`,
+optional `${NAME}` `api_key` stored in `~/.instrukt/secrets.env` via `instrukt
+secrets set <NAME>` (omitted for local speech servers that need no key), and
+optional `timeout` (see `instrukt config schema --global llm.transcription` for
+its bounds and default). When `instrukt` runs inside an isolated company guest
+and the speech server runs on the host machine, configure an `https` endpoint
+reachable from the guest rather than loopback `http`. Inform the operator that
+cloud transcription endpoints receive raw spoken audio, so environments with
+strict voice-privacy requirements should use a local self-hosted
+OpenAI-compatible speech server.
+
 ## Converge and verify locally
 
 The local agent's outputs are the addressed computer's intended configuration,

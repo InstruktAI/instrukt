@@ -1,0 +1,18 @@
+---
+source: crates/instrukt-cli/tests/cases/project-initialization.rs
+expression: output
+---
+hooks directory: [REPO]/.git/hooks
+runs recorded for the repository at [REPO]/.git
+pre-commit: current
+  last run: none
+post-commit: current
+  last run: none
+post-merge: current
+  last run: none
+post-rewrite: current
+  last run: none
+post-checkout: current
+  last run: none
+pre-push: current
+  last run: none

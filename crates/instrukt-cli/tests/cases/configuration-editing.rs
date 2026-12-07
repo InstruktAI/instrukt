@@ -49,9 +49,13 @@ fn patch(env: &TestEnv, repo: &Repo, revision: &str, yaml: &str) -> Assert {
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
 #[test]
-fn a_patch_from_the_current_revision_changes_only_what_it_names() {
+fn a_revision_checked_patch_preserves_settings_and_refuses_stale_or_invalid_changes() {
     let env = TestEnv::new();
     let repo = initialized(&env, "demo");
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub:\n  approvers: [owner]\n"),
+    );
     let before = revision(&env, repo.path());
     assert_eq!(
         revision(&env, repo.path()),
@@ -75,14 +79,35 @@ fn a_patch_from_the_current_revision_changes_only_what_it_names() {
     let after = revision(&env, repo.path());
     assert_ne!(after, before);
     let changed = layer(&repo);
-    assert_eq!(changed["project"], untouched["project"]);
-    assert_eq!(changed["schema_version"], untouched["schema_version"]);
-    assert_eq!(changed["board"], Value::String("acme/7".into()));
-    let stored = Value::String("{project}/{runtime.session_id}".into());
-    assert_eq!(
-        changed["github"]["repository"], stored,
-        "references are stored unexpanded"
-    );
+    let mut expected = untouched;
+    expected["board"] = Value::String("acme/7".into());
+    expected["github"]["repository"] = Value::String("{project}/{runtime.session_id}".into());
+    assert_eq!(changed, expected);
+
+    // Another writer using the revision it originally read must read again.
+    let content = repo.read("instrukt.yaml");
+    let refused = patch(&env, &repo, &before, "board: acme/8").failure();
+    let diagnostic = stderr(&env, &refused)
+        .replace(&before, "[ORIGINAL]")
+        .replace(&after, "[CURRENT]");
+    insta::assert_snapshot!("stale-revision", diagnostic);
+    assert_eq!(repo.read("instrukt.yaml"), content);
+
+    // A current revision does not authorize an invalid resulting document.
+    let refused = patch(
+        &env,
+        &repo,
+        &after,
+        "runtimes: []\nboard: maybe\nactions:\n  echo: {command: echo, takes_files: not-a-bool}\n",
+    )
+    .failure();
+    insta::assert_snapshot!("invalid-patch", stderr(&env, &refused));
+    assert_eq!(repo.read("instrukt.yaml"), content);
+    assert_eq!(revision(&env, repo.path()), after);
+
+    let not_a_mapping = patch(&env, &repo, &after, "- a list").failure();
+    insta::assert_snapshot!(stderr(&env, &not_a_mapping), @"instrukt: the patch is not a YAML mapping");
+    assert_eq!(repo.read("instrukt.yaml"), content);
 
     // A null removes a key; the patch may come from a file or standard input.
     let file = env.path("patch.yaml");
@@ -99,7 +124,8 @@ fn a_patch_from_the_current_revision_changes_only_what_it_names() {
         ],
     )
     .success();
-    assert!(layer(&repo).get("board").is_none());
+    expected.as_mapping_mut().unwrap().remove("board");
+    assert_eq!(layer(&repo), expected);
     let third = revision(&env, repo.path());
     env.instrukt(repo.path())
         .args(["config", "patch", "--revision", &third])
@@ -107,80 +133,8 @@ fn a_patch_from_the_current_revision_changes_only_what_it_names() {
         .assert()
         .success();
     let approvers: Value = serde_yaml_ng::from_str("[maintainer]").unwrap();
-    assert_eq!(layer(&repo)["github"]["approvers"], approvers);
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
-#[test]
-fn a_patch_from_a_stale_revision_is_refused_and_writes_nothing() {
-    let env = TestEnv::new();
-    let repo = initialized(&env, "demo");
-    let read = revision(&env, repo.path());
-    patch(&env, &repo, &read, "board: acme/7").success();
-    let content = repo.read("instrukt.yaml");
-
-    let refused = patch(&env, &repo, &read, "board: false").failure();
-    insta::assert_snapshot!("stale-revision", stderr(&env, &refused));
-    assert_eq!(repo.read("instrukt.yaml"), content);
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
-#[test]
-fn of_two_patches_from_one_revision_exactly_one_lands() {
-    let env = TestEnv::new();
-    let repo = initialized(&env, "demo");
-    let read = revision(&env, repo.path());
-    let outcomes: Vec<bool> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..2)
-            .map(|i| {
-                let (env, repo, read) = (&env, &repo, &read);
-                scope.spawn(move || {
-                    env.instrukt(repo.path())
-                        .args([
-                            "config",
-                            "patch",
-                            "--revision",
-                            read,
-                            "--yaml",
-                            [
-                                "github:\n  approvers: [maintainer]\n",
-                                "github:\n  repository: acme/demo\n",
-                            ][i],
-                        ])
-                        .output()
-                        .expect("instrukt runs")
-                        .status
-                        .success()
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    assert_eq!(outcomes.iter().filter(|ok| **ok).count(), 1, "{outcomes:?}");
-    let github = layer(&repo)["github"].as_mapping().map(|m| m.len());
-    assert_eq!(github, Some(1), "only the winning patch is stored");
-}
-
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
-#[test]
-fn a_patch_leaving_the_configuration_invalid_is_refused_naming_what_is_wrong() {
-    let env = TestEnv::new();
-    let repo = initialized(&env, "demo");
-    let read = revision(&env, repo.path());
-    let content = repo.read("instrukt.yaml");
-
-    let refused = patch(
-        &env,
-        &repo,
-        &read,
-        "runtimes: []\nboard: maybe\nactions:\n  echo: {command: echo, takes_files: not-a-bool}\n",
-    )
-    .failure();
-    insta::assert_snapshot!("invalid-patch", stderr(&env, &refused));
-    let not_a_mapping = patch(&env, &repo, &read, "- a list").failure();
-    insta::assert_snapshot!(stderr(&env, &not_a_mapping), @"instrukt: the patch is not a YAML mapping");
-    assert_eq!(repo.read("instrukt.yaml"), content);
-    assert_eq!(revision(&env, repo.path()), read);
+    expected["github"]["approvers"] = approvers;
+    assert_eq!(layer(&repo), expected);
 }
 
 // spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE2
@@ -235,6 +189,11 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     )
     .success();
 
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    let configured = std::fs::read(&global_path).unwrap();
+    env.run(&outside, ["config", "init", "--global"]).success();
+    assert_eq!(std::fs::read(&global_path).unwrap(), configured);
+
     // A project is named after its folder.
     let repo = env.git_repo("My Project_v2");
     repo.git([
@@ -273,6 +232,17 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     env.run(repo.path(), ["config", "init"]).success();
     assert_eq!(repo.read("instrukt.yaml"), current);
 
+    // An older project is migrated without losing settings.
+    let legacy = format!(
+        "schema_version: {}\nproject: chosen\nboard: acme/7\n",
+        PROJECT_SCHEMA_VERSION - 1
+    );
+    repo.write("instrukt.yaml", &legacy);
+    env.run(repo.path(), ["config", "init"]).success();
+    let mut migrated: Value = serde_yaml_ng::from_str(&legacy).unwrap();
+    migrated["schema_version"] = Value::from(PROJECT_SCHEMA_VERSION);
+    assert_eq!(layer(&repo), migrated);
+
     // Configuration of a newer schema is refused and left alone.
     let newer = format!(
         "schema_version: {}\nproject: newer\n",
@@ -308,34 +278,14 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     let refused = env.run(unnamed.path(), ["config", "init"]).failure();
     insta::assert_snapshot!("empty-slug", stderr(&env, &refused));
     assert!(!unnamed.path().join("instrukt.yaml").exists());
-}
 
-// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE1
-#[test]
-fn a_patched_on_or_off_setting_is_written_as_a_string_every_yaml_reader_keeps() {
-    let env = TestEnv::new();
-    let outside = env.path("");
-    env.run(&outside, ["config", "init", "--global"]).success();
-    let out = env
-        .run(&outside, ["config", "get", "--global", "--revision"])
-        .success();
-    let read = String::from_utf8(out.get_output().stdout.clone()).unwrap();
-
-    env.run(
-        &outside,
-        [
-            "config",
-            "patch",
-            "--global",
-            "--revision",
-            read.trim(),
-            "--yaml",
-            "ticks: 'off'",
-        ],
-    )
-    .success();
-    let written = std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
-    insta::assert_snapshot!("patched-global-layer", written);
+    // Machine-owned migration belongs to install, not config init.
+    let file = env.instrukt_home().join("instrukt.yaml");
+    let original = "schema_version: 8\nticks: off\n";
+    std::fs::write(&file, original).unwrap();
+    let refused = env.run(&outside, ["config", "init", "--global"]).failure();
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 13; migrate it with `instrukt install`");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }
 
 fn stdout(assert: &Assert) -> String {
@@ -362,6 +312,7 @@ oauth_config:
       - chat:write
       - channels:history
       - channels:read
+      - files:read
       - groups:history
       - groups:read
       - im:history

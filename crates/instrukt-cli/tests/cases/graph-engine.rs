@@ -30,7 +30,7 @@ fn mapped() -> Value {
 
 // spec: project/instrukt/spec/feature/blueprint/graph-engine UC-BE1
 #[test]
-fn answers_come_from_the_projects_own_engine_through_the_same_questions() {
+fn own_engine_answers_the_same_questions_and_refuses_invalid_maps() {
     let env = machine();
     // The developer's tool: maps the checkout it is given, here by reading
     // the description the revision carries.
@@ -41,7 +41,13 @@ fn answers_come_from_the_projects_own_engine_through_the_same_questions() {
     assert_eq!(wait_generated(&env, &one).state, GenerationState::Mapped);
 
     let names = [(one.as_str(), "one")];
-    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "path", "cli::main", "src/db.rs"], &names), @r"
+    let path = answer(
+        &env,
+        &repo,
+        &["blueprint", "path", "cli::main", "src/db.rs"],
+        &names,
+    );
+    insta::assert_snapshot!(path, @r"
     blueprint graph of <one>
     path from cli::main to src/db.rs:
       cli::main -[calls]-> cli::run
@@ -53,17 +59,6 @@ fn answers_come_from_the_projects_own_engine_through_the_same_questions() {
       src/main.rs cli::main
       src/main.rs cli::run
     ");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/graph-engine UC-BE1
-#[test]
-fn output_breaking_the_contract_is_never_served_and_the_previous_map_stays() {
-    let env = machine();
-    let engine = script(&env, "own-engine", "cat \"$1/map.json\"\n");
-    let repo = project(&env, Some(&engine));
-    let one = revision(&repo, "one", Some(&mapped()));
-    push(&env, &repo);
-    assert_eq!(wait_generated(&env, &one).state, GenerationState::Mapped);
 
     let escaping = json!({
         "nodes": [{"id": "cli::main", "source_file": "../outside.rs"}],
@@ -74,12 +69,15 @@ fn output_breaking_the_contract_is_never_served_and_the_previous_map_stays() {
     assert!(wait_generated(&env, &two).is_failure());
 
     let names = [(one.as_str(), "one"), (two.as_str(), "two")];
-    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "path", "cli::main", "db::open"], &names), @r"
-    blueprint graph of <one>
-    path from cli::main to db::open:
-      cli::main -[calls]-> cli::run
-      cli::run -[imports]-> db::open
-    ");
+    assert_eq!(
+        answer(
+            &env,
+            &repo,
+            &["blueprint", "path", "cli::main", "src/db.rs"],
+            &names
+        ),
+        path,
+    );
     insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "status"], &names), @r"
     blueprint graph of <one>
     last generation: <two> failed: the graph engine's output was refused: node 0: `source_file` `../outside.rs` contains a `..` segment
@@ -105,8 +103,8 @@ fn shipped_generation_and_questions_use_home_binary_and_ignore_path_graphify() {
         &env,
         "installed-graphify",
         r#"case "$1" in
-update) mkdir -p "$2/graphify-out"; cat "$2/map.json" > "$2/graphify-out/graph.json";;
-query|explain) printf '%s\n' "$1"; cat "$4";;
+update) [ "$3" = --force ]; mkdir -p "$2/graphify-out"; cat "$2/map.json" > "$2/graphify-out/graph.json";;
+query|explain) [ "$3" = --graph ]; [ -s "$4" ]; printf '%s %s\n' "$1" "$2";;
 *) exit 8;;
 esac
 "#,
@@ -123,22 +121,36 @@ esac
     let one = revision(&repo, "one", Some(&mapped()));
     push(&env, &repo);
     assert_eq!(wait_generated(&env, &one).state, GenerationState::Mapped);
-    for question in ["query", "explain"] {
-        let output = answer(&env, &repo, &["blueprint", question, "question"], &[]);
-        assert!(!output.is_empty());
-    }
+    let names = [(one.as_str(), "one")];
+    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "path", "cli::main", "db::open"], &names), @r"
+    blueprint graph of <one>
+    path from cli::main to db::open:
+      cli::main -[calls]-> cli::run
+      cli::run -[imports]-> db::open
+    ");
+    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "query", "question"], &names), @r"
+    blueprint graph of <one>
+    query question
+    ");
+    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "explain", "question"], &names), @r"
+    blueprint graph of <one>
+    explain question
+    ");
     assert!(!env.home().join("path-tool-ran").exists());
     std::fs::remove_file(home_tool).unwrap();
     let two = revision(&repo, "two", Some(&mapped()));
     push(&env, &repo);
     assert!(wait_generated(&env, &two).is_failure());
+    let names = [(one.as_str(), "one"), (two.as_str(), "two")];
+    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "status"], &names), @r"
+    blueprint graph of <one>
+    last generation: <two> failed: the graph engine `graphify` is not installed; run `instrukt install` to install the release-pinned Graphify into the instrukt home
+    ");
     assert!(!env.home().join("path-tool-ran").exists());
 }
 
 /// Dedicated CI contract test: ordinary checks never enable this feature, so
 /// only this job needs network access and a real Graphify installation.
-// spec: project/instrukt/spec/feature/blueprint/graph-engine UC-BE2
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI12
 #[cfg(feature = "graphify-contract")]
 #[test]
 fn real_pinned_graphify_contract() {

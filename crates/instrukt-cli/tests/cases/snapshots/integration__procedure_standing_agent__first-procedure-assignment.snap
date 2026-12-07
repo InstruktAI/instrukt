@@ -1,0 +1,15 @@
+---
+source: crates/instrukt-cli/tests/cases/procedure-standing-agent.rs
+expression: assignments
+---
+[
+  {
+    "procedure": "reactions/procedure/respond",
+    "home": "project:fork",
+    "subject": null,
+    "role": "responder",
+    "attendance": "attended",
+    "interruptible": true,
+    "system_origin": true
+  }
+]

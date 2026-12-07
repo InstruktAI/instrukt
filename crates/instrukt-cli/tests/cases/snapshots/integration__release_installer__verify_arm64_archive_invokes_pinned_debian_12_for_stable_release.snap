@@ -1,0 +1,22 @@
+---
+source: crates/instrukt-cli/tests/cases/release-installer.rs
+expression: "scrub_docker_calls(&env, &calls)"
+---
+run
+--rm
+--pull=never
+--platform
+linux/arm64
+--network
+none
+-v
+[HOME]:/release:ro
+-v
+[SCRIPTS]:/scripts:ro
+[PINNED_DEBIAN_12_LOCAL_TAG]
+/bin/sh
+/scripts/verify-linux-arm64-gnu-archive.sh
+--in-container
+/release/instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz
+v0.1.0
+0.1.0
