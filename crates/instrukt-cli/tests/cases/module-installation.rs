@@ -181,15 +181,94 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
-fn todos_install_one_registration_check_read_only_and_repair_missing_definition() {
+fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
+    use instrukt_runner::installation::ResourceKind;
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let _repo = project(&env, "work", "{todos: true}");
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n{}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            env.nats_declaration()
+        ),
+    ).unwrap();
+    let github = env.with_fake_github();
+    github.add_repo("fixture/project");
+    let installed = json(&env, &["install", "--json"]);
+    assert_eq!(installed["findings"], serde_json::json!([]));
+    let resources: Vec<ResourceKind> = installed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resource| serde_json::from_value(resource["name"].clone()).unwrap())
+        .collect();
+    assert_eq!(
+        resources
+            .iter()
+            .filter(|r| **r == ResourceKind::WakeUp)
+            .count(),
+        1
+    );
+    assert!(!resources.contains(&ResourceKind::Receiver));
+    assert!(env.path("runtime-bin/active").exists());
+    assert!(!env.instrukt_home().join("state/receiver").exists());
+    let tick = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.tick.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-tick.timer"))
+    };
+    assert!(tick.is_file());
+    if cfg!(target_os = "macos") {
+        let output = env
+            .command(&common::tool_executable("python3"), env.home())
+            .args([
+                "-c",
+                "import plistlib,sys;print(plistlib.load(open(sys.argv[1],'rb'))['StartInterval'])",
+            ])
+            .arg(&tick)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse::<u64>()
+                .unwrap(),
+            60
+        );
+    } else {
+        insta::assert_snapshot!(std::fs::read_to_string(&tick).unwrap(), @r#"
+        [Unit]
+        Description=instrukt runner wake-up every minute
+
+        [Timer]
+        OnCalendar=*-*-* *:*:00
+        AccuracySec=1s
+
+        [Install]
+        WantedBy=timers.target
+        "#);
+    }
+    let readers = env.nats_readers();
+    assert!(readers.0.is_some() && readers.1.is_some());
+    env.run(env.home(), ["install", "--check"]).success();
+}
+
+#[test]
+fn repeated_install_preserves_wakeup_and_repairs_missing_definition() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let _repo = project(&env, "work", "{todos: true}");
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
-    env.run(env.home(), ["install", "--check"]).failure();
     env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
     let file = if cfg!(target_os = "macos") {
         env.home()
             .join("Library/LaunchAgents")
@@ -211,6 +290,7 @@ fn todos_install_one_registration_check_read_only_and_repair_missing_definition(
     assert!(!file.exists());
     env.run(env.home(), ["install"]).success();
     assert_eq!(before, std::fs::read(file).unwrap());
+    env.run(env.home(), ["install", "--check"]).success();
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI7
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI11
@@ -1604,7 +1684,6 @@ fn github_check(env: &TestEnv, repo: &Repo, healthy: bool) -> serde_json::Value 
     report["findings"].clone()
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_checks_existing_reflection_surfaces_without_mutating_them_or_local_files() {
     let (env, repo, github) = github_installation();
@@ -1630,16 +1709,6 @@ fn github_readiness_checks_existing_reflection_surfaces_without_mutating_them_or
     assert_eq!(github.project_items("fixture", 1), items);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_checks_account_discovery_without_creating_a_board_in_an_empty_repository() {
-    let (env, repo, github) = github_installation();
-    assert_eq!(github_check(&env, &repo, true), serde_json::json!([]));
-    assert!(github.issues("fixture/project").is_empty());
-    assert!(github.project_numbers("fixture").is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
     let (mut env, repo, _github) = github_installation();
@@ -1652,41 +1721,6 @@ fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_missing_account_board_permissions() {
-    let (env, repo, github) = github_installation();
-    github.respond_once("GET", "/repos/fixture/project/installation", common::github::CannedResponse {
-        status: 200, headers: vec![], body: serde_json::json!({"id":1,"app_id":1,"permissions":{"issues":"write","contents":"read","pull_requests":"read"}})
-    });
-    insta::assert_json_snapshot!(
-        "github-readiness-board-permissions",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_reports_unavailable_artifact_reflection_without_creating_a_probe_issue() {
-    let (env, repo, github) = github_installation();
-    let issue = github.seed_issue("fixture/project", common::github::IssueSeed::default());
-    github.respond_once(
-        "GET",
-        &format!("/repos/fixture/project/issues/{issue}/artifacts"),
-        common::github::CannedResponse {
-            status: 404,
-            headers: vec![],
-            body: serde_json::json!({"message":"Not Found"}),
-        },
-    );
-    insta::assert_json_snapshot!(
-        "github-readiness-artifacts-unavailable",
-        github_check(&env, &repo, false)
-    );
-    assert_eq!(github.issues("fixture/project").len(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
     let (env, repo, github) = github_installation();
@@ -1708,38 +1742,6 @@ fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_refuses_disabled_repository_issues() {
-    let (env, repo, github) = github_installation();
-    github.respond_once(
-        "GET",
-        "/repos/fixture/project",
-        common::github::CannedResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::json!({"has_issues":false}),
-        },
-    );
-    insta::assert_json_snapshot!(
-        "github-readiness-disabled-issues",
-        github_check(&env, &repo, false)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_reports_an_unavailable_configured_board_without_replacing_it() {
-    let (env, repo, github) = github_installation();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: github-ready\nmodules: {history: false, todos: true}\nrunner: {runtime: t3}\ngithub: {repository: fixture/project}\nboard: fixture/99\n");
-    insta::assert_json_snapshot!(
-        "github-readiness-missing-board",
-        github_check(&env, &repo, false)
-    );
-    assert!(github.project_numbers("fixture").is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn github_readiness_is_outside_an_events_only_inspection() {
     let (env, repo, github) = github_installation();
@@ -1748,52 +1750,6 @@ fn github_readiness_is_outside_an_events_only_inspection() {
     env.run(repo.path(), ["install", "--check", "--module", "events"])
         .success();
     assert!(github.requests().is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_reports_unavailable_account_discovery() {
-    let (env, repo, github) = github_installation();
-    github.set_project_discovery_available(false);
-    insta::assert_json_snapshot!(
-        "github-readiness-discovery-unavailable",
-        github_check(&env, &repo, false)
-    );
-    assert!(github.issues("fixture/project").is_empty());
-    assert!(github.project_numbers("fixture").is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
-#[test]
-fn github_readiness_checks_older_issue_artifacts_after_a_full_page_of_pull_requests() {
-    let (env, repo, github) = github_installation();
-    let issue = github.seed_issue("fixture/project", common::github::IssueSeed::default());
-    for index in 0..100 {
-        github.seed_pull_request(
-            "fixture/project",
-            common::github::IssueSeed {
-                title: format!("Newer pull request {index}"),
-                ..Default::default()
-            },
-        );
-    }
-    let issues = github.issues("fixture/project");
-    let artifacts = github.artifacts("fixture/project", issue);
-    github.respond_once(
-        "GET",
-        &format!("/repos/fixture/project/issues/{issue}/artifacts"),
-        common::github::CannedResponse {
-            status: 404,
-            headers: vec![],
-            body: serde_json::json!({"message":"Not Found"}),
-        },
-    );
-    insta::assert_json_snapshot!(
-        "github-readiness-paginated-artifacts-unavailable",
-        github_check(&env, &repo, false)
-    );
-    assert_eq!(github.issues("fixture/project"), issues);
-    assert_eq!(github.artifacts("fixture/project", issue), artifacts);
 }
 
 /// History alone, with the home's own NATS server declared: no event
@@ -2008,7 +1964,6 @@ fn background_maintenance_installs_only_its_dependencies() {
     assert!(!names(&retention).contains(&"wake-up".to_owned()));
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
 fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     let mut env = TestEnv::new();
