@@ -61,6 +61,29 @@ A voice message is fetched and transcribed only after its sender is admitted
 (`project/instrukt/spec/feature/company/conversations`, Who is answered); a
 refused sender's files are neither fetched nor sent anywhere.
 
+<!-- planned-change:fix-slack-voice-stt-failure-silent-log -->
+- **Cannot be transcribed:** when no speech-to-text service is configured on
+  the computer, when the voice message is larger than the size a transcription
+  accepts, when the connector is not permitted to fetch it, or when the
+  speech-to-text service rejects it, the turn still starts. The member
+  envelope tells the agent that the member sent a voice message that could
+  not be transcribed, naming it as any other file is named, so the agent can
+  ask the member to type it.
+- **Briefly unreachable:** when the provider or the speech-to-text service
+  cannot be reached or answers that it is busy, the message stays saved and is
+  delivered again within the conversation's bounded retry, with the member
+  seeing the conversation's unavailable status and notice
+  (`project/instrukt/spec/feature/company/conversations`, The minute). Once
+  the service answers, the agent receives the transcript.
+
+The speech-to-text service is a computer-wide OpenAI-compatible audio
+transcription endpoint declared in the global configuration layer
+(`project/instrukt/spec/feature/configuration/layered-configuration`, LLM
+endpoint configuration). Its waits and retries are judged by the outside gate
+(`project/instrukt/design/architecture/outside-gate`), its answers are read
+under a bound, and neither a voice message, its transcript, a raw answer body
+nor a credential appears in a log or in operator status.
+<!-- change:fix-slack-voice-stt-failure-silent-log -->
 - **Cannot be transcribed:** when no speech-to-text service is admitted on the
   computer (unconfigured or withheld), when the voice message is larger than
   the size a transcription accepts, when the connector is not permitted to
@@ -90,6 +113,7 @@ endpoint configuration). Its waits and retries are judged by the outside gate
 (`project/instrukt/design/architecture/outside-gate`), its answers are read
 under a bound, and neither a voice message, its transcript, a raw answer body,
 an attachment URL nor a credential appears in a log or in operator status.
+<!-- /planned-change:fix-slack-voice-stt-failure-silent-log -->
 
 ## Use cases
 
@@ -131,9 +155,17 @@ And the file's content is not delivered to the agent
 
 ## See Also
 
+<!-- planned-change:fix-slack-voice-stt-failure-silent-log -->
+- [project/instrukt/spec/feature/company/conversations](conversations.md)
+- [project/instrukt/spec/feature/company/slack-connector](slack-connector.md)
+- [project/instrukt/spec/domain/company](../../domain/company.md)
+- [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)
+- https://platform.openai.com/docs/api-reference/audio/createTranscription — the OpenAI-compatible audio transcription request.
+<!-- change:fix-slack-voice-stt-failure-silent-log -->
 - [project/instrukt/spec/feature/company/conversations](conversations.md)
 - [project/instrukt/spec/feature/company/slack-connector](slack-connector.md)
 - [project/instrukt/spec/domain/company](../../domain/company.md)
 - [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)
 - [project/instrukt/spec/feature/configuration/logging](../configuration/logging.md)
 - https://platform.openai.com/docs/api-reference/audio/createTranscription — the OpenAI-compatible audio transcription request.
+<!-- /planned-change:fix-slack-voice-stt-failure-silent-log -->
