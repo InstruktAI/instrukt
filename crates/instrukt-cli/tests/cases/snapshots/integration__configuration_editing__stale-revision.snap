@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/configuration-editing.rs
+expression: diagnostic
+---
+instrukt: the configuration changed since revision [ORIGINAL] (current revision [CURRENT]); the patch was not applied — read it again

@@ -1202,25 +1202,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.root()).unwrap();
-        std::fs::write(
-            home.global_config(),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
-        )
-        .unwrap();
+        let initial = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n");
+        std::fs::write(home.global_config(), &initial).unwrap();
         let mut old = std::fs::File::open(home.global_config()).unwrap();
         let before = revision(&home, &Layer::Global).unwrap();
         patch(&home, &Layer::Global, &before, &yaml("ticks: 'off'")).unwrap();
         let written = std::fs::read_to_string(home.global_config()).unwrap();
         let mut previous = String::new();
         std::io::Read::read_to_string(&mut old, &mut previous).unwrap();
-        assert_eq!(
-            previous,
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n")
-        );
-        assert_eq!(
-            written,
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nticks: 'off'\n")
-        );
+        assert_eq!(previous, initial);
+        insta::assert_snapshot!(written, @r"
+        schema_version: 13
+        ticks: 'off'
+        ");
     }
 
     fn legacy_inheritance_fixture() -> (tempfile::TempDir, Home, PathBuf, Vec<u8>) {
