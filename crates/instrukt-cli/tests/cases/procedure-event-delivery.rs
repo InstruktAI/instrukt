@@ -16,7 +16,7 @@ pub(super) struct Responsibility {
     pub(super) runtime: FakeT3,
 }
 impl Responsibility {
-    pub(super) fn new(settings: &str) -> Self {
+    fn new(settings: &str) -> Self {
         Self::answering(settings, Self::RECONCILE)
     }
 
