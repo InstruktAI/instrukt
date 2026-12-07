@@ -72,7 +72,7 @@ if [ -z "$edge_sha" ]; then
     esac
 else
     is_sha "$edge_sha" || fail "edge SHA is not 40 lowercase hexadecimal characters: $edge_sha"
-    short=$(printf '%s' "$edge_sha" | cut -c1-12)
+    short=$(printf '%.12s' "$edge_sha")
     case "$release_label" in
         v*-edge."$short") ;;
         *) fail "release label $release_label does not name edge build $short" ;;
@@ -91,7 +91,7 @@ digest=${DEBIAN_12_SLIM_IMAGE#*@sha256:}
 local_tag="instrukt-debian-12-slim:${digest}"
 
 archive_dir=$(CDPATH='' cd -- "$(dirname -- "$archive")" && pwd)
-archive_base=$(basename -- "$archive")
+archive_base=${archive##*/}
 
 exec docker run --rm --pull=never --platform linux/arm64 --network none \
     -v "$archive_dir:/release:ro" \
