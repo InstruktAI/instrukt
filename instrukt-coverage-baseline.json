@@ -80,9 +80,6 @@
     "project/instrukt/spec/feature/runner/work-dispatch": {
       "UC-RD2": 2
     },
-    "project/instrukt/spec/feature/work/approvals": {
-      "UC-AP3": 2
-    },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,
       "UC-GR6": 2
