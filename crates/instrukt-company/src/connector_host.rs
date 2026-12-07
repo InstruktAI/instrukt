@@ -434,7 +434,7 @@ async fn admit_connector(connection: &Connection) {
             Err(error) => Err(error),
         };
         let error = match result {
-            Ok(()) => return,
+            Ok(_) => return,
             Err(error) => error,
         };
         connection.state(ConnectionState::Failed, Some(&error.to_string()));

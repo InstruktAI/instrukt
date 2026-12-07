@@ -30,6 +30,61 @@ pub struct Accompanying {
     pub left_out: bool,
 }
 
+/// Provider-neutral metadata for one file attached to an addressed message.
+/// Carries only metadata and an optional credential-free locator; bytes and
+/// pre-authenticated URLs never ride the event spine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locator: Option<String>,
+}
+
+/// Bounded attachment bytes fetched from a connector while preparing a turn.
+/// `Debug` prints only the byte length so file bytes never enter logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FetchedAttachment {
+    pub bytes: Vec<u8>,
+    pub media_type: Option<String>,
+    pub name: Option<String>,
+}
+
+impl std::fmt::Debug for FetchedAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchedAttachment")
+            .field("bytes_len", &self.bytes.len())
+            .field("media_type", &self.media_type)
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+/// Why a connector could not fetch an attachment's bytes.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AttachmentFetchError {
+    #[error("attachment exceeds maximum allowed size")]
+    TooLarge,
+    #[error("connector is not permitted to fetch attachment")]
+    NotPermitted,
+    #[error(transparent)]
+    Unavailable(#[from] ConnectorError),
+}
+
+/// Result of checking a connector's provider permissions before serving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PermissionCheck {
+    /// Every manifest permission is present.
+    Ready,
+    /// Serving permissions are present, but one or more non-withholding
+    /// permissions are missing; the connector serves while surfacing `finding`
+    /// and re-checking after `wait`.
+    Degraded { finding: String, wait: Option<Wait> },
+}
+
 /// What a connector supplies for one message addressed to the agent, as it
 /// arrives. The company whose connector received it is the host's to add.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +106,9 @@ pub struct Incoming {
     /// `conversation` opaque to generic company logic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// Provider-neutral references to files attached to this addressed message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 /// A provider page and the in-memory continuation for the next request within
@@ -418,5 +476,36 @@ mod tests {
         assert_eq!(parsed.email, None);
         assert!(!parsed.own);
         assert_eq!(parsed.text, "hi");
+
+        // Simulates a pre-upgrade `Incoming` payload on `INSTRUKT_CONVERSATIONS`
+        // written before `Incoming.attachments` existed.
+        let legacy_incoming = vec![
+            ("connector", FieldVal::Str("slack")),
+            ("conversation", FieldVal::Str("C1/1700.0001")),
+            ("message", FieldVal::Str("1700.0001")),
+            ("sender", FieldVal::Str("USTEVEN")),
+            ("written_at", FieldVal::Str("2026-11-20T10:00:00Z")),
+            ("text", FieldVal::Str("hello")),
+            ("is_direct", FieldVal::Bool(false)),
+            ("thread", FieldVal::Str("1700.0001")),
+        ];
+        let incoming = Incoming::deserialize(MapDeserializer::<_, DeError>::new(
+            legacy_incoming.into_iter(),
+        ))
+        .expect("legacy Incoming without attachments");
+        assert_eq!(incoming.connector, "slack");
+        assert!(incoming.attachments.is_empty());
+    }
+
+    #[test]
+    fn fetched_attachment_debug_redacts_bytes() {
+        let fetched = FetchedAttachment {
+            bytes: b"secret-audio-payload".to_vec(),
+            media_type: Some("audio/mp4".into()),
+            name: Some("clip.m4a".into()),
+        };
+        let rendered = format!("{fetched:?}");
+        assert!(rendered.contains("bytes_len: 20"));
+        assert!(!rendered.contains("secret-audio-payload"));
     }
 }
