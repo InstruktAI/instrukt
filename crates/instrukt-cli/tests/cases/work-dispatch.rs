@@ -154,46 +154,12 @@ fn runner_refuses_without_work_and_runs_when_a_connector_is_admitted() {
     }
     assert!(rt.calls().is_empty(), "{:?}", rt.calls());
 
-    // A company declaring a connector: the runner runs with work tracking
-    // and event responses off (given global local NATS transport); a tick
-    // still serves only those two and keeps refusing.
-    let _nats = crate::common::nats::NatsServer::new();
+    // An admitted connector enables run without enabling work tracking or runner.runtime.
+    let nats = crate::common::nats::NatsServer::new();
     let slack = crate::fixtures::slack::FakeSlack::start();
     env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
     let _source = crate::fixtures::history::T3Store::create(&env);
-    let nats_decl = _nats.declaration(&env, None);
-    let global_cfg = env.instrukt_home().join("instrukt.yaml");
-    std::fs::write(
-        &global_cfg,
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\n{nats_decl}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    crate::fixtures::conversing::company_home(
-        &env,
-        "acme",
-        crate::fixtures::slack::APP_TOKEN,
-        crate::fixtures::slack::BOT_TOKEN,
-        &crate::fixtures::conversing::slack_settings("{}", ""),
-    );
-    crate::fixtures::conversing::publish_company_procedure(&env);
-    // A connector declaration in a refused company document does not admit run.
-    let document = env.instrukt_home().join("companies/acme/company.yaml");
-    let valid = std::fs::read_to_string(&document).unwrap();
-    std::fs::write(&document, format!("{valid}bogus: 1\n")).unwrap();
-    let refused = env.run(repo.path(), ["run"]).failure();
-    insta::assert_snapshot!(
-        "refused-run",
-        String::from_utf8_lossy(&refused.get_output().stderr)
-    );
-    std::fs::write(&document, valid).unwrap();
-    let refused = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(
-        "refused-tick",
-        String::from_utf8_lossy(&refused.get_output().stderr)
-    );
+    configure_connector_only_company(&env, &nats.declaration(&env, None));
     let _runner = crate::fixtures::conversing::Running::spawn(
         env.instrukt_process(repo.path())
             .arg("run")
@@ -203,6 +169,57 @@ fn runner_refuses_without_work_and_runs_when_a_connector_is_admitted() {
     crate::fixtures::conversing::wait("the runner's connector connection", || {
         slack.connections() > 0
     });
+}
+
+fn configure_connector_only_company(env: &TestEnv, nats: &str) {
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n{nats}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    crate::fixtures::conversing::company_home(
+        env,
+        "acme",
+        crate::fixtures::slack::APP_TOKEN,
+        crate::fixtures::slack::BOT_TOKEN,
+        &crate::fixtures::conversing::slack_settings("{}", ""),
+    );
+    crate::fixtures::conversing::publish_company_procedure(env);
+}
+
+// Admission reads the transport declaration; these refusals precede connection.
+const DECLARED_NATS: &str =
+    "nats:\n  local: {url: 'nats://127.0.0.1:1'}\n  seed: '${INSTRUKT_NATS_SEED}'\n";
+
+#[test]
+fn a_malformed_company_with_a_connector_cannot_admit_run() {
+    let env = TestEnv::new();
+    configure_connector_only_company(&env, DECLARED_NATS);
+    let document = env.instrukt_home().join("companies/acme/company.yaml");
+    let valid = std::fs::read_to_string(&document).unwrap();
+    std::fs::write(document, format!("{valid}bogus: 1\n")).unwrap();
+    let refused = env.run(env.home(), ["run"]).failure();
+    insta::assert_snapshot!(
+        "refused-run",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+}
+
+#[test]
+fn a_company_connector_alone_does_not_enable_tick() {
+    let env = TestEnv::new();
+    configure_connector_only_company(&env, DECLARED_NATS);
+    env.run(env.home(), ["config", "validate", "--company", "acme"])
+        .success();
+    let refused = env.run(env.home(), ["tick"]).failure();
+    insta::assert_snapshot!(
+        "refused-tick",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
 }
 
 #[test]
