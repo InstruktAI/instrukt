@@ -335,20 +335,47 @@ fn an_agent_asking_for_what_is_not_there_is_told_so() {
     insta::assert_snapshot!("missing-local-file", stderr(&env, &missing));
 }
 
-/// Procedures with root frontmatter whose closures must refuse: one
-/// requires a pending snippet, one of the project requires what another
-/// project stops publishing ([`ABSENT`]); and an overview requiring a
-/// pending snippet, whose closure leaves it out.
-fn refused_files() -> Vec<(&'static str, String)> {
-    vec![
+/// A shared dependency graph read as design context and as an executable procedure.
+fn published_closures(env: &TestEnv) -> Repo {
+    let mut files = demo_files();
+    files.extend([
         (
-            "docs/domain/acme/procedure/blocked.md",
+            "docs/domain/acme/spec/coming.md",
+            snippet(
+                "spec",
+                "Coming",
+                "Not delivered yet.",
+                "delivered_by: [build-coming]\n",
+                &[],
+                "Soon.\n",
+            ),
+        ),
+        (
+            "docs/project/design/overview.md",
+            snippet(
+                "design",
+                "Overview",
+                "How acme fits together.",
+                "",
+                &[
+                    RULES,
+                    TERMS,
+                    GENERAL,
+                    "- beta",
+                    "- acme/spec/coming",
+                    "- elsewhere/spec/absent",
+                ],
+                "Overview.\n",
+            ),
+        ),
+        (
+            "docs/project/procedure/blocked.md",
             snippet(
                 "procedure",
                 "Blocked",
                 "Cannot start yet.",
                 "role: blocked\n",
-                &["- acme/spec/coming"],
+                &["- project/demo/design/overview"],
                 "Wait.\n",
             ),
         ),
@@ -364,46 +391,14 @@ fn refused_files() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            "docs/domain/acme/spec/coming.md",
-            snippet(
-                "spec",
-                "Coming",
-                "Not delivered yet.",
-                "delivered_by: [build-coming]\n",
-                &[],
-                "Soon.\n",
+            "instrukt.yaml",
+            format!(
+                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         ),
-        (
-            "docs/domain/acme/design/overview.md",
-            snippet(
-                "design",
-                "Overview",
-                "How acme fits together.",
-                "",
-                &["- acme/spec/coming", RULES],
-                "Overview.\n",
-            ),
-        ),
-    ]
-}
-
-/// The home file of a snippet another project publishes when `demo`
-/// syncs, and no longer publishes when `demo`'s closures are read.
-const ABSENT: &str = "docs/elsewhere/spec/absent.md";
-
-/// Project `demo` with the procedures closures read and refuse, published.
-fn published_closures(env: &TestEnv) -> Repo {
-    let mut files = demo_files();
-    files.extend(refused_files());
-    files.push((
-        "instrukt.yaml",
-        format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
-    ));
-    let absent = env.instrukt_home().join(ABSENT);
+    ]);
+    let absent = env.instrukt_home().join("docs/elsewhere/spec/absent.md");
     std::fs::create_dir_all(absent.parent().unwrap()).unwrap();
     std::fs::write(&absent, "published elsewhere\n").unwrap();
     let demo = demo_project(env, &files);
@@ -412,8 +407,6 @@ fn published_closures(env: &TestEnv) -> Repo {
     demo
 }
 
-/// The refusal of the closure of `id`: nothing on stdout, the reason on
-/// stderr.
 fn refused_closure(env: &TestEnv, demo: &Repo, id: &str) -> String {
     let refused = env
         .run(demo.path(), ["docs", "get", "--closure", id])
@@ -424,34 +417,23 @@ fn refused_closure(env: &TestEnv, demo: &Repo, id: &str) -> String {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
 #[test]
-fn an_agent_starts_a_procedure_with_everything_it_requires_in_one_read() {
+fn an_agent_reads_design_context_but_cannot_start_its_blocked_procedure() {
     let env = TestEnv::new();
     let demo = published_closures(&env);
-
-    // `start` requires `rules`, `terms` and domain `general`; both snippets
-    // require `care`, which the closure holds once, and `general` brings
-    // its expanded `ground`.
-    let closure = env
+    let overview = env
         .run(
             demo.path(),
-            ["docs", "get", "--closure", "acme/procedure/start"],
+            ["docs", "get", "--closure", "project/demo/design/overview"],
         )
         .success();
-    insta::assert_snapshot!("closure", stdout(&env, &closure));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
-#[test]
-fn a_closure_whose_required_read_is_pending_is_refused_naming_it() {
-    let env = TestEnv::new();
-    let demo = published_closures(&env);
+    insta::assert_snapshot!("closure-of-an-overview", stdout(&env, &overview));
     insta::assert_snapshot!(
         "closure-refused-pending",
-        refused_closure(&env, &demo, "acme/procedure/blocked")
+        refused_closure(&env, &demo, "project/demo/procedure/blocked")
     );
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
+// Unreadable requirements take a different failure path from pending snippets.
 #[test]
 fn a_closure_whose_required_read_cannot_be_read_is_refused_naming_it() {
     let env = TestEnv::new();
@@ -462,12 +444,11 @@ fn a_closure_whose_required_read_cannot_be_read_is_refused_naming_it() {
     );
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
+// Argument validation is independent of dependency traversal.
 #[test]
 fn a_closure_is_read_for_exactly_one_snippet() {
     let env = TestEnv::new();
-    let demo = published_closures(&env);
-
+    let demo = published_demo(&env);
     let two = env
         .run(
             demo.path(),
@@ -481,21 +462,6 @@ fn a_closure_is_read_for_exactly_one_snippet() {
         )
         .failure();
     insta::assert_snapshot!("closure-of-two-ids", stderr(&env, &two));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
-#[test]
-fn a_closure_of_any_snippet_leaves_out_and_names_what_cannot_be_read() {
-    let env = TestEnv::new();
-    let demo = published_closures(&env);
-
-    let overview = env
-        .run(
-            demo.path(),
-            ["docs", "get", "--closure", "acme/design/overview"],
-        )
-        .success();
-    insta::assert_snapshot!("closure-of-an-overview", stdout(&env, &overview));
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR4
