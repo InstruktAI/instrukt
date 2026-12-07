@@ -1135,10 +1135,12 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
         sends_before_release + 1,
         "integrator must be woken with c1's now-complete result on owner-gate release"
     );
-    let wake_payload = project.rt.sent(INTEGRATOR, sends_before_release + 1);
-    assert!(
-        wake_payload.contains(&c1) && wake_payload.contains(CiResult::Success.as_str()),
-        "integrator wake on release must name exact candidate and green result: {wake_payload}"
+    log_snapshot!(
+        "owner-gate-release-after-green-ci",
+        project
+            .rt
+            .sent(INTEGRATOR, sends_before_release + 1)
+            .replace(&c1, "<candidate>")
     );
 
     // 4. Subsequent ticks after release emit zero duplicate events or wakes.
