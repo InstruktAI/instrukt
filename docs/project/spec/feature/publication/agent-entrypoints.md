@@ -364,7 +364,7 @@ frontmatter of Cursor's rule file does, the generated line follows it.
 <!-- planned-change:codex-budget-and-config-prerequisite -->
   | `codex` | `H/AGENTS.md` | Reported shared home or `.codex`; plain Markdown; retain shadow links |
 <!-- change:codex-budget-and-config-prerequisite -->
-  | `codex` | `H/AGENTS.md` | Reported shared home or `.codex`; plain Markdown; `32,768 B` (32 KiB) global cap (`max_bytes`); retain shadow links; read-only `H/config.toml` prerequisite `project_doc_max_bytes >= 40960` |
+  | `codex` | `H/AGENTS.md` | Reported shared home or `.codex`; plain Markdown; `32,768 B` (32 KiB) global cap (`max_bytes`); retain shadow links |
 <!-- /planned-change:codex-budget-and-config-prerequisite -->
   | `claudeAgent` (`claude`) | `H/CLAUDE.md` | `homePath`, `CLAUDE_CONFIG_DIR`, otherwise `.claude`; plain Markdown |
   | `cursor` | `H/rules/instrukt.mdc` | T3 host user's `.cursor`; fixed frontmatter `description: Instrukt doctrine`, `globs: ""`, `alwaysApply: true`, followed by the full rendering |
@@ -448,26 +448,12 @@ while preserving the last valid published global agent files untouched
 (`project/instrukt/spec/feature/publication/compressed-units`).
 
 <!-- planned:codex-budget-and-config-prerequisite -->
-Codex applies one cumulative `project_doc_max_bytes` byte pool (default
-`32,768 B` / 32 KiB) across its global `H/AGENTS.md` and repository `AGENTS.md`
-files. Publication caps Codex's global entrypoint at `32,768 B` (`max_bytes`)
-and owns one read-only prerequisite check against `H/config.toml` for resolved
-enabled Codex instances (deduplicated by physical `config.toml` path), requiring
-top-level integer `project_doc_max_bytes >= 40960` (40 KiB: pairing the
-`<= 32 KiB` global guarantee with at least `8 KiB` of headroom for compressed
-project `AGENTS.md` files, with users free to allocate more for larger
-repositories). Missing `config.toml`, an absent `project_doc_max_bytes` key, an
-integer below `40960`, a non-integer value, unparseable TOML, or an unreadable
-file each report an unmet status naming `H/config.toml`, the observed condition
-(and configured byte count when parsed as an integer), and the manual fix
-(`project_doc_max_bytes = 40960` or higher). Publication reads `config.toml`
-through a conforming TOML parser and never creates or mutates `config.toml`
-(`general/policy/agent-artifact-governance`: an agent's user settings belong to
-its user). Both `instrukt status`
-(`project/instrukt/spec/feature/publication/instrukt-status`) and
-`instrukt install` / `instrukt install --check`
-(`project/instrukt/spec/feature/runner/module-installation`) consume this
-check without duplicating its threshold or parsing rules.
+Publication caps `codex`'s global `H/AGENTS.md` at `32,768 B` (32 KiB) as an
+upper-bound guarantee across `instrukt docs budget`, `instrukt sync`, and
+`instrukt repo commit`
+(`project/instrukt/spec/feature/repository/attributed-commit`); it neither
+reads nor modifies Codex's `config.toml`
+(`general/policy/agent-artifact-governance`).
 <!-- /planned:codex-budget-and-config-prerequisite -->
 
 #### The uncompressed copy
