@@ -270,7 +270,7 @@ pub(crate) async fn session(
                 Some(raw_event) => {
                     match serde_json::from_value::<SlackEventCallbackBody>(raw_event.clone())
                         .map_err(|error| error.to_string())
-                        .and_then(|event| receive(&api.connector, &me, event))
+                        .and_then(|event| receive(&api.connector, &me, raw_event, event))
                     {
                         Ok(Some(incoming)) => {
                             let retain_inbox = Arc::clone(&inbox);
@@ -329,9 +329,15 @@ pub(crate) async fn session(
 /// The addressed Events API message: a mention in a
 /// channel or a direct message; none for anything else. Nothing here waits
 /// on the network.
+///
+/// `raw_event` is passed alongside `SlackEventCallbackBody` because
+/// `slack_morphism::SlackFile` omits `size` and `subtype` (including
+/// `subtype: "slack_audio"`), so round-tripping through `SlackEventCallbackBody`
+/// would strip attachment metadata needed for voice classification and caps.
 pub(crate) fn receive(
     connector: &str,
     me: &Me,
+    raw_event: &Value,
     event: SlackEventCallbackBody,
 ) -> Result<Option<Incoming>, String> {
     let event = match event {
@@ -370,7 +376,7 @@ pub(crate) fn receive(
         text: text("text").unwrap_or_default().to_owned(),
         is_direct,
         thread: thread.map(str::to_owned),
-        attachments: Vec::new(),
+        attachments: crate::_files::extract_attachments(raw_event),
     };
     Ok(Some(incoming))
 }
@@ -394,7 +400,7 @@ mod tests {
     #[test]
     fn receive_admits_newly_written_dm_subtypes_and_ignores_edits() {
         for subtype in ["file_share", "me_message", "thread_broadcast"] {
-            let body: SlackEventCallbackBody = serde_json::from_value(json!({
+            let raw = json!({
                 "type": "message",
                 "subtype": subtype,
                 "channel": "D1",
@@ -402,12 +408,12 @@ mod tests {
                 "user": "U1",
                 "text": "hello",
                 "ts": "1700000001.000100"
-            }))
-            .unwrap();
-            let incoming = receive("slack", &me(), body).unwrap();
+            });
+            let body: SlackEventCallbackBody = serde_json::from_value(raw.clone()).unwrap();
+            let incoming = receive("slack", &me(), &raw, body).unwrap();
             assert!(incoming.is_some(), "expected {subtype} DM to be admitted");
         }
-        let changed: SlackEventCallbackBody = serde_json::from_value(json!({
+        let changed_raw = json!({
             "type": "message",
             "subtype": "message_changed",
             "channel": "D1",
@@ -415,22 +421,59 @@ mod tests {
             "user": "U1",
             "text": "edited",
             "ts": "1700000001.000200"
-        }))
-        .unwrap();
-        assert!(receive("slack", &me(), changed).unwrap().is_none());
+        });
+        let changed: SlackEventCallbackBody = serde_json::from_value(changed_raw.clone()).unwrap();
+        assert!(
+            receive("slack", &me(), &changed_raw, changed)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn receive_ignores_edited_app_mention() {
-        let edited: SlackEventCallbackBody = serde_json::from_value(json!({
+        let edited_raw = json!({
             "type": "app_mention",
             "channel": "C1",
             "user": "U1",
             "text": "<@UAGENT> edited",
             "ts": "1700000001.000300",
             "edited": {"user": "U1", "ts": "1700000002.000000"}
-        }))
-        .unwrap();
-        assert!(receive("slack", &me(), edited).unwrap().is_none());
+        });
+        let edited: SlackEventCallbackBody = serde_json::from_value(edited_raw.clone()).unwrap();
+        assert!(
+            receive("slack", &me(), &edited_raw, edited)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn receive_preserves_file_size_and_slack_audio_subtype_from_raw_event() {
+        let raw = json!({
+            "type": "message",
+            "subtype": "file_share",
+            "channel": "D1",
+            "channel_type": "im",
+            "user": "U1",
+            "text": "",
+            "ts": "1700000001.000400",
+            "files": [
+                {
+                    "id": "FVOICE",
+                    "name": "clip.m4a",
+                    "subtype": "slack_audio",
+                    "mimetype": "video/mp4",
+                    "size": 12345,
+                    "url_private_download": "https://files.slack.com/files-pri/T1-FVOICE/download/clip.m4a"
+                }
+            ]
+        });
+        let body: SlackEventCallbackBody = serde_json::from_value(raw.clone()).unwrap();
+        let incoming = receive("slack", &me(), &raw, body).unwrap().unwrap();
+        assert_eq!(incoming.attachments.len(), 1);
+        assert_eq!(incoming.attachments[0].id, "FVOICE");
+        assert_eq!(incoming.attachments[0].media_type, "audio/mp4");
+        assert_eq!(incoming.attachments[0].size, Some(12345));
     }
 }

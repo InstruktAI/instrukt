@@ -2263,9 +2263,11 @@ dependencies = [
  "serde_yaml_ng",
  "slack-morphism",
  "thiserror 2.0.21",
+ "tiny_http",
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "url",
 ]
 
 [[package]]
