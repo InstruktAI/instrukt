@@ -116,9 +116,6 @@
       "UC-DH1": 3,
       "UC-DH3": 5
     },
-    "project/instrukt/spec/feature/work/eval-report": {
-      "UC-ER1": 3
-    },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,
       "UC-GR6": 2
