@@ -55,7 +55,6 @@
     },
     "project/instrukt/spec/feature/runner/session-continuity": {
       "UC-SS10": 3,
-      "UC-SS13": 3,
       "UC-SS17": 4,
       "UC-SS18": 2
     },
@@ -67,8 +66,7 @@
       "UC-GR6": 2
     },
     "project/instrukt/spec/feature/work/todos": {
-      "UC-TD2": 2,
-      "UC-TD8": 2
+      "UC-TD2": 2
     },
     "project/instrukt/spec/feature/workflow/delivery-cycle": {
       "UC-DC1": 2

@@ -255,7 +255,11 @@ fn interrupted_native_binding_reuses_its_reservation_until_no_start_is_recorded(
     let retry: serde_json::Value = serde_json::from_slice(&reserve().get_output().stdout).unwrap();
     assert_eq!(first["attempt"], retry["attempt"]);
     assert_eq!(first["semantic_key"], retry["semantic_key"]);
+    assert_eq!(first["dispatch_allowed"].as_bool(), Some(true));
     assert_eq!(retry["dispatch_allowed"].as_bool(), Some(false));
+    let mut expected = first.clone();
+    expected["dispatch_allowed"] = false.into();
+    assert_eq!(retry, expected);
     crew.project
         .env
         .instrukt(crew.root())
@@ -276,6 +280,7 @@ fn interrupted_native_binding_reuses_its_reservation_until_no_start_is_recorded(
     let retry: serde_json::Value = serde_json::from_slice(&reserve().get_output().stdout).unwrap();
     assert_eq!(retry["attempt"], first["attempt"]);
     assert_eq!(retry["dispatch_allowed"].as_bool(), Some(true));
+    assert_eq!(retry, first);
     assert_eq!(crew.runtime.calls().len(), calls);
 }
 

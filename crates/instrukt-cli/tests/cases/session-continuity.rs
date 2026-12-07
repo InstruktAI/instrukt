@@ -144,6 +144,19 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     // assignment while work has yet to record its session.
     let fake = FakeT3::create(&p.env);
     let native = fake.native_id("s1");
+    let key = fake.key("s1");
+    let command = fake.command_id("s1");
+    let worktree = fake.worktree("s1");
+    let branch = p.env.git(&worktree, ["branch", "--show-current"]);
+    let db = state_db(&p);
+    let accepted: bool = db
+        .query_row(
+            "SELECT accepted FROM runtime_bindings WHERE semantic_key=?1",
+            [&key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!accepted);
     let call = |cwd: &std::path::Path, args: &[&str]| {
         p.env
             .instrukt(cwd)
@@ -157,7 +170,44 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     p.tick();
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
-    assert!(fake.worktree("s1").is_dir());
+    assert_eq!(fake.threads(), vec![native.clone()]);
+    assert_eq!(fake.key("s1"), key);
+    assert_eq!(fake.command_id("s1"), command);
+    assert_eq!(fake.worktree("s1"), worktree);
+    assert!(worktree.is_dir());
+    assert_eq!(p.env.git(&worktree, ["branch", "--show-current"]), branch);
+    let recovered: (String, String, String, String, bool) = db
+        .query_row(
+            "SELECT session,start_key,worktree,branch,accepted FROM runtime_bindings WHERE semantic_key=?1",
+            [&key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        recovered,
+        (
+            format!("t3:{native}"),
+            command,
+            worktree.to_str().unwrap().to_owned(),
+            branch,
+            true
+        )
+    );
+    let bound: (String, String, String) = db
+        .query_row(
+            "SELECT t.claim_session,b.session,b.worktree FROM todos t JOIN session_bindings b ON b.todo_id=t.id WHERE b.semantic_key=?1 AND b.released_at IS NULL",
+            [&key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        bound,
+        (
+            format!("t3:{native}"),
+            format!("t3:{native}"),
+            worktree.to_str().unwrap().to_owned()
+        )
+    );
     assert_eq!(fake.message_count("s1"), 1);
     assert_eq!(role_help(&p, p.repo.path(), &native), first_turn);
     insta::assert_snapshot!("lost-start-orchestrator-role", first_turn);
@@ -171,9 +221,6 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     .unwrap();
     agents["roles"]["todo-orchestrator"]["class"] = "focused".into();
     std::fs::write(&file, serde_yaml_ng::to_string(&agents).unwrap()).unwrap();
-    let key = fake.key("s1");
-    let worktree = fake.worktree("s1");
-    let db = state_db(&p);
     let recorded: String = db
         .query_row(
             "SELECT worktree FROM runtime_bindings WHERE semantic_key=?1 AND accepted",
@@ -522,7 +569,6 @@ fn unattended_requirements_admit_workspace_capabilities_and_refuse_missing_opera
     assert_eq!(crew.runtime.calls().len(), 0);
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS13
 #[test]
 fn disappearing_optional_native_project_metadata_still_recovers_the_same_reserved_thread() {
     let p = Tracked::new(true);
@@ -878,7 +924,6 @@ fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
     );
 }
 
-// spec: project/instrukt/spec/feature/work/todos UC-TD8
 #[test]
 fn proven_native_no_start_retries_with_the_next_available_model() {
     let crew = workflow::Crew::new();
@@ -1044,7 +1089,6 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS13
 #[test]
 fn legacy_key_only_thread_is_reused_after_a_lost_start() {
     let p = Tracked::new(true);
