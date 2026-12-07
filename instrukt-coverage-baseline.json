@@ -2,10 +2,6 @@
   "orphans": 0,
   "anonymous": 0,
   "bindings": {
-    "project/instrukt/spec/feature/configuration/layered-configuration": {
-      "UC-CL1": 2,
-      "UC-CL2": 2
-    },
     "project/instrukt/spec/feature/configuration/roles-and-capabilities": {
       "UC-RCAP1": 6
     },
