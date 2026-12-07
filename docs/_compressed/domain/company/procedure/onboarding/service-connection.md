@@ -1,6 +1,6 @@
 ---
-source_sha256: c871e5f05fae1c85e54c2046ff1b17252cdf56b7250bc919a989b7b7527e5e02
-model: gemini-4-neon
+source_sha256: a915b15ac8186a64533ed0bbc086010e180fe7b175e42189c27c2956e9d5d754
+model: claude-fable-5-2
 ---
 ## Required reads
 - [general/policy/commits](../../../../general/policy/commits.md)
@@ -24,9 +24,9 @@ model: gemini-4-neon
 - MUST use Official MCP Registry (`https://registry.modelcontextprotocol.io/v0.1/servers`) and current vendor docs to find official remote Streamable HTTP MCP URL; registry discovery lead only, never substitutes vendor docs (`general/principle/grounding`); no remote server -> note why not directly connectable and continue.
 - MUST run `instrukt mcp discover <url> --json` against remote URL, probe RFC 9728 / RFC 8414 / OIDC metadata live.
 - Bucket A (`registration_supported: true`) = Dynamic Client Registration; MUST declare `speaker_login: sign-in` without client entry.
-- Bucket B (`registration_supported: false`) = pre-registered OAuth client; MUST run `instrukt mcp clients --json` for shared global `mcp_clients.<name>` whose pinned `issuer` exactly matches authorization server in `discover`'s `authorization_servers`, never vendor name alone.
+- Bucket B (`registration_supported: false`) = pre-registered OAuth client; MUST run `instrukt mcp clients --json` for shared global `mcp_clients.<name>` whose pinned `issuer` exactly matches `issuer` that `discover` reports, never `authorization_servers` entry or vendor name alone.
 - MUST on exact match reference `sign_in.client_ref: <name>` -- inherit verified host client without vendor registration.
-- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer`, `id`, optional `secret` referencing `~/.instrukt/secrets.env`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `company/procedure/onboarding/services/overview`, references via `sign_in.client_ref`.
+- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer` = `issuer` that `discover` reports, `id`, optional `secret` referencing `~/.instrukt/secrets.env`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `company/procedure/onboarding/services/overview`, references via `sign_in.client_ref`.
 - MUST company agent in admin DM on no match tell admin operator must register host OAuth client once for authorization server before attachment; NEVER invent secrets or touch global config.
 - missing `iss_parameter_supported` = explicit acceptance of `sign_in.accept_return_without_issuer: true` required.
 - `openid_provider: false` requires `sign_in.identity` (platform operator only); MUST admin DM stop before patch and tell admin operator must connect because operator-trusted identity endpoint required.
