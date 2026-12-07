@@ -659,6 +659,73 @@ requires:
     }
 
     #[test]
+    fn golden_v13_global_and_v8_project_documents_upcycle_losslessly_with_sign_off_off() {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
+        let golden_v13_global = "\
+schema_version: 13
+ticks: 'on'
+modules:
+  history: true
+runner:
+  runtime: t3
+  autostart:
+    enabled: true
+    prep: {enabled: true}
+    work: {enabled: false}
+";
+        let golden_v8_project = "\
+schema_version: 8
+project: demo
+modules:
+  todos: true
+workflow:
+  domain: sdlc
+github:
+  approvers: [alice]
+";
+        let upcycled_global = upcycle(yaml(golden_v13_global), LayerKind::Global, None);
+        assert_eq!(
+            upcycled_global["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled_global["modules"]["history"].as_bool(), Some(true));
+        assert!(upcycled_global.get("workflow").is_none());
+        assert!(crate::config::_schema::check(&upcycled_global, LayerKind::Global).is_empty());
+
+        let upcycled_project = upcycle(
+            yaml(golden_v8_project),
+            LayerKind::Project,
+            Some(&upcycled_global),
+        );
+        assert_eq!(
+            upcycled_project["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+        assert_eq!(
+            upcycled_project["workflow"]["domain"].as_str(),
+            Some("sdlc")
+        );
+        assert!(
+            upcycled_project["workflow"]
+                .get("irreversible_sign_off")
+                .is_none()
+        );
+        assert!(crate::config::_schema::check(&upcycled_project, LayerKind::Project).is_empty());
+
+        let cfg = crate::config::Configuration::from_layers(
+            &home,
+            Some(upcycled_global),
+            Some((dir.path().to_path_buf(), upcycled_project)),
+        )
+        .unwrap();
+        assert!(!cfg.workflow_irreversible_sign_off().unwrap());
+        assert_eq!(cfg.github_approvers().unwrap(), vec!["alice"]);
+    }
+
+    #[test]
     fn golden_v7_company_without_connectors_converts_cleanly_to_v8() {
         let dir = tempfile::tempdir().unwrap();
         let home = crate::home::Home::at_user_home(dir.path().to_path_buf());

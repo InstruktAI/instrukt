@@ -55,6 +55,9 @@ expression: "String::from_utf8(bytes).unwrap()"
       "properties": {
         "domain": {
           "type": "string"
+        },
+        "irreversible_sign_off": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

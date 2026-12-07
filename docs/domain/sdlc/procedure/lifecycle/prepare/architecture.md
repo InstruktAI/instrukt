@@ -227,6 +227,8 @@ read it. Neither restates the other; live contracts are not decision journals:
 | **Decomposition** | If the work is non-trivial, a decomposition into architectural units. Each unit is something a plan task can hang off. |
 | **Open architectural questions** | Resolve technical uncertainty through evidence and independent challenge; route only human-owned consequences to the human (`general/policy/human-contract`). An unresolved product-intent gap returns to intake. |
 
+**Irreversibility and mitigation analysis (repository todos).** Re-evaluate whether the concrete technical design crosses a one-way door whose harm reverting a commit cannot undo, or resolves one feared earlier (`general/principle/intelligence-boundaries`). Record or revise the irreversibility classification and technical basis through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`). Whenever the todo is classified irreversible, document concrete mitigation mechanisms, blast-radius containment, and rollback/recovery design across affected surfaces and storage so planning and independent review can verify every crossing (`general/policy/leadership`).
+
 ### 3. Brownfield blast radius
 
 For brownfield work, derive the affected surface — dependents, event

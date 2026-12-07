@@ -11,7 +11,7 @@ use instrukt_core::git::{self, GitError};
 use instrukt_core::ids::CommitSha;
 use instrukt_runner::interfaces::{DeliveredRemains, Lane, TodoWorktree, WorktreeStanding};
 
-use crate::evidence::{StampFact, TodoEvidence, TodoStatus, artifact_names};
+use crate::evidence::{PREPARATION_ARTIFACTS, StampFact, TodoEvidence, TodoStatus};
 
 use super::_provider::{Observations, finalize_handoff_pending};
 
@@ -53,7 +53,6 @@ pub(crate) fn standing(evidence: &TodoEvidence, observed: &Observations) -> Opti
 /// order than its latest build evidence. A kickback is neither, and its
 /// reason is never read.
 fn back_to_preparation(evidence: &TodoEvidence) -> bool {
-    use artifact_names::{ARCHITECTURE, DIAGNOSIS, IMPLEMENTATION_PLAN, INPUT, PRD};
     let build = evidence
         .stamps
         .iter()
@@ -76,10 +75,7 @@ fn back_to_preparation(evidence: &TodoEvidence) -> bool {
     let prepared_artifact = evidence
         .artifacts
         .iter()
-        .filter(|artifact| {
-            [INPUT, PRD, DIAGNOSIS, ARCHITECTURE, IMPLEMENTATION_PLAN]
-                .contains(&artifact.name.as_str())
-        })
+        .filter(|artifact| PREPARATION_ARTIFACTS.contains(&artifact.name.as_str()))
         .flat_map(|artifact| artifact.versions.iter().map(|version| version.sequence));
     let prepared_verdict = evidence
         .stamps
@@ -299,7 +295,7 @@ mod tests {
 
     use super::super::_testing::{digest, sha, todo};
     use super::*;
-    use crate::evidence::{PreparationReview, ReviewVerdict};
+    use crate::evidence::{PreparationReview, ReviewVerdict, artifact_names};
 
     fn under(evidence: &TodoEvidence) -> Option<Standing> {
         standing(evidence, &Observations::default())

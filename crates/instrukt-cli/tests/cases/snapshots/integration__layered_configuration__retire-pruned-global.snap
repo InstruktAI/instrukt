@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
 expression: pruned_global_text
 ---
-schema_version: 13
+schema_version: 14

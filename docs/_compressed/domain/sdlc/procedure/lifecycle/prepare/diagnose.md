@@ -1,6 +1,6 @@
 ---
-source_sha256: a3928238494dad3cee8a800639e20f897e412ea0bb88563f171d11e6269f5e38
-model: gpt-6.2-astra
+source_sha256: 3055c8c05fae11fdb2a3f0a4eb71f1845acc08dfef44250051eb9504b308c1c0
+model: gemini-4-neon
 ---
 - entry = `kind == bug`, non-obvious cause routed by `todo-orchestrator`, symptom and discovery context in `instrukt todo artifacts read {slug} input`; absent current settled stamp = mid-exchange.
 - `diagnosis` = symptom, reproduction, avenues walked, re-verifiable observations and mechanism tracing wrong behavior to specific code originating bad value/state; investigation and conclusion have one author.
@@ -47,6 +47,7 @@ model: gpt-6.2-astra
 - MUST read three conditions from artifact (1a: confirmation record): every transition evidenced, strongest rival no longer explains observations, discrepancy explained across all reported occurrences. Exclude only with evidence occurrence lacks discrepancy; missing observation/outside proposed chain insufficient.
 - MUST after peer completes challenged revision and releases own attempt, driver runs `instrukt todo stamp {slug} --diagnosis-settled` then checks ledger via `instrukt todo show {slug}`; stamp binds current digest, revision requires resettlement. Planner derives fix; plan reviewer retests cause and derivation.
 - NEVER settle likely cause, located symptom, persuasive prose, exhaustion or agreement by standing; unmet conditions -> unresolved recovery.
+- MUST before advancing a settled repository bug/incident diagnosis judge in prose whether removing the cause or repairing affected state crosses a one-way door `git revert` cannot undo (lossy data repair, irreversible migration, breaking published contract, trust-boundary shift, unrecallable external effect; `general/principle/intelligence-boundaries`); crossing -> record irreversible classification and one-way-door reason via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`) so planning/review require mitigation and rollback analysis (`general/policy/leadership`).
 
 ### Pre-completion checklist
 - MUST locate earliest violated contract inside stated boundary and explain comparable non-failing cases; evidence-backed census of all shared-contract implementations.

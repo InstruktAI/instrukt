@@ -52,10 +52,11 @@ pub(super) struct ReflectionSession<'w> {
     reflection_busy: Option<String>,
     /// A cockpit setup failure retained independently of item reflection.
     board_setup_failure: Option<String>,
-    /// Todos whose inbound `on-hold` events could not be fully read or
-    /// verified during this pass's `pull_inbound`, so `flush_pass` preserves
-    /// their remote `on-hold` label rather than overwriting an unverified edit.
-    pub(super) defer_on_hold: HashSet<super::_model::TodoId>,
+    /// Todos whose inbound `on-hold` or `needs-sign-off` events could not be
+    /// fully read or verified during this pass's `pull_inbound`, so
+    /// `flush_pass` preserves their remote bidirectional labels rather than
+    /// overwriting an unverified edit.
+    pub(super) defer_bidirectional_labels: HashSet<super::_model::TodoId>,
     /// Ordered waking-surface state held in memory until runner confirms or
     /// defers waking mention handovers into `runtime_inputs`.
     pub(super) pending_surface_watermarks: Vec<super::_github_mentions::PendingSurfaceState>,
@@ -79,7 +80,7 @@ impl<'w> ReflectionSession<'w> {
             remote: None,
             reflection_busy: None,
             board_setup_failure: None,
-            defer_on_hold: HashSet::new(),
+            defer_bidirectional_labels: HashSet::new(),
             pending_surface_watermarks: Vec::new(),
         })
     }
@@ -360,6 +361,7 @@ impl<'w> ReflectionSession<'w> {
             }
         };
         self.board_setup_failure = board_error.clone();
+        let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         for loaded in self.session.store.items()? {
             let id = loaded.record.id.clone();
             let mut reflected = loaded.clone();
@@ -377,29 +379,44 @@ impl<'w> ReflectionSession<'w> {
                 Some((board, repaired))
                     if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
                 {
-                    let needs_you = Self::needs_you(&reflected.record);
+                    let needs_you = Self::needs_you(&reflected.record, irreversible_sign_off);
                     (*repaired || _reflect::card_owed(&reflected, board, needs_you))
                         .then_some((board, needs_you))
                 }
                 _ => None,
             };
+            let waiting_sign_off = crate::workflow::waiting_for_irreversibility_sign_off(
+                &super::_ports::to_evidence(reflected.record.clone(), Vec::new()),
+                irreversible_sign_off,
+            );
+            let preserve_remote_bidirectional_labels =
+                self.defer_bidirectional_labels.contains(&id);
+            let issue_sync_owed = reflected.reflection.issue.is_some()
+                && reflected.reflection.sign_off_reflected != waiting_sign_off
+                && !preserve_remote_bidirectional_labels;
             let owed = reflected.reflection.pending
+                || issue_sync_owed
                 || _reflect::pull_request_owed(&reflected)
                 || card.is_some();
             if owed {
                 if let Some(reason) = self.down_reason() {
                     reflected.reflection.failure = Some(describe(&reason));
                 } else {
-                    let preserve_remote_on_hold = self.defer_on_hold.contains(&id);
+                    let flush_opts = _reflect::FlushOptions {
+                        board: card.map(|(board, _)| board),
+                        needs_you: card.is_some_and(|(_, needs_you)| needs_you),
+                        irreversible_sign_off,
+                        waiting_sign_off,
+                        preserve_remote_bidirectional_labels,
+                        issue_sync_owed,
+                    };
                     let result = match self.remote.as_ref() {
                         Some(Remote::Client { gh, down: None }) => Some(_reflect::flush(
                             gh,
                             &mut reflected,
                             &self.session.project.root,
                             &self.session.base,
-                            card.map(|(board, _)| board),
-                            card.is_some_and(|(_, needs_you)| needs_you),
-                            preserve_remote_on_hold,
+                            &flush_opts,
                         )),
                         _ => None,
                     };
@@ -441,11 +458,12 @@ impl<'w> ReflectionSession<'w> {
 
     /// Whether a todo's card shows `Needs you`. A todo shown as held already
     /// needs you: its record is not projected for approval.
-    fn needs_you(record: &super::_model::TodoRecord) -> bool {
+    fn needs_you(record: &super::_model::TodoRecord, irreversible_sign_off: bool) -> bool {
         let Ok(needs) =
             super::_ports::waits_on_person(super::_envelope::record_status(record), || {
                 Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
                     &super::_ports::to_evidence(record.clone(), Vec::new()),
+                    irreversible_sign_off,
                 ))
             });
         needs
@@ -454,10 +472,11 @@ impl<'w> ReflectionSession<'w> {
     /// Each stored todo that has a card, or is about to get one with its
     /// issue, with whether that card shows `Needs you`.
     fn wanted_cards(&self) -> Result<Vec<(super::_store::LocalItem, bool)>, WorkError> {
+        let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         let mut wanted = Vec::new();
         for item in self.session.store.items()? {
             if item.reflection.issue.is_some() || item.reflection.pending {
-                let needs_you = Self::needs_you(&item.record);
+                let needs_you = Self::needs_you(&item.record, irreversible_sign_off);
                 wanted.push((item, needs_you));
             }
         }

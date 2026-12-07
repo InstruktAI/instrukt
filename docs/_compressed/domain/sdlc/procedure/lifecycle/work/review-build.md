@@ -1,6 +1,6 @@
 ---
-source_sha256: c157b2677aa92a56633b991a0e3d348b0e08373299147c11ccfa64f44302a420
-model: gpt-6.2-astra
+source_sha256: 410624aa1777a440abf5fdcd64a2b5aeda1ca21862814315049a010b914e41f6
+model: gemini-4-neon
 ---
 - scope = independent static white-box review of completed build for one slug supplied by dispatching `todo-orchestrator`, before live behavioral verification (`sdlc/procedure/lifecycle/overview`); judgment/boundary from `sdlc/procedure/lifecycle/review`.
 - preconditions = resolvable `input` every kind, approved `prd` for feature, `diagnosis` for bug if diagnosis dispatched; readable `implementation-plan` and `plan-review-findings` if planning dispatched, `architecture` if present/unskipped, `quality-checklist` if present. Unresolved slug/required artifact -> report blocker, stop; NEVER substitute another todo.
@@ -19,6 +19,7 @@ model: gpt-6.2-astra
 ### 3. Execute shared review contract
 - MUST run `sdlc/procedure/lifecycle/review` in full on dispatched slug against approved intent/success criteria; run scope lane and all catalog lanes per triggers; independently review diff, builder checklist directs attention only.
 - static boundary = live verification at `sdlc/procedure/lifecycle/work/verify`, suite execution at `sdlc/procedure/lifecycle/integrate`, each in its own stage.
+- MUST for repository todos verify committed diff implements prepared mitigation/rollback safeguards for classified todos and check for unseen one-way doors (`general/principle/intelligence-boundaries`); unclassified one-way door -> record irreversible classification and one-way-door reason directly via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`; stops hand-off until human sign-off when setting on; `general/policy/leadership`), file findings if mitigation/rollback coverage missing.
 ### 4. Persist build-review result
 - MUST persist full findings via `instrukt todo artifacts write {slug} review-findings '<content>'`; report format in order: `REVIEW COMPLETE: {slug}`, `Requirement-Violations:`, `Critical:`, `Important:` (each finding `- <finding with citation>`), `Verdict: APPROVE | REQUEST CHANGES`.
-- MUST stamp arithmetic verdict via `instrukt todo stamp {slug} --verdict approve|changes_requested --phase build_review`; state summary and verdict in own turn output. Completion requires both `review-findings` and bound `build_review` stamp on record for orchestrator; reply/ended turn insufficient. NEVER write other artifact or change source.
+- MUST stamp arithmetic verdict via `instrukt todo stamp {slug} --verdict approve|changes_requested --phase build_review`; state summary and verdict in own turn output. Completion requires both `review-findings` and bound `build_review` stamp on record for orchestrator; reply/ended turn insufficient. NEVER write other artifact, change source, or record stamps beyond verdict and warranted irreversibility classification through `instrukt todo stamp`.

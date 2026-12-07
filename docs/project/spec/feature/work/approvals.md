@@ -35,8 +35,19 @@ Approval binds the current artifact; changing it leaves the old approval stale.
 The evidence and provenance envelope belongs to
 `project/instrukt/spec/feature/work/stamps`.
 
-Every recorded approval is eligible for carry only on a current independent
-reviewer's conclusion, under
+An irreversibility sign-off is a human approval record binding the todo's
+current preparation evidence; the gate it satisfies, and which revisions leave
+it stale, are specified in
+`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`. It comes
+from either source above. As a `Human action on GitHub` it can also be one
+action by a project owner on the todo's issue, carrying no comment and no
+words: the record retains the identity GitHub reports for that action, the
+action itself and the evidence current when it was taken. The same action by a
+collaborator who is not an owner records no sign-off; who is an owner belongs
+to `project/instrukt/spec/feature/work/github-record`.
+
+Every recorded PRD or task-plan approval is eligible for carry only on a
+current independent reviewer's conclusion, under
 `project/instrukt/spec/feature/workflow/preparation`. Carry retains the
 earlier source, identity and evidence and binds the current target. Only a
 human's approval is carried; carrying a peer approval recorded earlier is
@@ -45,7 +56,7 @@ refused. A carry is recorded with
 `--task-approved`), accepted only when a current review verdict `approve` binds
 the new digest; the new stamp records `carried_from`, so the original approver
 stays attributed. Without that verdict the carry is refused, naming the missing
-verdict.
+verdict. An irreversibility sign-off is never carried.
 
 ### Intent check
 
@@ -65,12 +76,21 @@ rows of the state database's `stamps` table with `fact` `approval` or
 the source attribution above even when an agent records the decision.
 
 Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
---by human [--session <runtime:id>]` and `instrukt todo stamp <slug>
---task-approved --by human [--session <runtime:id>]`. GitHub-attributed gate
-decisions are recorded by the todo's orchestrator through
-`instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <prd|task> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
-instead of by the runner's reflection pass. No command records a peer approval,
-and an approval states no reason (a GitHub approval retains the owner's
+--by human [--session <runtime:id>]`, `instrukt todo stamp <slug>
+--task-approved --by human [--session <runtime:id>]`, and
+`instrukt todo stamp <slug> --irreversible-sign-off --by human [--session <runtime:id>]`.
+GitHub-attributed comment decisions are recorded by the todo's orchestrator
+through `instrukt todo stamp <slug> --prd-approved|--task-approved|--irreversible-sign-off|--request-changes <prd|task|irreversibility> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
+instead of by the runner's reflection pass. An irreversibility sign-off is
+refused on `kind: task`, refused when the todo is not currently classified as
+irreversible, and refused with `--carry-from`. A comment-less GitHub one-click
+irreversibility sign-off (project-owner removal of `needs-sign-off` under
+`project/instrukt/spec/feature/work/github-record`) is recorded directly by the
+runner's reflection pass as an `approval` stamp binding the current preparation
+digest with `Actor::GitHub { login }`, the GitHub label action identity in
+`source_action`, `source_comment_key: NULL`, no words, and no
+`approval_attention` row. No command records a peer approval, and an approval
+states no reason (a GitHub comment approval retains the owner's
 HTML-comment-stripped comment words from GitHub, never agent-authored text).
 
 Code enforces two turn-origin boundaries at `instrukt todo stamp`:
@@ -146,6 +166,16 @@ Then the record identifies the checked digest, the checking actor and the suppli
 ```
 
 ### UC-AP4
+
+### UC-AP5: Sign off irreversible work with one action on GitHub
+
+```gherkin
+Given a project owner reviews a todo on GitHub that waits for their irreversibility sign-off
+When they sign it off from its issue with one action
+Then the record attributes a sign-off of the todo's current preparation to their GitHub login
+But when a collaborator who is not a project owner takes that action
+Then no sign-off is recorded
+```
 
 ## Known caveats
 
