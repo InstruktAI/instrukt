@@ -900,7 +900,6 @@ impl Drop for ReceiverHealth {
     }
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[test]
 fn receiver_restart_preserves_registration_and_port_change_starts_replacement_first() {
     let mut env = TestEnv::new();
@@ -1318,7 +1317,6 @@ impl Drop for CachedLaunchd {
     }
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[cfg(target_os = "macos")]
 #[test]
 fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket_custody() {
@@ -1546,7 +1544,6 @@ fn assert_receiver_execution(
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[cfg(target_os = "macos")]
 #[test]
 fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket() {
