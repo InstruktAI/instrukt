@@ -61,7 +61,7 @@ impl Reviewed {
                 "procedure",
                 "Review Commits",
                 "Review a committed head independently and record the verdict.",
-                "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\nparameters:\n  - name: slug\n    required: false\n",
+                "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\n  - runner.review_successor_needed\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\nparameters:\n  - name: slug\n    required: false\n",
                 &[],
                 "Review the head.\n",
             ),

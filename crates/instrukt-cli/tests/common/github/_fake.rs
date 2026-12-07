@@ -610,12 +610,23 @@ impl FakeGitHub {
         if let Some(kind) = state.accounts.get(login) {
             user["type"] = kind.as_str().into();
         }
+        let commit_id = state
+            .repos
+            .get(repo)
+            .and_then(|r| {
+                r.issues
+                    .get(&pr)
+                    .and_then(|i| i.pull.as_ref())
+                    .map(|p| r.branch_head(&p.head))
+            })
+            .unwrap_or_default();
         let review = json!({
             "id": id,
             "node_id": format!("PRR_{id}"),
             "user": user,
             "body": body,
             "state": review_state,
+            "commit_id": commit_id,
             "submitted_at": now,
             "html_url": format!("https://github.test/{repo}/pull/{pr}#pullrequestreview-{id}"),
             "pull_request_url": format!("{base}/repos/{repo}/pulls/{pr}"),

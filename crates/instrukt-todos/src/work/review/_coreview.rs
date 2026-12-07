@@ -584,6 +584,9 @@ pub fn observe_pull_coreview_for_project(
         .into_iter()
         .map(str::to_owned)
         .collect();
+    let project_bot = access
+        .project_bot()
+        .map_err(|err| refused(err.to_string()))?;
     let reviewer_bot = access
         .review_identities()
         .map_err(|err| refused(err.to_string()))?
@@ -601,6 +604,7 @@ pub fn observe_pull_coreview_for_project(
         home,
         project: &project.slug,
         gh: &gh,
+        project_bot: &project_bot,
         reviewer_bot: &reviewer_bot,
         reviewer_slug: &reviewer_slug,
         configured_app_logins: &configured_app_logins,
@@ -615,6 +619,7 @@ pub(crate) struct CoreviewObserveRequest<'a> {
     pub home: &'a Home,
     pub project: &'a ProjectSlug,
     pub gh: &'a GitHub,
+    pub project_bot: &'a Bot,
     pub reviewer_bot: &'a Bot,
     pub reviewer_slug: &'a str,
     pub configured_app_logins: &'a [String],
@@ -638,6 +643,7 @@ pub(crate) fn observe_pull_coreview(
         home,
         project,
         gh,
+        project_bot,
         reviewer_bot,
         reviewer_slug,
         configured_app_logins,
@@ -650,7 +656,6 @@ pub(crate) fn observe_pull_coreview(
         return Ok(out);
     }
     let validators = RequestValidators::for_home(home);
-    let project_bot = gh.bot().map_err(|err| refused(err.to_string()))?;
 
     let mut role_cache: BTreeMap<String, CollaboratorRole> = BTreeMap::new();
     let mut issue_comments_cache: BTreeMap<u64, Vec<Value>> = BTreeMap::new();

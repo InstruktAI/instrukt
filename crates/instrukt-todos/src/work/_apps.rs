@@ -237,6 +237,9 @@ impl GitHubAccess {
     ) -> Result<super::_github::GitHub, AppError> {
         self.role_client(repository, role, Operation::ReviewReply, clock)
     }
+    pub(crate) fn project_bot(&self) -> Result<Bot, AppError> {
+        Ok(self.load_identity()?.selected(None).bot.clone())
+    }
     pub(crate) fn role_selects_reviewer(&self, role: &str) -> Result<bool, AppError> {
         let identity = self.load_identity()?;
         Ok(identity.selected(Some(role)).app_id
