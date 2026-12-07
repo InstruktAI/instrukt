@@ -615,3 +615,114 @@ fn coreview_retirement_and_pruning_enforce_state_database_bounds() -> TestResult
     assert_eq!(count_in("review_gates", 20)?, 1);
     Ok(())
 }
+
+#[test]
+fn unreached_head_retirement_preserves_owner_gate_when_pr_has_newer_live_head() -> TestResult {
+    let fixture = setup_repo()?;
+    let review_project = review::project(fixture.slug.clone(), &fixture.root);
+    let t_old = at("2026-10-01T00:00:00Z")?;
+    let t_new = at("2026-12-05T12:00:00Z")?;
+    let t_later = at("2026-12-06T12:00:00Z")?;
+
+    // Owner becomes involved on PR #15 at initial head H0 (`fixture.side` on branch `side`).
+    let h0 = fixture.side.clone();
+    seed_coreview_rows(&fixture.home, &fixture.slug, 15, &h0, t_old, false)?;
+
+    // Author force-pushes PR #15 from H0 to a divergent commit H1 on `side`,
+    // leaving H0 unreached by every branch while H1 stays live on `side`.
+    git::run(&fixture.root, ["checkout", "-q", "side"])?;
+    git::run(&fixture.root, ["reset", "--hard", "main"])?;
+    let h1 = make_commit(&fixture.root, "replacement.txt", "force-pushed replacement")?;
+    git::run(&fixture.root, ["checkout", "-q", "main"])?;
+
+    // Observation records newer head H1 for PR #15 without moving `review_gates.head_commit` (H0).
+    let mut db = StateDb::open(&fixture.home)?;
+    db.write::<_, SeedError>(|tx| {
+        tx.execute(
+            "INSERT INTO review_pull_heads (project, pull_request, head_commit, todo_id, observed_at)
+             VALUES (?1, 15, ?2, 'todo-1', ?3)",
+            params![fixture.slug.as_str(), h1.as_str(), t_new.to_string()],
+        )?;
+        Ok(())
+    })?;
+    drop(db);
+
+    // Past the retention window, recording an exemption triggers `_store::retire`
+    // -> `retire_commit_history` with H0 classified as `aged.unreached`.
+    review::exempt(
+        &fixture.home,
+        &review_project,
+        &ExemptRequest {
+            commit: h1.to_string(),
+            basis: "retirement trigger past recovery window".into(),
+            caller: None,
+        },
+        &|| t_later,
+    )?;
+
+    // H0 retired from `review_pull_heads`, but PR #15 still holds live H1 AND
+    // its owner gate MUST remain intact (`review.owner_approval = false`).
+    let read = StateRead::open(&fixture.home)?.ok_or("missing state db")?;
+    let gate_count: i64 = read.conn().query_row(
+        "SELECT COUNT(*) FROM review_gates WHERE project = ?1 AND pull_request = 15",
+        params![fixture.slug.as_str()],
+        |r| r.get(0),
+    )?;
+    let remaining_heads: Vec<String> = {
+        let mut stmt = read.conn().prepare(
+            "SELECT head_commit FROM review_pull_heads WHERE project = ?1 AND pull_request = 15",
+        )?;
+        stmt.query_map(params![fixture.slug.as_str()], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    drop(read);
+    assert_eq!(
+        gate_count, 1,
+        "owner gate for unmerged PR #15 must survive retirement of force-pushed-away H0"
+    );
+    assert_eq!(remaining_heads, vec![h1.to_string()]);
+    assert!(
+        review::head_lacks_owner_approval(&fixture.home, &fixture.slug, 15, &h1, false)?,
+        "newer live head H1 must remain owner-gated without review.owner_approval=true"
+    );
+
+    let review_work = ReviewWork::new(
+        fixture.home.clone(),
+        Arc::new(GitHubAccess::new(fixture.home.clone())),
+        None,
+    );
+    let project_ref = ProjectRef {
+        slug: fixture.slug.clone(),
+        root: fixture.root.clone(),
+    };
+    let holds = review_work.candidate_gate_holds(&project_ref, &h1, false)?;
+    assert_eq!(
+        holds,
+        vec![HeldGateFact {
+            commit: h1.clone(),
+            cause: GateHoldCause::OwnerGate,
+            pull_request: Some(15),
+        }]
+    );
+
+    // Once H1 finally reaches canonical `main`, pruning retires both H1 and the PR #15 gate.
+    merge_to_canonical(&fixture.root, &h1)?;
+    review::prune_coreview_state(&fixture.home, &review_project, &BTreeSet::new())?;
+    let read = StateRead::open(&fixture.home)?.ok_or("missing state db")?;
+    let gate_after_merge: i64 = read.conn().query_row(
+        "SELECT COUNT(*) FROM review_gates WHERE project = ?1 AND pull_request = 15",
+        params![fixture.slug.as_str()],
+        |r| r.get(0),
+    )?;
+    let heads_after_merge: i64 = read.conn().query_row(
+        "SELECT COUNT(*) FROM review_pull_heads WHERE project = ?1 AND pull_request = 15",
+        params![fixture.slug.as_str()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(heads_after_merge, 0);
+    assert_eq!(
+        gate_after_merge, 0,
+        "once H1 reaches canonical main and no unmerged heads remain, PR #15's gate retires"
+    );
+    Ok(())
+}

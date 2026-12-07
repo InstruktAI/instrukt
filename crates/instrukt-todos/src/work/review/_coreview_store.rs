@@ -395,7 +395,11 @@ pub(crate) fn upsert_pull_head(
         "INSERT INTO review_pull_heads (project, pull_request, head_commit, todo_id, observed_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(project, pull_request, head_commit) DO UPDATE SET
-            todo_id = COALESCE(review_pull_heads.todo_id, excluded.todo_id)",
+            todo_id = COALESCE(review_pull_heads.todo_id, excluded.todo_id),
+            observed_at = CASE
+                WHEN excluded.observed_at > review_pull_heads.observed_at THEN excluded.observed_at
+                ELSE review_pull_heads.observed_at
+            END",
         params![
             project.as_str(),
             record.pull_request,
@@ -542,17 +546,67 @@ pub(crate) fn active_todo_pulls(
 
 /// Retires co-review commit history aged past retention (`state-database`,
 /// `review_gates`, `review_owner_approvals`, `review_pull_heads`).
+///
+/// Never erases a pull request's owner gate while that pull request still has
+/// any remaining unmerged/live head in `review_pull_heads`.
 pub(super) fn retire_commit_history(
     tx: &Transaction<'_>,
     cutoff: Timestamp,
     aged: &super::_store::Aged,
 ) -> Result<(), ReviewError> {
     let cutoff = cutoff.to_string();
+    let mut affected_pulls: BTreeSet<(String, u64)> = BTreeSet::new();
+
     for (project, commit) in &aged.contained {
+        {
+            let mut stmt = tx.prepare(
+                "SELECT pull_request FROM review_pull_heads WHERE project = ?1 AND head_commit = ?2",
+            )?;
+            for pr in stmt
+                .query_map(params![project.as_str(), commit.as_str()], |row| {
+                    row.get::<_, u64>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            {
+                affected_pulls.insert((project.as_str().to_owned(), pr));
+            }
+        }
         tx.execute(
             "DELETE FROM review_pull_heads WHERE project = ?1 AND head_commit = ?2",
             params![project.as_str(), commit.as_str()],
         )?;
+        tx.execute(
+            "DELETE FROM review_owner_approvals WHERE project = ?1 AND head_commit = ?2",
+            params![project.as_str(), commit.as_str()],
+        )?;
+    }
+
+    for (project, commit) in &aged.unreached {
+        {
+            let mut stmt = tx.prepare(
+                "SELECT pull_request FROM review_pull_heads
+                 WHERE project = ?1 AND head_commit = ?2 AND observed_at < ?3",
+            )?;
+            for pr in stmt
+                .query_map(params![project.as_str(), commit.as_str(), cutoff], |row| {
+                    row.get::<_, u64>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            {
+                affected_pulls.insert((project.as_str().to_owned(), pr));
+            }
+        }
+        tx.execute(
+            "DELETE FROM review_pull_heads WHERE project = ?1 AND head_commit = ?2 AND observed_at < ?3",
+            params![project.as_str(), commit.as_str(), cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM review_owner_approvals WHERE project = ?1 AND head_commit = ?2",
+            params![project.as_str(), commit.as_str()],
+        )?;
+    }
+
+    for (project, commit) in &aged.contained {
         tx.execute(
             "DELETE FROM review_gates
              WHERE project = ?1 AND head_commit = ?2
@@ -563,19 +617,29 @@ pub(super) fn retire_commit_history(
                )",
             params![project.as_str(), commit.as_str()],
         )?;
-        tx.execute(
-            "DELETE FROM review_owner_approvals WHERE project = ?1 AND head_commit = ?2",
-            params![project.as_str(), commit.as_str()],
-        )?;
     }
     for (project, commit) in &aged.unreached {
         tx.execute(
-            "DELETE FROM review_owner_approvals WHERE project = ?1 AND head_commit = ?2",
-            params![project.as_str(), commit.as_str()],
-        )?;
-        tx.execute(
-            "DELETE FROM review_gates WHERE project = ?1 AND head_commit = ?2 AND involved_at < ?3",
+            "DELETE FROM review_gates
+             WHERE project = ?1 AND head_commit = ?2 AND involved_at < ?3
+               AND NOT EXISTS (
+                   SELECT 1 FROM review_pull_heads h
+                   WHERE h.project = review_gates.project
+                     AND h.pull_request = review_gates.pull_request
+               )",
             params![project.as_str(), commit.as_str(), cutoff],
+        )?;
+    }
+    for (project, pr) in &affected_pulls {
+        tx.execute(
+            "DELETE FROM review_gates
+             WHERE project = ?1 AND pull_request = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM review_pull_heads h
+                   WHERE h.project = review_gates.project
+                     AND h.pull_request = review_gates.pull_request
+               )",
+            params![project.as_str(), pr],
         )?;
     }
     Ok(())
@@ -590,7 +654,21 @@ pub(crate) fn prune_contained_and_closed(
     contained_heads: &[CommitSha],
     keep_pulls: &BTreeSet<u64>,
 ) -> Result<(), ReviewError> {
+    let mut affected_pulls: BTreeSet<u64> = BTreeSet::new();
     for head in contained_heads {
+        {
+            let mut stmt = tx.prepare(
+                "SELECT pull_request FROM review_pull_heads WHERE project = ?1 AND head_commit = ?2",
+            )?;
+            for pr in stmt
+                .query_map(params![project.as_str(), head.as_str()], |row| {
+                    row.get::<_, u64>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            {
+                affected_pulls.insert(pr);
+            }
+        }
         tx.execute(
             "DELETE FROM review_pull_heads WHERE project = ?1 AND head_commit = ?2",
             params![project.as_str(), head.as_str()],
@@ -604,6 +682,18 @@ pub(crate) fn prune_contained_and_closed(
                      AND h.pull_request = review_gates.pull_request
                )",
             params![project.as_str(), head.as_str()],
+        )?;
+    }
+    for pr in affected_pulls {
+        tx.execute(
+            "DELETE FROM review_gates
+             WHERE project = ?1 AND pull_request = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM review_pull_heads h
+                   WHERE h.project = review_gates.project
+                     AND h.pull_request = review_gates.pull_request
+               )",
+            params![project.as_str(), pr],
         )?;
     }
     let cursor_pulls: Vec<u64> = {
