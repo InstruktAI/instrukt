@@ -541,25 +541,6 @@ installation and `install --check` report one unmet prerequisite naming
 not change it. A wake-up or daily backup timer registered with cron needs no
 such setting.
 
-<!-- planned:codex-budget-and-config-prerequisite -->
-### Codex configuration prerequisite
-
-When a `general` position is published on this computer, unfiltered
-`instrukt install` and `instrukt install --check` consume publication's
-read-only Codex configuration prerequisite check
-(`project/instrukt/spec/feature/publication/agent-entrypoints`) for enabled
-Codex instances reported by the selected runtime. Each unmet deduplicated
-`config.toml` path is reported as an unmet finding naming the path, observed
-condition, and manual repair door, causing `install` and `install --check` to
-exit nonzero without creating or mutating Codex's `config.toml` (and creating
-no files under `--check`). When `general` is not published, or when `--module`
-narrows the run to a single runner module, this check does not run. When
-`general` is published and the selected runtime cannot be asked, an explicitly
-configured `runner.runtime` reports an unmet finding naming the runtime and
-cause, while a plain CLI machine without `runner.runtime` configured does not
-fail installation.
-<!-- /planned:codex-budget-and-config-prerequisite -->
-
 ### Withdrawal and ownership
 
 Disabling a module stops admission of its work on the next effective-config
@@ -799,21 +780,6 @@ And the runner service is restarted onto the home only once every migration has 
 But when that backup cannot be written
 Then nothing migrates and installation reports why
 ```
-
-<!-- planned:codex-budget-and-config-prerequisite -->
-### UC-MI18: Surface unmet Codex configuration prerequisite during installation without mutating config.toml
-
-```gherkin
-Given a computer publishes always-on doctrine and the selected runtime reports an enabled Codex instance whose `config.toml` does not satisfy publication's Codex configuration prerequisite
-When an operator runs unfiltered `instrukt install` or `instrukt install --check`
-Then installation reports the unmet Codex configuration finding naming the config path and manual repair door and exits nonzero
-And Codex's `config.toml` is neither created nor modified, and `instrukt install --check` creates no files
-When the operator updates `config.toml` to satisfy the prerequisite and reruns `instrukt install` and `instrukt install --check`
-Then no Codex configuration finding is reported and both commands succeed
-When a scoped `--module` install runs, or no always-on doctrine is published on the computer
-Then the Codex configuration prerequisite check does not run
-```
-<!-- /planned:codex-budget-and-config-prerequisite -->
 
 ## Known caveats
 

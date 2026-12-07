@@ -74,17 +74,6 @@ only current path availability, never running-session receipt or current bytes.
 An unavailable adapter reports `runtime_unreachable` and its cause rather than
 an empty configured list. These answers do not fail status or unrelated sections.
 
-<!-- planned:codex-budget-and-config-prerequisite -->
-For each resolved enabled Codex instance, `runtime.agent_instructions` also
-includes publication's read-only `codex_config` prerequisite assessment
-(`project/instrukt/spec/feature/publication/agent-entrypoints`), reporting its
-`path`, `minimum_bytes`, `configured_bytes` (when parsed as an integer),
-`status` (`met`, `missing_file`, `missing_key`, `too_small`, `invalid_value`,
-`unparseable`, or `unreadable`), and actionable `detail` when unmet. Evaluating
-`codex_config` never creates or mutates `config.toml` and does not fail status
-or unrelated sections.
-<!-- /planned:codex-budget-and-config-prerequisite -->
-
 ### Backup status
 
 The report carries an additive `backup` section in both text output and
@@ -196,21 +185,6 @@ And no remote release service is contacted and no home file is modified
 But when no update has run yet or no breaking release is held
 Then the self-update section reports that standing clearly and status still succeeds
 ```
-
-<!-- planned:codex-budget-and-config-prerequisite -->
-### UC-IS7: See Codex project_doc_max_bytes prerequisite state in status without mutating config.toml
-
-```gherkin
-Given a developer's computer publishes always-on doctrine and the selected runtime reports an enabled Codex instance with a resolved home
-When the Codex config file is absent, omits `project_doc_max_bytes`, sets it below 40 KiB, or holds invalid TOML or a non-integer value
-And the developer or an agent reads instrukt's status in text or JSON form
-Then `runtime.agent_instructions` reports that Codex instance's unmet `codex_config` prerequisite naming the config path, minimum threshold, observed state, and manual fix
-And the Codex config file is neither created nor modified and status still succeeds
-When the developer sets `project_doc_max_bytes` to at least 40 KiB in that config file and reads instrukt's status again
-Then `runtime.agent_instructions` reports that Codex instance's `codex_config` prerequisite as met with the configured byte count
-And the Codex config file remains unchanged
-```
-<!-- /planned:codex-budget-and-config-prerequisite -->
 
 ## Known caveats
 
