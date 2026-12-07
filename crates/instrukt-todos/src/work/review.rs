@@ -713,15 +713,9 @@ impl instrukt_runner::interfaces::CoreviewHandover for ReviewCoreviewHandover {
         self: Box<Self>,
         confirmed: &[instrukt_runner::interfaces::ConfirmedCoreviewWake],
     ) -> Result<(), String> {
-        let set: BTreeSet<(u64, String, String)> = confirmed
+        let set: BTreeSet<(u64, instrukt_runner::events::CoreviewSurface, String)> = confirmed
             .iter()
-            .map(|c| {
-                (
-                    c.pull_request,
-                    c.surface_kind.clone(),
-                    c.comment_key.clone(),
-                )
-            })
+            .map(|c| (c.pull_request, c.surface_kind, c.comment_key.clone()))
             .collect();
         _coreview::confirm_coreview_handovers(
             &self.home,

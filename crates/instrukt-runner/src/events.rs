@@ -94,10 +94,10 @@ acquisition_events! {
         project: ProjectSlug, candidate: CommitSha, commit: CommitSha, session: SessionRef
     };
     ReviewInputReceived, "runner.review_input_received", "Admitted pull-request co-review input reached a pull request whose target reviewer session is held by the runtime.", Occurrence, PullRequest {
-        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: String, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, target_session: SessionRef
+        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: CoreviewSurface, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, target_session: SessionRef
     };
     ReviewSuccessorNeeded, "runner.review_successor_needed", "Admitted pull-request co-review input reached a reviewed pull request whose recording reviewer session is no longer held by the runtime.", Occurrence, PullRequest {
-        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: String, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, original_session: SessionRef
+        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: CoreviewSurface, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, original_session: SessionRef
     };
     ProposalApproved, "runner.proposal_approved", "An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch.", State, PullRequest {
         project: ProjectSlug, pull_request: u64, head_branch: String, base_branch: String, head: CommitSha, base: CommitSha
@@ -423,6 +423,38 @@ pub enum StalledCause {
     Gone,
     /// No session could be started from the model order available.
     NeverStarted,
+}
+
+/// One of the three GitHub pull-request co-review surfaces observed for
+/// pull-request conversation (`review-conversation`, `pull-request-review`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreviewSurface {
+    PrIssueComments,
+    PrReviews,
+    PrReviewComments,
+}
+
+impl CoreviewSurface {
+    pub const ALL: [Self; 3] = [
+        Self::PrIssueComments,
+        Self::PrReviews,
+        Self::PrReviewComments,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PrIssueComments => "pr_issue_comments",
+            Self::PrReviews => "pr_reviews",
+            Self::PrReviewComments => "pr_review_comments",
+        }
+    }
+}
+
+impl std::fmt::Display for CoreviewSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The source of a dispatch hold, as fleet attention carries it. Work's own
