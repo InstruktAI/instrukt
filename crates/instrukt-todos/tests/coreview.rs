@@ -556,11 +556,11 @@ fn coreview_retirement_and_pruning_enforce_state_database_bounds() -> TestResult
     let validators = RequestValidators::for_home(&fixture.home);
     let mut entries = BTreeMap::new();
     for pr in [15u64, 20, 30] {
-        for surface in CoreviewSurface::ALL {
+        for key in pr_validator_keys(pr) {
             entries.insert(
-                format!("{COREVIEW_PREFIX}{pr}:{surface}"),
+                key,
                 Some(instrukt_runner::validators::CachedValidator {
-                    etag: format!("\"etag-{pr}-{surface}\""),
+                    etag: format!("\"etag-{pr}\""),
                     body: "[]".into(),
                 }),
             );
@@ -572,7 +572,7 @@ fn coreview_retirement_and_pruning_enforce_state_database_bounds() -> TestResult
     merge_to_canonical(&fixture.root, &fixture.side)?;
     git::run(&fixture.root, ["branch", "-qD", "dropped"])?;
 
-    // Tick prune pass with only PR #20 open:
+    // Direct prune pass with only PR #20 open:
     // - PR #15 head reached `main`: pruned from `review_pull_heads`, `review_gates`,
     //   `review_input_cursors`, and `coreview:*` validators.
     // - PR #30 closed: pruned from `review_input_cursors` and `coreview:*` validators.
@@ -597,14 +597,11 @@ fn coreview_retirement_and_pruning_enforce_state_database_bounds() -> TestResult
     assert_eq!(count_in("review_gates", 20)?, 1);
     assert_eq!(count_in("review_input_cursors", 20)?, 1);
 
-    let remaining_validators = validators.load_prefix(&fixture.slug, COREVIEW_PREFIX)?;
-    assert_eq!(remaining_validators.len(), 3);
-    assert!(
-        remaining_validators
-            .keys()
-            .all(|k| k.starts_with("coreview:20:")),
-        "only active open PR #20 validators must remain; got {remaining_validators:?}"
-    );
+    let remaining_keys: BTreeSet<String> = validators
+        .load_prefix(&fixture.slug, COREVIEW_PREFIX)?
+        .into_keys()
+        .collect();
+    assert_eq!(remaining_keys, pr_validator_keys(20));
 
     // Commit-history retirement via `review::exempt` at `now` retires PR #30's
     // aged unreached `review_gates` and `review_owner_approvals` while keeping
