@@ -1076,7 +1076,6 @@ fn valued_fields(project: &Project, owner: &str, number: u64) -> BTreeSet<String
         .collect()
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
 #[test]
 fn reflected_todos_appear_on_the_chosen_board_and_follow_a_change_of_board() {
     let project = Project::new();
@@ -1171,56 +1170,75 @@ fn reflected_todos_appear_on_the_chosen_board_and_follow_a_change_of_board() {
     github.remove_project_field("acme", 8, "Record status");
     project.tick();
     assert!(!valued_fields(&project, "acme", 8).contains("Record status"));
-    // That pass repairs the field and owes every card; a card whose write
-    // failed is written by a later pass.
-    let failing = (1..=3)
-        .find(|n| github.issue(REPOSITORY, *n).unwrap()["title"] != slugs[2])
-        .unwrap();
+}
+
+#[test]
+fn a_card_write_failure_after_field_recreation_leaves_that_card_owed() {
+    let project = Project::new();
+    project.create("first-card", "bug", "Keep the first card current.");
+    project.tick();
+    project.create("second-card", "bug", "Keep the second card current.");
+    project.tick();
+    let github = &project.github;
+    github.remove_project_field("acme", 1, "Record status");
+    // The unchanged card owes a write because the field was recreated.
+    // Its failure must survive into a later pass even though the field exists.
     for _ in 0..2 {
         github.respond_once(
             "GET",
-            &format!("/issues/{failing}"),
+            "/issues/1",
             CannedResponse {
                 status: 422,
                 headers: Vec::new(),
-                body: serde_json::json!({"message": "Validation Failed"}),
+                body: serde_json::json!({"message":"Validation Failed"}),
             },
         );
     }
-    project.ok(["update", slugs[2], "--hold", "--reason", "waiting"]);
+    project.ok(["update", "second-card", "--hold", "--reason", "waiting"]);
     project.tick();
+    assert!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)).is_empty());
     project.tick();
-    for node in &nodes {
-        assert_ne!(
-            record_status_on_board(github, "acme", 8, node),
-            "",
-            "{node}"
-        );
-    }
-    // A setup that re-creates the field and then fails still owes every
-    // card, so later passes write them all.
-    github.remove_project_field("acme", 8, "Record status");
-    github.remove_project_view("acme", 8, "Board");
+    assert_eq!(
+        record_status_on_board(github, "acme", 1, &issue_node(&project, 1)),
+        "active"
+    );
+    assert_eq!(
+        record_status_on_board(github, "acme", 1, &issue_node(&project, 2)),
+        "held"
+    );
+}
+
+#[test]
+fn setup_failure_after_field_recreation_leaves_every_card_owed() {
+    let project = Project::new();
+    project.create("first-card", "bug", "Keep the first card current.");
+    project.tick();
+    project.create("second-card", "bug", "Keep the second card current.");
+    project.tick();
+    let github = &project.github;
+    github.remove_project_field("acme", 1, "Record status");
+    github.remove_project_view("acme", 1, "Board");
     github.respond_once(
         "POST",
-        "/orgs/acme/projectsV2/8/views",
+        "/orgs/acme/projectsV2/1/views",
         CannedResponse {
             status: 503,
             headers: Vec::new(),
-            body: serde_json::json!({"message": "Service unavailable"}),
+            body: serde_json::json!({"message":"Service unavailable"}),
         },
     );
-    project.ok(["update", slugs[2], "--release"]);
+    project.ok(["update", "second-card", "--hold", "--reason", "waiting"]);
     project.tick();
+    assert!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)).is_empty());
     project.tick();
-    project.tick();
-    for node in &nodes {
-        assert_ne!(
-            record_status_on_board(github, "acme", 8, node),
-            "",
-            "{node}"
-        );
-    }
+    assert_eq!(
+        record_status_on_board(github, "acme", 1, &issue_node(&project, 1)),
+        "active"
+    );
+    assert_eq!(
+        record_status_on_board(github, "acme", 1, &issue_node(&project, 2)),
+        "held"
+    );
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR9
@@ -2483,44 +2501,6 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     });
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
-#[test]
-fn missing_board_is_set_up_automatically_and_reused() {
-    let project = Project::new();
-    // This project has no board reference; the existing unrelated board is preserved.
-    without_board(project.repo.path());
-    let file = project.repo.path().join("instrukt.yaml");
-    let config = std::fs::read_to_string(&file).unwrap();
-    project.create("cockpit", "bug", INTENT);
-    project.tick();
-    assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
-        config,
-        "reflection leaves the committed project layer as it is"
-    );
-    project
-        .github
-        .add_project_field("acme", 2, "User field", Some(&["theirs"]));
-    project
-        .github
-        .remove_project_field("acme", 2, "Record status");
-    project.github.clear_project_items("acme", 2);
-    // Drift is repaired by the next pass that writes a card.
-    project.ok(["update", "cockpit", "--hold", "--reason", "waiting"]);
-    project.tick();
-    assert_eq!(project.github.project_items("acme", 2).len(), 1);
-    assert_eq!(project.github.project_fields("acme", 2).len(), 3);
-    insta::assert_snapshot!(
-        "automatic-board-state",
-        board_state(
-            &project,
-            "acme",
-            2,
-            &[(1, issue_node(&project, 1).as_str())]
-        )
-    );
-}
-
 /// Removes the board reference from the project layer at `checkout`.
 fn without_board(checkout: &Path) {
     let file = checkout.join("instrukt.yaml");
@@ -2612,9 +2592,9 @@ fn a_new_board_github_will_not_make_public_is_set_up_private_and_holds_the_work(
     );
 }
 
-fn cockpit_views(project: &Project) -> Vec<Value> {
-    let fields = project.github.project_field_details("acme", 1);
-    let mut views=project.github.project_views("acme",1).into_iter().map(|view| {
+fn cockpit_views(project: &Project, number: u64) -> Vec<Value> {
+    let fields = project.github.project_field_details("acme", number);
+    let mut views=project.github.project_views("acme",number).into_iter().map(|view| {
         let columns=view["vertical_group_by"].as_array().unwrap().iter().map(|id|fields.iter().find(|f|f["databaseId"]==*id).unwrap()["name"].clone()).collect::<Vec<_>>();
         let sort_by=view["sort_by"].as_array().unwrap().iter().map(|sort|serde_json::json!([fields.iter().find(|f|f["databaseId"]==sort[0]).unwrap()["name"],sort[1]])).collect::<Vec<_>>();
         serde_json::json!({"name":view["name"],"layout":view["layout"],"filter":view["filter"],"columns":columns,"sort_by":sort_by})
@@ -2654,11 +2634,11 @@ fn record_status_on_board(github: &FakeGitHub, owner: &str, number: u64, node: &
         .unwrap_or_default()
 }
 
-fn marked_needs_you(project: &Project, number: u64) -> bool {
+fn marked_needs_you(project: &Project, board: u64, number: u64) -> bool {
     let node = issue_node(project, number);
     project
         .github
-        .project_items("acme", 1)
+        .project_items("acme", board)
         .into_iter()
         .find(|(n, _)| *n == node)
         .unwrap()
@@ -2667,125 +2647,65 @@ fn marked_needs_you(project: &Project, number: u64) -> bool {
         .any(|(field, value)| field == "Needs you" && value == "Yes")
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
-#[test]
-fn cockpit_views_are_created_and_reconciled_without_touching_user_views_or_workflows() {
-    let project = Project::new();
-    project
-        .github
-        .add_project_field("acme", 1, "User field", Some(&["theirs"]));
-    project
-        .github
-        .seed_project_view("acme", 1, "My view", "table", "label:mine", &[]);
-    project.github.seed_project_workflow(
-        "acme",
-        1,
-        serde_json::json!({"id":"workflow-1","enabled":true,"name":"Auto-close"}),
-    );
-    let user_view = project.github.project_views("acme", 1)[0].clone();
-    let workflows = project.github.project_workflows("acme", 1);
-    project.create("cockpit-views", "bug", "Show the cockpit views.");
-    project.tick();
-    assert_eq!(project.github.project_views("acme", 1).len(), 3);
-    let views = project.github.project_views("acme", 1);
-    insta::assert_json_snapshot!("cockpit-views-created", cockpit_views(&project));
-    let field = project
-        .github
-        .project_field_details("acme", 1)
-        .into_iter()
-        .find(|f| f["name"] == "Needs you")
-        .unwrap();
-    let options=field["options"].as_array().unwrap().iter().map(|o|serde_json::json!({"name":o["name"],"color":o["color"],"description":o["description"]})).collect::<Vec<_>>();
-    insta::assert_json_snapshot!("needs-you-option", options);
-    project.tick();
-    assert_eq!(project.github.project_views("acme", 1), views);
-    assert_eq!(project.github.project_views("acme", 1)[0], user_view);
-    assert_eq!(project.github.project_workflows("acme", 1), workflows);
+fn projected_options(field: &Value) -> Vec<Value> {
+    field["options"].as_array().unwrap().iter().map(|option| {
+        serde_json::json!({"name":option["name"],"color":option["color"],"description":option["description"]})
+    }).collect()
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR5
 #[test]
-fn cockpit_drifted_owned_views_and_options_are_repaired_and_missing_ones_recreated() {
+fn developer_follows_work_on_an_automatically_maintained_board() {
     let project = Project::new();
-    project
-        .github
-        .add_project_field("acme", 1, "Status", Some(&["Todo", "Done"]));
-    project
-        .github
-        .add_project_field("acme", 1, "Needs you", Some(&["Yes", "No"]));
-    project
-        .github
-        .seed_project_view("acme", 1, "Board", "table", "is:open", &["Status"]);
-    project
-        .github
-        .seed_project_view("acme", 1, "Needs you", "board", "is:closed", &[]);
-    project
-        .github
-        .seed_project_view("acme", 1, "My view", "table", "label:mine", &[]);
-    project.create("repair-cockpit", "bug", "Keep the cockpit configured.");
-    project.tick();
-    let views = project.github.project_views("acme", 1);
-    assert_eq!(views.len(), 3);
-    assert_eq!(
-        views.iter().find(|v| v["name"] == "Board").unwrap()["layout"],
-        "board"
-    );
-    assert_eq!(
-        views.iter().find(|v| v["name"] == "Needs you").unwrap()["filter"],
-        "needs-you:Yes"
-    );
-    let expected = cockpit_views(&project);
-    insta::assert_json_snapshot!("cockpit-views-repaired", expected);
-    let field = project
-        .github
-        .project_field_details("acme", 1)
-        .into_iter()
-        .find(|f| f["name"] == "Needs you")
-        .unwrap();
-    assert_eq!(field["options"].as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!("repaired-needs-you-option",field["options"].as_array().unwrap().iter().map(|o|serde_json::json!({"name":o["name"],"color":o["color"],"description":o["description"]})).collect::<Vec<_>>());
-    project.github.drift_project_option("acme", 1, "Needs you");
-    project.github.edit_project_view(
-        "acme",
-        1,
-        "Board",
-        &serde_json::json!({"layout":"table","filter":"label:drift"}),
-    );
-    project.github.edit_project_view(
-        "acme",
-        1,
-        "Needs you",
-        &serde_json::json!({"layout":"board","filter":"is:closed"}),
-    );
-    // Drift is repaired by the next pass that writes a card.
-    project.ok(["update", "repair-cockpit", "--hold", "--reason", "waiting"]);
-    project.tick();
-    assert_eq!(project.github.project_views("acme", 1), views);
-    let restored = project
-        .github
-        .project_field_details("acme", 1)
-        .into_iter()
-        .find(|f| f["name"] == "Needs you")
-        .unwrap();
-    assert_eq!(restored, field);
-    project.github.remove_project_field("acme", 1, "Needs you");
-    project.github.remove_project_view("acme", 1, "Needs you");
-    project.ok(["update", "repair-cockpit", "--release"]);
-    project.tick();
-    insta::assert_json_snapshot!("cockpit-views-recreated", cockpit_views(&project));
-}
-
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
-#[test]
-fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_resolved_waits() {
-    let project = Project::new();
+    without_board(project.repo.path());
+    let config = std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap();
+    let original_projects = project.github.project_numbers("acme");
     project.create(
         "person-wait",
         "feature",
         "A person approves the intended outcome.",
     );
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert_eq!(
+        std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap(),
+        config
+    );
+    assert_eq!(
+        record_status_on_board(&project.github, "acme", 2, &issue_node(&project, 1)),
+        "active"
+    );
+    let github = &project.github;
+    assert_eq!(original_projects, vec![1]);
+    assert!(github.project_items("acme", 1).is_empty());
+    assert!(github.project_fields("acme", 1).is_empty());
+    github.add_project_field("acme", 2, "User field", Some(&["theirs"]));
+    github.seed_project_view("acme", 2, "My view", "table", "label:mine", &[]);
+    github.seed_project_workflow(
+        "acme",
+        2,
+        serde_json::json!({"id":"workflow-1","enabled":true,"name":"Auto-close"}),
+    );
+    let views = cockpit_views(&project, 2);
+    insta::assert_json_snapshot!("cockpit-views-created", views);
+    let field = github
+        .project_field_details("acme", 2)
+        .into_iter()
+        .find(|f| f["name"] == "Needs you")
+        .unwrap();
+    let options = projected_options(&field);
+    insta::assert_json_snapshot!("needs-you-option", options);
+    let user_field = github
+        .project_field_details("acme", 2)
+        .into_iter()
+        .find(|f| f["name"] == "User field")
+        .unwrap();
+    let user_view = github
+        .project_views("acme", 2)
+        .into_iter()
+        .find(|v| v["name"] == "My view")
+        .unwrap();
+    let workflows = github.project_workflows("acme", 2);
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "update",
         "person-wait",
@@ -2794,10 +2714,14 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "Ask the owner.",
     ]);
     project.tick();
-    assert!(marked_needs_you(&project, 1));
+    assert!(marked_needs_you(&project, 2, 1));
+    assert_eq!(
+        record_status_on_board(github, "acme", 2, &issue_node(&project, 1)),
+        "held"
+    );
     project.ok(["update", "person-wait", "--release"]);
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "artifacts",
         "write",
@@ -2806,7 +2730,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "The intended outcome.",
     ]);
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "artifacts",
         "write",
@@ -2815,7 +2739,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "Approved.",
     ]);
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "stamp",
         "person-wait",
@@ -2825,7 +2749,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "prd_review",
     ]);
     project.tick();
-    assert!(marked_needs_you(&project, 1));
+    assert!(marked_needs_you(&project, 2, 1));
     project.ok([
         "artifacts",
         "write",
@@ -2834,7 +2758,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "The review must be assessed again.",
     ]);
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "stamp",
         "person-wait",
@@ -2844,7 +2768,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "prd_review",
     ]);
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "artifacts",
         "write",
@@ -2861,7 +2785,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "prd_review",
     ]);
     project.tick();
-    assert!(marked_needs_you(&project, 1));
+    assert!(marked_needs_you(&project, 2, 1));
     project.ok([
         "update",
         "person-wait",
@@ -2879,10 +2803,10 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "thread-host:person-1",
     ]);
     project.tick();
-    assert!(marked_needs_you(&project, 1));
+    assert!(marked_needs_you(&project, 2, 1));
     project.ok(["update", "person-wait", "--release"]);
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "artifacts",
         "write",
@@ -2891,7 +2815,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "A revised outcome needs a new approval.",
     ]);
     project.tick();
-    assert!(!marked_needs_you(&project, 1));
+    assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
         "artifacts",
         "write",
@@ -2900,7 +2824,7 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "The intended outcome.",
     ]);
     project.tick();
-    assert!(marked_needs_you(&project, 1));
+    assert!(marked_needs_you(&project, 2, 1));
     project.create(
         "task-person-wait",
         "task",
@@ -2914,10 +2838,80 @@ fn cockpit_needs_you_tracks_holds_and_human_approval_configuration_and_clears_re
         "Run the documented task.",
     ]);
     project.tick();
-    assert!(marked_needs_you(&project, 2));
+    assert!(marked_needs_you(&project, 2, 2));
+    // The next card update repairs owned resources while retaining user resources.
+    github.drift_project_option("acme", 2, "Needs you");
+    github.edit_project_view(
+        "acme",
+        2,
+        "Board",
+        &serde_json::json!({"layout":"table","filter":"label:drift"}),
+    );
+    github.seed_project_view("acme", 2, "Board", "table", "is:closed", &[]);
+    github.edit_project_view(
+        "acme",
+        2,
+        "Needs you",
+        &serde_json::json!({"layout":"board","filter":"is:closed"}),
+    );
+    project.ok(["update", "person-wait", "--hold", "--reason", "waiting"]);
+    project.tick();
+    assert_eq!(cockpit_views(&project, 2), views);
+    assert_eq!(
+        github
+            .project_field_details("acme", 2)
+            .into_iter()
+            .find(|f| f["name"] == "Needs you")
+            .unwrap(),
+        field
+    );
+    // Missing fields and views are recreated and all items regain their values.
+    github.remove_project_view("acme", 2, "Needs you");
+    github.remove_project_field("acme", 2, "Record status");
+    github.remove_project_field("acme", 2, "Needs you");
+    github.clear_project_items("acme", 2);
+    project.ok(["update", "person-wait", "--release"]);
+    project.tick();
+    assert_eq!(cockpit_views(&project, 2), views);
+    let recreated = github
+        .project_field_details("acme", 2)
+        .into_iter()
+        .find(|f| f["name"] == "Needs you")
+        .unwrap();
+    let recreated_options = projected_options(&recreated);
+    assert_eq!(recreated_options, options);
+    assert_eq!(github.project_fields("acme", 2).len(), 3);
+    assert_eq!(github.project_numbers("acme"), vec![1, 2]);
+    assert_eq!(
+        github
+            .project_field_details("acme", 2)
+            .into_iter()
+            .find(|f| f["name"] == "User field")
+            .unwrap(),
+        user_field
+    );
+    assert_eq!(
+        github
+            .project_views("acme", 2)
+            .into_iter()
+            .find(|v| v["name"] == "My view")
+            .unwrap(),
+        user_view
+    );
+    assert_eq!(github.project_workflows("acme", 2), workflows);
+    assert_eq!(github.project_items("acme", 2).len(), 2);
+    assert_eq!(
+        record_status_on_board(github, "acme", 2, &issue_node(&project, 1)),
+        "active"
+    );
+    assert_eq!(
+        record_status_on_board(github, "acme", 2, &issue_node(&project, 2)),
+        "active"
+    );
+    assert!(marked_needs_you(&project, 2, 1));
+    assert!(marked_needs_you(&project, 2, 2));
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
 #[test]
 fn cockpit_setup_failure_keeps_issue_reflection_and_retries_without_duplicate_views() {
     let project = Project::new();
@@ -2948,9 +2942,8 @@ fn cockpit_setup_failure_keeps_issue_reflection_and_retries_without_duplicate_vi
     assert_eq!(project.github.project_views("acme", 1), views);
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
 #[test]
-fn cockpit_setup_finds_owned_views_after_user_views_and_reconciles_duplicate_owned_names() {
+fn cockpit_setup_finds_owned_views_after_a_full_page_of_user_views() {
     let project = Project::new();
     project.github.add_project_field(
         "acme",
@@ -2975,9 +2968,6 @@ fn cockpit_setup_finds_owned_views_after_user_views_and_reconciles_duplicate_own
         .github
         .seed_project_view("acme", 1, "Needs you", "table", "needs-you:Yes", &[]);
     let expected = project.github.project_views("acme", 1);
-    project
-        .github
-        .seed_project_view("acme", 1, "Board", "table", "is:closed", &[]);
     project.create(
         "many-views",
         "bug",
@@ -2987,7 +2977,6 @@ fn cockpit_setup_finds_owned_views_after_user_views_and_reconciles_duplicate_own
     assert_eq!(project.github.project_views("acme", 1), expected);
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
 #[test]
 fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
     let project = Project::new();
@@ -3045,7 +3034,6 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
     );
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR5
 #[test]
 fn an_empty_projects_cockpit_failure_is_a_project_reflection_failure() {
     let project = flavor::Tracked::new(false);
