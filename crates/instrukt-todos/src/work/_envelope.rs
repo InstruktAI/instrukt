@@ -379,19 +379,23 @@ mod tests {
 
         let off = issue(&record, false);
         assert!(!off.labels.contains(&"needs-sign-off".to_owned()));
-        assert!(!off.body.contains("**Awaiting approval:** irreversibility"));
+        insta::assert_snapshot!(off.body, @"
+        <!-- instrukt:todo:abababababababababababababababab -->
+        **Kind:** bug · **Status:** active
+        ");
 
         let on = issue(&record, true);
         let evidence = super::super::_ports::to_evidence(record.clone(), Vec::new());
         let expected_digest = crate::evidence::preparation_digest(&evidence.artifacts).unwrap();
-        let prefix = shown_digest(&expected_digest);
-        assert!(on.labels.contains(&"needs-sign-off".to_owned()));
-        assert!(
-            on.body.contains(&format!(
-                "**Awaiting approval:** irreversibility `{prefix}`"
-            )),
-            "body was:\n{}",
-            on.body
+        assert_eq!(
+            open_gates(&record, &evidence, true),
+            vec![("irreversibility", expected_digest)]
         );
+        assert!(on.labels.contains(&"needs-sign-off".to_owned()));
+        insta::assert_snapshot!(on.body, @"
+        <!-- instrukt:todo:abababababababababababababababab -->
+        **Kind:** bug · **Status:** active
+        **Awaiting approval:** irreversibility `88b4311694cd`
+        ");
     }
 }
