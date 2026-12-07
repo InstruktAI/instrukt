@@ -206,33 +206,12 @@ fn progress_whose_reflection_github_refuses_stays_local_and_reports_githubs_reas
 /// A todo of `crew` prepared and approved, its build started on its work
 /// branch, with its workspace.
 fn worked_todo(crew: &workflow::Crew, slug: &str) -> std::path::PathBuf {
-    let project = &crew.project;
-    project.create(slug, "feature", INTENT);
-    project.ok(["artifacts", "write", slug, "prd", PRD]);
-    project.ok([
-        "artifacts",
-        "write",
+    crew.prepare_for_build(
         slug,
-        "implementation-plan",
+        INTENT,
+        PRD,
         "1. Track depth in the parser.\n2. Render it.",
-    ]);
-    let workspace = crew.workspace(slug);
-    crew.write(
-        slug,
-        "prd-review-findings",
-        "The product requirement is approved.",
-    );
-    crew.stamp(slug, &["--verdict", "approve", "--phase", "prd_review"]);
-    crew.stamp(slug, &["--prd-approved", "--by", "human"]);
-    crew.write(
-        slug,
-        "plan-review-findings",
-        "The implementation plan is approved.",
-    );
-    crew.stamp(slug, &["--verdict", "approve", "--phase", "plan_review"]);
-    crew.next("work", slug);
-    crew.todo_in(&workspace, ["stamp", slug, "--build-started"]);
-    workspace
+    )
 }
 
 /// Commits `file` with `content` on the workspace's branch; its head.
@@ -677,7 +656,6 @@ fn exited_within(
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR2
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
 fn a_delivered_todo_shows_its_intent_artifacts_decisions_and_commit_on_github() {
@@ -788,10 +766,7 @@ fn a_delivered_todo_shows_its_intent_artifacts_decisions_and_commit_on_github() 
         .as_u64()
         .unwrap();
     let reviews = project.github.reviews(REPOSITORY, pull);
-    insta::assert_json_snapshot!(
-        "native-pull-review-identities",
-        serde_json::json!({"author":remote.iter().find(|i|i.get("pull_request").is_some()).unwrap()["user"],"reviewer":reviews.last().unwrap()["user"],"state":reviews.last().unwrap()["state"]})
-    );
+    assert_eq!(reviews.len(), 1);
     // A later reflection recognizes the native verdict already on GitHub.
     project.tick();
     assert_eq!(project.github.reviews(REPOSITORY, pull), reviews);

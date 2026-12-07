@@ -222,6 +222,7 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         .position(|p| p.method == method && path.ends_with(&p.path_suffix))
         .and_then(|at| guard.pauses.remove(at));
     guard.requests.push(RecordedRequest {
+        app_login: app_id.map(app_login),
         method,
         path,
         query,

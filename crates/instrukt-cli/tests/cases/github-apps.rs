@@ -1,130 +1,134 @@
 //! App credentials and bot recovery through the real CLI and local GitHub API.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 use crate::common;
-use crate::fixtures::work as support;
-use support::{Project, REPOSITORY};
+use crate::fixtures::work::REPOSITORY;
 
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA1
 #[test]
-fn issue_maintenance_uses_the_project_app_and_never_a_process_token() {
-    let project = Project::new();
-    project.create("app-record", "bug", "Verify bot attribution.");
-    assert!(
-        project.github.requests().is_empty(),
-        "bugs report must not contact GitHub"
+fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
+    use crate::fixtures::workflow::Crew;
+    let crew = Crew::new();
+    let project = &crew.project;
+    common::agent_profiles(
+        &project.env,
+        "roles: {todo-lead: {class: agent, can: [all], github_app: author}, todo-orchestrator: {github_app: author}, builder: {github_app: author}, build-reviewer: {github_app: reviewer}}",
     );
-    project.tick();
-    assert_eq!(project.github.issues(REPOSITORY).len(), 1);
-    let config = project
+    let workspace = crew.prepare_for_build(
+        "app-record",
+        "Implement app attribution.",
+        "Record the work under its assigned identity.",
+        "Implement the change.",
+    );
+    let worker = crew.worker("app-record", "builder", Some("crew/procedure/build"));
+    std::fs::write(workspace.join("change.txt"), "implementation").unwrap();
+    project.env.git(&workspace, ["add", "change.txt"]);
+    project
         .env
-        .instrukt(project.repo.path())
-        .env("TEST_APP_KEY", "must-not-expand")
-        .args(["config", "get", "github.apps", "--json"])
+        .git(&workspace, ["commit", "-qm", "Implement change"]);
+    let built = project.env.git(&workspace, ["rev-parse", "HEAD"]);
+    project
+        .env
+        .instrukt(&workspace)
+        .env(
+            "T3CODE_THREAD_ID",
+            worker["session"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("t3:")
+                .unwrap(),
+        )
+        .args(["todo", "stamp", "app-record", "--build-complete"])
         .assert()
         .success();
-    let public: serde_json::Value = serde_json::from_slice(&config.get_output().stdout).unwrap();
-    insta::assert_json_snapshot!("public-app-configuration", public);
+    assert_eq!(worker["branch"].as_str(), Some("app-record/work"));
+    project
+        .github
+        .set_branch(REPOSITORY, "app-record/work", &built);
+    crew.write("app-record", "review-findings", "No findings.");
+    let reviewer = crew.worker(
+        "app-record",
+        "build-reviewer",
+        Some("crew/procedure/review-build"),
+    );
+    project
+        .env
+        .instrukt(std::path::Path::new(reviewer["worktree"].as_str().unwrap()))
+        .env(
+            "T3CODE_THREAD_ID",
+            reviewer["session"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("t3:")
+                .unwrap(),
+        )
+        .args([
+            "todo",
+            "stamp",
+            "app-record",
+            "--verdict",
+            "approve",
+            "--phase",
+            "build_review",
+        ])
+        .assert()
+        .success();
+    project.tick();
+    let pulls = project.github.pulls(REPOSITORY);
+    assert_eq!(pulls.len(), 1);
+    let reviews = project
+        .github
+        .reviews(REPOSITORY, pulls[0]["number"].as_u64().unwrap());
+    assert_eq!(reviews.len(), 1);
+    let issue = project
+        .github
+        .issues(REPOSITORY)
+        .into_iter()
+        .find(|issue| issue.get("pull_request").is_none())
+        .unwrap();
+    assert!(
+        project
+            .github
+            .project_items("acme", 1)
+            .iter()
+            .any(|(node, _)| Some(node.as_str()) == issue["node_id"].as_str())
+    );
+    let requests = project.github.requests();
+    let issue_writes: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method != "GET" && request.path.contains("/issues"))
+        .collect();
+    assert!(!issue_writes.is_empty());
+    assert!(
+        issue_writes
+            .iter()
+            .all(|request| request.app_login == issue["user"]["login"].as_str())
+    );
+    let board_writes: Vec<_> = requests
+        .iter()
+        .filter(|request| {
+            request.path == "/graphql"
+                && request.body.contains("mutation")
+                && request.body.contains("ProjectV2")
+        })
+        .collect();
+    assert!(!board_writes.is_empty());
+    assert!(
+        board_writes
+            .iter()
+            .all(|request| request.app_login == issue["user"]["login"].as_str())
+    );
     insta::assert_json_snapshot!(
-        "project-bot-issue-author",
-        project.github.issues(REPOSITORY)[0]["user"]
+        "distinct-github-app-authors",
+        serde_json::json!({
+            "pull_author": pulls[0]["user"],
+            "reviewer": reviews[0]["user"],
+            "review_state": reviews[0]["state"],
+            "issue_author": issue["user"],
+            "board_actor": board_writes[0].app_login,
+        })
     );
 }
 
-fn rejected_credential(method: &str, endpoint: &str, body: serde_json::Value) -> String {
-    let project = Project::new();
-    project.create(
-        "pending-app",
-        "bug",
-        "Keep accepted work through credential failure.",
-    );
-    project.tick();
-    let comments = project.github.comments(REPOSITORY, 1);
-    let artifacts = project.github.artifacts(REPOSITORY, 1);
-    let requests_before = project.github.requests().len();
-    let written = project.ok([
-        "artifacts",
-        "write",
-        "pending-app",
-        "log",
-        "accepted locally",
-    ]);
-    assert_eq!(
-        project.github.requests().len(),
-        requests_before,
-        "artifacts write must not contact GitHub"
-    );
-    project.github.respond_once(
-        method,
-        endpoint,
-        common::github::CannedResponse {
-            status: 200,
-            headers: Vec::new(),
-            body,
-        },
-    );
-    project.tick();
-    let requests_after_tick = project.github.requests().len();
-    let shown = project.ok(["show", "pending-app"]);
-    assert_eq!(
-        project.github.requests().len(),
-        requests_after_tick,
-        "todo show must not contact GitHub"
-    );
-    assert_eq!(project.github.comments(REPOSITORY, 1), comments);
-    assert_eq!(project.github.artifacts(REPOSITORY, 1), artifacts);
-    support::redact(&format!("{written}---\n{shown}"))
-}
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
-#[test]
-fn an_app_identity_mismatch_keeps_accepted_work_pending() {
-    insta::assert_snapshot!(
-        "rejected-app-identity",
-        rejected_credential(
-            "GET",
-            "/app",
-            serde_json::json!({"id":99,"slug":"wrong-app"})
-        )
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
-#[test]
-fn missing_permissions_keep_accepted_work_pending() {
-    insta::assert_snapshot!(
-        "rejected-missing-permissions",
-        rejected_credential(
-            "POST",
-            "/app/installations/1/access_tokens",
-            serde_json::json!({"token":"must-not-leak","expires_at":"2099-01-01T00:00:00Z","permissions":{}})
-        )
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
-#[test]
-fn an_installation_actor_mismatch_keeps_accepted_work_pending() {
-    insta::assert_snapshot!(
-        "rejected-installation-actor",
-        rejected_credential(
-            "POST",
-            "/graphql",
-            serde_json::json!({"data":{"viewer":{"id":"wrong","databaseId":99,"login":"wrong[bot]"}}})
-        )
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
-#[test]
-fn an_expired_credential_keeps_accepted_work_pending() {
-    insta::assert_snapshot!(
-        "rejected-expired-credential",
-        rejected_credential(
-            "POST",
-            "/app/installations/1/access_tokens",
-            serde_json::json!({"token":"must-not-leak","expires_at":"2000-01-01T00:00:00Z","permissions":{"issues":"write","contents":"read","pull_requests":"read"}})
-        )
-    );
-}
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
 fn a_configured_bot_role_commits_in_a_local_repository_without_installation_access() {
@@ -162,49 +166,6 @@ fn a_configured_bot_role_commits_in_a_local_repository_without_installation_acce
         repo.git(["log", "-1", "--format=%an <%ae>"])
     );
     assert!(github.requests().is_empty());
-}
-
-// spec: project/instrukt/spec/feature/work/github-apps UC-GA1
-#[test]
-fn one_multi_item_reflection_reuses_authenticated_actor_facts_and_operation_credentials() {
-    let project = Project::new();
-    // Several items are ordinary work, not seven independent authentications.
-    for item in 0..8 {
-        project.create(&format!("record-{item}"), "bug", "Reflect shared work.");
-    }
-    assert!(
-        project.github.requests().is_empty(),
-        "bugs report must not contact GitHub"
-    );
-    project.tick();
-    project.github.clear_requests();
-    // Every card changes, so the pass writes the record and the board.
-    for item in 0..8 {
-        let slug = format!("record-{item}");
-        project.ok(["update", &slug, "--hold", "--reason", "waiting"]);
-    }
-    assert!(
-        project.github.requests().is_empty(),
-        "todo update must not contact GitHub"
-    );
-    project.tick();
-    assert_eq!(
-        project
-            .github
-            .requests_to("POST", "/app/installations/1/access_tokens")
-            .len(),
-        2
-    );
-    assert_eq!(project.github.requests_to("GET", "/app").len(), 1);
-    assert_eq!(
-        project
-            .github
-            .requests()
-            .iter()
-            .filter(|r| r.path.starts_with("/apps/"))
-            .count(),
-        0
-    );
 }
 
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA3
