@@ -102,7 +102,7 @@ not permission for an upstream module to depend on its consumer.
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
 | configuration → blueprint | Customer / Supplier | Project-only `modules.todos` enablement (implicit blueprint activation) and `blueprint.engine` selection |
 | configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
-| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
+| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors, plus admitted global `llm.transcription` settings (withheld alone when invalid so screening, `modules.todos`, and company conversations run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`) |
 | company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
 | runtime → configuration | Published language | Each compiled runtime's declaration (`RuntimeDeclaration` values, capability flags, shipped instruction catalog, and static legacy-history normalizer hook) and environment-only caller-identity lookup, installed once at CLI startup (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/domain/configuration`) |
 | runtime → publication | Customer / Supplier | Optional configured agent runtimes and their instruction homes reported by the selected runtime's adapter for global agent files; core-declared interface wired by the CLI |
@@ -189,14 +189,14 @@ their answers pool.
 | work → runner | Customer / Supplier | This computer's answer to an evaluation request, through the evaluation-answer interface the runner declares, work implements and the CLI wires; the runner's responder returns it unread |
 | publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
 
-A requested review (`project/instrukt/spec/feature/runner/requested-review`)
-uses the runner's NATS event spine and published runner contracts:
+Automatic review publication and held-candidate author asks
+(`project/instrukt/spec/feature/runner/pull-request-review`) add these
+crossings:
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| work → runner | Customer / Supplier | Whether a commit's head verdict stands on this computer (with its current version number and recording session) or was handed off, the pinned base work admits the commit's verdict against, and which commit's standing verdict has a version matching a prior report's digest (`commit_with_report`); consulted when `instrukt review start` admits and routes an ask |
-| runner → work | Customer / Supplier | Runner's published `EventLog` contract (used by `instrukt review record` to append `runner.review_recorded` inside its `state/instrukt.db` transaction) and Runner's published `RequestValidators` contract (used by review publication/recognition to read, save, and prune conditional HTTP ETag validators in Runner-owned `request_validators`) |
-| runner → reviewer / asking session | Published language | `runner.review_requested` activates the standing `commit-reviewer` (preserving the earlier verdict's continuing reviewer across branch changes on re-review and dispute), `runner.review_recorded` notifies asking sessions and subscribed procedures through NATS, and `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS |
+| runner → work | Customer / Supplier | Runner's published `RequestValidators` contract (used by review publication/recognition to read, save, and prune conditional HTTP ETag validators in Runner-owned `request_validators`) |
+| runner → authoring session | Published language | `runner.review_decision_needed` notifies authoring sessions of held candidate commits through NATS (`review-delivery` consumer) |
 
 
 Worktree reclamation adds these crossings; its contract is
@@ -226,7 +226,7 @@ repository's company home adoption carries it out.
 | --- | --- | --- |
 | work GitHub boundary → configuration | Customer / Supplier | Whether a login names an organisation, a personal account or nothing, through an interface configuration declares and the CLI wires |
 | work GitHub boundary → repository | Customer / Supplier | Creating the company's private repository in the owning organisation, making its GitHub administrator an administrator and setting its default branch, through an interface core declares and the CLI wires |
-| configuration → repository | Customer / Supplier | Generation decision, skeleton project layer/ignore lines, prepared authored overview source and settings-document operation |
+| configuration → repository | Customer / Supplier | Generation decision, skeleton project layer, committed initial `company.yaml`, local-only ignore lines, prepared authored overview source and settings-document conversion/init operation |
 | publication → repository | Customer / Supplier | The skeleton's entrypoint-only rendering, modeline and sync; CI separately owns skill/catalog output |
 | publication → docs | Customer / Supplier | Company release-source values; ordinary project validation uses the same docs-owned source model |
 
@@ -242,7 +242,7 @@ home's candidate).
 | work GitHub boundary → runner | Customer / Supplier | The readiness of the proposal pull-request credential, whether any pull request has a commit as its head, and opening a pull request for a branch under the proposal pull-request credential |
 | configuration → runner | Customer / Supplier | A company repository's company identity, whose finding withholds the home's event responses |
 | runner → workflow | Published language | `runner.proposal_approved` wakes the company's integrator to integrate an approved admitted proposal's exact head |
-| configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares, with its finding |
+| configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares and the offline non-secret capability projection of its committed `company.yaml`, each with its findings |
 | publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
 
 Thread retention adds these crossings; its contract is
@@ -341,6 +341,10 @@ retention, and restore operations into provider-neutral S3 API calls; the
 company context's connectors translate a channel provider's messages into
 conversation turns and explicit answers, at the connector interface company
 defines.
+Company's audio transcription adapter translates the configured OpenAI-compatible
+`POST {url}/audio/transcriptions` endpoint (`llm.transcription`) behind its
+internal `Transcriber` port through the host-supplied outside gate
+(`project/instrukt/design/architecture/outside-gate`).
 
 Distribution is **Conformist** to the Agent Skills format,
 the `skills` command and GitHub's release assets.
@@ -371,7 +375,7 @@ repository consumes it only through company-home generation.
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-only shipped skill values for declared-key validation/substitution |
-| configuration → publication | Customer / Supplier | Committed identity/catalog metadata without local configuration |
+| configuration → publication | Customer / Supplier | Committed identity/catalog metadata and offline non-secret `company.yaml` capability projection without local configuration |
 | docs → publication | Customer / Supplier | Ordinary source model and standalone admitted selection/structured slots |
 | publication → company | Customer / Supplier | Ordinary knowledge-source classification; company owns admission |
 | publication → repository, workflow | Customer / Supplier | Entrypoint-only operation for generation and parent-tree reproduction |

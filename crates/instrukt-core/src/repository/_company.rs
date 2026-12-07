@@ -455,7 +455,7 @@ fn compose_root(
         skeleton,
         ports.env,
         ports.wiring,
-        "feat: start the company's repository\n\nThe company skeleton every company receives: the project layer, the ignore\nfile, the company's overview as its project knowledge with the index that\nselects it, and the AGENTS.md rendered from them.",
+        "feat: start the company's repository\n\nThe company skeleton every company receives: the project layer, the initial\ncompany settings document, the ignore file, the company's overview as its\nproject knowledge with the index that selects it, and the AGENTS.md rendered\nfrom them.",
         intent.human_involved,
     )?;
     Ok(sha)

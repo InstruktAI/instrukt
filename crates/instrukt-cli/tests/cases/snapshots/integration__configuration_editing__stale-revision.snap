@@ -1,5 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/configuration-editing.rs
-expression: "stderr(&env, &refused)"
+expression: diagnostic
 ---
-instrukt: the configuration changed since revision d3c224e3696288b7 (current revision 5b50279da8ab1bcf); the patch was not applied — read it again
+instrukt: the configuration changed since revision [ORIGINAL] (current revision [CURRENT]); the patch was not applied — read it again

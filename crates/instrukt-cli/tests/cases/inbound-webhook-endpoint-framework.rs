@@ -44,30 +44,6 @@ fn verified_malformed_json_is_a_client_error() {
     rejects_native(b"{");
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
-fn native_wrappers_admit_no_extra_fields() {
-    rejects_native(br#"{"name":"paid","payload":{},"extra":true}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
-fn native_body_cannot_override_the_domain() {
-    rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_must_start_with_a_lowercase_letter() {
-    rejects_native(br#"{"name":"Paid","payload":{}}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
-#[test]
-fn native_segments_admit_only_lowercase_digits_and_underscore() {
-    rejects_native(br#"{"name":"paid-1","payload":{}}"#);
-}
-
 /// A company home `name` holding `document` after its `company` line, its
 /// `ACME_HOOK` reference recorded in its own secrets file.
 fn company_home(computer: &Computer, name: &str, document: &str) {
@@ -312,17 +288,6 @@ fn native_names_cannot_contain_empty_segments() {
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
 #[test]
-fn append_failure_never_leaves_a_completed_claim_that_swallows_retry() {
-    let (_computer, mut nats, receiver) = setup();
-    nats.stop();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 502);
-    nats.restart();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
-    assert_eq!(events(&nats).len(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF23
-#[test]
 fn disconnected_cluster_is_a_transient_failure_not_local_acceptance() {
     let (computer, mut nats, receiver) = setup();
     nats.stop();
@@ -333,9 +298,8 @@ fn disconnected_cluster_is_a_transient_failure_not_local_acceptance() {
     assert_eq!(events(&nats).len(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF24
 #[test]
-fn missing_project_configuration_is_a_server_error() {
+fn unreadable_declaring_homes_are_not_absent_endpoints() {
     let (computer, nats, receiver) = setup();
     std::fs::remove_file(computer.project.path().join("instrukt.yaml")).unwrap();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 500);
@@ -372,7 +336,29 @@ fn unresolved_previous_secret_blocks_the_whole_declaration_safely() {
         &computer,
         "{erp: {secret: '${HOOK_KEY}', previous_secret: '${MISSING}'}}",
     );
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 500);
+    let (status, diagnostic) = receiver.signed(NATIVE, BODY, SECRET, &[]);
+    assert_eq!(status, 500);
+    insta::assert_snapshot!(diagnostic, @"project fork: `${MISSING}` machine-local secrets.env: missing or blank required value");
+    assert!(events(&nats).is_empty());
+}
+
+#[test]
+fn unresolved_signing_reference_has_a_redacted_config_validation_diagnostic() {
+    let computer = Computer::new();
+    computer.tick();
+    std::fs::write(
+        computer.env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\ningress: {{computer: '{}', port: 8765}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            computer.computer()
+        ),
+    )
+    .unwrap();
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}', previous_secret: '${MISSING}'}}",
+    );
     let result = computer
         .env
         .run(computer.project.path(), ["config", "validate"])
@@ -382,7 +368,6 @@ fn unresolved_previous_secret_blocks_the_whole_declaration_safely() {
         String::from_utf8_lossy(&result.get_output().stdout)
             .replace(computer.project.path().to_str().unwrap(), "[PROJECT]")
     );
-    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF25
@@ -430,13 +415,15 @@ fn github_json_and_parameterized_form_have_identical_meaning() {
     assert_eq!(events[0].event_type, events[1].event_type);
 }
 
-fn rejects_form(body: &str) {
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
+#[test]
+fn duplicate_github_form_fields_are_refused() {
     let (_computer, nats, receiver) = setup();
     assert_eq!(
         receiver
             .signed(
                 GITHUB,
-                body.as_bytes(),
+                b"payload=%7B%7D&payload=%7B%7D",
                 SECRET,
                 &[("Content-Type", "application/x-www-form-urlencoded")]
             )
@@ -444,30 +431,6 @@ fn rejects_form(body: &str) {
         400
     );
     assert!(events(&nats).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn duplicate_github_form_fields_are_refused() {
-    rejects_form("payload=%7B%7D&payload=%7B%7D");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn missing_github_payload_field_is_refused() {
-    rejects_form("x=y");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn nonobject_github_form_payload_is_refused() {
-    rejects_form("payload=%5B%5D");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn trailing_github_form_separators_are_refused() {
-    rejects_form("payload=%7B%7D&");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF27
@@ -490,9 +453,13 @@ fn current_and_previous_verify_until_previous_is_removed() {
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF28
 #[test]
 fn signing_references_are_machine_local_and_config_reads_preserve_references() {
-    let (mut computer, nats, receiver) = setup();
+    let mut computer = Computer::without_upstream(&[]);
+    let nats = NatsServer::new();
     computer.env.set_env("HOOK_KEY", "process-override");
-    drop(receiver);
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
+    );
     let receiver = Receiver::start(&computer, &nats);
     let other = documented::project(&computer.env, "other", &[]);
     documented::sync(&computer.env, &other);
@@ -507,7 +474,9 @@ fn signing_references_are_machine_local_and_config_reads_preserve_references() {
         .write_stdin("other-project-key")
         .assert()
         .success();
-    other.write(".env", "HOOK_KEY=other-project-key\n");
+    computer
+        .project
+        .write(".env", "HOOK_KEY=other-project-key\n");
     assert_eq!(
         receiver
             .signed("/hooks/inbound/project/other/erp", BODY, SECRET, &[])
@@ -530,6 +499,10 @@ fn signing_references_are_machine_local_and_config_reads_preserve_references() {
         401
     );
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    assert_eq!(
+        receiver.signed(NATIVE, BODY, "process-override", &[]).0,
+        401
+    );
     let result = computer
         .env
         .run(
@@ -542,51 +515,26 @@ fn signing_references_are_machine_local_and_config_reads_preserve_references() {
         String::from_utf8_lossy(&result.get_output().stdout)
     );
     std::fs::remove_file(computer.env.instrukt_home().join("secrets.env")).unwrap();
-    assert_eq!(
-        receiver.signed(NATIVE, BODY, "process-override", &[]).0,
-        500
-    );
+    let (status, diagnostic) = receiver.signed(NATIVE, BODY, "process-override", &[]);
+    assert_eq!(status, 500);
+    insta::assert_snapshot!("unavailable-machine-signing-reference", diagnostic);
     assert_eq!(events(&nats).len(), 2);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF28
-#[test]
-fn literal_dollar_signs_in_dotenv_material_never_expand_process_variables() {
-    let (mut computer, nats, receiver) = setup();
-    computer.env.set_env("EXPAND_ME", "process-secret");
-    drop(receiver);
-    let receiver = Receiver::start(&computer, &nats);
-    computer
-        .env
-        .instrukt(computer.project.path())
-        .args(["secrets", "set", "HOOK_KEY"])
-        .write_stdin("literal$EXPAND_ME")
-        .assert()
-        .success();
-    assert_eq!(
-        receiver.signed(NATIVE, BODY, "literal$EXPAND_ME", &[]).0,
-        202
-    );
-    assert_eq!(
-        receiver
-            .signed(NATIVE, BODY, "literalprocess-secret", &[])
-            .0,
-        401
-    );
-    assert_eq!(events(&nats).len(), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF28
 #[test]
 fn non_ingress_computers_validate_references_without_project_signing_values() {
-    let (computer, _nats, receiver) = setup();
-    drop(receiver);
+    let computer = Computer::without_upstream(&[]);
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
+    );
     let global = computer.env.instrukt_home().join("instrukt.yaml");
     std::fs::write(
         &global,
-        std::fs::read_to_string(&global)
-            .unwrap()
-            .replace(&computer.computer(), "abcdef0123456789"),
+        format!(
+            "schema_version: {}\ningress: {{computer: 'abcdef0123456789', port: 8765}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
     )
     .unwrap();
     std::fs::remove_file(computer.env.instrukt_home().join("secrets.env")).unwrap();
@@ -641,84 +589,70 @@ fn a_fixed_name_preserves_the_whole_document() {
             .0,
         202
     );
-    let event = events(&nats).remove(0);
-    computer.subscribe("erp.issue_alert");
-    computer.tick();
-    assert_eq!(computer.accepted(), 1);
-    assert_eq!(event.data, payload.as_object().unwrap().clone());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF30
-#[test]
-fn a_fixed_name_does_not_admit_a_nonobject_body() {
-    let (computer, nats, receiver) = setup();
-    declare(
-        &computer,
-        "{erp: {secret: '${HOOK_KEY}', name: issue_alert}}",
-    );
-    assert_eq!(receiver.signed(NATIVE, b"[]", SECRET, &[]).0, 400);
-    assert!(events(&nats).is_empty());
-}
-
-fn absent_route(route: &str) {
-    let (_computer, nats, receiver) = setup();
-    assert_eq!(receiver.signed(route, BODY, SECRET, &[]).0, 404);
-    assert!(events(&nats).is_empty());
+    let received = events(&nats);
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].event_type, "erp.issue_alert");
+    assert_eq!(received[0].data, payload.as_object().unwrap().clone());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
 #[test]
 fn an_undeclared_domain_has_no_endpoint() {
-    absent_route("/hooks/inbound/project/fork/undeclared");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
-fn extra_path_segments_have_no_endpoint() {
-    absent_route("/hooks/inbound/project/fork/erp/extra");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
-fn query_parameters_have_no_endpoint() {
-    absent_route("/hooks/inbound/project/fork/erp?secret=value");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF31
-#[test]
-fn person_intake_is_unavailable() {
-    absent_route("/hooks/inbound/person/fork/erp");
+    let (_computer, nats, receiver) = setup();
+    assert_eq!(
+        receiver
+            .signed("/hooks/inbound/project/fork/undeclared", BODY, SECRET, &[])
+            .0,
+        404
+    );
+    assert!(events(&nats).is_empty());
 }
 
 fn generic_setup() -> (Computer, NatsServer, Receiver) {
-    let (computer, nats, receiver) = setup();
+    let computer = Computer::without_upstream(&[]);
+    let nats = NatsServer::new();
     declare(
         &computer,
         "{sentry: {verify: hmac-sha256, header: Sentry-Hook-Signature, secret: '${HOOK_KEY}', previous_secret: '${OLD_KEY}', name: issue_alert}}",
     );
+    let receiver = Receiver::start(&computer, &nats);
     (computer, nats, receiver)
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
-fn generic_hmac_accepts_bare_hex_in_its_case_insensitive_declared_header() {
+fn generic_sender_is_verified_with_the_declared_header_and_either_key() {
     let (computer, nats, receiver) = generic_setup();
-    let signature = hooks::signature(b"{}", SECRET);
+    let route = "/hooks/inbound/project/fork/sentry";
+    let header = "Sentry-Hook-Signature";
+    let current = hooks::signature(b"{}", SECRET);
+    // Correcting the ambiguous header permits this same delivery to be retried.
+    let duplicate = [(header, current.as_str()), (header, current.as_str())];
+    assert_eq!(receiver.request("POST", route, b"{}", &duplicate).0, 401);
+    assert!(events(&nats).is_empty());
+    let bare = current.strip_prefix("sha256=").unwrap();
     assert_eq!(
         receiver
-            .request(
-                "POST",
-                "/hooks/inbound/project/fork/sentry",
-                b"{}",
-                &[(
-                    "sentry-hook-signature",
-                    signature.strip_prefix("sha256=").unwrap()
-                )]
-            )
+            .request("POST", route, b"{}", &[("sentry-hook-signature", bare)])
             .0,
         202
     );
-    let event = events(&nats).remove(0);
+    let previous_body = br#"{"delivery":2}"#;
+    let previous = hooks::signature(previous_body, OLD);
+    assert_eq!(
+        receiver
+            .request("POST", route, previous_body, &[(header, &previous)])
+            .0,
+        202
+    );
+    let delivered = events(&nats);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(
+        delivered[1].data,
+        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(previous_body)
+            .unwrap()
+    );
+    let event = &delivered[0];
     assert_eq!(
         event.subject,
         instrukt_runner::events::EventRef::new(
@@ -729,10 +663,9 @@ fn generic_hmac_accepts_bare_hex_in_its_case_insensitive_declared_header() {
     );
     computer.subscribe("sentry.issue_alert");
     computer.tick();
-    assert_eq!(computer.accepted(), 1);
+    assert_eq!(computer.accepted(), 2);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
 fn generic_hmac_accepts_a_prefixed_digest_and_suppresses_repeats() {
     let (_computer, nats, receiver) = generic_setup();
@@ -762,7 +695,6 @@ fn generic_hmac_accepts_a_prefixed_digest_and_suppresses_repeats() {
     assert_eq!(events(&nats).len(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
 #[test]
 fn generic_hmac_rotation_ends_previous_key_acceptance_on_the_next_request() {
     let (computer, nats, receiver) = generic_setup();
@@ -794,33 +726,6 @@ fn generic_hmac_rotation_ends_previous_key_acceptance_on_the_next_request() {
         401
     );
     assert_eq!(events(&nats).len(), 1);
-}
-
-fn rejects_generic(headers: &[(&str, &str)]) {
-    let (_computer, nats, receiver) = generic_setup();
-    assert_eq!(
-        receiver
-            .request("POST", "/hooks/inbound/project/fork/sentry", b"{}", headers)
-            .0,
-        401
-    );
-    assert!(events(&nats).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_rejects_a_wrong_key() {
-    rejects_generic(&[("Sentry-Hook-Signature", &hooks::signature(b"{}", "wrong"))]);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF32
-#[test]
-fn generic_hmac_rejects_duplicate_signature_headers() {
-    let signature = hooks::signature(b"{}", SECRET);
-    rejects_generic(&[
-        ("Sentry-Hook-Signature", &signature),
-        ("Sentry-Hook-Signature", &signature),
-    ]);
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF33

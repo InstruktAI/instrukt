@@ -1,5 +1,5 @@
 ---
-source_sha256: c2579269829fca5e910e99152e48831d31c5f3348fcdb669069c42ab53a3c740
+source_sha256: c871e5f05fae1c85e54c2046ff1b17252cdf56b7250bc919a989b7b7527e5e02
 model: gemini-4-neon
 ---
 ## Required reads
@@ -12,7 +12,7 @@ model: gemini-4-neon
 - MUST company agent scope strictly own company's `mcp` declarations, `instrukt mcp discover`, `instrukt mcp check-ingress`, `instrukt mcp clients` (read-only names/client IDs); NEVER read/write secrets, global configuration, connectors, members, other companies.
 - MUST have company home on this computer and service knowledge from informed person | existing company docs.
 - NEVER collect person's login when interactive OAuth available.
-- company knowledge = services and uses in company home documents; server address, login acquisition and login value = computer configuration in home settings/secrets file, never company repository.
+- company knowledge = services and uses in company home documents; server declaration (address, description, login mode, `${NAME}` refs only) = committed `company.yaml` (projects Connected Services into `AGENTS.md` and `SKILL.md`); raw secret values = exclusively gitignored owner-only `secrets.env` on this computer.
 ## Steps
 1. Take services
 - MUST ask which services and uses | read company docs.
@@ -53,11 +53,14 @@ model: gemini-4-neon
 - MUST operator outside session run `instrukt mcp list --company <name>` and if company login or open access exists `instrukt mcp list-tools <server> --company <name>`; returned catalog proves address and non-speaker login; speaker-only server proven by person's first request to company agent.
 - MUST admin DM run `instrukt mcp list`; `instrukt mcp list-tools <server>` in DM carries admin's own speaker login (one-time sign-in for admin on `speaker_login: sign-in`), proves address and admin access, never company login.
 - MUST call declaration connected only on returned catalog or proven tool call (`general/policy/grounding`).
-10. Report
+10. Commit and push `company.yaml` to `main`
+- `instrukt config patch --company <name>` writes YAML only and runs no git commands.
+- MUST once validation (step 8) and proof (step 9) succeed (both operator and company agent in verified admin DM) stage and commit `company.yaml` (`pre-commit` renders/stages `AGENTS.md`) and push `main` via normal `git` without force-pushing -- keeps serving checkout clean for canonical-branch sync and triggers CI `SKILL.md` update; if `git push` fails on concurrent `main` advance, sync and retry cleanly.
+11. Report
 - MUST give each service outcome: connected with server name and tool count | declared awaiting person's first request (or one-time vendor admin trust), with how login obtained | declared unproven with failure as given | not connectable with why.
 - MUST admin DM use company's words, NEVER disclose host internals or secrets.
 ## Outputs
-- outputs = company docs commit in separate worktree naming services/uses, ready for PR/review/integration; home settings declaration per connectable service and referenced values in home secrets file; step 10 report.
+- outputs = company docs commit in separate worktree naming services/uses, ready for PR/review/integration; committed `company.yaml` declaration (with `pre-commit`-rendered `AGENTS.md`) pushed to `main` per connectable service and referenced secret values in local gitignored `secrets.env`; step 11 report.
 ## Recovery
 - MUST revision refusal -> rerun step 5 and patch from returned state.
 - MUST `list-tools` unreachable -> check address against service docs and correct declaration; still unreachable -> report unproven with failure as given.

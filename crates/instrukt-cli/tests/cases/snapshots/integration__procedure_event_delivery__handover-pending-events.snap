@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/procedure-event-delivery.rs
+expression: "entries_and_assignment(&r.runtime.message(\"s1\", 1))"
+---
+Entry: event:next:reactions/procedure/respond:project:fork
+Fixed assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":false,"system_origin":true}
+Entry: event:later:reactions/procedure/respond:project:fork
+Fixed assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":false,"system_origin":true}

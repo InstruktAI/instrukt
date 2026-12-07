@@ -297,6 +297,12 @@ impl Configuration {
         super::_llm::from_effective(&self.home, &self.value)
     }
 
+    /// Read machine-owned audio transcription LLM endpoint settings,
+    /// resolving any optional `${NAME}` API key from `<selected INSTRUKT_HOME>/secrets.env`.
+    pub fn llm_transcription(&self) -> Result<Option<super::LlmEndpointConfig>, ConfigError> {
+        super::_llm::from_effective_transcription(&self.home, &self.value)
+    }
+
     fn recorded_path(home: &Home, project: &ProjectSlug) -> PathBuf {
         home.state_dir()
             .join("configuration")

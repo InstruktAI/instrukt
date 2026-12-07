@@ -2,7 +2,7 @@
 source: crates/instrukt-cli/tests/cases/attributed-commit.rs
 expression: last_commit(&repo)
 ---
-author: Test Developer <developer@example.test>
+author: instruktai-author[bot] <2315+instruktai-author[bot]@users.noreply.github.com>
 committer: Test Developer <developer@example.test>
 
 Teach the parser nested lists

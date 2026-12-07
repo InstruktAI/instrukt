@@ -283,20 +283,28 @@ fn a_report_compares_outcomes_across_process_changes_and_models_in_every_project
     insta::assert_snapshot!("report", page);
 }
 
-// spec: project/instrukt/spec/feature/work/eval-report UC-ER1
 #[test]
 fn with_no_recorded_work_the_report_says_there_is_nothing_to_compare() {
-    let mut eval = Evaluated::new();
-    eval.at("2030-01-15T09:00:00Z");
-    let html = eval.project.env.path("elsewhere/report.html");
-
-    let (printed, page) = eval.report(&["--out", html.to_str().unwrap()], &html);
-
+    let mut env = common::TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2030-01-15T09:00:00Z");
+    let repo = env.git_repo("demo");
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub: {{repository: acme/demo}}\n"),
+    );
+    let html = env.path("elsewhere/report.html");
+    let output = env
+        .run(
+            repo.path(),
+            ["eval", "report", "--out", html.to_str().unwrap()],
+        )
+        .success();
+    let printed = stdout(&output).replace(env.home().parent().unwrap().to_str().unwrap(), "[TMP]");
+    let page = std::fs::read_to_string(html).unwrap();
     insta::assert_snapshot!("nothing-printed", printed);
     insta::assert_snapshot!("nothing-to-compare", page);
 }
 
-// spec: project/instrukt/spec/feature/work/eval-report UC-ER1
 #[test]
 fn work_recorded_in_a_project_whose_checkout_is_gone_stays_in_the_report() {
     let mut eval = Evaluated::new();

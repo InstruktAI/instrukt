@@ -1,5 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
-expression: "refused_closure(&env, &demo, \"acme/procedure/blocked\")"
+expression: "refused_closure(&env, &demo, \"project/demo/procedure/blocked\")"
 ---
-instrukt: cannot read acme/procedure/blocked as a closure: its required read `acme/spec/coming` is still pending
+instrukt: cannot read project/demo/procedure/blocked as a closure: its required read `acme/spec/coming` is still pending

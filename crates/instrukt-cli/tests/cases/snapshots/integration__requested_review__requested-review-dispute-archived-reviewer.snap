@@ -1,6 +1,0 @@
----
-source: crates/instrukt-cli/tests/cases/requested-review.rs
-assertion_line: 260
-expression: "project.redact(&stderr(&refused_dispute), &[(fixed2.as_str(), \"FIXED2\")],\n&[\"s2\"])"
----
-instrukt: [FIXED2]'s verdict `needs_work` stands on this computer, its current version recorded by session t3:[SESSION-1]; see `instrukt review show [FIXED2]`, but that reviewer session is no longer live (presence: Archived, state: Gone); a dispute reaches only the live reviewer session (t3:[SESSION-1]) that recorded the verdict, so a revised head is the way forward
