@@ -37,6 +37,14 @@ case $operation in daemon-reload|debug|print) exit 0;; esac
 for argument in "$@"; do unit=$argument; done
 unit=${{unit##*/}}; unit=${{unit%.plist}}
 state='{dir}/unit-'$unit
+registered='{dir}/registered-'$unit
+case $operation in
+    is-enabled) test -f "$registered"; exit $?;;
+    load) touch "$registered";;
+    unload|remove) rm -f "$registered";;
+    enable) touch "$registered"; [ "$2" = --now ] || exit 0;;
+    disable) rm -f "$registered"; [ "$2" = --now ] || exit 0;;
+esac
 case $operation in
     list|is-active) [ -f "$state" ];;
     unload|disable|stop|remove) rm -f "$state"; case $unit in ai.instrukt.tick*|instrukt-tick*.timer) rm -f '{dir}/active';; esac;;
@@ -326,6 +334,20 @@ fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
     github.add_repo("fixture/project");
     env.run(env.home(), ["install"]).success();
     assert!(env.path("runtime-bin/active").exists());
+    let (definition_dir, service_name) = if cfg!(target_os = "macos") {
+        ("Library/LaunchAgents", "ai.instrukt.tick.plist")
+    } else {
+        (".config/systemd/user", "instrukt-tick.timer")
+    };
+    let file_name = env.service_name(service_name);
+    let definition = env.home().join(definition_dir).join(&file_name);
+    let unit = file_name.trim_end_matches(".plist");
+    let registration = env.path(&format!("runtime-bin/registered-{unit}"));
+    assert!(registration.is_file(), "the wake-up was never registered");
+    assert!(
+        definition.is_file(),
+        "the wake-up definition was never installed"
+    );
     let retained = env.instrukt_home().join("state/retained");
     std::fs::write(&retained, "pending work").unwrap();
     let credentials = env.instrukt_home().join("secrets.env");
@@ -362,6 +384,11 @@ fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
     );
     env.run(env.home(), ["install"]).success();
     assert!(!env.path("runtime-bin/active").exists());
+    assert!(!registration.exists(), "the wake-up remains registered");
+    assert!(
+        !definition.exists(),
+        "the wake-up definition remains installed"
+    );
     let db = instrukt_core::state_db::rusqlite::Connection::open(database).unwrap();
     let pending: i64 = db
         .query_row(
