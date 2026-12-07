@@ -678,13 +678,19 @@ mod read_back;
 
 #[async_trait::async_trait]
 impl Connector for Slack {
-    async fn check_permissions(&self) -> Result<(), ConnectorError> {
+    async fn check_permissions(
+        &self,
+    ) -> Result<instrukt_connector::PermissionCheck, ConnectorError> {
         let required = manifest_bot_scopes().map_err(|error| {
             failed(format!(
                 "the Slack app manifest names no bot scopes: {error}"
             ))
         })?;
-        self.api.check_scopes(&required).await.map_err(slack_failed)
+        self.api
+            .check_scopes(&required)
+            .await
+            .map(|()| instrukt_connector::PermissionCheck::Ready)
+            .map_err(slack_failed)
     }
 
     async fn read_back_page(

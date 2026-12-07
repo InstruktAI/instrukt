@@ -370,6 +370,7 @@ pub(crate) fn receive(
         text: text("text").unwrap_or_default().to_owned(),
         is_direct,
         thread: thread.map(str::to_owned),
+        attachments: Vec::new(),
     };
     Ok(Some(incoming))
 }
