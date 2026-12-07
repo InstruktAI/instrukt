@@ -12,13 +12,15 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
-use instrukt_connector::{Connector, Place, Status};
+use instrukt_connector::{Connector, PermissionCheck, Place, Status};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
 
 use crate::conversations;
 
-use super::{Connection, LOG_TARGET, listen, sleep_until, stopped};
+use super::{
+    AdmittedPermission, Connection, LOG_TARGET, after_failure, listen, sleep_until, stopped,
+};
 
 /// How often the working pass looks at what is unfinished.
 const STATUS_TICK: Duration = Duration::from_secs(1);
@@ -67,6 +69,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 
 pub(super) async fn supervise(
     connection: Arc<Connection>,
+    admitted_permission: AdmittedPermission,
     mut stop: watch::Receiver<bool>,
 ) -> Result<(), String> {
     if *stop.borrow() {
@@ -107,6 +110,13 @@ pub(super) async fn supervise(
             "sign-in"
         }
     });
+    if let AdmittedPermission::Degraded(initial_wait) = admitted_permission {
+        let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
+        workers.spawn(async move {
+            permission_recheck_worker(&connection, initial_wait, stopping).await;
+            "permission-recheck"
+        });
+    }
     workers.spawn(async move {
         _read_back::worker(&connection, stopping, &scans).await;
         "read-back"
@@ -136,6 +146,58 @@ pub(super) async fn supervise(
         workers.shutdown().await;
     }
     result
+}
+
+/// Re-checks provider permissions while a degraded connector serves (for
+/// example, a Slack app installed before `files:read`), clearing the standing
+/// finding automatically once `PermissionCheck::Ready` returns. Parks until
+/// shutdown after clearing so `supervise`'s `JoinSet` never mistakes normal
+/// completion for an unexpected worker exit.
+async fn permission_recheck_worker(
+    connection: &Connection,
+    initial_wait: Option<Wait>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut wait = initial_wait;
+    while !*stop.borrow() {
+        let until = after_failure(wait.as_ref(), Instant::now());
+        tokio::select! {
+            biased;
+            () = stopped(&mut stop) => return,
+            () = sleep_until(until) => {}
+        }
+        if *stop.borrow() {
+            return;
+        }
+        let result = match connection.open() {
+            Ok(connector) => connector.check_permissions().await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(PermissionCheck::Ready) => {
+                connection.set_permission_finding(None);
+                stopped(&mut stop).await;
+                return;
+            }
+            Ok(PermissionCheck::Degraded {
+                finding,
+                wait: next_wait,
+            }) => {
+                connection.set_permission_finding(Some(finding));
+                wait = next_wait;
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    event = "connector_permission_recheck_failed",
+                    company = %connection.company,
+                    connector = %connection.key,
+                    error = %error,
+                );
+                wait = error.wait;
+            }
+        }
+    }
 }
 
 /// Evaluate notice eligibility in memory on `conversations::INTAKE_INTERVAL`.
@@ -630,5 +692,204 @@ mod tests {
             due.set,
             [(waiting, Status::Working), (other, Status::Working)]
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn degraded_admission_preserves_finding_survives_recheck_error_and_clears_on_ready() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        use instrukt_connector::{
+            Admission, Captured, ConnectorError, Inbox, PermissionCheck, Place, Status,
+        };
+        use instrukt_core::config::{Admitted, Current, Env};
+        use instrukt_core::home::Home;
+        use instrukt_core::ids::ProjectSlug;
+        use instrukt_runner::interfaces::ConversationPublisher;
+        use jiff::Timestamp;
+        use tokio::sync::watch;
+
+        use super::super::super::conversations::{ConnectionState, EphemeralTracker};
+        use super::super::stopped;
+        use super::super::wait_after;
+        use super::super::{AdmittedPermission, Connection, Connectors, admit_connector};
+        use super::supervise;
+
+        struct NoopPublisher;
+        impl ConversationPublisher for NoopPublisher {
+            fn publish(&self, _msg_id: &str, _payload: Vec<u8>) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        struct ScriptedConnector {
+            checks: Arc<Mutex<VecDeque<Result<PermissionCheck, ConnectorError>>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Connector for ScriptedConnector {
+            async fn check_permissions(&self) -> Result<PermissionCheck, ConnectorError> {
+                self.checks
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Ok(PermissionCheck::Ready))
+            }
+            fn limits(&self) -> Limits {
+                Limits {
+                    message_chars: 100,
+                    working_refresh: None,
+                }
+            }
+            async fn listen(
+                &self,
+                inbox: Arc<dyn Inbox>,
+                mut shutdown: watch::Receiver<bool>,
+            ) -> Result<(), ConnectorError> {
+                inbox.connected();
+                stopped(&mut shutdown).await;
+                Ok(())
+            }
+            async fn admit(&self, _: &str) -> Admission {
+                Admission::NotOwn
+            }
+            async fn capture(
+                &self,
+                _: &str,
+                _: &str,
+                text: &str,
+            ) -> Result<Captured, ConnectorError> {
+                Ok(Captured {
+                    display: None,
+                    text: text.to_owned(),
+                    accompanying: Default::default(),
+                })
+            }
+            async fn answer(
+                &self,
+                _: &str,
+                _: &str,
+            ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError>
+            {
+                Ok(Default::default())
+            }
+            async fn turn_away(
+                &self,
+                _: &str,
+                _: instrukt_connector::RefusalReason,
+            ) -> Result<(), ConnectorError> {
+                Ok(())
+            }
+            async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+                Ok(())
+            }
+            fn place(&self, conversation: &str, message: &str) -> Place {
+                Place(conversation.to_owned(), message.to_owned())
+            }
+            async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+                Ok(())
+            }
+        }
+
+        struct ScriptedConnectors {
+            checks: Arc<Mutex<VecDeque<Result<PermissionCheck, ConnectorError>>>>,
+        }
+        impl Connectors for ScriptedConnectors {
+            fn open(
+                &self,
+                _: &Admitted,
+                _: &ProjectSlug,
+                _: &str,
+            ) -> Result<Box<dyn Connector>, ConnectorError> {
+                Ok(Box::new(ScriptedConnector {
+                    checks: Arc::clone(&self.checks),
+                }))
+            }
+            fn now(&self) -> Timestamp {
+                "2026-11-20T10:00:00Z".parse().unwrap()
+            }
+        }
+
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        instrukt_core::fsx::create_dir_all(home.root()).unwrap();
+        let candidate = Admitted::load(&home).unwrap();
+        let current = Current::new(candidate.generation);
+        let company = ProjectSlug::parse("acme").unwrap();
+
+        let now = Instant::now();
+        let short_wait = wait_after(now, Duration::from_millis(30));
+        let transient_wait = wait_after(now, Duration::from_millis(60));
+        let checks = Arc::new(Mutex::new(VecDeque::from([
+            Ok(PermissionCheck::Degraded {
+                finding: "Slack bot token missing scopes: files:read".into(),
+                wait: Some(short_wait),
+            }),
+            Err(ConnectorError::waiting("transient 503", transient_wait)),
+            Ok(PermissionCheck::Ready),
+        ])));
+
+        let connection = Arc::new(Connection {
+            home: home.clone(),
+            current,
+            connectors: Arc::new(ScriptedConnectors {
+                checks: Arc::clone(&checks),
+            }),
+            ephemeral: Arc::new(EphemeralTracker::new()),
+            publisher: Arc::new(NoopPublisher),
+            env: Env::default(),
+            company: company.clone(),
+            key: "slack".into(),
+            status_state: Default::default(),
+        });
+
+        let admitted = admit_connector(&connection).await;
+        assert!(matches!(admitted, AdmittedPermission::Degraded(Some(_))));
+
+        // Connecting / Connected transitions preserve the standing permission finding.
+        connection.state(ConnectionState::Connecting, None);
+        let read_failure = || -> Option<(String, Option<String>)> {
+            instrukt_runner::state::RunnerState::new(&home)
+                .read(|conn, path| {
+                    conn.query_row(
+                        "SELECT state, failure FROM connector_states WHERE company=?1 AND connector=?2",
+                        instrukt_core::state_db::rusqlite::params!["acme", "slack"],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .map_err(instrukt_runner::state::sql(path))
+                })
+                .ok()
+                .flatten()
+        };
+        assert_eq!(
+            read_failure(),
+            Some((
+                "connecting".into(),
+                Some("Slack bot token missing scopes: files:read".into())
+            ))
+        );
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let mut supervise_task =
+            tokio::spawn(supervise(Arc::clone(&connection), admitted, stop_rx));
+
+        // Wait for `permission_recheck_worker` to survive the transient error
+        // and then clear the finding on `PermissionCheck::Ready` while
+        // `supervise` stays alive (`Connected`, `failure = None`).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if read_failure() == Some(("connected".into(), None)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(read_failure(), Some(("connected".into(), None)));
+        // `supervise` must still be running (parking after Ready did not exit JoinSet).
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!supervise_task.is_finished());
+
+        stop_tx.send_replace(true);
+        let res = (&mut supervise_task).await.unwrap();
+        assert_eq!(res, Ok(()));
     }
 }
