@@ -510,7 +510,6 @@ fn invalid_index_cannot_reuse_stale_subscriptions_and_repair_is_observed() {
     computer.tick();
     assert_eq!((computer.accepted(), handled(&nats, &computer)), (1, 1));
     let index = computer.env.instrukt_home().join("state/index.yaml");
-    let valid = std::fs::read(&index).unwrap();
     std::fs::write(&index, "invalid: [").unwrap();
     append(
         &nats,
@@ -519,9 +518,37 @@ fn invalid_index_cannot_reuse_stale_subscriptions_and_repair_is_observed() {
     computer.tick();
     assert_eq!((computer.accepted(), pending(&nats, &computer)), (1, 1));
     assert_eq!(handled(&nats, &computer), 1);
-    std::fs::write(&index, valid).unwrap();
+    assert!(
+        computer.consumers_status()["subscriptions"]["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+    );
+    std::fs::remove_file(index).unwrap();
+    std::fs::remove_file(
+        computer
+            .project
+            .path()
+            .join("docs/domain/reactions/procedure/answer.md"),
+    )
+    .unwrap();
+    publish(
+        &computer,
+        "domain/reactions",
+        "replacement",
+        "subscriptions: ['*']\nsubscription_home: project\n",
+    );
     computer.tick();
-    assert_eq!((computer.accepted(), pending(&nats, &computer)), (2, 0));
+    assert_eq!(
+        activation_keys(&computer),
+        [
+            "first|reactions/procedure/answer|project:fork",
+            "invalid|reactions/procedure/replacement|project:fork",
+        ]
+    );
+    assert_eq!(
+        (pending(&nats, &computer), handled(&nats, &computer)),
+        (0, 2)
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR17
