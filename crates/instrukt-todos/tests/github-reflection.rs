@@ -265,3 +265,143 @@ fn an_expired_credential_keeps_accepted_work_pending() -> Result<(), Box<dyn std
     insta::assert_snapshot!(reason, @"GitHub App setup incomplete: issued credential has no usable expiry; repair github.apps and its repository installation with the configuration skill");
     Ok(())
 }
+
+#[test]
+fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    const FIRST: &str = "Refused content.";
+    const NEXT: &str = "Changed content.";
+    const LATER: &str = "Another refused version.";
+    const FINAL: &str = "Accepted replacement.";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("artifact-retry")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let refuse = |method, endpoint: &str, documentation_url: Option<&str>| {
+        let mut body = json!({
+            "message": "Validation Failed",
+            "errors": [{"resource": "IssueArtifact", "field": "body", "code": "too_long"}],
+        });
+        if let Some(url) = documentation_url {
+            body["documentation_url"] = json!(url);
+        }
+        github.respond_once(
+            method,
+            endpoint,
+            github::CannedResponse {
+                status: 422,
+                headers: vec![],
+                body,
+            },
+        );
+    };
+    let write = |content: &str| work.write_artifact(&fixture.project, &slug, "prd", content);
+    let show = || fixture.work().show(&fixture.project, &address);
+    let move_grounding = || {
+        git::run(
+            &fixture.project.root,
+            ["commit", "--allow-empty", "-qm", "moved"],
+        )
+    };
+    refuse(
+        "POST",
+        "/issues/1/artifacts",
+        Some("https://docs.github.com/rest/issues/artifacts"),
+    );
+    let first = write(FIRST)?.value;
+    assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
+    let refused = show()?;
+    let ReflectionStatus::Pending(reason) = &refused.reflection else {
+        return Err("refused artifact was incorrectly marked reflected".into());
+    };
+    insta::assert_snapshot!(describe(reason), @"GitHub refused artifact `prd` version 2: Validation Failed (IssueArtifact.body: too_long); see https://docs.github.com/rest/issues/artifacts");
+    assert_eq!(
+        refused
+            .record
+            .current_version("prd")
+            .and_then(|v| v.content.as_deref()),
+        Some(FIRST)
+    );
+    let attempts = github.requests_to("POST", "/issues/1/artifacts").len();
+
+    work.update(
+        &fixture.project,
+        &slug,
+        UpdateRequest {
+            hold: Some("waiting".into()),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
+    assert_eq!(
+        github.requests_to("POST", "/issues/1/artifacts").len(),
+        attempts
+    );
+    let issue = github.issue(REPO, 1).ok_or("missing reflected issue")?;
+    assert!(
+        issue["labels"]
+            .as_array()
+            .is_some_and(|labels| labels.iter().any(|label| label["name"] == "on-hold"))
+    );
+
+    assert_eq!(write(FIRST)?.value.sequence, first.sequence);
+    move_grounding()?;
+    assert_ne!(write(FIRST)?.value.sequence, first.sequence);
+    assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
+    assert_eq!(
+        github.requests_to("POST", "/issues/1/artifacts").len(),
+        attempts
+    );
+    assert_eq!(show()?.reflection, refused.reflection);
+
+    write(NEXT)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let accepted = show()?;
+    assert_eq!(accepted.reflection, ReflectionStatus::Reflected);
+    let number = accepted
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing reflected artifact")?;
+    let endpoint = format!("/issues/1/artifacts/{number}");
+    refuse("PATCH", &endpoint, None);
+    write(LATER)?;
+    assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
+    let ReflectionStatus::Pending(reason) = &show()?.reflection else {
+        return Err("refused artifact was incorrectly marked reflected".into());
+    };
+    insta::assert_snapshot!(describe(reason), @"GitHub refused artifact `prd` version 5: Validation Failed (IssueArtifact.body: too_long)");
+    write(FINAL)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let patches = github.requests_to("PATCH", &endpoint).len();
+    move_grounding()?;
+    write(FINAL)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    assert_eq!(github.requests_to("PATCH", &endpoint).len(), patches);
+    assert_eq!(show()?.reflection, ReflectionStatus::Reflected);
+    for content in [FIRST, LATER] {
+        assert_eq!(
+            github
+                .requests()
+                .iter()
+                .filter(|r| r
+                    .path
+                    .starts_with("/repos/fixture/project/issues/1/artifacts"))
+                .filter(|r| serde_json::from_str::<Value>(&r.body)
+                    .is_ok_and(|body| body["body"].as_str() == Some(content)))
+                .count(),
+            1,
+            "refused content sent again: {content}"
+        );
+    }
+    Ok(())
+}
