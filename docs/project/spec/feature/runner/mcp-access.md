@@ -286,6 +286,7 @@ When it is not, the call is refused naming the server and the missing
 
 #### Live OAuth discovery and ingress reachability check
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 - **`instrukt mcp discover <url> [--json]`** probes a remote MCP server's HTTPS
   endpoint, follows RFC 9728 protected resource metadata and RFC 8414 / OpenID
   Connect authorization server metadata, and reports: `resource`,
@@ -295,6 +296,19 @@ When it is not, the call is refused naming the server and the missing
   `openid_provider` (whether UserInfo and JWKS are published), and
   `ema_jwt_bearer_supported` (whether `urn:ietf:params:oauth:grant-type:jwt-bearer`
   is advertised). It writes no configuration or state.
+<!-- change:verified-mcp-issuer-profiles -->
+- **`instrukt mcp discover <url> [--json]`** probes a remote MCP server's HTTPS
+  endpoint, follows RFC 9728 protected resource metadata and RFC 8414 / OpenID
+  Connect authorization server metadata, and reports: `resource`,
+  `authorization_servers`, `scopes_supported`, `registration_supported` (whether
+  dynamic client registration is offered — Bucket A vs. pre-registered client
+  Bucket B), `pkce_s256_supported`, `iss_parameter_supported` (RFC 9207),
+  `openid_provider` (whether UserInfo and JWKS are published),
+  `signed_return_offered` (whether the provider offers the signed return: see
+  The signed return), and `ema_jwt_bearer_supported` (whether
+  `urn:ietf:params:oauth:grant-type:jwt-bearer` is advertised). It writes no
+  configuration or state.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 - **`instrukt mcp check-ingress [--json]`** verifies local-boundary callback
   reachability without inspecting any other computer's configuration: it checks
   that `ingress.url` is configured locally and the cluster NATS endpoint is
@@ -352,6 +366,7 @@ the next call starts a new one.
 
 #### The link
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 The link is the authorization server's authorization endpoint with:
 `response_type=code`, the client, the registration's return address, the
 scopes, a state, a code challenge with `code_challenge_method=S256`,
@@ -363,9 +378,25 @@ the speaker's address, the server, the registration and the message whose
 call started the sign-in. The database keeps the SHA-256 digest of the state,
 never the state itself apart from the link while it is undelivered. A state is
 usable once, within the sign-in's ten minutes.
+<!-- change:verified-mcp-issuer-profiles -->
+The link is the authorization server's authorization endpoint with:
+`response_type=code`, or `code id_token` for a sign-in that takes a signed
+return (see The signed return), the client, the registration's return
+address, the scopes, a state, a code challenge with
+`code_challenge_method=S256`, `resource` (the server's `url`), and a nonce
+whenever the sign-in takes a signed return or has no `sign_in.identity`. The
+state, the nonce and the code verifier are each the base64url form of 256
+random bits, made for this one sign-in; the code challenge is the base64url
+form of the SHA-256 digest of the verifier. The state is bound to the company,
+the speaker's address, the server, the registration and the message whose
+call started the sign-in. The database keeps the SHA-256 digest of the state,
+never the state itself apart from the link while it is undelivered. A state is
+usable once, within the sign-in's ten minutes.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 #### The return
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 The authorization server sends the person's browser to the registration's
 return address. The ingress computer's receiver
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`)
@@ -399,6 +430,52 @@ was accepted, loads nothing from elsewhere, and is sent with
 the runner and their logs, status and recorded causes never hold a return's
 query, code, state, verifier or token. The operator's edge filters abuse of
 the sign-in path as it does for sources.
+<!-- change:verified-mcp-issuer-profiles -->
+The authorization server sends the person's browser to the registration's
+return address, with the return in the address's query, or, for a sign-in
+that takes a signed return, in the address's fragment, which the browser does
+not send. The ingress computer's receiver
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`)
+takes it without a signature and knows no company or pending sign-in. It
+checks only the request:
+
+- The method is `GET` or `POST`; another method is answered `405`.
+- The path is the sign-in path followed by one return id in its form;
+  another path is not found.
+- A `POST` is taken only from the return page itself: its origin is the
+  return address's own origin and its body is a form. Another `POST` is
+  answered `403`.
+- A return without a `state` belongs to no pending sign-in: it is received
+  and discarded, nothing is written, and the browser is shown the return page.
+  The pending sign-in it may have come from ends by its own lifetime, and the
+  person is told nothing that the return did not establish.
+- Otherwise the query of a `GET`, or the form of a `POST`, is decoded once
+  and carries one nonempty `state`, and exactly one of `code` and `error`,
+  each once; `iss` at most once, and `id_token` at most once and only with
+  `code`. Other parameters are ignored. A repeated, missing or undecodable
+  parameter, or a request larger than the receiver takes, is answered `400`.
+
+It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256
+digest of the state and carrying the return id, whether the return came in
+the query or in the fragment, the code or the error code, `iss` when present,
+and the ID token when present. The entry is written only when no entry holds
+that key, and expires after ten minutes unclaimed. At most 1,000 sign-in
+entries exist at once; beyond that a return is answered `503` and nothing is
+written. The entry is no event: nothing is published to the event stream and
+nothing can subscribe to it.
+
+The browser is shown the return page: a plain page saying that the return was
+received and that the person can go back to the conversation. When the
+browser's address carries a fragment, the page sends the fragment's fields
+once to the same address as a form `POST`, removes the fragment from the
+address, and says instead whether the receiver took the return. It does not
+say that a login was accepted, loads nothing from elsewhere, runs no script
+but the receiver's own, and is sent with `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`. The receiver, the runner and their logs,
+status and recorded causes never hold a return's query, fragment, form, code,
+state, ID token, verifier or token. The operator's edge filters abuse of the
+sign-in path as it does for sources.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 #### Claiming a return
 
@@ -415,6 +492,7 @@ sign-in as `declined`.
 
 #### The return path and the issuer
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 A return path of its own shows only which registration a return claims to
 belong to. It does not show which authorization server sent the return: an
 authorization server that knows its own return path can register that path
@@ -437,6 +515,86 @@ or not that server belongs to the company home or is declared in instrukt at
 all; it can then send a person there to sign in, receive the code and the
 verifier at its own token endpoint, and use the person's login at that
 server.
+<!-- change:verified-mcp-issuer-profiles -->
+A return path of its own shows only which registration a return claims to
+belong to. It does not show which authorization server sent the return: an
+authorization server that knows its own return path can register that path
+for a client of its own at another authorization server. Only `iss` on the
+return, or the issuer of an ID token signed for the returned code (see The
+signed return), names the authorization server that issued the code.
+
+Whether a return must name its issuer, and how, is decided when the sign-in
+starts, in this order:
+
+1. A server whose authorization server announces in its metadata that it
+   names itself on the return
+   (`authorization_response_iss_parameter_supported: true`) is always checked
+   by that: a return without `iss`, or with another one, is not accepted.
+2. Otherwise, a server whose declaration has
+   `sign_in.accept_return_without_issuer: true` is signed in to with a return
+   that does not name its issuer, as the operator accepted.
+3. Otherwise, where the authorization server and the client's registration
+   offer it, the sign-in takes a signed return (see The signed return).
+4. Otherwise a call that needs a sign-in is refused naming the server, the
+   missing acceptance and the missing signed return, and once the server's
+   metadata is known to the computer, `instrukt config validate --company
+   <company>` reports the same.
+
+Declaring `sign_in.accept_return_without_issuer: true` means that the operator
+trusts that authorization server not to misuse the return path and state it
+learns. A compromised one can register that return path for a client of its
+own at any other authorization server that accepts such a registration and
+names no issuer on its return, whether or not that server belongs to the
+company home or is declared in instrukt at all; it can then send a person
+there to sign in, receive the code and the verifier at its own token
+endpoint, and use the person's login at that server.
+
+#### The signed return
+
+A server's authorization server and the client's registration offer the
+signed return when, at the sign-in's start, both hold:
+
+- The authorization server is an OpenID Provider whose discovery document
+  lists `code id_token` among its response types, names a key set, and lists
+  the algorithms it signs ID tokens with, at least one of them asymmetric.
+- The client's registration permits `code id_token`: the answer to a dynamic
+  registration states it, or, for a declared client, the operator's
+  declaration of that client states it. A dynamic registration made for a
+  server that may take a signed return asks for it.
+
+A sign-in that takes a signed return records with its pending sign-in that
+it does, together with the issuer, the client, that its return comes in the
+fragment, and the asymmetric algorithms the provider lists for ID tokens.
+Nothing a return carries changes these, and such a sign-in never accepts a
+return checked less strictly.
+
+Its return is accepted only when, before its code is exchanged, all of these
+hold:
+
+- It came in the fragment, and carries a code and an ID token.
+- An `iss` on the return, when it carries one, equals the issuer.
+- The ID token is signed, with one of the recorded algorithms, by a key in
+  the key set the issuer's metadata names, as that key set stands when the
+  return is claimed.
+- Its `iss` is the issuer and its `aud` contains the client; when `aud`
+  names others besides the client it carries `azp`, and an `azp` it carries
+  is the client.
+- It has not expired, it was issued within the sign-in's lifetime, and its
+  `nonce` is the sign-in's.
+- Its `c_hash` is the hash of the returned code that OpenID Connect requires
+  for this response type, and it names a subject.
+
+Any other return of such a sign-in closes it as `failed`, naming the check it
+failed: its code is never exchanged, and no weaker check is tried. A return
+carrying an error closes it as `declined`, as for any return.
+
+After the exchange, who signed in is asked as Exchange and who signed in
+says; an ID token in the token answer names the same issuer and subject as
+the returned one, or the login is discarded and revoked where the authorization
+server offers revocation and the sign-in closes as `failed`. The returned ID
+token is used for these checks only: it is kept in no state, log, status or
+recorded cause.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 #### Exchange and who signed in
 
@@ -789,6 +947,21 @@ But when a non-administrator speaker attempts to act on behalf of another member
 Then the call is refused before contacting the server
 ```
 
+<!-- planned:verified-mcp-issuer-profiles -->
+### UC-MA17: Sign in to a server whose provider proves its return by signature
+
+```gherkin
+Given a company declares a server with sign-in whose authorization server does not name itself on the return but signs its returns as an OpenID Provider for the company's client
+And the operator has not accepted returns without an issuer for that server
+And a company member who has never signed in to it asks the agent for work that needs it
+When the member signs in with their own address from the link they receive
+Then the call reaches the server under the member's own login
+And the same turn answers
+But when the return of that sign-in carries no signed proof, or a proof that is not for that sign-in, that code or that authorization server
+Then the code is not exchanged, no login is kept, and the agent's call learns that the sign-in failed
+```
+<!-- /planned:verified-mcp-issuer-profiles -->
+
 ## Known caveats
 
 - Only servers reached over the network are supported. A server that runs as a
@@ -850,6 +1023,17 @@ Then the call is refused before contacting the server
   holds for them. Two accounts the provider gives one address reach the same
   member entry.
 
+
+<!-- planned:verified-mcp-issuer-profiles -->
+- A signed return carries an ID token through the person's browser and the
+  cluster endpoint until it is claimed, with the subject and whatever other
+  claims the provider puts in it; it is checked and then dropped.
+- An authorization server that lists the signed return but cannot produce it
+  for the client fails each sign-in that takes one; the operator's acceptance
+  of returns without an issuer, or an authorization server that names itself
+  on the return, is then the way to sign in.
+<!-- /planned:verified-mcp-issuer-profiles -->
+
 ## See Also
 
 - [project/instrukt/spec/domain/company](../../domain/company.md)
@@ -871,3 +1055,8 @@ Then the call is refused before contacting the server
 - https://www.rfc-editor.org/rfc/rfc9207 — the `iss` authorization response parameter, compared exactly, and refused when missing from a server that says it sends it.
 - https://www.rfc-editor.org/rfc/rfc9700 — OAuth security best current practice: mix-up attacks between authorization servers and their defenses, among them a distinct return address per authorization server.
 - https://openid.net/specs/openid-connect-core-1_0.html — the ID token and its validation (§3.1.3.7), the UserInfo endpoint and its `sub` agreeing with the ID token's (§5.3.2), the `openid` and `email` scopes, `email` and `email_verified`.
+
+<!-- planned:verified-mcp-issuer-profiles -->
+- https://openid.net/specs/openid-connect-core-1_0.html#HybridFlowAuth — the hybrid flow: `code id_token`, its ID token's `c_hash` and `nonce` checked before the code is used, and the token endpoint's ID token naming the same issuer and subject.
+- https://openid.net/specs/oauth-v2-multiple-response-types-1_0.html — `code id_token` and its default encoding in the fragment.
+<!-- /planned:verified-mcp-issuer-profiles -->
