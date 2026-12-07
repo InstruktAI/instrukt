@@ -133,7 +133,59 @@ fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{WebhookSource, decode};
+    use super::{WebhookSource, decode, strict_form};
+
+    #[test]
+    fn native_wrapper_rejects_unknown_fields() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource = serde_yaml_ng::from_str("{secret: '${HOOK_KEY}'}")?;
+        assert!(
+            decode(
+                &source,
+                "erp",
+                br#"{"name":"paid","payload":{},"extra":true}"#,
+                None,
+                None
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_wrapper_cannot_select_another_domain() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource = serde_yaml_ng::from_str("{secret: '${HOOK_KEY}'}")?;
+        assert!(
+            decode(
+                &source,
+                "erp",
+                br#"{"domain":"other","name":"paid","payload":{}}"#,
+                None,
+                None
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn github_form_requires_the_payload_field() {
+        assert!(strict_form(b"x=y").is_err());
+    }
+
+    #[test]
+    fn github_form_requires_an_object_payload() {
+        assert!(strict_form(b"payload=%5B%5D").is_err());
+    }
+
+    #[test]
+    fn github_form_rejects_fields_alongside_the_payload() {
+        assert!(strict_form(b"payload=%7B%7D&note=x").is_err());
+    }
+
+    #[test]
+    fn github_form_rejects_empty_trailing_fields() {
+        assert!(strict_form(b"payload=%7B%7D&").is_err());
+    }
 
     #[test]
     fn a_fixed_name_does_not_admit_a_nonobject_body() -> Result<(), serde_yaml_ng::Error> {
