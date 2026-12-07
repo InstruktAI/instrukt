@@ -27,8 +27,11 @@ pub enum StampRequest {
         phase: PreparationReview,
         verdict: ReviewVerdict,
     },
-    /// `--verdict approve|changes_requested --phase build_review`.
-    BuildVerdict { verdict: BuildVerdict },
+    /// `--verdict approve|changes_requested --phase build_review [--commit <sha>]`.
+    BuildVerdict {
+        verdict: BuildVerdict,
+        commit: Option<CommitSha>,
+    },
     /// `--prd-approved|--task-approved --by human [--session
     /// <runtime:id>]`: a human's approval, which states no reason.
     Approval {
@@ -90,6 +93,9 @@ pub(crate) struct StampInputs<'a> {
     /// The caller's working directory: the worktree whose head commit-bound
     /// stamps name.
     pub cwd: &'a Path,
+    /// The project repository's root checkout, used to verify explicit
+    /// `--commit <sha>` targets independently of the caller's cwd.
+    pub project_root: &'a Path,
     /// The project's default branch, from which a build starts.
     pub base_branch: &'a str,
     /// The acting session, when the caller runs in one.
@@ -151,11 +157,28 @@ pub(crate) fn resolve(
                 report: current(record, report)?,
             })
         }
-        StampRequest::BuildVerdict { verdict } => plain(StampFact::BuildVerdict {
-            verdict: *verdict,
-            target: inputs.commit()?,
-            report: current(record, artifact_names::REVIEW_FINDINGS)?,
-        }),
+        StampRequest::BuildVerdict { verdict, commit } => {
+            let target = match commit {
+                Some(sha) => {
+                    let object = format!("{sha}^{{commit}}");
+                    if !git::succeeds(
+                        inputs.project_root,
+                        ["rev-parse", "--verify", "--quiet", object.as_str()],
+                    )? {
+                        return Err(WorkError::refused(format!(
+                            "`{sha}` is not a commit in this project's repository"
+                        )));
+                    }
+                    sha.clone()
+                }
+                None => inputs.commit()?,
+            };
+            plain(StampFact::BuildVerdict {
+                verdict: *verdict,
+                target,
+                report: current(record, artifact_names::REVIEW_FINDINGS)?,
+            })
+        }
         StampRequest::Approval {
             gate,
             session,
@@ -367,7 +390,12 @@ pub(crate) fn resolve(
                 .rev()
                 .find_map(|stamp| match &stamp.fact {
                     StampFact::FinalizeReady { commit: prior } => Some(prior == &commit),
-                    StampFact::BuildComplete { .. } | StampFact::Kickback { .. } => Some(false),
+                    StampFact::BuildComplete { .. }
+                    | StampFact::Kickback { .. }
+                    | StampFact::BuildVerdict {
+                        verdict: BuildVerdict::ChangesRequested,
+                        ..
+                    } => Some(false),
                     _ => None,
                 })
                 .unwrap_or(false);
@@ -825,6 +853,7 @@ mod tests {
         };
         let inputs = StampInputs {
             cwd,
+            project_root: cwd,
             base_branch: "main",
             session: None,
             now: Timestamp::from_second(9).unwrap(),
@@ -950,6 +979,7 @@ mod tests {
             };
             let inputs = StampInputs {
                 cwd: Path::new("."),
+                project_root: Path::new("."),
                 base_branch: "main",
                 session: None,
                 now: Timestamp::from_second(9).unwrap(),
@@ -1087,6 +1117,7 @@ mod tests {
         });
         let inputs = StampInputs {
             cwd: Path::new(NOWHERE),
+            project_root: Path::new(NOWHERE),
             base_branch: "main",
             session: None,
             now: Timestamp::from_second(9).unwrap(),
@@ -1129,6 +1160,7 @@ mod tests {
         });
         let inputs = StampInputs {
             cwd: Path::new(NOWHERE),
+            project_root: Path::new(NOWHERE),
             base_branch: "main",
             session: None,
             now: Timestamp::from_second(9).unwrap(),

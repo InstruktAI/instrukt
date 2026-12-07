@@ -155,11 +155,17 @@ pub(super) fn hand_off(
             TrustedAuthor::Human => ProposalSource::TrustedHumanPullRequest,
             TrustedAuthor::Bot => ProposalSource::Recorded,
         };
+        let owner_approval_required = pass.config.review_owner_approval().unwrap_or(false);
         let approved = company
             .admitted_proposal(pass.home, &pass.project.root, &pull.head, source)
             .map_err(|error| error.0)
             .and_then(|admitted| match admitted {
-                true => pass.port.approved_head(project, &pull.head),
+                true => pass.port.approved_head(
+                    project,
+                    pull.number,
+                    &pull.head,
+                    owner_approval_required,
+                ),
                 false => Ok(None),
             });
         let base = match approved {

@@ -1,6 +1,54 @@
 # Upgrading instrukt
 
 ## 0.1.0
+
+### Pull-request co-review, owner gate, and GitHub App permission updates (schema v53)
+
+Pull-request co-review observation, reviewer replies (`instrukt review reply`),
+on-demand admitted input reading (`instrukt review read`), pre-merge verdict
+revisions, and pull-request owner gates (`review.owner_approval`) add four
+tables to `state/instrukt.db` at schema version `53` (`review_gates`,
+`review_owner_approvals`, `review_pull_heads`, and `review_input_cursors`) and
+expand the GitHub App repository permissions required for review observation
+and publication (`project/instrukt/spec/feature/work/github-apps`).
+
+Complete these steps in order for each serving host and opted-in repository:
+
+1. **Upgrade the host through the authorized release and install path.**
+   Install the published release binary through the installer and run
+   `instrukt install`. `instrukt install` writes a pre-migration backup under
+   `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
+   forward to schema version `53`, and restarts the runner service onto the new
+   binary.
+2. **Add newly required repository permissions to your GitHub Apps.**
+   - **Reviewer App** (configured under `roles.build-reviewer.github_app` /
+     `roles.commit-reviewer.github_app`, e.g. `instruktai-reviewer`): grant
+     **`Issues: Read and write`** alongside existing `Pull requests: Read and
+     write`, `Commit statuses: Read and write`, and `Contents: Read-only`. This
+     is newly required by `Operation::Review`, `Operation::ReviewPublish`, and
+     `Operation::ReviewReply` so the reviewer bot can post pull-request
+     conversation replies and owner questions without human credentials.
+   - **Project App** (configured under `github.project_app`, e.g. `instruktai`):
+     confirm **`Issues: Read and write`** and **`Contents: Read-only`**
+     alongside existing `Pull requests: Read-only`, `Commit statuses: Read-only`,
+     and `Checks: Read-only`. Installations using only automatic review
+     (without `modules.todos`) previously needed only `Pull requests: Read-only`
+     on `Operation::ReviewObserve` and now require `Issues: Read and write` and
+     `Contents: Read-only` for co-review observation, collaborator permission
+     checks, and fixed non-collaborator/screening replies (and `Operation::ReviewRead`).
+3. **Accept the updated App permissions on every GitHub installation.**
+   In GitHub Settings for each organization or repository installation of the
+   Reviewer App and Project App, review and accept the pending permission
+   update request. Until accepted, GitHub refuses token issuance for
+   `Operation::ReviewObserve`, `Operation::ReviewPublish`, and
+   `Operation::ReviewReply`.
+4. **Verify host health and App readiness.**
+   Run `instrukt install --check` on the host and `instrukt config validate` in
+   each opted-in project checkout. Projects that want every pull request to
+   wait for an owner's approval before integration may additionally set
+   `review.owner_approval: true` in project `instrukt.yaml` via
+   `instrukt config patch`.
+
 ### Voice-message transcription (`llm.transcription`) and Slack `files:read` scope
 
 Company conversations now transcribe voice messages automatically through an

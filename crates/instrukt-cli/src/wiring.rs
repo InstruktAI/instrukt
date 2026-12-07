@@ -203,6 +203,11 @@ pub fn work_ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
     _work::ports(ctx)
 }
 
+/// Work's record handle for commands that query session bindings directly.
+pub fn work_instance(ctx: &Ctx) -> anyhow::Result<instrukt_todos::work::Work> {
+    _work::work(ctx)
+}
+
 /// What fleet attention reads of the work record, for `instrukt events
 /// raise`.
 pub fn fleet_record(

@@ -76,20 +76,26 @@ applies decides.
 
 | Work's answer on the candidate commit, and its review status | The candidate's result |
 | --- | --- |
-| The commit's current verdict with work is needs work | `failure`, whatever review status the commit still carries. |
-| The commit carries no review status | Pending. |
+| The commit's current verdict with work is needs work, or the candidate is held by a revised change request | `failure`, whatever review status the commit still carries. |
+| The candidate is held by an owner gate, or the commit carries no review status or a `pending` review status | Pending. |
 | The review status is a failure | `failure`. |
-| Anything else | The CI result. |
+| The review status is `success` | The CI result. |
+
+On a project that has **not** opted in to `review.automatic`, candidate
+gate-hold evaluation still runs locally from `state/instrukt.db` and git
+whenever an active integration candidate exists (without requiring an
+`instrukt/review` commit status, automatic-review readiness, or GitHub API
+calls): a candidate held by a revised change request yields `failure`, a
+candidate held by an unsatisfied pull-request owner gate stays pending, and any
+other candidate takes its CI result unchanged.
 
 A status the reviewer bot published for an earlier version of the verdict
 therefore completes no result that the current verdict withholds. From the
 tick that finds needs work current, the result is a failure, before GitHub
-shows the failure status.
-A result that was reported complete before the verdict changed is not
-recalled. On a
-project that has not opted in,
-classification reads every status and check run as before, a review status
-published earlier included.
+shows the failure status. A result that was reported complete before the
+verdict changed is held as A revised or owner-gated head states. On a project
+that has not opted in, classification reads every status and check run as
+before, a review status published earlier included.
 
 CI evidence applies to the exact commit reported in the result.
 
@@ -149,9 +155,9 @@ this way.
 
 A derived approval thus reaches GitHub only from a finding of the tick that
 publishes it: a covering head whose approval a needs-work version replaced
-gives the candidate no first approving status.
-Once GitHub shows the status, a later version of a covering head withdraws
-nothing.
+gives the candidate no first approving status. Once GitHub shows the status,
+a later version of a covering head holds the candidate as A revised or
+owner-gated head states.
 
 A candidate is never approved on its covered part alone, and a different
 candidate commit is derived afresh. Whether a commit owes review stays its
@@ -164,6 +170,54 @@ starts that the author did not ask for.
 Reproduction compares trees and judges no content
 (`general/principle/intelligence-boundaries`): a commit either equals what
 instrukt computes from its parents or it is not covered by reproduction.
+
+### A revised or owner-gated head
+
+A commit the canonical branch does not contain is held back while either of
+these stands
+(`project/instrukt/spec/feature/work/review-conversation`):
+
+| Cause | Released when the candidate contains |
+| --- | --- |
+| Its current verdict is a change request a revision recorded (Revision of the verdict). | A later head that contains the commit and was approved after the revision. |
+| A pull request that adds it is owner-gated (Owner gate). | A head of that pull request that contains the commit and that an owner approved, or to which the reviewer carried an owner's approval. |
+
+No candidate that adds a held-back commit is promoted, whatever else in Review
+coverage of a candidate covers it, an exemption or a review of the candidate
+included. This holds also when the candidate's result was already reported
+complete or its derived approval already shows on GitHub. The integrator is
+told once that the candidate is held, for which commit and for which cause.
+Neither cause asks the commit's author to decide or starts a review of the
+candidate: a revision's findings reach the author as its verdict's owner
+publishes them, and a todo's work returns to address them under
+`project/instrukt/spec/feature/workflow/delivery-cycle`; an owner-gated commit
+waits for an owner. A commit that reaches a candidate through no pull request is
+never owner-gated, and the owner-review setting changes nothing else in this
+gate.
+
+Candidate gate-hold derivation evaluates every commit added by the active
+candidate (`commits(candidate) \ commits(origin/<default>)`) locally before
+short-circuiting on a settled derived approval or checking coverage rows:
+
+- **Owner-gate commit ancestry and release:** for every active owner-gated pull
+  request `P` (recorded in `review_gates` or governed by project
+  `review.owner_approval: true`), workflow expands every unmerged recorded head
+  `H` of `P` in authoritative `review_pull_heads` into its added commit set
+  `commits(H) \ commits(origin/<default>)` (failing closed as `CannotAnswer` if
+  git cannot resolve `H`). Every candidate-added commit `c` in that set is held
+  by `OwnerGate(P, c)` unless the candidate contains a head `H_ok` recorded in
+  `review_owner_approvals` for `(project, P)` such that `H_ok` is an ancestor
+  of or equal to the candidate and `c` is an ancestor of or equal to `H_ok`.
+- **Revised change-request release:** every candidate-added commit `c` whose
+  current verdict is a revised change request (on a head verdict or a todo
+  `build_review` stamp) is held by `RevisedChangesRequested(c)` unless the
+  candidate contains a later head `H_later` (`c` is a strict ancestor of
+  `H_later`) holding a current independent approving verdict recorded strictly
+  after the revision.
+- **Independent of `review.automatic`:** both hold checks run locally on every
+  project with an active `origin/integrate` candidate (whether `review.automatic`
+  is on or off); uncovered-commit derivation, author asks, and candidate
+  reviews remain scoped to projects opted in to `review.automatic`.
 
 ### Canonical-branch guard
 
@@ -353,6 +407,17 @@ Then it is integrated without a review being started for it
 But when a commit reaches integration with neither a review nor a declared decision
 Then it is held back and the agent that authored it is asked to decide
 And no automatic review starts while that agent can still decide
+```
+
+### UC-IG8: A developer's revised review keeps a commit off the canonical branch
+
+```gherkin
+Given a developer's commit was approved by its reviewer and is part of an integration candidate the canonical branch does not contain
+When co-review on its pull request revises its verdict to a change request
+Then the candidate does not reach the canonical branch, also when its result was already reported complete
+And the integrator is told the candidate is held
+But when a later head that contains the commit is approved after the revision
+Then a candidate containing that head is judged by its coverage as before
 ```
 
 ## Known caveats

@@ -103,6 +103,17 @@ pub struct TodoEvidence {
     pub timing: Option<TaskTiming>,
     /// A task's agent/model preference.
     pub agent: Option<AgentPreference>,
+    /// Raw pull-request owner-gate facts from `state/instrukt.db` and
+    /// `review.owner_approval`, when applicable.
+    pub owner_gate: Option<PullRequestOwnerGate>,
+}
+
+/// Raw pull-request owner-gate facts for a todo: whether an owner gate applies
+/// and which head commits carry recorded owner approval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullRequestOwnerGate {
+    pub owner_gated: bool,
+    pub approved_heads: std::collections::BTreeSet<CommitSha>,
 }
 
 /// One upstream artifact a version was derived from, as it stood when the

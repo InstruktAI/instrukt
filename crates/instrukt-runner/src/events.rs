@@ -84,14 +84,20 @@ acquisition_events! {
     WorkflowFinalized, "workflow.finalized", "A finalize-ready todo was handed off to integration.", Occurrence, Todo {
         project: ProjectSlug, todo: TodoSlug, revision: CommitSha
     };
-    CandidateHeld, "runner.candidate_held", "The active integration candidate adds commits no review or exemption covers, and every session they name is answered: whose decisions it waits for.", Occurrence, RepositoryRef {
-        project: ProjectSlug, candidate: CommitSha, commits: Vec<HeldCommitFact>
+    CandidateHeld, "runner.candidate_held", "The active integration candidate is held: either for uncovered commits whose named sessions are answered, or for commits held by a revised change request or unsatisfied pull-request owner gate.", Occurrence, RepositoryRef {
+        project: ProjectSlug, candidate: CommitSha, commits: Vec<HeldCommitFact>, gate_holds: Vec<HeldGateFact>
     };
     ReviewNeeded, "runner.review_needed", "A commit is owed an independent review: the current head of an eligible pull request, or an integration candidate.", State, Any {
         project: ProjectSlug, pull_request: Option<u64>, head_branch: Option<String>, base_branch: Option<String>, head: CommitSha, base: CommitSha, request: u64
     };
     ReviewDecisionNeeded, "runner.review_decision_needed", "A held integration candidate has an uncovered commit whose authoring session can decide whether it owes review.", Occurrence, Commit {
         project: ProjectSlug, candidate: CommitSha, commit: CommitSha, session: SessionRef
+    };
+    ReviewInputReceived, "runner.review_input_received", "Admitted pull-request co-review input reached a pull request whose target reviewer session is held by the runtime.", Occurrence, PullRequest {
+        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: CoreviewSurface, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, target_session: SessionRef
+    };
+    ReviewSuccessorNeeded, "runner.review_successor_needed", "Admitted pull-request co-review input reached a reviewed pull request whose recording reviewer session is no longer held by the runtime.", Occurrence, PullRequest {
+        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: CoreviewSurface, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, original_session: SessionRef
     };
     ProposalApproved, "runner.proposal_approved", "An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch.", State, PullRequest {
         project: ProjectSlug, pull_request: u64, head_branch: String, base_branch: String, head: CommitSha, base: CommitSha
@@ -123,7 +129,11 @@ acquisition_events! {
 }
 
 impl Event {
+    pub const CI_COMPLETED: &'static str = "runner.ci_completed";
+    pub const CANDIDATE_HELD: &'static str = "runner.candidate_held";
     pub const REVIEW_DECISION_NEEDED: &'static str = "runner.review_decision_needed";
+    pub const REVIEW_INPUT_RECEIVED: &'static str = "runner.review_input_received";
+    pub const REVIEW_SUCCESSOR_NEEDED: &'static str = "runner.review_successor_needed";
 
     pub fn project(&self) -> &ProjectSlug {
         match self {
@@ -134,6 +144,8 @@ impl Event {
             | Self::WorkflowFinalized { project, .. }
             | Self::ReviewNeeded { project, .. }
             | Self::ReviewDecisionNeeded { project, .. }
+            | Self::ReviewInputReceived { project, .. }
+            | Self::ReviewSuccessorNeeded { project, .. }
             | Self::CandidateHeld { project, .. }
             | Self::ProposalApproved { project, .. }
             | Self::WorktreeSubmitted { project, .. }
@@ -162,8 +174,35 @@ impl Event {
                 candidate, result, ..
             } => key.extend([candidate.as_str(), result.as_str()]),
             Self::MainFailing { head, .. } => key.push(head.as_str()),
-            // A candidate is reported held once.
-            Self::CandidateHeld { candidate, .. } => key.push(candidate.as_str()),
+            // A candidate is reported held once per hold fingerprint so a
+            // post-green or post-derivation gate hold wakes the integrator even
+            // after an earlier uncovered-commits report.
+            Self::CandidateHeld {
+                candidate,
+                gate_holds,
+                ..
+            } => {
+                if gate_holds.is_empty() {
+                    key.push(candidate.as_str());
+                } else {
+                    let mut parts: Vec<String> = gate_holds
+                        .iter()
+                        .map(|h| {
+                            format!(
+                                "{}:{}:{}",
+                                h.commit.as_str(),
+                                h.cause.as_str(),
+                                h.pull_request.map(|p| p.to_string()).unwrap_or_default()
+                            )
+                        })
+                        .collect();
+                    parts.sort();
+                    parts.dedup();
+                    key.push(candidate.as_str());
+                    key.extend(parts.iter().map(String::as_str));
+                    return occurrence_id(&key);
+                }
+            }
             Self::DependencyFailing {
                 branch,
                 head,
@@ -197,6 +236,28 @@ impl Event {
                     project.as_str(),
                     commit.as_str(),
                     &session.to_string(),
+                ]);
+            }
+            Self::ReviewInputReceived {
+                project,
+                pull_request,
+                comment_key,
+                ..
+            }
+            | Self::ReviewSuccessorNeeded {
+                project,
+                pull_request,
+                comment_key,
+                ..
+            } => {
+                // Each co-review input piece `(project, pull_request, comment_key)` is
+                // delivered at most once across both live-reviewer and successor routes
+                // (`review-conversation`, "Each piece reaches the reviewer once").
+                return occurrence_id(&[
+                    "runner.review_coreview_input",
+                    project.as_str(),
+                    &pull_request.to_string(),
+                    comment_key.as_str(),
                 ]);
             }
             Self::ProposalApproved { head, .. } => key.push(head.as_str()),
@@ -294,6 +355,33 @@ pub struct HeldCommitFact {
     pub sessions: Vec<HeldSessionFact>,
 }
 
+/// Why a local review or owner gate holds a commit in an integration candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateHoldCause {
+    RevisedChangesRequested,
+    OwnerGate,
+}
+
+impl GateHoldCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GateHoldCause::RevisedChangesRequested => "revised_changes_requested",
+            GateHoldCause::OwnerGate => "owner_gate",
+        }
+    }
+}
+
+/// One gate-held commit of a held candidate, as `runner.candidate_held`
+/// carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HeldGateFact {
+    pub commit: CommitSha,
+    pub cause: GateHoldCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u64>,
+}
+
 /// A session an uncovered commit names, and whether it was asked.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HeldSessionFact {
@@ -340,6 +428,38 @@ pub enum StalledCause {
     Gone,
     /// No session could be started from the model order available.
     NeverStarted,
+}
+
+/// One of the three GitHub pull-request co-review surfaces observed for
+/// pull-request conversation (`review-conversation`, `pull-request-review`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreviewSurface {
+    PrIssueComments,
+    PrReviews,
+    PrReviewComments,
+}
+
+impl CoreviewSurface {
+    pub const ALL: [Self; 3] = [
+        Self::PrIssueComments,
+        Self::PrReviews,
+        Self::PrReviewComments,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PrIssueComments => "pr_issue_comments",
+            Self::PrReviews => "pr_reviews",
+            Self::PrReviewComments => "pr_review_comments",
+        }
+    }
+}
+
+impl std::fmt::Display for CoreviewSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The source of a dispatch hold, as fleet attention carries it. Work's own

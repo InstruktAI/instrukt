@@ -785,7 +785,7 @@ pub(super) fn completes_attempt(request: &super::StampRequest) -> bool {
         request,
         StampRequest::RoleComplete
             | StampRequest::BuildComplete
-            | StampRequest::BuildVerdict { .. }
+            | StampRequest::BuildVerdict { commit: None, .. }
             | StampRequest::PreparationVerdict { .. }
             | StampRequest::DeferralsProcessed
             | StampRequest::VerificationDisposition { .. }

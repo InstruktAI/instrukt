@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 52);
+    assert_eq!(current, 53);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,13 +359,18 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 through v49, v50, v51, and v52: a pre-v49
+    // Golden forward migration from v48 through v49, v50, v51, v52, and v53: a pre-v49
     // reader refuses with `instrukt install`, and the upgrade boundary runs the
-    // full chain through schema v52 (also dropping retired conversation tables).
+    // full chain through schema v53 (adding sign_off_reflected, dropping retired
+    // conversation tables, and creating the co-review tables).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "ALTER TABLE reflections DROP COLUMN sign_off_reflected;
+        "DROP TABLE IF EXISTS review_gates;
+         DROP TABLE IF EXISTS review_owner_approvals;
+         DROP TABLE IF EXISTS review_pull_heads;
+         DROP TABLE IF EXISTS review_input_cursors;
+         ALTER TABLE reflections DROP COLUMN sign_off_reflected;
          DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
@@ -404,7 +409,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        52
+        53
     );
     assert_eq!(
         db.query_row(
@@ -512,7 +517,11 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "ALTER TABLE reflections DROP COLUMN sign_off_reflected;
+        "DROP TABLE IF EXISTS review_gates;
+         DROP TABLE IF EXISTS review_owner_approvals;
+         DROP TABLE IF EXISTS review_pull_heads;
+         DROP TABLE IF EXISTS review_input_cursors;
+         ALTER TABLE reflections DROP COLUMN sign_off_reflected;
          DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
@@ -565,7 +574,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        52
+        53
     );
     for retired in [
         "conversation_messages",
@@ -1033,7 +1042,7 @@ fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_
     .unwrap();
     drop(conn);
 
-    // Unmigrated v51 database is refused until `instrukt install` migrates it to v52.
+    // Unmigrated v51 database is refused until `instrukt install` migrates it through v52 and v53.
     project.todo(["show", "v51-item"]).failure();
     project.env.upgrade().success();
 
@@ -1058,7 +1067,7 @@ fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_
     let version: u32 = db
         .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
         .unwrap();
-    assert_eq!(version, 52);
+    assert_eq!(version, instrukt_core::state_db::schema_version());
     let evidence_json: String = db
         .query_row(
             "SELECT evidence FROM stamps WHERE todo_id = '33333333333333333333333333333333' AND sequence = 1",

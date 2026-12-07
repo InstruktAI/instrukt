@@ -83,6 +83,14 @@ pub enum Operation {
     /// Publishing an automatic review's verdict on pull requests and
     /// commits, under the identity the `commit-reviewer` role selects.
     ReviewPublish,
+    /// Posting the reviewer bot's pull-request co-review reply or owner
+    /// question, under the identity selected by the caller's reviewer role
+    /// (`github-apps`, Review evidence).
+    ReviewReply,
+    /// Read-only live fetch of pull-request co-review input and owner
+    /// verification, under the project identity (`github-apps`, Review
+    /// evidence).
+    ReviewRead,
     /// Creating a company's repository in the owning organisation, making
     /// its GitHub administrator an administrator of it and setting its
     /// default branch, under the project identity's installation on that

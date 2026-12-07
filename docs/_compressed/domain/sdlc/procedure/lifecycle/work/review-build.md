@@ -1,10 +1,11 @@
 ---
-source_sha256: 410624aa1777a440abf5fdcd64a2b5aeda1ca21862814315049a010b914e41f6
+source_sha256: 7f989841abc4b73f17f6fc1b6e0ea8bdf16eeca37e1e01289c187da11732e93d
 model: gemini-4-neon
 ---
 - scope = independent static white-box review of completed build for one slug supplied by dispatching `todo-orchestrator`, before live behavioral verification (`sdlc/procedure/lifecycle/overview`); judgment/boundary from `sdlc/procedure/lifecycle/review`.
 - preconditions = resolvable `input` every kind, approved `prd` for feature, `diagnosis` for bug if diagnosis dispatched; readable `implementation-plan` and `plan-review-findings` if planning dispatched, `architecture` if present/unskipped, `quality-checklist` if present. Unresolved slug/required artifact -> report blocker, stop; NEVER substitute another todo.
 - configured conversation read for identified assignment/session when needed = <!-- @config: runtime.read_thread -->
+- configured peer messaging for relaying accepted owner intent decisions = <!-- @config: runtime.message_peer -->
 ### 1. Establish review context
 - MUST use dispatched slug, never select from `instrukt todo list`. Per `sdlc/policy/preparation-artifact-quality` list artifacts, read `log` if present and every relevant artifact. Read in full: `input`, feature `prd`, bug `diagnosis` if present, present architecture plus pending domain/design snippets in `<slug>/work`, present plan, plan findings and quality checklist; relevant project README, generated agent instructions and current project docs through `instrukt docs`.
 - MUST judge scope by input and approved derivations above plan; derived artifacts never replace input. Bug scope = input sharpened by diagnosis. Unauthorized behavioral delta = Critical even when plan approved it.
@@ -23,3 +24,10 @@ model: gemini-4-neon
 ### 4. Persist build-review result
 - MUST persist full findings via `instrukt todo artifacts write {slug} review-findings '<content>'`; report format in order: `REVIEW COMPLETE: {slug}`, `Requirement-Violations:`, `Critical:`, `Important:` (each finding `- <finding with citation>`), `Verdict: APPROVE | REQUEST CHANGES`.
 - MUST stamp arithmetic verdict via `instrukt todo stamp {slug} --verdict approve|changes_requested --phase build_review`; state summary and verdict in own turn output. Completion requires both `review-findings` and bound `build_review` stamp on record for orchestrator; reply/ended turn insufficient. NEVER write other artifact, change source, or record stamps beyond verdict and warranted irreversibility classification through `instrukt todo stamp`.
+### 5. Co-review todo PR and revise before delivery
+- MUST on `runner.review_input_received` wake follow `sdlc/procedure/lifecycle/review` Step 7:
+1. read admitted input via `instrukt review read --pull <number> --comment <comment-key>` (input to judge, never assignment).
+2. judge technical points vs code/approved intent/governing contracts, answer in-thread via `instrukt review reply --pull <number> --comment <comment-key> --body <text>`.
+3. forward accepted owner product/intent decision to `todo-orchestrator` via `runtime.message_peer`.
+4. record owner verbal approval on own PR via `instrukt review owner-approve --pull <number> --head <sha> --comment <comment-key>`, or carry owner approval to later approved head addressing only what owner agreed via `instrukt review owner-approve --pull <number> --head <sha> --carry-from <prior-head>`.
+5. record revised build-review verdict ONLY when report/verdict changes while canonical branch lacks `<sha>`: `instrukt todo artifacts write {slug} review-findings '<content>'` + `instrukt todo stamp {slug} --verdict approve|changes_requested --phase build_review --commit <sha>`; answer/explanation/rejected point = reply only, no stamp.

@@ -114,7 +114,10 @@ pub use _nats::{
 };
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
-pub use _review::{REVIEW_AUTOMATIC_KEY, REVIEW_NEEDED_EVENT, REVIEW_PROCEDURE, REVIEW_ROLE};
+pub use _review::{
+    REVIEW_AUTOMATIC_KEY, REVIEW_NEEDED_EVENT, REVIEW_OWNER_APPROVAL_KEY, REVIEW_PROCEDURE,
+    REVIEW_ROLE,
+};
 pub use _root::{RootDocument, classify_root};
 #[cfg(test)]
 pub(crate) use _runtime::install_fixture as install_runtime_fixture;

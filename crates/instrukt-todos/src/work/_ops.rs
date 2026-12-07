@@ -81,6 +81,14 @@ pub enum Selection {
     Delivered,
 }
 
+/// Optional caller role and session-presence override passed to
+/// [`Work::stamp_with`].
+#[derive(Default)]
+pub struct StampOptions<'a> {
+    pub caller_role: Option<&'a RoleName>,
+    pub presence: Option<&'a dyn instrukt_runner::review::SessionPresence>,
+}
+
 /// A change's result and where its reflection stands.
 #[derive(Debug, Clone)]
 pub struct Outcome<T> {
@@ -664,6 +672,27 @@ impl Work {
         cwd: &Path,
         events: Option<&dyn EventLog>,
     ) -> Result<Outcome<StampRecord>, WorkError> {
+        self.stamp_with(
+            project,
+            slug,
+            request,
+            cwd,
+            events,
+            &StampOptions::default(),
+        )
+    }
+
+    /// Record a stamp with optional caller assignment role and session-presence
+    /// override (used by post-attempt `build_review --commit <sha>` revisions).
+    pub fn stamp_with(
+        &self,
+        project: &ProjectRef,
+        slug: &TodoSlug,
+        request: &StampRequest,
+        cwd: &Path,
+        events: Option<&dyn EventLog>,
+        options: &StampOptions<'_>,
+    ) -> Result<Outcome<StampRecord>, WorkError> {
         // Check active-turn provenance outside `writer.lock` before admitting
         // local human approvals (`--by human`) or `--carry-from` (`approvals`).
         if matches!(
@@ -699,6 +728,26 @@ impl Work {
             if matches!(request, StampRequest::FinalizeReady) {
                 ready_head =
                     _attempts::readiness(&record, cwd, &project.root, irreversible_sign_off)?;
+                let owner_approval_required = s.config.review_owner_approval()?;
+                if let Some(pull_number) = s.items[index].reflection.pull {
+                    let lacks_owner = super::review::_coreview_store::head_lacks_owner_approval(
+                        self.home(),
+                        &project.slug,
+                        pull_number,
+                        &ready_head,
+                        owner_approval_required,
+                    )
+                    .map_err(|error| WorkError::refused(error.to_string()))?;
+                    if lacks_owner {
+                        return Err(WorkError::refused(format!(
+                            "pull request #{pull_number} on `{slug}` requires owner approval on head {ready_head} before finalizing"
+                        )));
+                    }
+                } else if owner_approval_required {
+                    return Err(WorkError::refused(format!(
+                        "`{slug}` requires owner approval on head {ready_head} before finalizing (`review.owner_approval: true`), and no owner-approved pull request head is recorded yet"
+                    )));
+                }
                 workspace_head = Some(&ready_head);
             } else {
                 _attempts::require_prd_approval(&record)?;
@@ -797,6 +846,7 @@ impl Work {
             &record,
             &StampInputs {
                 cwd,
+                project_root: &project.root,
                 base_branch: &base,
                 session: session.as_ref(),
                 now: s.now,
@@ -810,11 +860,114 @@ impl Work {
             None => s.actor()?,
         };
         if let StampFact::BuildVerdict {
-            verdict: crate::evidence::BuildVerdict::Approve,
+            verdict,
             target: commit,
-            ..
-        }
-        | StampFact::VerificationDisposition {
+            report,
+        } = &resolved.fact
+        {
+            if *verdict == crate::evidence::BuildVerdict::Approve
+                && let (Some(index), Some(head)) = (completion, completed_head.as_ref())
+                && record.bindings[index].attempt.base_head.as_ref() != Some(head)
+            {
+                return Err(WorkError::refused(
+                    "approval and verification pass require a session that did not change the workspace head",
+                ));
+            }
+            crate::workflow::require_independent(&record, &project.root, commit, &actor)?;
+            if let StampRequest::BuildVerdict {
+                commit: Some(sha), ..
+            } = request
+            {
+                if record
+                    .bindings
+                    .iter()
+                    .any(|b| b.is_open_role_attempt() && b.role.as_str() == "build-reviewer")
+                {
+                    return Err(WorkError::refused(
+                        "`--commit` is for post-attempt revisions after `build-reviewer` completes; complete the open `build-reviewer` attempt without `--commit`",
+                    ));
+                }
+                let prior = record.stamps.iter().rev().find(|prior| {
+                    matches!(
+                        &prior.fact,
+                        StampFact::BuildVerdict { target, .. } if target == sha
+                    )
+                });
+                let Some(prior) = prior else {
+                    return Err(WorkError::refused(format!(
+                        "`--commit {sha}` requires an existing `build_review` verdict on {sha}"
+                    )));
+                };
+                let remote_canonical = format!("refs/remotes/origin/{base}");
+                let canonical = if git::succeeds(
+                    &project.root,
+                    [
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        remote_canonical.as_str(),
+                    ],
+                )? {
+                    remote_canonical
+                } else {
+                    base.clone()
+                };
+                if git::succeeds(
+                    &project.root,
+                    [
+                        "merge-base",
+                        "--is-ancestor",
+                        sha.as_str(),
+                        canonical.as_str(),
+                    ],
+                )? {
+                    return Err(WorkError::refused(format!(
+                        "canonical branch {canonical} already contains {sha}; a `build_review` revision is admitted only before the commit reaches the canonical branch"
+                    )));
+                }
+                if let StampFact::BuildVerdict {
+                    verdict: prior_verdict,
+                    report: prior_report,
+                    ..
+                } = &prior.fact
+                    && prior_verdict == verdict
+                    && prior_report == report
+                {
+                    return Err(WorkError::refused(format!(
+                        "revision of {sha} changes neither verdict nor `review-findings` report; answers and rejected co-review points use `instrukt review reply` without recording a new stamp"
+                    )));
+                }
+                if let Actor::Session(prior_session) = &prior.actor
+                    && prior.actor != actor
+                {
+                    let state = instrukt_runner::state::RunnerState::new(self.home());
+                    let fallback_presence = instrukt_runner::review::RuntimePresence::new(
+                        self.home(),
+                        self.env(),
+                        self.runtimes(),
+                        &state,
+                        Some(self),
+                        &project.slug,
+                        s.now,
+                    );
+                    let presence: &dyn instrukt_runner::review::SessionPresence =
+                        options.presence.unwrap_or(&fallback_presence);
+                    match presence.presence(&prior_session.to_string()) {
+                        instrukt_runner::review::PresenceAnswer::NotHeld => {}
+                        instrukt_runner::review::PresenceAnswer::Held => {
+                            return Err(WorkError::refused(format!(
+                                "{sha}'s latest `build_review` verdict was recorded by session {prior_session}, which is still held by the runtime; only that session may revise it"
+                            )));
+                        }
+                        instrukt_runner::review::PresenceAnswer::CannotSay => {
+                            return Err(WorkError::refused(format!(
+                                "cannot confirm whether prior reviewer session {prior_session} is absent; failing closed on revision order for {sha}"
+                            )));
+                        }
+                    }
+                }
+            }
+        } else if let StampFact::VerificationDisposition {
             disposition: VerificationDisposition::Pass,
             commit,
             ..
@@ -854,7 +1007,8 @@ impl Work {
             at: s.now,
             role: completion
                 .map(|index| record.bindings[index].role.clone())
-                .or_else(|| role_of(&record, &actor)),
+                .or_else(|| role_of(&record, &actor))
+                .or_else(|| options.caller_role.cloned()),
             actor: actor.clone(),
             model,
             eval_fingerprint: EvalFingerprint::current(self.home())?.map(|f| f.fingerprint),
