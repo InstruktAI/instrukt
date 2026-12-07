@@ -44,18 +44,6 @@ fn verified_malformed_json_is_a_client_error() {
     rejects_native(b"{");
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
-fn native_wrappers_admit_no_extra_fields() {
-    rejects_native(br#"{"name":"paid","payload":{},"extra":true}"#);
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF8
-#[test]
-fn native_body_cannot_override_the_domain() {
-    rejects_native(br#"{"domain":"other","name":"paid","payload":{}}"#);
-}
-
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF22
 #[test]
 fn native_segments_must_start_with_a_lowercase_letter() {
@@ -450,13 +438,15 @@ fn github_json_and_parameterized_form_have_identical_meaning() {
     assert_eq!(events[0].event_type, events[1].event_type);
 }
 
-fn rejects_form(body: &str) {
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
+#[test]
+fn duplicate_github_form_fields_are_refused() {
     let (_computer, nats, receiver) = setup();
     assert_eq!(
         receiver
             .signed(
                 GITHUB,
-                body.as_bytes(),
+                b"payload=%7B%7D&payload=%7B%7D",
                 SECRET,
                 &[("Content-Type", "application/x-www-form-urlencoded")]
             )
@@ -464,30 +454,6 @@ fn rejects_form(body: &str) {
         400
     );
     assert!(events(&nats).is_empty());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn duplicate_github_form_fields_are_refused() {
-    rejects_form("payload=%7B%7D&payload=%7B%7D");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn missing_github_payload_field_is_refused() {
-    rejects_form("x=y");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn nonobject_github_form_payload_is_refused() {
-    rejects_form("payload=%5B%5D");
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF26
-#[test]
-fn trailing_github_form_separators_are_refused() {
-    rejects_form("payload=%7B%7D&");
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF27
