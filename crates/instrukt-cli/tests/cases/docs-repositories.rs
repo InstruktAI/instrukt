@@ -362,14 +362,6 @@ fn a_project_needing_unpublished_doctrine_is_told_what_to_adopt() {
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
-
-    // Required reads are another way a project can need a domain.
-    let env = machine();
-    let app = dependent_consumer(&env);
-    let refused = env.run(app.path(), ["docs", "validate"]).failure();
-    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
-    let refused = env.run(app.path(), ["sync"]).failure();
-    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }
 
 #[test]
@@ -407,4 +399,14 @@ fn dependent_consumer(env: &TestEnv) -> Repo {
         );
     app.commit("app");
     app
+}
+
+#[test]
+fn validation_and_publication_report_the_snippet_that_requires_an_unpublished_domain() {
+    let env = machine();
+    let app = dependent_consumer(&env);
+    let refused = env.run(app.path(), ["docs", "validate"]).failure();
+    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
+    let refused = env.run(app.path(), ["sync"]).failure();
+    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }
