@@ -199,7 +199,6 @@ fn an_engine_left_running_by_an_interrupted_worker_is_never_joined_by_a_second()
     ");
 }
 
-// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
 #[test]
 fn a_runner_fast_forward_hands_the_fetched_main_revision_to_blueprint() {
     let env = machine();
