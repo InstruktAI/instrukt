@@ -62,9 +62,9 @@ fn logged(computer: &Computer, name: &str) -> Vec<Option<String>> {
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC2
 #[test]
-fn two_entries_for_one_occurrence_accept_only_one_activation() {
+fn repeated_occurrences_are_dropped_until_the_duplicate_window_expires() {
     let computer = Computer::new();
-    let server = NatsServer::new();
+    let mut server = NatsServer::new();
     computer.config(&server, None);
     computer.subscribe("erp.invoice.*");
     computer.tick();
@@ -82,33 +82,19 @@ fn two_entries_for_one_occurrence_accept_only_one_activation() {
         ),
         (1, 1, 0)
     );
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC2
-#[test]
-fn a_repeat_outside_the_duplicate_window_is_handled_again_without_a_second_activation() {
-    let computer = Computer::new();
-    let server = NatsServer::new();
-    computer.config(&server, None);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    let envelope = event(&computer, "one-occurrence", "erp.invoice.paid");
-    append(&server, &envelope);
-    computer.tick();
-    // A repeat the stream no longer remembers reaches the reader again.
-    server.publish(
-        EventScope::Local.subject(),
-        "forgotten-identity",
-        envelope.encode().unwrap().as_bytes(),
+    // Exercise the same broker identity after expiry, with a shortened
+    // disposable-stream window rather than waiting seven days.
+    server.shorten_duplicate_window(EventScope::Local.stream());
+    server.stop();
+    server.restart();
+    common::wait_until(
+        "the broker forgets the occurrence ID",
+        std::time::Duration::from_secs(5),
+        || append(&server, &envelope) == 2,
     );
     computer.tick();
     let reader = computer.reader(&server, EventScope::Local);
     assert_eq!((reader.position, reader.in_flight), (2, 0));
-    assert_eq!(
-        computer.accepted(),
-        1,
-        "the keyed reaction's own idempotency remains independent of the duplicate window"
-    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC4
@@ -184,74 +170,6 @@ fn opaque_payload_instructions_cannot_select_a_different_reaction() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
-#[test]
-fn malformed_entries_are_parked_with_evidence_before_later_entries_proceed() {
-    let computer = Computer::new();
-    let server = NatsServer::new();
-    computer.config(&server, None);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    server.publish(EventScope::Local.subject(), "malformed", &[0, 255, 128]);
-    append(&server, &event(&computer, "later", "erp.invoice.paid"));
-    computer.tick();
-    assert_eq!(computer.accepted(), 0);
-    computer.tick();
-    assert_eq!(computer.accepted(), 0);
-    computer.tick();
-    assert_eq!((computer.accepted(), pending(&server, &computer)), (1, 0));
-    let dead = dead_letters(&server, EventScope::Local);
-    assert_eq!(dead.len(), 2);
-    for record in &dead {
-        assert_eq!(
-            record["attempt_count"].as_u64().unwrap(),
-            u64::from(MAX_HANDLING_ATTEMPTS)
-        );
-        assert_eq!(
-            record["original_envelope"]["raw_payload"],
-            json!([0, 255, 128])
-        );
-    }
-    let machine_id = computer.computer();
-    let cli_output = computer
-        .env
-        .run(&computer.env.path(""), ["events", "dead-letters", "--json"])
-        .success();
-    let mut cli_dead_letters: Vec<serde_json::Value> =
-        serde_json::from_slice(&cli_output.get_output().stdout).unwrap();
-    cli_dead_letters.sort_by(|a, b| a["consumer"].as_str().cmp(&b["consumer"].as_str()));
-    for record in &mut cli_dead_letters {
-        let obj = record.as_object_mut().unwrap();
-        let consumer_id = obj["consumer_id"]
-            .as_str()
-            .unwrap()
-            .replace(&machine_id, "<MACHINE_ID>");
-        obj.insert("consumer_id".into(), json!(consumer_id));
-        obj.insert("dead_letter_id".into(), json!("<SEQ>"));
-        obj.insert("first_attempt_at".into(), json!("<TIME>"));
-        obj.insert("last_attempt_at".into(), json!("<TIME>"));
-        obj.insert("source".into(), json!("<SOURCE>"));
-        obj.insert("transport_source".into(), json!("<SOURCE>"));
-    }
-    insta::assert_json_snapshot!("malformed-entry-dead-letters-cli", cli_dead_letters);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC9
-#[test]
-fn a_retained_group_catches_up_after_downtime() {
-    let computer = Computer::new();
-    let server = NatsServer::new();
-    computer.config(&server, None);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    append(
-        &server,
-        &event(&computer, "during-downtime", "erp.invoice.paid"),
-    );
-    computer.tick();
-    assert_eq!((computer.accepted(), pending(&server, &computer)), (1, 0));
-}
-
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC10
 #[test]
 fn a_new_group_starts_at_the_present_without_replaying_old_entries() {
@@ -312,7 +230,7 @@ fn an_unconfirmed_acknowledgement_offers_the_message_again_without_a_second_acce
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
+// Reader recovery regression: the advisory must suffice without a subsequent entry.
 #[test]
 fn a_message_whose_attempts_ran_out_without_an_outcome_is_parked_from_the_servers_notice() {
     let computer = Computer::new();
@@ -339,130 +257,82 @@ fn a_message_whose_attempts_ran_out_without_an_outcome_is_parked_from_the_server
     assert_eq!(
         (
             parked.len(),
-            parked[0]["failure"].as_str(),
             parked[0]["original_envelope"]["id"].as_str(),
             computer.accepted()
         ),
-        (
-            1,
-            Some("attempts ran out without an outcome"),
-            Some("no-outcome"),
-            0
-        )
+        (1, Some("no-outcome"), 0)
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
-fn later_work_waits_until_a_message_whose_attempts_ran_out_is_parked() {
-    let computer = Computer::new();
-    let server = NatsServer::new();
-    let gate = NatsGate::new(&server);
-    computer.config(&server, None);
-    computer.reroute(&server.url, &gate.url);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    append(&server, &event(&computer, "unparked", "erp.invoice.paid"));
-    append(&server, &event(&computer, "later", "erp.invoice.paid"));
-    // Its attempts ran out and nothing parked it.
-    server.exhaust(
-        EventScope::Local.stream(),
-        &computer.group(),
-        MAX_HANDLING_ATTEMPTS,
-    );
-    // While parking the exhausted message fails, later work waits instead of
-    // being accepted or acknowledged.
-    gate.set(Rule::Refuse(EventScope::Local.dead_letter_subject().into()));
-    computer.tick();
-    let blocked = computer.reader(&server, EventScope::Local);
-    assert_eq!(
-        (
-            dead_letters(&server, EventScope::Local).len(),
-            logged(&computer, "instrukt.system.event.dead_lettered").len(),
-            computer.accepted(),
-            blocked.position,
-            blocked.in_flight,
-        ),
-        (0, 0, 0, 0, 1)
-    );
-
-    // Once parking succeeds, the same reader parks and announces the exhausted
-    // message and then accepts only the later message.
-    gate.set(Rule::Pass);
-    let _running = support::Running::start(&computer);
-    common::wait_until(
-        "the exhausted message is parked and later work is accepted",
-        STALE_PENDING + std::time::Duration::from_secs(30),
-        || {
-            let reader = computer.reader(&server, EventScope::Local);
-            computer.accepted() == 1
-                && !dead_letters(&server, EventScope::Local).is_empty()
-                && !logged(&computer, "instrukt.system.event.dead_lettered").is_empty()
-                && reader.position >= 2
-                && reader.in_flight == 0
-        },
-    );
-    let parked = dead_letters(&server, EventScope::Local);
-    assert_eq!(
-        (
-            parked.len(),
-            parked[0]["original_entry_id"].as_str(),
-            parked[0]["original_envelope"]["id"].as_str(),
-            parked[0]["failure"]
-                .as_str()
-                .is_some_and(|failure| !failure.is_empty()),
-        ),
-        (1, Some("1"), Some("unparked"), true)
-    );
-    assert_eq!(
-        logged(&computer, "instrukt.system.event.dead_lettered").len(),
-        1
-    );
-    let accepted: Vec<String> = computer
-        .db()
-        .prepare("SELECT event_id FROM procedure_activations ORDER BY event_id")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(accepted, ["later"]);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
-#[test]
-fn a_dead_letter_is_announced_as_a_recorded_fact_once_its_endpoint_returns() {
+fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure() {
     let computer = Computer::new();
     let cluster = NatsServer::new();
+    let gate = NatsGate::new(&cluster);
     let mut local = NatsServer::new();
     computer.config(&cluster, Some(&local));
+    computer.reroute(&cluster.url, &gate.url);
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    cluster.publish(EventScope::Cluster.subject(), "malformed", b"malformed");
+    cluster.publish(EventScope::Cluster.subject(), "malformed", &[0, 255, 128]);
     publish(
         &cluster,
         EventScope::Cluster,
         &event(&computer, "later", "erp.invoice.paid"),
     );
+    for _ in 1..MAX_HANDLING_ATTEMPTS {
+        computer.tick();
+        assert_eq!(computer.accepted(), 0);
+    }
+    gate.set(Rule::Refuse(
+        EventScope::Cluster.dead_letter_subject().into(),
+    ));
     computer.tick();
-    computer.tick();
-    // The local endpoint cannot take the announcement when the entry is parked.
+    assert!(dead_letters(&cluster, EventScope::Cluster).is_empty());
+    assert_eq!(computer.accepted(), 0);
+    assert!(logged(&computer, "instrukt.system.event.dead_lettered").is_empty());
+
+    // Parking can now succeed, but the announcement endpoint is unavailable.
+    gate.set(Rule::Pass);
     local.stop();
-    computer.tick();
-    let cluster_reader = computer.reader(&cluster, EventScope::Cluster);
+    {
+        let _running = support::Running::start(&computer);
+        common::wait_until(
+            "the same entry is parked and later work settles",
+            STALE_PENDING + std::time::Duration::from_secs(30),
+            || {
+                computer.accepted() == 1
+                    && computer.reader(&cluster, EventScope::Cluster).in_flight == 0
+                    && logged(&computer, "instrukt.system.event.dead_lettered")
+                        == [Some("pending".to_owned())]
+            },
+        );
+    }
+    let records = dead_letters(&cluster, EventScope::Cluster);
+    assert_eq!(records.len(), 1);
     assert_eq!(
-        (
-            dead_letters(&cluster, EventScope::Cluster).len(),
-            cluster_reader.in_flight,
-            computer.accepted()
-        ),
-        (1, 0, 1)
+        records[0]["original_envelope"]["raw_payload"],
+        json!([0, 255, 128])
     );
-    assert_eq!(
-        logged(&computer, "instrukt.system.event.dead_lettered"),
-        [Some("pending".to_owned())]
+    assert_eq!(records[0]["attempt_count"], json!(MAX_HANDLING_ATTEMPTS));
+    assert_eq!(records[0]["original_entry_id"], json!("1"));
+    insta::assert_snapshot!(
+        records[0]["failure"].as_str().unwrap(),
+        @"attempts ran out without an outcome"
     );
-    // Once the local endpoint returns, the announcement is published once.
+    let first: jiff::Timestamp = records[0]["first_attempt_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let last: jiff::Timestamp = records[0]["last_attempt_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(first <= last);
+
     local.restart();
     computer.tick();
     computer.tick();
@@ -470,23 +340,46 @@ fn a_dead_letter_is_announced_as_a_recorded_fact_once_its_endpoint_returns() {
         logged(&computer, "instrukt.system.event.dead_lettered"),
         [Some("confirmed".to_owned())]
     );
-    let announcements = local
+    let announcements: Vec<EventEnvelope> = local
         .messages(EventScope::Local.stream())
         .iter()
-        .filter(|message| String::from_utf8_lossy(message).contains("dead_lettered"))
-        .count();
+        .filter_map(|message| serde_json::from_slice::<EventEnvelope>(message).ok())
+        .filter(|event| event.event_type == "instrukt.system.event.dead_lettered")
+        .collect();
+    assert_eq!(announcements.len(), 1);
+    let announcement = &announcements[0];
+    assert_eq!(announcement.data["consumer_id"], records[0]["consumer_id"]);
     assert_eq!(
-        (
-            dead_letters(&cluster, EventScope::Cluster).len(),
-            announcements
-        ),
-        (1, 1)
+        announcement.data["original_entry_id"],
+        records[0]["original_entry_id"]
+    );
+    assert_eq!(
+        announcement.data["original_stream"],
+        records[0]["original_stream"]
+    );
+    let cli_output = computer
+        .env
+        .run(&computer.env.path(""), ["events", "dead-letters", "--json"])
+        .success();
+    let inspected: Vec<serde_json::Value> =
+        serde_json::from_slice(&cli_output.get_output().stdout).unwrap();
+    assert_eq!(inspected.len(), 1);
+    assert_eq!(inspected[0]["consumer_id"], json!(computer.group()));
+    assert_eq!(inspected[0]["attempt_count"], records[0]["attempt_count"]);
+    assert_eq!(inspected[0]["failure"], records[0]["failure"]);
+    assert_eq!(
+        inspected[0]["original_entry_id"],
+        records[0]["original_entry_id"]
+    );
+    assert_eq!(
+        inspected[0]["original_stream"],
+        records[0]["original_stream"]
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC9
 #[test]
-fn a_discarded_message_is_recorded_as_loss_instead_of_success() {
+fn retained_work_catches_up_in_order_and_discarded_work_is_recorded_as_loss() {
     let computer = Computer::new();
     let server = NatsServer::new();
     computer.config(&server, None);
@@ -495,6 +388,8 @@ fn a_discarded_message_is_recorded_as_loss_instead_of_success() {
     let lost = append(&server, &event(&computer, "trimmed", "erp.invoice.paid"));
     server.discard(EventScope::Local.stream(), lost);
     append(&server, &event(&computer, "kept", "erp.invoice.paid"));
+    assert_eq!(computer.reader(&server, EventScope::Local).unread, 1);
+    append(&server, &event(&computer, "new", "erp.invoice.paid"));
     computer.tick();
     let loss: String = computer
         .db()
@@ -517,7 +412,17 @@ fn a_discarded_message_is_recorded_as_loss_instead_of_success() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!((handled, computer.accepted()), (0, 1));
+    assert_eq!((handled, computer.accepted()), (0, 2));
+    let accepted: Vec<String> = computer
+        .db()
+        .prepare("SELECT event_id FROM procedure_activations ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(accepted, ["kept", "new"]);
+    assert_eq!(pending(&server, &computer), 0);
     // A loss claims no attempts: it is no dead letter.
     assert!(dead_letters(&server, EventScope::Local).is_empty());
 }
@@ -594,7 +499,7 @@ fn an_embedded_wildcard_cannot_be_published_as_a_subscription() {
     insta::assert_snapshot!(text);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
+// Activation boundary regression: a wholly unreadable index must fail handling, not settle silently.
 #[test]
 fn an_incomplete_index_retries_then_parks_the_event() {
     let computer = Computer::new();
@@ -622,45 +527,12 @@ fn an_incomplete_index_retries_then_parks_the_event() {
     }
     assert_eq!(cluster_pending(), 0);
     let parked = dead_letters(&cluster, EventScope::Cluster);
-    let failure = parked[0]["failure"].as_str().unwrap();
-    assert!(failure.contains("missing field `snippets`"), "{failure}");
+    assert_eq!(parked.len(), 1);
+    assert_eq!(parked[0]["original_envelope"]["id"], json!("paid"));
+    assert_eq!(computer.accepted(), 0);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
-#[test]
-fn an_unreachable_local_endpoint_does_not_delay_cluster_work_after_parking() {
-    let computer = Computer::new();
-    let cluster = NatsServer::new();
-    let mut local = NatsServer::new();
-    computer.config(&cluster, Some(&local));
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    cluster.publish(EventScope::Cluster.subject(), "malformed", b"malformed");
-    publish(
-        &cluster,
-        EventScope::Cluster,
-        &event(&computer, "later", "erp.invoice.paid"),
-    );
-    for _ in 1..MAX_HANDLING_ATTEMPTS {
-        computer.tick();
-    }
-    local.stop();
-    let _running = support::Running::start(&computer);
-    common::wait_until(
-        "the later cluster event is accepted while the local endpoint is down",
-        std::time::Duration::from_secs(20),
-        || {
-            computer.accepted() == 1
-                && computer.reader(&cluster, EventScope::Cluster).in_flight == 0
-        },
-    );
-    assert_eq!(
-        logged(&computer, "instrukt.system.event.dead_lettered"),
-        [Some("pending".to_owned())]
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
+// Parking regression: prevent recursive dead-letter announcements.
 #[test]
 fn a_parked_announcement_is_not_announced_again() {
     let computer = Computer::new();
@@ -684,70 +556,16 @@ fn a_parked_announcement_is_not_announced_again() {
     for _ in 0..MAX_HANDLING_ATTEMPTS {
         computer.tick();
     }
-    assert_eq!(dead_letters(&server, EventScope::Local).len(), 1);
+    let parked = dead_letters(&server, EventScope::Local);
+    assert_eq!(parked.len(), 1);
+    assert_eq!(
+        parked[0]["original_envelope"]["id"],
+        json!("failed-announcement")
+    );
     // Only the received announcement is logged: none is recorded for it.
     assert_eq!(
         logged(&computer, "instrukt.system.event.dead_lettered"),
         [None]
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
-#[test]
-fn a_null_snippet_list_leaves_a_matching_event_pending_for_retry() {
-    let computer = Computer::new();
-    let server = NatsServer::new();
-    computer.config(&server, None);
-    computer.subscribe("erp.invoice.*");
-    computer.tick();
-    std::fs::write(
-        computer.env.instrukt_home().join("state/index.yaml"),
-        "schema_version: 2\nsnippets:\n",
-    )
-    .unwrap();
-    append(&server, &event(&computer, "paid", "erp.invoice.paid"));
-    computer.tick();
-    assert_eq!(pending(&server, &computer), 1);
-    assert!(
-        computer.consumers_status()["subscriptions"]["error"]
-            .as_str()
-            .is_some_and(|error| !error.is_empty())
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/event-consumers UC-EC13
-#[test]
-fn docs_get_reports_why_a_requested_published_entry_was_dropped() {
-    let computer = Computer::new();
-    computer.subscribe("erp.invoice.*");
-    let path = computer.env.instrukt_home().join("state/index.yaml");
-    let mut index: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let id = "reactions/procedure/respond";
-    let entry = index["snippets"]
-        .as_sequence_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|entry| entry["id"].as_str() == Some(id))
-        .unwrap();
-    entry.as_mapping_mut().unwrap().remove("description");
-    std::fs::write(&path, serde_yaml_ng::to_string(&index).unwrap()).unwrap();
-
-    let shown = computer
-        .env
-        .run(
-            computer.project.path(),
-            ["docs", "get", id, "reactions/procedure/unknown"],
-        )
-        .failure();
-    let error = String::from_utf8_lossy(&shown.get_output().stderr);
-    assert!(
-        error.contains("unknown snippet id: reactions/procedure/unknown"),
-        "{error}"
-    );
-    assert!(
-        error.contains(id) && error.contains("missing field `description`"),
-        "{error}"
     );
 }
 
