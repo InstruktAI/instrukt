@@ -369,7 +369,7 @@ mod tests {
     }
 
     fn test_company() -> ProjectSlug {
-        ProjectSlug::parse("sunfield").unwrap()
+        ProjectSlug::parse("acme").unwrap()
     }
 
     fn expected_untranscribable_event(
@@ -727,7 +727,7 @@ mod tests {
         let k = TurnKey {
             company: &company,
             connector: "slack",
-            conversation: "D0CJCFNCGGN",
+            conversation: "D1",
             message: "1796681460.000100",
         };
         let connector = StubConnector::new(vec![]);
@@ -776,7 +776,7 @@ mod tests {
         let k = TurnKey {
             company: &company,
             connector: "slack",
-            conversation: "D0CJCFNCGGN",
+            conversation: "D1",
             message: "1796681461.000200",
         };
         let transcriber = StubTranscriber::new(vec![]);
@@ -858,7 +858,7 @@ mod tests {
         let k = TurnKey {
             company: &company,
             connector: "slack",
-            conversation: "D0CJCFNCGGN",
+            conversation: "D1",
             message: "1796681462.000300",
         };
         let connector = StubConnector::new(vec![Err(AttachmentFetchError::NotPermitted)]);
@@ -905,7 +905,7 @@ mod tests {
         let k = TurnKey {
             company: &company,
             connector: "slack",
-            conversation: "D0CJCFNCGGN",
+            conversation: "D1",
             message: "1796681463.000400",
         };
         let detail = "transcription endpoint rejected request";
