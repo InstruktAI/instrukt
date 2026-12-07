@@ -104,6 +104,7 @@ command installs.
   and whose completed runs on a `main` commit decide whether `edge` is
   refreshed from it; GitHub Releases; GitHub Actions' workflow runs; the Agent
   Skills format and the `skills` command.
+<!-- planned-change:arm64-release-glibc-baseline -->
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
   `scripts/check-release-version.sh`, `scripts/package-release.sh`,
@@ -111,6 +112,18 @@ command installs.
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
   `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
   `scripts/install.sh`, `skills/instrukt/`.
+<!-- change:arm64-release-glibc-baseline -->
+- **Implementation roots:** `.github/workflows/build-release.yml`,
+  `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
+  `scripts/release-linux-arm64-baseline.env`,
+  `scripts/build-linux-arm64-gnu.sh`,
+  `scripts/verify-linux-arm64-gnu-archive.sh`,
+  `scripts/check-release-version.sh`, `scripts/package-release.sh`,
+  `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
+  `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
+  `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
+  `scripts/install.sh`, `skills/instrukt/`.
+<!-- /planned-change:arm64-release-glibc-baseline -->
 
 ## Canonical fields
 
