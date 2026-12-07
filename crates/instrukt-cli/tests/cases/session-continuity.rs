@@ -1533,3 +1533,35 @@ fn an_older_settled_standing_agent_is_discovered_without_the_listing_window() {
     assert_eq!(r.delivered_to("next"), original);
     assert!(!r.runtime.settled("s1"));
 }
+
+// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS10
+#[test]
+fn a_failed_delivery_remains_pending_for_the_same_standing_conversation() {
+    use super::procedure_event_delivery::Responsibility;
+    let r = Responsibility::delivery_only();
+    r.append("initial");
+    r.tick();
+    let original = r.delivered_to("initial");
+    r.runtime.consume("s1");
+
+    r.runtime.flag("send-failure", true);
+    r.append("next");
+    r.tick();
+    assert_eq!(r.runtime.threads(), [r.runtime.native_id("s1")]);
+    assert_eq!(r.runtime.message_count("s1"), 1);
+    assert_eq!(r.delivered_to("next"), original);
+    let (delivery, input): (String, String) = r.computer.db().query_row(
+        "SELECT d.state, i.state FROM standing_deliveries d JOIN runtime_inputs i ON i.input_id=d.input_id AND (i.runtime || ':' || i.session)=d.target WHERE d.event_id='next'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(delivery, "pending_input");
+    assert_eq!(input, "selected");
+
+    r.runtime.flag("send-failure", false);
+    r.tick();
+    assert_eq!(r.runtime.threads(), [r.runtime.native_id("s1")]);
+    assert_eq!(r.delivered_to("next"), original);
+    assert_eq!(r.runtime.message_count("s1"), 2);
+    assert!(r.runtime.input_log("s1").contains("next"));
+}
