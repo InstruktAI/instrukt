@@ -14,9 +14,6 @@
     },
     "project/instrukt/spec/feature/runner/procedure-standing-agent": {
       "UC-PSA1": 2
-    },
-    "project/instrukt/spec/feature/workflow/integration-gate": {
-      "UC-IG4": 4
     }
   }
 }
