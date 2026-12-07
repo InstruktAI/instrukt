@@ -21,7 +21,7 @@ Or tell any coding agent **"install instrukt"**. It runs those two commands, the
   ```sh
   curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
   ```
-- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 and ARM64). Linux binaries statically link musl.
+- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 statically linked with musl; ARM64 dynamically linked with GNU/glibc against a Debian 12 / glibc 2.36 baseline).
 - `instrukt -h` lists every command. `instrukt status` shows what instrukt sees on this machine and in this repository.
 
 [![Rust 2024 · MSRV 1.94.1](https://img.shields.io/badge/rust-2024%20%7C%20MSRV%201.94.1-orange.svg)](Cargo.toml)
