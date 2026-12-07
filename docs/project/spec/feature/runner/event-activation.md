@@ -223,6 +223,44 @@ When that event is recorded for the repository
 Then the runner activates and delivers the event to the subscribed standing agent without requiring a separate events toggle
 ```
 
+<!-- planned:github-events-replace-minute-polling -->
+### UC-EA4: A developer's integrator learns of a GitHub change when GitHub sends it
+
+```gherkin
+Given a developer's project receives GitHub's changes through the ingress
+And their integrator subscribes to the completion of a candidate's CI
+When the candidate's CI completes on GitHub and GitHub sends that change
+Then their integrator receives the completed result without waiting for the next sweep
+```
+
+### UC-EA5: An operator's GitHub allowance is not spent while nothing changes
+
+```gherkin
+Given an operator's installation receives GitHub's changes through the ingress
+And nothing changes on GitHub in what instrukt reads there
+When the runner wakes between two sweeps
+Then it makes no call that GitHub charges against the installation's allowance
+```
+
+### UC-EA6: A change whose event never arrived is caught by the next sweep
+
+```gherkin
+Given a developer's project receives GitHub's changes through the ingress
+And GitHub's event for a candidate's completed CI never arrives
+When the next sweep runs
+Then their integrator receives the completed result
+```
+
+### UC-EA7: An operator without an ingress learns GitHub's changes from the sweep they declared
+
+```gherkin
+Given an operator's installation has no ingress and declares a faster sweep
+When a candidate's CI completes on GitHub
+Then their integrator receives the completed result within that declared sweep's interval
+But an installation that declares no faster sweep keeps the slow safety sweep
+```
+<!-- /planned:github-events-replace-minute-polling -->
+
 ## Known caveats
 
 - Person origins and references travel intact, but resolving a person home is
