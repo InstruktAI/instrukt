@@ -246,6 +246,7 @@ cancelled without a revocation request, and the next call starts a sign-in. A
 code or refresh token issued to one client is never sent with another client's
 credentials.
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 Without a declared client instrukt registers one where the authorization
 server offers registration: a public client (`token_endpoint_auth_method:
 none`) whose one redirect address is the return address, for the authorization
@@ -262,6 +263,27 @@ dynamic registration is made again when the return address changes or the
 authorization server no longer knows the client; a new registration has a new
 return id. A login and a pending sign-in keep the registration they began
 with.
+<!-- change:verified-mcp-issuer-profiles -->
+Without a declared client instrukt registers one where the authorization
+server offers registration: a public client (`token_endpoint_auth_method:
+none`) whose one redirect address is the return address, for the authorization
+code and refresh token grants, named `instrukt <company>`; for a server that
+may take a signed return (see The signed return), it also asks for the `code
+id_token` response type, and the registration permits the signed return only
+when its answer grants it. The registration is
+refused when the authorization server's answer states something that
+contradicts what was asked: another redirect address, grant types without the
+authorization code grant, or a client authentication method that needs a
+secret while none was issued. What the answer leaves out is no refusal. A
+refused registration refuses the call naming the server and the declared
+client it needs; a server that offers no registration and has no declared
+client refuses the call the same way. A server that issues no refresh token
+gives logins that cannot be renewed (see Keeping and renewing a login). A
+dynamic registration is made again when the return address changes or the
+authorization server no longer knows the client; a new registration has a new
+return id. A login and a pending sign-in keep the registration they began
+with.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 #### Discovery
 
@@ -382,7 +404,8 @@ usable once, within the sign-in's ten minutes.
 The link is the authorization server's authorization endpoint with:
 `response_type=code`, or `code id_token` for a sign-in that takes a signed
 return (see The signed return), the client, the registration's return
-address, the scopes, a state, a code challenge with
+address, the scopes, with `openid` among them whenever the sign-in takes a
+signed return, a state, a code challenge with
 `code_challenge_method=S256`, `resource` (the server's `url`), and a nonce
 whenever the sign-in takes a signed return or has no `sign_in.identity`. The
 state, the nonce and the code verifier are each the base64url form of 256
@@ -479,6 +502,7 @@ sign-in path as it does for sources.
 
 #### Claiming a return
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 The runner of the computer that issued a state reads only the entries of its
 own open sign-ins. It claims an entry by reading and removing it in one
 operation, and then, in one transaction, moves the sign-in from `open` to
@@ -489,6 +513,23 @@ unread. A return whose return id is not the sign-in's registration's, or whose
 Where the authorization server's metadata says it sends `iss`, a return
 without it is not accepted either. A return carrying an error closes the
 sign-in as `declined`.
+<!-- change:verified-mcp-issuer-profiles -->
+The runner of the computer that issued a state reads only the entries of its
+own open sign-ins. It claims an entry by reading and removing it in one
+operation, and then, in one transaction, moves the sign-in from `open` to
+`exchanging`, only when it is still open and unexpired; a sign-in that is no
+longer open is never exchanged, and an entry made again for it expires
+unread. A return whose return id is not the sign-in's registration's, or that
+came otherwise than its sign-in's response mode allows, is not accepted: the
+sign-in closes as `failed`. A sign-in that takes a signed return allows a
+return only in the fragment, and any other sign-in only in the query. A return
+that passes these checks and carries an error closes the sign-in as
+`declined`; it carries no code, and nothing is exchanged. Otherwise a return
+whose `iss` differs from the issuer is not accepted: the sign-in closes as
+`failed`. Where the authorization server's metadata says it sends `iss`, a
+return without it is not accepted either. A return of a sign-in that takes a
+signed return is accepted only as The signed return says.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 #### The return path and the issuer
 
@@ -559,12 +600,12 @@ signed return when, at the sign-in's start, both hold:
   the algorithms it signs ID tokens with, at least one of them asymmetric.
 - The client's registration permits `code id_token`: the answer to a dynamic
   registration states it, or, for a declared client, the operator's
-  declaration of that client states it. A dynamic registration made for a
-  server that may take a signed return asks for it.
+  declaration of that client states it (see Registrations).
 
 A sign-in that takes a signed return records with its pending sign-in that
 it does, together with the issuer, the client, that its return comes in the
-fragment, and the asymmetric algorithms the provider lists for ID tokens.
+fragment, the address of the key set the issuer's metadata names, and the
+asymmetric algorithms the provider lists for ID tokens.
 Nothing a return carries changes these, and such a sign-in never accepts a
 return checked less strictly.
 
@@ -574,19 +615,20 @@ hold:
 - It came in the fragment, and carries a code and an ID token.
 - An `iss` on the return, when it carries one, equals the issuer.
 - The ID token is signed, with one of the recorded algorithms, by a key in
-  the key set the issuer's metadata names, as that key set stands when the
-  return is claimed.
+  the key set at the recorded address, as that key set stands when the return
+  is claimed.
 - Its `iss` is the issuer and its `aud` contains the client; when `aud`
   names others besides the client it carries `azp`, and an `azp` it carries
   is the client.
-- It has not expired, it was issued within the sign-in's lifetime, and its
-  `nonce` is the sign-in's.
+- It has not expired and was issued no earlier than the sign-in's start, each
+  within the small clock-skew allowance OpenID Connect Core §3.1.3.7 permits,
+  and its `nonce` is the sign-in's.
 - Its `c_hash` is the hash of the returned code that OpenID Connect requires
   for this response type, and it names a subject.
 
 Any other return of such a sign-in closes it as `failed`, naming the check it
 failed: its code is never exchanged, and no weaker check is tried. A return
-carrying an error closes it as `declined`, as for any return.
+carrying an error is decided as Claiming a return says.
 
 After the exchange, who signed in is asked as Exchange and who signed in
 says; an ID token in the token answer names the same issuer and subject as
@@ -913,6 +955,7 @@ And speakers' tokens remain isolated by company and email address
 
 ### UC-MA13: Discover a remote MCP server's auth mode and verify ingress reachability locally
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 ```gherkin
 Given an operator or admin is connecting a remote MCP server URL
 When they run `instrukt mcp discover <url>`
@@ -920,6 +963,15 @@ Then instrukt reports whether the server supports dynamic registration, PKCE S25
 When they run `instrukt mcp check-ingress`
 Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end through the real external sign-in return path without reading any other computer's configuration
 ```
+<!-- change:verified-mcp-issuer-profiles -->
+```gherkin
+Given an operator or admin is connecting a remote MCP server URL
+When they run `instrukt mcp discover <url>`
+Then instrukt reports whether the server supports dynamic registration, PKCE S256, RFC 9207 `iss`, OpenID Provider metadata, the signed return and EMA `jwt-bearer`
+When they run `instrukt mcp check-ingress`
+Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end through the real external sign-in return path without reading any other computer's configuration
+```
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 ### UC-MA14: Company administrator connects or updates an MCP service in a direct message
 
@@ -964,6 +1016,7 @@ Then the code is not exchanged, no login is kept, and the agent's call learns th
 
 ## Known caveats
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 - Only servers reached over the network are supported. A server that runs as a
   local program, or that keeps state between calls, is not.
 - A credential value a server returns changed, encoded or in pieces is not
@@ -1024,6 +1077,68 @@ Then the code is not exchanged, no login is kept, and the agent's call learns th
   member entry.
 
 
+<!-- change:verified-mcp-issuer-profiles -->
+- Only servers reached over the network are supported. A server that runs as a
+  local program, or that keeps state between calls, is not.
+- A credential value a server returns changed, encoded or in pieces is not
+  recognised and is not removed.
+- Refusing a session in a company home until it is bound holds for a session
+  that stays where the runner started it; it is not confinement.
+- A speaker's login is a stored value or a sign-in (interactive OAuth). A
+  shared company API key impersonating arbitrary users is not supported.
+- A sign-in needs the person to open the link in a browser that reaches the
+  authorization server. A server may ask the person to approve every sign-in.
+- A call that waits on a sign-in holds the agent's turn for up to 90 seconds.
+- A sign-in's return reaches the issuing computer only through the cluster
+  NATS endpoint: a computer that cannot reach it completes no sign-in, and a
+  return arriving while it cannot be reached is lost; the person signs in
+  again. A writer to the cluster endpoint can disturb returns; the cluster
+  endpoint is trusted for that.
+- Clients are registered beforehand or dynamically. A client identified by a
+  metadata document of its own is not supported, nor is an authorization
+  server without `S256`, a public client the authorization server registers
+  differently than asked, or, without `sign_in.identity`, an authorization
+  server that is no OpenID Provider. Each is refused with its reason.
+- A server whose authorization server does not announce that it names itself
+  on the return is signed in to only on the operator's acceptance or by a
+  signed return. On the operator's acceptance a compromised authorization
+  server could capture a person's sign-in at any other authorization server
+  that accepts a registration of its return path and names no issuer on its
+  return, inside the company home or outside it, declared in instrukt or not.
+- The address comparison relies on what the server reports: with OpenID
+  Connect a verified address, with a declared identity request what the
+  operator's declaration asserts. It does not prove that one person holds the
+  account.
+- An authorization server that keeps a replaced refresh token valid, as
+  instrukt discards it rather than revoking it, leaves a copy of that token
+  usable at the server after renewal and after sign-out, possibly without
+  end; one that offers no revocation keeps every token it issued valid after
+  sign-out until it expires there.
+- A server may keep honouring a login's renewal for an account it has
+  disabled while refusing the renewed access token. The stored login is then
+  paused, not ended: calls fail naming the server until the account is
+  enabled again or the login is removed.
+- A server may send a refusal back without a `state`. Such a return belongs
+  to no sign-in: the person sees the neutral page, the agent's call learns
+  that the sign-in is still pending, and the sign-in ends when it expires.
+- A person who can no longer reach the agent keeps their logins in the state
+  database until they sign out, the operator removes them, or the
+  authorization server refuses a renewal.
+- Logins lie in the state database, where any process of the same
+  operating-system user can read them; an isolated company guest holds no other
+  company's logins
+  (`project/instrukt/design/architecture/company-hosting`). With a person's own login the agent
+  holds that person's rights at the server, and in a channel text of other
+  people accompanies the speaker's message and can steer what happens under
+  the speaker's name.
+- The agent program's own MCP settings are untouched and unknown to instrukt:
+  a server configured there is reached by that program, without these rules.
+- A speaker's logins are found by the email address the connector's provider
+  holds for them. Two accounts the provider gives one address reach the same
+  member entry.
+
+
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 <!-- planned:verified-mcp-issuer-profiles -->
 - A signed return carries an ID token through the person's browser and the
   cluster endpoint until it is claimed, with the subject and whatever other
