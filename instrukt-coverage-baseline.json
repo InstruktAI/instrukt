@@ -25,9 +25,6 @@
       "UC-PED6": 2,
       "UC-PED8": 2
     },
-    "project/instrukt/spec/feature/runner/procedure-standing-agent": {
-      "UC-PSA1": 2
-    },
     "project/instrukt/spec/feature/runner/session-continuity": {
       "UC-SS10": 3
     },
