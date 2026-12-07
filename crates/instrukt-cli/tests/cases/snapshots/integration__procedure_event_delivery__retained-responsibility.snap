@@ -1,9 +1,0 @@
----
-source: crates/instrukt-cli/tests/cases/procedure-event-delivery.rs
-expression: retained
----
-[
-  "reactions/procedure/respond",
-  "project:fork",
-  "todo:demo"
-]

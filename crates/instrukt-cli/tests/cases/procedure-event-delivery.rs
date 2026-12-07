@@ -488,11 +488,15 @@ fn operator_replacement_keeps_older_input_first() {
         .success();
     let status: serde_json::Value = serde_json::from_slice(&status.get_output().stdout).unwrap();
     insta::assert_json_snapshot!("unavailable-successor", status["activation_failures"]);
-    let retained: (String, String, String) = r.computer.db().query_row(
-        "SELECT procedure, exact_home, json_extract(envelope, '$.subject') FROM procedure_activations WHERE event_id=?1",
-        ["older-pending"], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    let same_responsibility: bool = r.computer.db().query_row(
+        "SELECT EXISTS(SELECT 1 FROM procedure_activations AS original
+            JOIN procedure_activations AS retained ON original.procedure = retained.procedure
+                AND original.exact_home = retained.exact_home
+                AND json_extract(original.envelope, '$.subject') = json_extract(retained.envelope, '$.subject')
+            WHERE original.event_id = ?1 AND retained.event_id = ?2)",
+        ["initial", "older-pending"], |row| row.get(0),
     ).unwrap();
-    insta::assert_json_snapshot!("retained-responsibility", retained);
+    assert!(same_responsibility);
     r.publish("interruptible: false\n");
     r.tick();
     assert_eq!(r.runtime.threads().len(), 1);
