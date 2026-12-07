@@ -450,6 +450,32 @@ mod tests {
         assert!(!is_when_line("Whenever it runs"));
     }
 
+    #[test]
+    fn a_single_unnamed_scenario_inherits_its_heading_id() {
+        let scan =
+            scan_spec("#### UC-AB1: goal\n\n```gherkin\nScenario: unnamed\nWhen it runs\n```\n");
+        assert_eq!(ids(&scan), vec![id("UC-AB1")]);
+        assert!(scan.anonymous.is_empty());
+    }
+
+    #[test]
+    fn multiple_unnamed_scenarios_do_not_inherit_the_heading_id() {
+        let scan = scan_spec(
+            "#### UC-AB1: goal\n\n```gherkin\nScenario: first\nWhen it runs\nScenario: second\nWhen it stops\n```\n",
+        );
+        assert_eq!(ids(&scan), vec![id("UC-AB1")]);
+        assert_eq!(scan.anonymous.len(), 2);
+    }
+
+    #[test]
+    fn an_unnamed_scenario_beside_a_named_one_does_not_inherit() {
+        let scan = scan_spec(
+            "#### UC-AB1: goal\n\n```gherkin\nScenario: UC-AB2 named\nWhen it runs\nScenario: unnamed\nWhen it stops\n```\n",
+        );
+        assert_eq!(ids(&scan), vec![id("UC-AB1"), id("UC-AB2")]);
+        assert_eq!(scan.anonymous.len(), 1);
+    }
+
     fn slug(text: &str) -> TodoSlug {
         TodoSlug::parse(text).unwrap()
     }
