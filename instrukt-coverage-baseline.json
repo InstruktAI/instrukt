@@ -173,7 +173,6 @@
     },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,
-      "UC-GR5": 9,
       "UC-GR6": 2
     },
     "project/instrukt/spec/feature/work/todos": {
