@@ -1711,6 +1711,78 @@ mod tests {
         assert_eq!(count, 0);
     }
 
+    /// A database brought cleanly to version 51, ready for v51 -> v52 golden
+    /// fixture migration tests.
+    fn at_version_51() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(_schema::SCHEMA.create).unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if target_version > 51 {
+                    break;
+                }
+                match migration {
+                    Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                    Migration::Step(step) => step(&tx).unwrap(),
+                    Migration::StepWithContext(step) => {
+                        step(&tx, &StateMigrationContext::default()).unwrap()
+                    }
+                }
+            }
+            tx.pragma_update(None, "user_version", 51).unwrap();
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_52_backfills_approval_source_action_and_adds_sign_off_reflected() {
+        let mut conn = at_version_51();
+        conn.execute_batch(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('22222222222222222222222222222222', 'demo', 'pre-v52', 'feature', 'active',
+                     '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment_key)
+             VALUES ('22222222222222222222222222222222', 1, 'approval', '2026-12-01T00:01:00Z',
+                     '{\"github\":\"alice\"}', 'outside_session',
+                     '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null,\"decision_words\":\"ok\",\"source_comment_url\":\"https://example.test/1\",\"writers\":[\"alice\"]}',
+                     'issue-comment:101');
+             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed)
+             VALUES ('22222222222222222222222222222222', 12, 1200, 0, 0);",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        let evidence: String = conn
+            .query_row(
+                "SELECT evidence FROM stamps WHERE todo_id = '22222222222222222222222222222222' AND sequence = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&evidence).unwrap();
+        assert!(parsed.as_object().unwrap().contains_key("source_action"));
+        assert!(parsed["source_action"].is_null());
+
+        let sign_off_reflected: i64 = conn
+            .query_row(
+                "SELECT sign_off_reflected FROM reflections WHERE todo_id = '22222222222222222222222222222222'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sign_off_reflected, 0);
+    }
+
     #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();

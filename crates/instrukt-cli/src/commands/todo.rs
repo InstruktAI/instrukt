@@ -1622,11 +1622,13 @@ fn fact(fact: &StampFact) -> String {
             decision_words,
             source_comment_url,
             writers,
+            source_action,
         } => format!(
-            "{} approved by {} — {target}{}{}{}{}{}",
+            "{} approved by {} — {target}{}{}{}{}{}{}",
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
+                ApprovalGate::Irreversibility => "irreversibility",
             },
             match by {
                 ApprovedBy::Human => "a human",
@@ -1639,6 +1641,13 @@ fn fact(fact: &StampFact) -> String {
             source_comment_url
                 .as_ref()
                 .map(|u| format!(", source {u}"))
+                .unwrap_or_default(),
+            source_action
+                .as_ref()
+                .map(|a| format!(
+                    ", action #{}#{} ({} {})",
+                    a.issue, a.action_id, a.label, a.event
+                ))
                 .unwrap_or_default(),
             writers
                 .as_ref()
@@ -1775,6 +1784,7 @@ fn fact(fact: &StampFact) -> String {
             match gate {
                 ApprovalGate::Prd => "prd",
                 ApprovalGate::Task => "task plan",
+                ApprovalGate::Irreversibility => "irreversibility",
             },
             target
                 .as_ref()
@@ -1798,6 +1808,13 @@ fn fact(fact: &StampFact) -> String {
             Some(plan) => format!("work gate released — plan {plan}"),
             None => "work gate released — fast track".to_owned(),
         },
+        StampFact::Irreversibility {
+            irreversible,
+            reason,
+        } => format!("irreversible: {irreversible} — {reason}"),
+        StampFact::IrreversibilityWait { target } => {
+            format!("irreversibility wait — preparation {target}")
+        }
     }
 }
 
