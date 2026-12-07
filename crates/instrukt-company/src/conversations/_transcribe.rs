@@ -360,8 +360,8 @@ mod tests {
         assert_eq!(clean_mime("audio/ogg; codecs=opus"), "audio/ogg");
 
         assert_eq!(
-            parse_transcript(br#"{"text":"  Ship on Friday. ","duration":1.2}"#),
-            Ok("Ship on Friday.".into())
+            parse_transcript(br#"{"text":"  token  ","duration":1.2}"#),
+            Ok("token".into())
         );
         assert!(parse_transcript(br#"{"text":"   "}"#).is_err());
         assert!(parse_transcript(br#"{"duration":1.2}"#).is_err());

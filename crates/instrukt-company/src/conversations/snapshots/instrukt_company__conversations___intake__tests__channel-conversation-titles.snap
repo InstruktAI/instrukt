@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-company/src/conversations/_intake.rs
+expression: "cases.join(\"\\n\")"
+---
+acme · #ops · "Please review the Q4 numbers"
+acme · #ops · "voice message"
+acme · #ops · "invoice 2026.pdf"
+acme · #ops · ""
