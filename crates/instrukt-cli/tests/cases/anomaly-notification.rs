@@ -241,7 +241,6 @@ fn check_backup_staleness_notification() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
 #[test]
 fn a_failed_recovery_send_retries_the_same_thread_without_starting_another() {
     let mut project = dispatched_task();
@@ -259,7 +258,6 @@ fn a_failed_recovery_send_retries_the_same_thread_without_starting_another() {
     assert!(project.rt.notifications().is_empty());
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS3
 #[test]
 fn a_confirmed_gone_thread_is_replaced_for_an_eligible_execution() {
     let mut project = dispatched_task();
