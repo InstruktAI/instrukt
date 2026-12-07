@@ -861,6 +861,7 @@ fn wake(
             }
         }
     }
+    let mut todo_events_appended = false;
     std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
             EventWake {
@@ -878,13 +879,28 @@ fn wake(
         for considered in considered {
             let project = &considered.project;
             if considered.todos && code_on_github(cx.home, considered) {
-                dispatch::dispatch_project(&dispatch_cx, &considered.config, cx.wiring, project);
+                let outcome = dispatch::dispatch_project(
+                    &dispatch_cx,
+                    &considered.config,
+                    cx.wiring,
+                    project,
+                );
+                todo_events_appended |= outcome.events_appended > 0;
             }
         }
         events
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
+    if todo_events_appended && let Some(platform) = platform {
+        let log = DbEventLog::new(state.clone(), now);
+        if platform.runtime.prepare_scope(EventScope::Local) {
+            platform.transport.publish_pending(&log)?;
+        }
+        if drain {
+            platform.runtime.drain(now);
+        }
+    }
     deliver(cx, state, now, invocation)?;
     tracing::debug!(event = "runner_wakeup_done", at = %now);
     Ok(())

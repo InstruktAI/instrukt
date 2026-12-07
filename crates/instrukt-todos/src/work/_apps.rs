@@ -201,6 +201,20 @@ impl GitHubAccess {
             clock,
         )
     }
+    pub(crate) fn review_observe_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        let clock = Clock::starting(clock());
+        self.with_apps(|apps| {
+            let credential = apps.issue(repository, None, Operation::ReviewObserve, clock)?;
+            Ok(
+                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
+                    .with_gate(apps.gate.clone()),
+            )
+        })
+    }
     pub(crate) fn review_read_client(
         &self,
         repository: &str,

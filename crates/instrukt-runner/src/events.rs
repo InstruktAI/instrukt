@@ -93,6 +93,12 @@ acquisition_events! {
     ReviewDecisionNeeded, "runner.review_decision_needed", "A held integration candidate has an uncovered commit whose authoring session can decide whether it owes review.", Occurrence, Commit {
         project: ProjectSlug, candidate: CommitSha, commit: CommitSha, session: SessionRef
     };
+    ReviewInputReceived, "runner.review_input_received", "Admitted pull-request co-review input reached a pull request whose target reviewer session is held by the runtime.", Occurrence, PullRequest {
+        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: String, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, target_session: SessionRef
+    };
+    ReviewSuccessorNeeded, "runner.review_successor_needed", "Admitted pull-request co-review input reached a reviewed pull request whose recording reviewer session is no longer held by the runtime.", Occurrence, PullRequest {
+        project: ProjectSlug, pull_request: u64, head: CommitSha, base: CommitSha, todo: Option<TodoSlug>, comment_key: String, surface_kind: String, thread_key: String, diff_path: Option<String>, diff_line: Option<u64>, original_session: SessionRef
+    };
     ProposalApproved, "runner.proposal_approved", "An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch.", State, PullRequest {
         project: ProjectSlug, pull_request: u64, head_branch: String, base_branch: String, head: CommitSha, base: CommitSha
     };
@@ -124,6 +130,8 @@ acquisition_events! {
 
 impl Event {
     pub const REVIEW_DECISION_NEEDED: &'static str = "runner.review_decision_needed";
+    pub const REVIEW_INPUT_RECEIVED: &'static str = "runner.review_input_received";
+    pub const REVIEW_SUCCESSOR_NEEDED: &'static str = "runner.review_successor_needed";
 
     pub fn project(&self) -> &ProjectSlug {
         match self {
@@ -134,6 +142,8 @@ impl Event {
             | Self::WorkflowFinalized { project, .. }
             | Self::ReviewNeeded { project, .. }
             | Self::ReviewDecisionNeeded { project, .. }
+            | Self::ReviewInputReceived { project, .. }
+            | Self::ReviewSuccessorNeeded { project, .. }
             | Self::CandidateHeld { project, .. }
             | Self::ProposalApproved { project, .. }
             | Self::WorktreeSubmitted { project, .. }
@@ -197,6 +207,25 @@ impl Event {
                     project.as_str(),
                     commit.as_str(),
                     &session.to_string(),
+                ]);
+            }
+            Self::ReviewInputReceived {
+                project,
+                pull_request,
+                comment_key,
+                ..
+            }
+            | Self::ReviewSuccessorNeeded {
+                project,
+                pull_request,
+                comment_key,
+                ..
+            } => {
+                return occurrence_id(&[
+                    self.name(),
+                    project.as_str(),
+                    &pull_request.to_string(),
+                    comment_key.as_str(),
                 ]);
             }
             Self::ProposalApproved { head, .. } => key.push(head.as_str()),

@@ -84,16 +84,27 @@ pub(crate) fn autostart_admits(
             || (phase == AutostartPhase::Work && work_gate_released))
 }
 
+/// Result of one project's todo dispatch pass.
+pub struct DispatchOutcome {
+    pub dispatched: Vec<Dispatched>,
+    /// Number of newly appended co-review events that must be published to NATS
+    /// before delivery runs on this tick.
+    pub events_appended: usize,
+}
+
 /// Dispatches `project`'s eligible todos.
 pub fn dispatch_project(
     cx: &DispatchContext<'_>,
     config: &Configuration,
     wiring: &RunnerWiring,
     project: &ProjectRef,
-) -> Vec<Dispatched> {
+) -> DispatchOutcome {
     let (Some(work), Some(workflow)) = (&wiring.work, &wiring.workflow) else {
         tracing::debug!(event = "dispatch_unavailable", project = %project.slug);
-        return Vec::new();
+        return DispatchOutcome {
+            dispatched: Vec::new(),
+            events_appended: 0,
+        };
     };
     match work.retention.purge_expired(project) {
         Ok(purged) if !purged.is_empty() => {
@@ -113,17 +124,44 @@ pub fn dispatch_project(
             None
         }
     };
-    let pending_mentions = if let Some(pass) = pass.as_mut() {
+    let inbound = if let Some(pass) = pass.as_mut() {
         match pass.pull_inbound(&standing) {
-            Ok(mentions) => mentions,
+            Ok(inbound) => inbound,
             Err(err) => {
                 tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
-                Vec::new()
+                crate::interfaces::InboundPull::default()
             }
         }
     } else {
-        Vec::new()
+        crate::interfaces::InboundPull::default()
     };
+    let pending_mentions = inbound.mentions;
+    let pending_coreview = inbound.coreview;
+    let mut events_appended = 0usize;
+    if !pending_coreview.is_empty() {
+        let log = crate::event_log::DbEventLog::new(cx.state.clone(), cx.now);
+        let presence = crate::review::RuntimePresence::new(
+            cx.home,
+            cx.env,
+            cx.runtimes,
+            cx.state,
+            Some(work.bindings.as_ref()),
+            &project.slug,
+            cx.now,
+        );
+        let (confirmed, appended) =
+            crate::review::route_coreview_wakes(&project.slug, &log, &presence, pending_coreview);
+        events_appended += appended;
+        if let Some(pass) = pass.as_mut()
+            && let Err(err) = pass.confirm_coreview_handovers(&confirmed)
+        {
+            tracing::warn!(
+                event = "coreview_handover_confirm_failed",
+                project = %project.slug,
+                error = %err
+            );
+        }
+    }
     // Pickup runs after inbound control reads and before outbound reflection:
     // freshly pulled holds and approvals take effect on this tick, and a claim
     // or hold pickup commits reflects on the same tick.
@@ -157,7 +195,10 @@ pub fn dispatch_project(
             }
         }
     }
-    dispatched
+    DispatchOutcome {
+        dispatched,
+        events_appended,
+    }
 }
 
 fn pickup(

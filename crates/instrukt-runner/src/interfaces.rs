@@ -476,6 +476,38 @@ pub struct ConfirmedMentionHandover {
     pub disposition: HandoverDisposition,
 }
 
+/// Coordinates-only pull-request co-review wake handed to the runner for
+/// event emission. Never carries raw GitHub comment text (`review-conversation`,
+/// What reaches the reviewer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCoreviewWake {
+    pub pull_request: u64,
+    pub head: instrukt_core::ids::CommitSha,
+    pub base: instrukt_core::ids::CommitSha,
+    pub todo_slug: Option<TodoSlug>,
+    pub comment_key: String,
+    pub surface_kind: String,
+    pub thread_key: String,
+    pub diff_path: Option<String>,
+    pub diff_line: Option<u64>,
+    pub target_reviewer: SessionRef,
+}
+
+/// Confirmed co-review wake key passed back after runner logs the event.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConfirmedCoreviewWake {
+    pub pull_request: u64,
+    pub surface_kind: String,
+    pub comment_key: String,
+}
+
+/// What one tick's inbound reflection pass discovered on GitHub.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboundPull {
+    pub mentions: Vec<PendingGitHubMention>,
+    pub coreview: Vec<PendingCoreviewWake>,
+}
+
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
 /// inbound reads before pickup and outbound reflection after, preserving pass
 /// credentials and command-wide failure state without holding `reflection.lock`
@@ -484,10 +516,14 @@ pub trait ReflectionPass {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
-    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError>;
+    ) -> Result<InboundPull, WorkInterfaceError>;
     fn confirm_mention_handovers(
         &mut self,
         confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError>;
+    fn confirm_coreview_handovers(
+        &mut self,
+        confirmed: &[ConfirmedCoreviewWake],
     ) -> Result<(), WorkInterfaceError>;
     fn sync_reflection(self: Box<Self>) -> Result<ReflectionReport, WorkInterfaceError>;
 }
@@ -1531,6 +1567,27 @@ pub enum CandidateFinding {
     CannotAnswer(String),
 }
 
+/// One open eligible pull request passed into [`AutomaticReview::observe_coreview`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreviewObservedPull {
+    pub pull_request: u64,
+    pub head: instrukt_core::ids::CommitSha,
+    pub base: Option<instrukt_core::ids::CommitSha>,
+    pub target_reviewer: Option<SessionRef>,
+}
+
+/// In-memory cursor confirmation handle returned by
+/// [`AutomaticReview::observe_coreview`].
+pub trait CoreviewHandover: Send {
+    fn confirm(self: Box<Self>, confirmed: &[ConfirmedCoreviewWake]) -> Result<(), String>;
+}
+
+/// Result of one automatic-PR co-review observation pass.
+pub struct CoreviewPass {
+    pub wakes: Vec<PendingCoreviewWake>,
+    pub handover: Box<dyn CoreviewHandover>,
+}
+
 /// Work's answers the runner asks for automatic review
 /// (`project/instrukt/spec/feature/runner/pull-request-review`).
 pub trait AutomaticReview: Send + Sync {
@@ -1611,12 +1668,24 @@ pub trait AutomaticReview: Send + Sync {
         proposal: &ProposalPull<'_>,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<ProposalOpening, String>;
+    /// Observes pull-request co-review surfaces for `pulls` and returns
+    /// coordinates-only wakes plus an in-memory cursor confirmation handle.
+    fn observe_coreview(
+        &self,
+        project: &ProjectRef,
+        pulls: &[CoreviewObservedPull],
+        now: Timestamp,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<CoreviewPass, String>;
     /// The pinned base of `head`'s current approving head verdict, when it
-    /// has one that covers the canonical branch.
+    /// has one that covers the canonical branch and any pull-request owner
+    /// gate is satisfied on `head`.
     fn approved_head(
         &self,
         project: &instrukt_core::ids::ProjectSlug,
+        pull_request: u64,
         head: &instrukt_core::ids::CommitSha,
+        owner_approval_required: bool,
     ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
 }
 
