@@ -37,10 +37,6 @@
       "UC-SV3": 2,
       "UC-SV5": 6
     },
-    "project/instrukt/spec/feature/publication/docs-repositories": {
-      "UC-DOR2": 2,
-      "UC-DOR3": 2
-    },
     "project/instrukt/spec/feature/publication/editor-schemas": {
       "UC-ES1": 3,
       "UC-ES2": 2
