@@ -259,6 +259,18 @@ fn only_at_entry_holds_work_and_supplies_the_pending_batch_at_entry() {
     assert_eq!(r.runtime.message_count("s1"), 2);
     insta::assert_snapshot!("batched-entry-log", r.conversation());
 }
+fn entries_and_assignment(message: &str) -> String {
+    message
+        .lines()
+        .filter(|line| {
+            line.starts_with("Entry:")
+                || line.starts_with("Assignment facts:")
+                || line.starts_with("Fixed assignment facts:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED10
 #[test]
 fn an_initialized_assignment_keeps_its_settings_until_a_successor_is_created() {
@@ -276,11 +288,7 @@ fn an_initialized_assignment_keeps_its_settings_until_a_successor_is_created() {
     r.runtime.set_status("s1", "idle");
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
-    let wake = r.runtime.message("s1", 1);
-    for event in ["before-edit", "next", "last"] {
-        assert!(wake.contains(&format!("Entry: event:{event}:")));
-    }
-    assert!(wake.contains("\"interruptible\":false"));
+    let first_wake = entries_and_assignment(&r.runtime.message("s1", 1));
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
 
@@ -292,9 +300,7 @@ fn an_initialized_assignment_keeps_its_settings_until_a_successor_is_created() {
     r.tick();
     assert_eq!(r.runtime.threads().len(), 1);
     assert_eq!(r.runtime.message_count("s1"), 3);
-    let wake = r.runtime.message("s1", 2);
-    assert!(wake.contains("Entry: event:settled-wake:"));
-    assert!(wake.contains("\"interruptible\":false"));
+    let settled_wake = entries_and_assignment(&r.runtime.message("s1", 2));
 
     r.runtime.consume("s1");
     r.tick();
@@ -303,16 +309,14 @@ fn an_initialized_assignment_keeps_its_settings_until_a_successor_is_created() {
     r.tick();
     r.tick();
     assert_eq!(r.runtime.threads().len(), 1);
-    let opening = r.runtime.message("s2", 0);
-    assert!(opening.contains("Entry: event:successor:"));
-    assert!(opening.contains("\"interruptible\":true"));
+    let successor_opening = entries_and_assignment(&r.runtime.message("s2", 0));
     r.append("successor-busy");
     r.tick();
     assert_eq!(r.runtime.message_count("s2"), 2);
-    assert!(
-        r.runtime
-            .message("s2", 1)
-            .contains("Entry: event:successor-busy:")
+    let successor_wake = entries_and_assignment(&r.runtime.message("s2", 1));
+    insta::assert_snapshot!(
+        "fixed-assignment-settings",
+        [first_wake, settled_wake, successor_opening, successor_wake].join("\n---\n")
     );
 
     let db = r.computer.db();
@@ -779,10 +783,10 @@ fn an_only_at_entry_wake_rechecks_idleness_at_the_handover() {
     r.runtime.set_status("s1", "idle");
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
-    let wake = r.runtime.message("s1", 1);
-    for event in ["next", "later"] {
-        assert!(wake.contains(&format!("Entry: event:{event}:")));
-    }
+    insta::assert_snapshot!(
+        "handover-pending-events",
+        entries_and_assignment(&r.runtime.message("s1", 1))
+    );
     r.tick();
     assert_eq!(r.runtime.message_count("s1"), 2);
 }
