@@ -481,13 +481,40 @@ impl Work {
             model_provenance: ModelProvenance::OutsideSession,
         };
 
+        let autostart = s.config.runner_autostart()?;
+        let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
+        let is_irreversibility_approval = matches!(
+            request.kind,
+            GitHubDecisionKind::Approve(ApprovalGate::Irreversibility)
+        );
+        let gate_meta = super::_ops::WorkGateMeta {
+            actor: stamp.actor.clone(),
+            now: s.now,
+            role: None,
+            eval_fingerprint: stamp.eval_fingerprint.clone(),
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+        };
         let mut recorded_stamp = None;
         s.commit("stamped", |s| {
             let record = &mut s.items[index].record;
+            let was_in_active_build = crate::evidence::in_active_build(
+                &record.stamps,
+                &super::_ops::artifact_histories(record),
+            );
             let mut stamp = stamp;
             stamp.sequence = record.next_sequence();
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
+            if is_irreversibility_approval {
+                super::_ops::maybe_place_work_gate_hold(
+                    record,
+                    &autostart,
+                    irreversible_sign_off,
+                    was_in_active_build,
+                    &gate_meta,
+                );
+            }
             Ok(())
         })?;
         let recorded = recorded_stamp

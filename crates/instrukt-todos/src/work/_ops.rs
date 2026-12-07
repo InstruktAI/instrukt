@@ -695,8 +695,10 @@ impl Work {
             request,
             StampRequest::BuildStarted | StampRequest::FinalizeReady
         ) {
+            let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
             if matches!(request, StampRequest::FinalizeReady) {
-                ready_head = _attempts::readiness(&record, cwd, &project.root)?;
+                ready_head =
+                    _attempts::readiness(&record, cwd, &project.root, irreversible_sign_off)?;
                 workspace_head = Some(&ready_head);
             } else {
                 _attempts::require_prd_approval(&record)?;
@@ -705,8 +707,52 @@ impl Work {
                         "`{slug}` is on hold; release the hold before starting build"
                     )));
                 }
-                let autostart = s.config.runner_autostart()?;
                 let histories = artifact_histories(&record);
+                let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+                if crate::workflow::irreversibility_sign_off_owed(&evidence, irreversible_sign_off)
+                {
+                    if !crate::evidence::in_active_build(&record.stamps, &histories)
+                        && record
+                            .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+                            .is_none()
+                        && !crate::evidence::current_irreversibility_wait(
+                            &record.stamps,
+                            &histories,
+                        )
+                        && let Some(prep_digest) = crate::evidence::preparation_digest(&histories)
+                    {
+                        let actor = s.actor()?;
+                        let (model, model_provenance) = s.model_of(&actor);
+                        let role = role_of(&record, &actor);
+                        let eval_fingerprint =
+                            EvalFingerprint::current(self.home())?.map(|f| f.fingerprint);
+                        let now = s.now;
+                        s.commit("irreversibility wait", |s| {
+                            let rec = &mut s.items[index].record;
+                            let sequence = rec.next_sequence();
+                            rec.stamps.push(StampRecord {
+                                source_comment_key: None,
+                                fact: StampFact::IrreversibilityWait {
+                                    target: prep_digest,
+                                },
+                                at: now,
+                                actor,
+                                model,
+                                eval_fingerprint,
+                                role,
+                                human_involved: None,
+                                sequence,
+                                model_provenance,
+                            });
+                            Ok(())
+                        })?;
+                    }
+                    _attempts::require_irreversibility_sign_off(
+                        &s.items[index].record,
+                        irreversible_sign_off,
+                    )?;
+                }
+                let autostart = s.config.runner_autostart()?;
                 if !crate::evidence::in_active_build(&record.stamps, &histories)
                     && !crate::evidence::work_gate_released(&record.stamps, &histories)
                     && should_gate_build_entry(&autostart, &record)
@@ -944,11 +990,17 @@ impl Work {
                 attempt.completed_head = completed_head;
                 attempt.released_at = Some(now);
             }
-            let plan_approved = matches!(
+            let may_place_work_gate = matches!(
                 &stamp.fact,
                 StampFact::PreparationVerdict {
                     phase: PreparationReview::PlanReview,
                     verdict: ReviewVerdict::Approve,
+                    ..
+                } | StampFact::Approval {
+                    gate: crate::evidence::ApprovalGate::Irreversibility,
+                    ..
+                } | StampFact::Irreversibility {
+                    irreversible: false,
                     ..
                 }
             );
@@ -962,7 +1014,7 @@ impl Work {
             };
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
-            if plan_approved {
+            if may_place_work_gate {
                 maybe_place_work_gate_hold(
                     record,
                     &autostart,
@@ -3075,5 +3127,448 @@ mod tests {
             view.record.stamps.last().map(|s| &s.fact),
             Some(StampFact::WorkGateHeld { plan: None })
         ));
+    }
+
+    fn enable_irreversible_sign_off(repo_dir: &std::path::Path) {
+        std::fs::write(
+            repo_dir.join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nproject: demo\ngithub:\n  repository: acme/demo\nworkflow:\n  irreversible_sign_off: true\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn build_started_records_irreversibility_wait_idempotently_on_unheld_fast_track_and_leaves_held_untouched()
+     {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: true}\n",
+        );
+        enable_irreversible_sign_off(&repo_dir);
+
+        // Unheld plan-less fast-track bug records IrreversibilityWait idempotently before refusing.
+        let unheld = TodoSlug::parse("fast-irr").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: unheld.clone(),
+                content: "Fast bug v1.".into(),
+                kind: TodoKind::Bug,
+                icebox: false,
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: None,
+                agent: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        work.stamp(
+            &project,
+            &unheld,
+            &StampRequest::Irreversibility {
+                irreversible: true,
+                reason: "lossy repair".into(),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            work.stamp(
+                &project,
+                &unheld,
+                &StampRequest::BuildStarted,
+                &repo_dir,
+                None,
+            ),
+            Err(WorkError::Refused(_))
+        ));
+        let after_first = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: unheld.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        let wait_count_1 = after_first
+            .stamps
+            .iter()
+            .filter(|s| matches!(s.fact, StampFact::IrreversibilityWait { .. }))
+            .count();
+        assert_eq!(wait_count_1, 1);
+        assert!(crate::evidence::current_irreversibility_wait(
+            &after_first.stamps,
+            &artifact_histories(&after_first)
+        ));
+
+        // Second attempt is idempotent (no duplicate IrreversibilityWait).
+        assert!(matches!(
+            work.stamp(
+                &project,
+                &unheld,
+                &StampRequest::BuildStarted,
+                &repo_dir,
+                None,
+            ),
+            Err(WorkError::Refused(_))
+        ));
+        let after_second = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: unheld.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert_eq!(after_second.revision, after_first.revision);
+
+        // Revising input clears the wait marker.
+        work.write_artifact(&project, &unheld, artifact_names::INPUT, "Fast bug v2.")
+            .unwrap();
+        let after_rev = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: unheld,
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert!(!crate::evidence::current_irreversibility_wait(
+            &after_rev.stamps,
+            &artifact_histories(&after_rev)
+        ));
+
+        // Held plan-less fast-track bug refuses on hold without writing IrreversibilityWait or advancing revision.
+        let held = TodoSlug::parse("held-irr").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: held.clone(),
+                content: "Held fast bug.".into(),
+                kind: TodoKind::Bug,
+                icebox: false,
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: None,
+                agent: None,
+                human_involved: None,
+                hold: Some("manual hold".into()),
+            },
+        )
+        .unwrap();
+        work.stamp(
+            &project,
+            &held,
+            &StampRequest::Irreversibility {
+                irreversible: true,
+                reason: "lossy repair".into(),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let rev_before = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: held.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record
+            .revision;
+        assert!(matches!(
+            work.stamp(
+                &project,
+                &held,
+                &StampRequest::BuildStarted,
+                &repo_dir,
+                None,
+            ),
+            Err(WorkError::Refused(_))
+        ));
+        let held_after = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: held,
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert_eq!(held_after.revision, rev_before);
+        assert!(
+            !held_after
+                .stamps
+                .iter()
+                .any(|s| matches!(s.fact, StampFact::IrreversibilityWait { .. }))
+        );
+    }
+
+    #[test]
+    fn plan_review_approve_defers_work_gate_hold_until_irreversibility_sign_off_or_reclassification()
+     {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
+        );
+        enable_irreversible_sign_off(&repo_dir);
+
+        let setup_planned = |slug_str: &str| -> TodoSlug {
+            let slug = TodoSlug::parse(slug_str).unwrap();
+            work.create(
+                &project,
+                CreateRequest {
+                    slug: slug.clone(),
+                    content: "Planned change.".into(),
+                    kind: TodoKind::Change,
+                    icebox: false,
+                    after: Vec::new(),
+                    group: None,
+                    schedule: None,
+                    catch_up: None,
+                    agent: None,
+                    human_involved: None,
+                    hold: None,
+                },
+            )
+            .unwrap();
+            work.write_artifact(
+                &project,
+                &slug,
+                artifact_names::IMPLEMENTATION_PLAN,
+                "Plan v1",
+            )
+            .unwrap();
+            work.write_artifact(
+                &project,
+                &slug,
+                artifact_names::PLAN_REVIEW_FINDINGS,
+                "Looks good",
+            )
+            .unwrap();
+            work.stamp(
+                &project,
+                &slug,
+                &StampRequest::Irreversibility {
+                    irreversible: true,
+                    reason: "drops table".into(),
+                },
+                &repo_dir,
+                None,
+            )
+            .unwrap();
+            work.stamp(
+                &project,
+                &slug,
+                &StampRequest::PreparationVerdict {
+                    phase: PreparationReview::PlanReview,
+                    verdict: ReviewVerdict::Approve,
+                },
+                &repo_dir,
+                None,
+            )
+            .unwrap();
+            slug
+        };
+
+        // 1. Local sign-off transitions directly into WorkGateHeld + on-hold.
+        let signed = setup_planned("signed-gate");
+        let mid = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: signed.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert!(
+            mid.hold.is_none(),
+            "WorkGateHeld must be suppressed while irreversibility sign-off is owed"
+        );
+        work.stamp(
+            &project,
+            &signed,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Irreversibility,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let after_sign = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: signed,
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert_eq!(
+            after_sign.hold.as_ref().map(|h| &h.source),
+            Some(&HoldSource::Automatic)
+        );
+        assert!(matches!(
+            after_sign.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateHeld { plan: Some(_) })
+        ));
+
+        // 2. Reclassifying --irreversible false also triggers WorkGateHeld + on-hold atomically.
+        let cleared = setup_planned("cleared-gate");
+        work.stamp(
+            &project,
+            &cleared,
+            &StampRequest::Irreversibility {
+                irreversible: false,
+                reason: "kept dual-write backwards-compatible".into(),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let after_clear = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: cleared,
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert_eq!(
+            after_clear.hold.as_ref().map(|h| &h.source),
+            Some(&HoldSource::Automatic)
+        );
+        assert!(matches!(
+            after_clear.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateHeld { plan: Some(_) })
+        ));
+    }
+
+    #[test]
+    fn finalize_ready_refuses_after_post_build_start_irreversible_classification_until_signed_off()
+    {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: true}\n",
+        );
+        enable_irreversible_sign_off(&repo_dir);
+
+        let slug = TodoSlug::parse("late-irr").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Change intent.".into(),
+                kind: TodoKind::Change,
+                icebox: false,
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: None,
+                agent: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        work.write_artifact(
+            &project,
+            &slug,
+            artifact_names::IMPLEMENTATION_PLAN,
+            "Plan v1",
+        )
+        .unwrap();
+        // Start build while unclassified.
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::BuildStarted,
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        // Late classification during build/review.
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Irreversibility {
+                irreversible: true,
+                reason: "discovered destructive migration".into(),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let rec = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: slug.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert!(matches!(
+            _attempts::require_irreversibility_sign_off(&rec, true),
+            Err(WorkError::Refused(_))
+        ));
+        assert!(matches!(
+            work.stamp(
+                &project,
+                &slug,
+                &StampRequest::FinalizeReady,
+                &repo_dir,
+                None,
+            ),
+            Err(WorkError::Refused(_))
+        ));
+
+        // After human sign-off, require_irreversibility_sign_off succeeds.
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Irreversibility,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let rec_after = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug,
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert!(_attempts::require_irreversibility_sign_off(&rec_after, true).is_ok());
     }
 }
