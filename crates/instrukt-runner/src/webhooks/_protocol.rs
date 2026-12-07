@@ -156,8 +156,14 @@ mod tests {
             Some("push invalid"),
         )
         .map_err(|()| "GitHub document was rejected")?;
-        assert_eq!(name, "github.unknown");
-        assert_eq!(data["ref"], "refs/heads/main");
+        insta::assert_json_snapshot!((name, data), @r#"
+        [
+          "github.unknown",
+          {
+            "ref": "refs/heads/main"
+          }
+        ]
+        "#);
         Ok(())
     }
 }
