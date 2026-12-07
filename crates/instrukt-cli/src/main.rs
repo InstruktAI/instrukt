@@ -53,7 +53,7 @@ enum Command {
     /// Reach the MCP servers declared for this caller: list them, list one's
     /// tools, call a tool.
     Mcp(mcp::McpArgs),
-    /// Send explicit replies, direct outreach, and active-turn progress updates for company conversations.
+    /// List companies on this computer, and send replies, outreach, and progress updates for company conversations.
     Company(company::CompanyArgs),
     /// Store or generate protected machine-local secrets.
     Secrets(secrets::SecretsArgs),
@@ -156,7 +156,9 @@ fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
-    if matches!(&cli.command, Command::Workspace(_)) {
+    if matches!(&cli.command, Command::Workspace(_))
+        || matches!(&cli.command, Command::Company(args) if args.is_list())
+    {
         diagnostics::file_free();
     }
     // A machine configuration that cannot be loaded stops every command;
