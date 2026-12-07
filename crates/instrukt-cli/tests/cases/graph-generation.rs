@@ -39,7 +39,7 @@ fn second_map() -> Value {
 
 // spec: project/instrukt/spec/feature/blueprint/graph-generation UC-BG1
 #[test]
-fn a_push_completes_before_the_map_and_answers_then_reflect_the_pushed_revision() {
+fn pushes_complete_without_waiting_and_answers_follow_the_newest_mapped_revision() {
     let env = machine();
     let gate = Gate::new(&env);
     let repo = project(&env, Some(&gate.engine));
@@ -61,44 +61,37 @@ fn a_push_completes_before_the_map_and_answers_then_reflect_the_pushed_revision(
     dependents of 1 changed file:
       src/b.rs b::call
     ");
-}
 
-// spec: project/instrukt/spec/feature/blueprint/graph-generation UC-BG1
-#[test]
-fn revisions_pushed_while_one_is_mapped_wait_and_only_the_newest_is_mapped_next() {
-    let env = machine();
-    let gate = Gate::new(&env);
-    let repo = project(&env, Some(&gate.engine));
-    let one = revision(&repo, "one", Some(&first_map()));
-    push(&env, &repo);
-    gate.wait_started("one");
-
+    gate.close();
     let two = revision(&repo, "two", Some(&first_map()));
     push(&env, &repo);
-    let three = revision(&repo, "three", Some(&second_map()));
+    gate.wait_started("two");
+
+    let three = revision(&repo, "three", Some(&first_map()));
+    push(&env, &repo);
+    let four = revision(&repo, "four", Some(&second_map()));
     push(&env, &repo);
     gate.open();
 
     // The newest is mapped next, once the running mapping ends: the gated
     // engine fails any run that starts while another is still running.
-    assert_eq!(wait_generated(&env, &three).state, GenerationState::Mapped);
+    assert_eq!(wait_generated(&env, &four).state, GenerationState::Mapped);
     assert!(
-        !gate.started("two"),
+        !gate.started("three"),
         "the superseded revision was not mapped"
     );
     let store = store(&env);
-    assert!(store.has_graph(&sha(&one)).unwrap());
-    assert!(!store.has_graph(&sha(&two)).unwrap());
-    let names = [(one.as_str(), "one"), (three.as_str(), "three")];
+    assert!(store.has_graph(&sha(&two)).unwrap());
+    assert!(!store.has_graph(&sha(&three)).unwrap());
+    let names = [(four.as_str(), "four")];
     insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "affected", "src/a.rs"], &names), @r"
-    blueprint graph of <three>
+    blueprint graph of <four>
     dependents of 1 changed file:
       src/b.rs b::call
       src/c.rs c::main
     ");
 }
 
-// spec: project/instrukt/spec/feature/blueprint/graph-generation UC-BG1
 #[test]
 fn a_failed_generation_leaves_answers_on_the_last_complete_map_and_is_named() {
     let env = machine();
@@ -125,7 +118,6 @@ fn a_failed_generation_leaves_answers_on_the_last_complete_map_and_is_named() {
     ");
 }
 
-// spec: project/instrukt/spec/feature/blueprint/graph-generation UC-BG1
 #[test]
 fn without_the_shipped_engine_installed_the_status_says_what_to_install() {
     let env = machine_without_graphify();
@@ -143,7 +135,6 @@ fn without_the_shipped_engine_installed_the_status_says_what_to_install() {
     ");
 }
 
-// spec: project/instrukt/spec/feature/blueprint/graph-generation UC-BG1
 #[test]
 fn an_interrupted_mapping_is_reported_and_answers_stay_on_the_last_complete_map() {
     let env = machine();
@@ -178,7 +169,6 @@ fn an_interrupted_mapping_is_reported_and_answers_stay_on_the_last_complete_map(
     ");
 }
 
-// spec: project/instrukt/spec/feature/blueprint/graph-generation UC-BG1
 #[test]
 fn an_engine_left_running_by_an_interrupted_worker_is_never_joined_by_a_second() {
     let env = machine();
@@ -210,7 +200,6 @@ fn an_engine_left_running_by_an_interrupted_worker_is_never_joined_by_a_second()
 }
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG4
-// spec: project/instrukt/spec/feature/blueprint/graph-generation UC-BG1
 #[test]
 fn a_runner_fast_forward_hands_the_fetched_main_revision_to_blueprint() {
     let env = machine();
