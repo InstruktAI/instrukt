@@ -84,16 +84,17 @@ gitignored, owner-only `secrets.env` on this computer.
      - **Bucket B (`registration_supported: false`):** requires a
        pre-registered OAuth client. Run `instrukt mcp clients --json` to check
        whether this host already declares a shared global client
-       (`mcp_clients.<name>`) whose pinned `issuer` equals the authorization
-       server reported in `discover`'s `authorization_servers` (match on exact
-       `issuer`, never by vendor name alone).
+       (`mcp_clients.<name>`) whose pinned `issuer` equals the `issuer` that
+       `discover` reports (match on that exact value, never on an
+       `authorization_servers` entry or by vendor name alone).
        - If a host client matches that exact `issuer`, reference it with
          `sign_in.client_ref: <name>` — the company inherits the host's
          verified OAuth client in one line with no vendor app registration.
        - If no host client matches that `issuer`: as the platform operator,
          register the host client once in global `mcp_clients.<name>` (setting
-         required `issuer`, `id`, and optional `secret` referencing
-         `~/.instrukt/secrets.env`), materialize and read its single shared
+         required `issuer` to the `issuer` that `discover` reports, `id`, and
+         optional `secret` referencing `~/.instrukt/secrets.env`), materialize
+         and read its single shared
          return address via `instrukt mcp clients`, register that return
          address at the vendor (applying any vendor-specific client settings in
          the service's guide under

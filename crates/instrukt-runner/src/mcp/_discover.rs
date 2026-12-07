@@ -31,6 +31,9 @@ pub struct DiscoveryReport {
     pub url: String,
     pub resource: Option<String>,
     pub authorization_servers: Vec<String>,
+    /// The issuer a declared client's pin is compared with at sign-in. It can
+    /// differ from the `authorization_servers` entry in a root trailing slash.
+    pub issuer: Option<String>,
     pub scopes_supported: Vec<String>,
     pub registration_supported: bool,
     pub pkce_s256_supported: bool,
@@ -189,14 +192,10 @@ pub(crate) fn discover_auth(url: &str) -> Result<DiscoveredAuth, McpError> {
         });
     }
     let metadata = resolved.metadata;
-    let issuer = metadata
-        .issuer
-        .clone()
-        .or_else(|| captured.authorization_servers.first().cloned())
-        .ok_or_else(|| McpError::Server {
-            server: url.to_owned(),
-            cause: "authorization server discovery metadata omits `issuer`".into(),
-        })?;
+    let issuer = pinned_issuer(&captured, &metadata).ok_or_else(|| McpError::Server {
+        server: url.to_owned(),
+        cause: "authorization server discovery metadata omits `issuer`".into(),
+    })?;
     let report = build_report(url, &captured, &metadata);
     Ok(DiscoveredAuth {
         report,
@@ -295,6 +294,19 @@ fn resolve_live(url: &str) -> Result<LiveResolution, McpError> {
     })
 }
 
+/// The issuer sign-in holds a declared client's pin to: the one the
+/// authorization server's own metadata names, otherwise the first one the
+/// protected resource lists.
+fn pinned_issuer(
+    captured: &CapturedResourceMetadata,
+    metadata: &AuthorizationMetadata,
+) -> Option<String> {
+    metadata
+        .issuer
+        .clone()
+        .or_else(|| captured.authorization_servers.first().cloned())
+}
+
 fn build_report(
     url: &str,
     captured: &CapturedResourceMetadata,
@@ -335,6 +347,7 @@ fn build_report(
         url: url.to_owned(),
         resource: captured.resource.clone(),
         authorization_servers,
+        issuer: pinned_issuer(captured, metadata),
         scopes_supported,
         registration_supported,
         pkce_s256_supported,
@@ -354,6 +367,7 @@ fn empty_report(
         url: url.to_owned(),
         resource,
         authorization_servers,
+        issuer: None,
         scopes_supported,
         registration_supported: false,
         pkce_s256_supported: false,
@@ -442,6 +456,23 @@ mod tests {
         assert_eq!(report.scopes_supported, vec!["read"]);
         assert!(!report.pkce_s256_supported);
         assert!(!report.registration_supported);
+    }
+
+    #[test]
+    fn report_names_the_metadata_issuer_when_the_resource_lists_it_with_a_root_slash() {
+        let endpoint = "https://mcp.example.com/v1";
+        let captured = CapturedResourceMetadata {
+            resource: Some(endpoint.into()),
+            authorization_servers: vec!["https://auth.example.com/".into()],
+            scopes_supported: Vec::new(),
+        };
+        let mut metadata = AuthorizationMetadata::default();
+        metadata.issuer = Some("https://auth.example.com".into());
+
+        let report = build_report(endpoint, &captured, &metadata);
+
+        assert_eq!(report.issuer, metadata.issuer);
+        assert_eq!(report.authorization_servers, captured.authorization_servers);
     }
 
     #[test]

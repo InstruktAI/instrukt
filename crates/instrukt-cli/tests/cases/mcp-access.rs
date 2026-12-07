@@ -1166,6 +1166,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
         full_json["authorization_servers"],
         serde_json::json!([full_server.base_url])
     );
+    assert_eq!(full_json["issuer"], full_server.base_url);
     assert_eq!(full_json["registration_supported"], true);
     assert_eq!(full_json["pkce_s256_supported"], true);
     assert_eq!(full_json["iss_parameter_supported"], true);
