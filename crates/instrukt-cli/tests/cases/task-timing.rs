@@ -289,16 +289,19 @@ fn an_authorized_task_is_dispatched_when_a_wake_up_arrives_at_its_time() {
     insta::assert_snapshot!("task-dispatched", project.rt.opening("s1"));
 }
 
-/// A task recurring every quarter hour, a first wake-up at 09:05, then the
-/// computer off until a wake-up at 11:05, between occurrences: the
-/// occurrences from 09:15 to 11:00 were missed. Returns the executions
-/// dispatched.
-fn missed_occurrences(policy: &str) -> usize {
+// spec: project/instrukt/spec/feature/runner/task-timing UC-TT2
+#[test]
+fn a_wake_up_after_an_outage_respects_each_tasks_missed_run_policy() {
     let mut project = Tracked::new(true);
     project.authorized_task(
         "quarter-hourly-sync",
         "cron:*/15 * * * *",
-        &["--catch-up", policy],
+        &["--catch-up", "once"],
+    );
+    project.authorized_task(
+        "quarter-hourly-refresh",
+        "cron:*/15 * * * *",
+        &["--catch-up", "skip"],
     );
     project.tick_at("2030-01-06T09:05:00Z");
     assert!(
@@ -306,20 +309,11 @@ fn missed_occurrences(policy: &str) -> usize {
         "{:?}",
         project.rt.calls()
     );
+
+    // Both tasks miss the same occurrences before the computer wakes again.
     project.tick_at("2030-01-06T11:05:00Z");
-    project.rt.started_count()
-}
-
-// spec: project/instrukt/spec/feature/runner/task-timing UC-TT2
-#[test]
-fn missed_occurrences_with_one_catch_up_dispatch_one_execution() {
-    assert_eq!(missed_occurrences("once"), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/task-timing UC-TT2
-#[test]
-fn missed_occurrences_with_skip_dispatch_nothing() {
-    assert_eq!(missed_occurrences("skip"), 0);
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    insta::assert_snapshot!("missed-run-policy", project.rt.opening("s1"));
 }
 
 // spec: project/instrukt/spec/feature/runner/task-timing UC-TT4
@@ -370,7 +364,6 @@ fn a_recurring_task_continues_after_success_and_holds_after_an_error() {
     assert_eq!(project.rt.notifications().len(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/task-timing UC-TT4
 #[test]
 fn a_task_failure_committed_before_interrupted_reflection_is_notified_on_the_next_tick() {
     let mut project = Tracked::new(true);
@@ -419,7 +412,6 @@ fn a_task_failure_committed_before_interrupted_reflection_is_notified_on_the_nex
     assert_eq!(project.rt.notifications().len(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/task-timing UC-TT4
 #[test]
 fn a_finished_run_repeating_its_outcome_is_refused_and_leaves_the_next_runs_claim() {
     let mut project = Tracked::new(true);
@@ -468,7 +460,6 @@ fn a_finished_run_repeating_its_outcome_is_refused_and_leaves_the_next_runs_clai
     assert_eq!(project.rt.started_count(), 2, "{:?}", project.rt.calls());
 }
 
-// spec: project/instrukt/spec/feature/runner/task-timing UC-TT4
 #[test]
 fn a_replayed_start_of_a_finished_run_is_refused_and_leaves_the_current_run() {
     let mut project = Tracked::new(true);

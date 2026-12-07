@@ -136,10 +136,6 @@
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
     },
-    "project/instrukt/spec/feature/runner/task-timing": {
-      "UC-TT2": 2,
-      "UC-TT4": 4
-    },
     "project/instrukt/spec/feature/runner/work-dispatch": {
       "UC-RD2": 2
     },
