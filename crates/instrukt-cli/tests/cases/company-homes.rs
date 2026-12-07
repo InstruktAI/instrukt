@@ -765,18 +765,6 @@ fn operator_lists_valid_companies_on_this_computer_without_changing_anything() {
     let here = env.path("");
     let home = env.instrukt_home().display().to_string();
 
-    // Empty computer: succeeds with empty listing and leaves home and log dirs untouched.
-    let before_empty = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
-    let empty_text = stdout(&env.run(&here, ["company", "list"]).success());
-    let empty_json = stdout(&env.run(&here, ["company", "list", "--json"]).success());
-    assert!(
-        before_empty.changed().is_empty(),
-        "empty company list changed {:?}",
-        before_empty.changed()
-    );
-    insta::assert_snapshot!(empty_text, @"(none)");
-    insta::assert_snapshot!(empty_json, @"[]");
-
     // Populate two valid companies plus non-company folders of each excluded kind.
     company(&env, "sunfield", None);
     company(&env, "acme", None);
@@ -839,6 +827,23 @@ fn operator_lists_valid_companies_on_this_computer_without_changing_anything() {
         "company-list-json",
         json_from_here.replace(&home, "[INSTRUKT_HOME]")
     );
+}
+
+#[test]
+fn company_list_succeeds_empty_without_writes_when_computer_has_no_companies() {
+    let env = TestEnv::new();
+    let here = env.path("");
+
+    let before_empty = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let empty_text = stdout(&env.run(&here, ["company", "list"]).success());
+    let empty_json = stdout(&env.run(&here, ["company", "list", "--json"]).success());
+    assert!(
+        before_empty.changed().is_empty(),
+        "empty company list changed {:?}",
+        before_empty.changed()
+    );
+    insta::assert_snapshot!(empty_text, @"(none)");
+    insta::assert_snapshot!(empty_json, @"[]");
 }
 
 #[test]
