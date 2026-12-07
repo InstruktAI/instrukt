@@ -63,8 +63,9 @@ Absent facts are never presented as absent activity.
 
 ### Isolation and lifetime
 
-A company's runtime activity belongs to that company and is reported only
-under it. Facts are immutable and kept for the long term; none expires
+A company's runtime activity belongs to that company; who may read it is
+`project/instrukt/spec/feature/work/eval-query`, Computers and companies.
+Facts are immutable and kept for the long term; none expires
 automatically.
 
 ## Use cases

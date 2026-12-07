@@ -23,10 +23,33 @@ activity is kept whatever the log level, on every deployment.
 ### Governed actions
 
 A governed action is one invocation of an instrukt command by an agent or a
-person, including reading a command's help and an invocation refused at
-admission, and each session the runner starts or wakes for a role. Scheduler
-wake-ups and maintenance the runner performs for no actor are not governed
-actions.
+person to do work, including reading doctrine (`instrukt docs get`,
+`instrukt docs index`) and workspaces, and an invocation of such a command
+refused at admission.
+
+These are not governed actions, record nothing and stay as their own
+contracts leave them:
+
+- a command's help;
+- the diagnostic inspections that leave the home as found
+  (`project/instrukt/spec/feature/configuration/owned-files`), including
+  `instrukt status` (`project/instrukt/spec/feature/work/state-database`);
+- the repository-local documentation checks `instrukt docs validate`,
+  `docs schema`, `docs units` and `docs budget`
+  (`project/instrukt/spec/domain/publication`);
+- `instrukt company list` (`project/instrukt/spec/feature/configuration/company-homes`)
+  and history search and show (`project/instrukt/spec/domain/runner`);
+- an invocation refused because the home's files or stores are older or
+  newer than the binary;
+- scheduler wake-ups and maintenance the runner performs for no actor.
+
+### Session attribution
+
+For each session the runner starts or wakes for a role, governed activity
+records that session's role, model and its version, project or company, and
+doctrine window, so evaluation places a session's runtime activity even when
+the session never invokes instrukt. Session attribution is not a governed
+action and never counts as a governed step before a session's acts.
 
 ### What an entry states
 
@@ -64,8 +87,9 @@ would without recording; the lost entry is a diagnostic, not a command failure.
 
 Personal computers, Linux nodes and company guests each keep their own
 governed activity, whichever runtime runs the agent and also for plain
-terminal use. A company's governed activity belongs to that company and is
-reported only under it.
+terminal use. A company's governed activity belongs to that company; who may
+read it is `project/instrukt/spec/feature/work/eval-query`, Computers and
+companies.
 
 ### Lifetime
 

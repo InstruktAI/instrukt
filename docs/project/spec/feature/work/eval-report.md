@@ -28,10 +28,17 @@ log. Delivery outcomes exist only where work passes through the record;
 behavior measures exist wherever agents act.
 <!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 `--since <date>` selects the history range. `--out <path>` selects the HTML
 destination, defaulting to the current project’s
 `.instrukt/eval/index.html`. With no recorded work, the report says
 so.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+`--since <date>` selects the history range. `--out <path>` selects the HTML
+destination, defaulting to the current project’s
+`.instrukt/eval/index.html`; outside a project checkout the report needs
+`--out`. With no recorded evidence, the report says so.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 <!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 One report covers every project known to the publication state of each
@@ -45,8 +52,8 @@ instrukt computer identities.
 <!-- change:domain-event-ledger-and-behavioral-evals -->
 One report covers every project known to the publication state of each
 contributing computer, grouped by project, with the current project first,
-and each company whose governed or runtime activity a contributing computer
-holds, grouped by company. A
+and each company whose governed or runtime activity this computer holds,
+grouped by company. A
 project recorded on several computers under the same project slug is one
 project in the report. Each computer's part of a project's record is read
 from that computer's own work record, governed activity and runtime activity;
@@ -56,9 +63,18 @@ from history. Beyond `--since` and
 instrukt computer identities.
 <!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 Model identity, version and eval fingerprint come from the stamps owned by
 `project/instrukt/spec/feature/work/stamps`. Report generation does not
 invent missing observations or require conversation transcripts.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+For delivery outcomes, model identity, version and eval fingerprint come from
+the stamps owned by `project/instrukt/spec/feature/work/stamps`; for behavior
+measures, from the attribution governed activity records. Report generation
+does not invent missing observations or require conversation transcripts.
+Who may request a report covering a company is
+`project/instrukt/spec/feature/work/eval-query`, Computers and companies.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 ### Evaluation windows
 
@@ -133,6 +149,7 @@ answer or what it observed instead. A computer answers over the cluster endpoint
 its own work record and publication state, applying the requested range,
 whether or not history is switched on there; a covered computer without a
 cluster endpoint of its own does not answer.
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 For each project it counts its outcomes per eval set and model across all of
 its stamps under that eval set, counting each todo, review and findings report
 once per eval set. Its answer holds only the project slugs, eval sets and
@@ -144,7 +161,23 @@ staying in that computer's own logs. No stamp, artifact,
 findings report or conversation leaves the computer, and no computer but the
 requesting one writes a report. The requesting computer's own limitations read
 as in a report covering only this computer.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+For each project it counts its outcomes per eval set and model across all of
+its stamps under that eval set, counting each todo, review and findings report
+once per eval set, and its behavior measures per eval set and model across its
+governed and runtime activity under that eval set. Its answer holds only the
+project slugs, eval sets and model identities, those measures, the earliest
+and latest stamp or activity time of each project, eval set and model, the
+commits that computer records setting each eval set, and the limitations it
+found, each worded as a safe diagnostic that carries no URL, credential,
+checkout path or raw error text, the detail staying in that computer's own
+logs. No stamp, artifact, findings report, conversation, governed or runtime
+activity entry, or company's evidence leaves the computer, and no computer but
+the requesting one writes a report. The requesting computer's own limitations
+read as in a report covering only this computer.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 A report covering any other computer pools by eval set, whether or not any
 other computer answers. Within each project it shows one window per eval set,
 holding the outcomes of every answering computer it covers, this one when it
@@ -162,6 +195,25 @@ unknown. The windows are listed by earliest stamp, and the report names no
 process change and no restoration between them; a restored eval set's periods
 form its one window. Model and version remain rows within each window, so a
 model change stays distinguishable from a process-document change.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+A report covering any other computer pools by eval set, whether or not any
+other computer answers. Within each project it shows one window per eval set,
+holding the outcomes of every answering computer it covers, this one when it
+is covered: the
+window spans the earliest to the latest stamp or activity time under that
+eval set across those computers, its measures add per model and in the human row, and it
+names the commits those computers record setting that eval set; where none
+records one, the window carries the limitation that the commit setting it is
+unknown. A todo's
+record is held on one computer only
+(`project/instrukt/spec/feature/work/state-database`); no todo, review or
+findings report is counted twice. Stamps that copied no eval fingerprint form
+one window per project, with the limitation that their process-document set is
+unknown. The windows are listed by earliest stamp, and the report names no
+process change and no restoration between them; a restored eval set's periods
+form its one window. Model and version remain rows within each window, so a
+model change stays distinguishable from a process-document change.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 Every computer the report covers appears in it, either among the computers
 whose answer it holds or as a limitation of the report with its reason,

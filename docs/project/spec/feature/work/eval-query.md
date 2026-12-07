@@ -32,9 +32,12 @@ company, and model; the command's help spells the options.
 | `activity` | Governed actions per action and outcome, by project or company |
 | `bypasses` | Sessions with runtime activity, each with the kinds of governed action that preceded its first runtime act of each kind, and those that took no governed action at all |
 | `workspaces` | Workspaces with no recorded extraction, by reuse: governed reads and updates, and runtime file acts on their files |
-| `docs` | Snippet reads per doctrine window, including published snippets nobody read in the window |
+| `docs` | Snippet reads per doctrine window, and for the doctrine currently published, the published snippets nobody read in its window |
 | `refusals` | Refused and failed governed actions by action, role and doctrine window, with their codes |
 
+Only governed actions count as governed steps; a session's attribution by the
+runner places it in a role, model and doctrine window and is no step
+(`project/instrukt/spec/feature/work/governed-activity`, Session attribution).
 Whether a precedence pattern departs from doctrine is the reader's judgment;
 no lens encodes doctrine's expectations.
 
@@ -46,11 +49,18 @@ Another computer contributes counts only; lists of sessions and workspaces
 come from this computer alone. Answers group by project or company, and a
 company's evidence is never pooled with another company's or a project's.
 
+A caller whose recorded assignment is a company's reads that company's
+evidence only; a lens or report asking for anything else is refused and reads
+nothing. A company's evidence never leaves the computer holding it: no
+computer's answer to another computer carries it, and a company environment
+asks no other computer.
+
 ### Limitations
 
 Every answer states what limits it: computers without an answer and why,
 computers or runtimes without runtime activity, sessions whose role or model
-is unknown, and evidence without a doctrine window.
+is unknown, evidence without a doctrine window, and for earlier doctrine
+windows that the snippets nobody read cannot be listed.
 
 ## Use cases
 
