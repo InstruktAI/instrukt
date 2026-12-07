@@ -66,11 +66,6 @@
     "project/instrukt/spec/feature/repository/attributed-commit": {
       "UC-RC1": 3
     },
-    "project/instrukt/spec/feature/repository/project-initialization": {
-      "UC-IN1": 2,
-      "UC-IN2": 2,
-      "UC-IN4": 2
-    },
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
