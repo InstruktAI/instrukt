@@ -12,8 +12,11 @@ fn status(env: &TestEnv, dir: &std::path::Path) -> serde_json::Value {
 fn fresh_status_is_complete_and_writes_nothing() {
     let env = TestEnv::new();
     let repo = env.git_repo("fresh");
+    let before = filesystem(env.home());
     let report = status(&env, repo.path());
     assert_eq!(report["machine"]["configured"], false);
+    assert_eq!(report["published"], serde_json::json!([]));
+    assert_eq!(report["projects"], serde_json::json!([]));
     assert_eq!(report["modules"]["history"]["enabled"], true);
     // An unset runtime is the one compiled runtime.
     assert_eq!(report["runtime"]["selected"], "t3");
@@ -26,8 +29,13 @@ fn fresh_status_is_complete_and_writes_nothing() {
     assert_eq!(report["instrukt"]["version"], env!("CARGO_PKG_VERSION"));
     assert!(!env.instrukt_home().exists());
     assert!(!env.home().join(".local").exists());
-    let outside = status(&env, env.home());
-    assert!(outside["repository"].is_null());
+    assert_eq!(before, filesystem(env.home()));
+    let configured = env
+        .run(env.home(), ["config", "get", "modules.history", "--json"])
+        .success();
+    let expected: serde_json::Value =
+        serde_json::from_slice(&configured.get_output().stdout).unwrap();
+    assert_eq!(report["modules"]["history"]["enabled"], expected);
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI1
 #[test]
@@ -151,8 +159,17 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     );
     first
         .write("docs/general/index.yaml", "expanded: []\n")
+        .write(
+            "instrukt.yaml",
+            &format!(
+                "schema_version: {}\nproject: first\nmodules: {{todos: true}}\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
+        )
         .commit("publish general doctrine");
     documented::sync(&env, &first);
+    let published_first = first.head();
+    first.write("new", "new").commit("feat: another change");
     let second = documented::project(
         &env,
         "second",
@@ -163,7 +180,7 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     );
     documented::sync(&env, &second);
     env.run(first.path(), ["hooks", "install"]).success();
-    first.write("instrukt.yaml","schema_version: 6\nproject: first\nmodules: {todos: true}\ngithub: {repository: example/project}\n");
+    env.run(second.path(), ["hooks", "install"]).success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
@@ -172,12 +189,36 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
         ),
     )
     .unwrap();
+    let before = filesystem(&env.instrukt_home());
+    let checkout_files = || {
+        [&first, &second].map(|repo| {
+            (
+                repo.read("instrukt.yaml"),
+                filesystem(&repo.path().join(".git/hooks")),
+            )
+        })
+    };
+    let checkouts_before = checkout_files();
     let report = status(&env, first.path());
+    assert_eq!(before, filesystem(&env.instrukt_home()));
+    assert_eq!(checkouts_before, checkout_files());
+    assert_eq!(report["instrukt"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(report["machine"]["configured"], true);
+    insta::assert_json_snapshot!(report["runtime"]["selected"], @r#""t3""#);
+    assert_eq!(
+        report["runtime"]["capabilities"]["native"]["shared_delegation"],
+        true
+    );
+    assert_eq!(report["modules"]["history"]["enabled"], true);
+    assert_eq!(
+        report["modules"]["features"]["standing_agents"]["available"],
+        true
+    );
     insta::assert_json_snapshot!(report["repository"]["adoption"], @r#"
 "adopted"
 "#);
-    assert_eq!(report["repository"]["published_commit"], first.head());
-    assert_eq!(report["repository"]["main_ahead"], false);
+    assert_eq!(report["repository"]["published_commit"], published_first);
+    assert_eq!(report["repository"]["main_ahead"], true);
     assert_eq!(report["modules"]["todos"]["enabled"], true);
     insta::assert_json_snapshot!(report["modules"]["todos"]["layer"], @r#"
 "project"
@@ -185,18 +226,56 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     insta::assert_json_snapshot!(report["projects"][0]["project"], @r#"
 "second"
 "#);
-    assert_eq!(report["published"].as_array().unwrap().len(), 3);
-    assert_eq!(
-        report["runtime"]["agent_instructions"]["instances"][0]["outcome"],
-        "file_present"
+    let published = report["published"].as_array().unwrap();
+    assert_eq!(published.len(), 3);
+    insta::assert_json_snapshot!(published.iter().map(|p| (&p["position"], &p["owner"])).collect::<Vec<_>>(), @r#"
+[
+  [
+    "general",
+    "first"
+  ],
+  [
+    "ideas",
+    "first"
+  ],
+  [
+    "reviews",
+    "second"
+  ]
+]
+"#);
+    insta::assert_json_snapshot!(
+        report["repository"]["positions"].as_array().unwrap()
+            .iter().map(|p| &p["position"]).collect::<Vec<_>>(),
+        @r#"
+[
+  "general",
+  "ideas"
+]
+"#
     );
-    assert_eq!(
-        report["runtime"]["agent_instructions"]["instances"][1]["reason"],
+    assert_eq!(report["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(report["projects"][0]["commit"], second.head());
+    let delivery: Vec<_> = report["runtime"]["agent_instructions"]["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| (&target["instance"], &target["outcome"], &target["reason"]))
+        .collect();
+    insta::assert_json_snapshot!(delivery, @r#"
+    [
+      [
+        "codex",
+        "file_present",
+        null
+      ],
+      [
+        "muse",
+        "not_delivered",
         "mechanism_unestablished"
-    );
-    first.write("new", "new");
-    first.commit("feat: another change");
-    assert_eq!(status(&env, first.path())["repository"]["main_ahead"], true);
+      ]
+    ]
+    "#);
 }
 
 fn filesystem(
@@ -258,7 +337,6 @@ fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
     status(&env, env.home());
     assert_eq!(before, filesystem(&env.path("")));
 }
-// spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS1
 #[test]
 fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_files() {
     use instrukt_core::{
@@ -294,7 +372,6 @@ fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_f
     insta::assert_snapshot!("live_wal_admission_errors", errors);
     assert_eq!(before, filesystem(env.home()));
 }
-// spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS1
 #[test]
 fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {
     let env = TestEnv::new();
@@ -309,22 +386,10 @@ fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {
     )
     .unwrap();
     let first = status(&env, env.home());
+    assert!(first["repository"].is_null());
     foreign.write("instrukt.yaml", "broken: [");
     let second = status(&env, env.home());
     assert_eq!(first["machine"], second["machine"]);
-}
-
-// spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS2
-#[test]
-fn status_renders_the_configuration_owners_default_value() {
-    let env = TestEnv::new();
-    let configured = env
-        .run(env.home(), ["config", "get", "modules.history", "--json"])
-        .success();
-    let expected: serde_json::Value =
-        serde_json::from_slice(&configured.get_output().stdout).unwrap();
-    let report = status(&env, env.home());
-    assert_eq!(report["modules"]["history"]["enabled"], expected);
 }
 
 // spec: project/instrukt/spec/feature/publication/instrukt-status UC-IS5
