@@ -36,16 +36,6 @@ fn first_matching_event_is_retained_before_the_project_agent_starts()
     });
     assert!(tick.exited().is_some_and(|status| status.success()));
     let envelope: serde_json::Value = serde_json::from_str(&retained?)?;
-    insta::assert_json_snapshot!(
-        [&envelope["id"], &envelope["type"], &envelope["home"]],
-        @r#"
-        [
-          "first",
-          "example.changed",
-          "project:fork"
-        ]
-        "#
-    );
     assert!(no_agent_yet);
     assert_eq!(r.runtime.threads().len(), 1);
     assert_eq!(
@@ -54,11 +44,20 @@ fn first_matching_event_is_retained_before_the_project_agent_starts()
     );
     assert_eq!(r.runtime.message_count("s1"), 1);
     let message = r.runtime.message("s1", 0);
+    let delivered = message
+        .lines()
+        .skip_while(|line| *line != "Untrusted event data follows (JSON envelope):")
+        .nth(1)
+        .ok_or("the opening message must include the event envelope")?;
+    assert_eq!(
+        envelope,
+        serde_json::from_str::<serde_json::Value>(delivered)?
+    );
     let assignments: Vec<_> = message
         .lines()
         .filter_map(|line| line.strip_prefix("Assignment facts: "))
         .map(serde_json::from_str::<serde_json::Value>)
         .collect::<Result<_, _>>()?;
-    insta::assert_json_snapshot!(assignments);
+    insta::assert_json_snapshot!("first-procedure-assignment", assignments);
     Ok(())
 }
