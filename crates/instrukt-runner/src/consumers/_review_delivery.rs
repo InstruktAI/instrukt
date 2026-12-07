@@ -92,7 +92,7 @@ fn deliver_review_input_received(
     let source_at = event.time.timestamp().to_string();
     let input_id = format!("review-input:{}", event.id);
     let assignment = format!(
-        "Pull request #{pull_request} (head {head}) of project {project} received co-review input on {surface_kind} ({comment_key}). Read it with `instrukt review read --pull {pull_request} --comment {comment_key}`, then respond via `instrukt review reply` or revise the verdict if warranted."
+        "Pull request #{pull_request} (head {head}) of project {project}: co-review input on {surface_kind} ({comment_key}); inspect via `instrukt review read --pull {pull_request} --comment {comment_key}`."
     );
     state
         .write::<_, StateError>(|tx| {
@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(kind, InputKind::Event.name());
         insta::assert_snapshot!(
             assignment.unwrap(),
-            @"Pull request #17 (head eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee) of project demo received co-review input on pr_review_comments (pr_review_comment:99). Read it with `instrukt review read --pull 17 --comment pr_review_comment:99`, then respond via `instrukt review reply` or revise the verdict if warranted."
+            @"Pull request #17 (head eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee) of project demo: co-review input on pr_review_comments (pr_review_comment:99); inspect via `instrukt review read --pull 17 --comment pr_review_comment:99`."
         );
     }
 
