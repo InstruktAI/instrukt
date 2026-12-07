@@ -2,9 +2,10 @@
 source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
 expression: "stdout(&env, &overview)"
 ---
-# instrukt docs get --closure: acme/design/overview
-# Required reads (included): acme/policy/rules, acme/principle/care
-# Required reads left out: acme/spec/coming (is still pending)
+# instrukt docs get --closure: project/demo/design/overview
+# Required reads (included): acme/policy/rules, acme/principle/care, acme/concept/terms, beta, beta/spec/thing
+# Ambient general reads (omitted): general/spec/ground
+# Required reads left out: acme/spec/coming (is still pending), elsewhere/spec/absent (names no published snippet)
 
 ---
 id: acme/policy/rules
@@ -69,12 +70,50 @@ Text.
 Text.
 
 ---
-id: acme/design/overview
-type: design
+id: acme/concept/terms
+type: concept
 domain: acme
 scope: global
+description: The words used.
+source: [TMP]/demo/docs/domain/acme/concept/terms.md
+---
+# Terms — Concept
+
+## What
+
+Terms.
+
+## Why
+
+Text.
+
+---
+id: beta/spec/thing
+type: spec
+domain: beta
+scope: global
+description: What a thing is.
+source: [TMP]/demo/docs/domain/beta/spec/thing.md
+---
+# Thing — Spec
+
+## What it is
+
+### Detail
+
+A thing.
+
+## Canonical fields
+
+Text.
+
+---
+id: project/demo/design/overview
+type: design
+domain: project
+scope: project
 description: How acme fits together.
-source: [TMP]/demo/docs/domain/acme/design/overview.md
+source: [TMP]/demo/docs/project/design/overview.md
 ---
 # Overview — Design
 

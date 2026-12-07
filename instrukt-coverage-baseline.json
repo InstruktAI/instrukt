@@ -2,9 +2,6 @@
   "orphans": 0,
   "anonymous": 0,
   "bindings": {
-    "project/instrukt/spec/feature/docs/progressive-retrieval": {
-      "UC-DR2": 5
-    },
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
