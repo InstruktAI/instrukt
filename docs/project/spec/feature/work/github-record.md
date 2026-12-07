@@ -434,7 +434,10 @@ status and session delivery
 | A structural holder's issue (`work` record) | Mentions the author App's handle | No todo agent; the parent-group reply |
 | A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No todo agent |
 
-Input that reaches no todo agent changes no todo record. Code posts each fixed
+Input that reaches no agent changes no todo record. Input that addresses a pull
+request's independent reviewer reaches no todo agent; which of it reaches the
+reviewer, and what follows, is
+`project/instrukt/spec/feature/work/review-conversation`'s. Code posts each fixed
 reply as the project App from local `work`, `workflow` and `runner` state alone
 (no outside lookup), and no model reads the input it answers. The held reply
 says the todo is on hold, with its recorded reason, and that removing the
@@ -448,9 +451,10 @@ agent is no longer active because work is finalized and waiting to merge; the
 parent-group reply says the issue is a parent group with no agent of its own
 and points to its child issues. A person without write access whose input
 mentions the author App's handle on a todo's or a structural holder's issue or
-pull request receives instead one fixed reply that the agent answers project
-collaborators only, once per issue or pull request, however often they write
-there. A bot account receives no reply.
+pull request, or addresses its reviewer on a todo's pull request under
+`review-conversation`, receives instead one fixed reply that the agent answers
+project collaborators only, once per issue or pull request, however often they
+write there. A bot account receives no reply.
 
 Input handed over for the todo's orchestrator is handed over once, with its
 writers' GitHub identities: reading it again, also after a later edit, hands

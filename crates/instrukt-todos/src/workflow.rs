@@ -20,7 +20,8 @@ mod _standing;
 pub(crate) mod _testing;
 
 pub use _coverage::{
-    Approved, Coverage, CoverageEvidence, CoveringItem, CoveringKind, UncoveredCommit, coverage,
+    Approved, Coverage, CoverageEvidence, CoveringItem, CoveringKind, GateHoldEvidence,
+    OwnerGatedPull, UncoveredCommit, coverage, gate_holds,
 };
 pub use _finding::{Finding, Problem};
 pub use _flavor::{Flavor, FlavorError, WORKFLOW_FILE};

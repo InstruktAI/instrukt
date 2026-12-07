@@ -118,6 +118,8 @@ mod project_publication;
 mod pull_request_review;
 #[path = "cases/release-installer.rs"]
 mod release_installer;
+#[path = "cases/review-conversation.rs"]
+mod review_conversation;
 #[path = "cases/roles-and-capabilities.rs"]
 mod roles_and_capabilities;
 #[path = "cases/runner-readiness.rs"]

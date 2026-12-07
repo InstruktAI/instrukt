@@ -30,6 +30,11 @@ pub(crate) fn description(name: &ContentDigest, moment: Moment) -> String {
     format!("{name} {moment}")
 }
 
+/// The status description when a head approval awaits owner approval.
+pub(crate) fn pending_owner_description(name: &ContentDigest, moment: Moment) -> String {
+    format!("{name} {moment} awaiting owner approval")
+}
+
 /// The name and moment a status description carries; none for any other
 /// text.
 pub(crate) fn parse_description(text: &str) -> Option<(ContentDigest, Moment)> {

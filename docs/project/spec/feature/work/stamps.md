@@ -77,7 +77,7 @@ holder accepts completion or replay of its own bound attempt through
 | Command suffix after `instrukt todo stamp <slug>` | Bound evidence and result |
 | --- | --- |
 | `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. |
-| `--verdict approve\|changes_requested --phase build_review` | Exact commit and current `review-findings` digest. Approval requires an independent session. |
+| `--verdict approve\|changes_requested --phase build_review [--commit <sha>]` | Exact commit and current `review-findings` digest. Both `approve` and `changes_requested` require an independent session; `--commit <sha>` admits post-attempt co-review revisions while the canonical branch does not contain `<sha>` under revision-order and non-no-op rules below. |
 | `--architecture-skipped <reason>` | Applicable item and recorded reason. |
 | `--diagnosis-settled` | Current diagnosis digest. |
 | `--diagnosis-unresolved --reason <text>` | Current diagnosis and the unresolved reason. Establishes the dispatch hold. |
@@ -125,6 +125,37 @@ Finalize readiness requires the three integrity checks in
 `project/instrukt/spec/feature/workflow/delivery-cycle`. Its stamp and
 `workflow.finalized` event commit together, with event identity keyed by
 project, todo and commit. The execution claim stays held.
+
+While the canonical branch does not contain a reviewed commit `<sha>`,
+`instrukt todo stamp <slug> --verdict approve|changes_requested --phase
+build_review --commit <sha>` admits a post-attempt co-review revision on an
+active todo when `<sha>` already carries a prior `build_review` verdict stamp
+(`project/instrukt/spec/feature/work/review-conversation`, Revision of the
+verdict):
+
+- **Independence on every verdict:** the calling session must satisfy
+  independence (distinct from claimant, driver and commit writers) for both
+  `approve` and `changes_requested` revisions.
+- **Canonical-branch window:** refused once the canonical branch contains
+  `<sha>`.
+- **Revision order:** admitted for the session that recorded the latest
+  `build_review` verdict on `<sha>`, or for an independent successor session
+  only when the runner's session-presence check confirms that prior recording
+  session is `NotHeld` (absent, archived or misplaced), failing closed on
+  `Held` or `CannotSay`.
+- **Non-no-op revision:** refused when `(verdict, review-findings digest)`
+  equals the latest `build_review` verdict on `<sha>`.
+- **Return from integration:** a `changes_requested` revision clears any
+  earlier recorded finalize readiness for the todo without invalidating
+  `plan_review`, so work returns to `todo-orchestrator` and the revised review
+  reflects over the earlier approval on the todo's pull request
+  (`project/instrukt/spec/feature/workflow/delivery-cycle`).
+- **Reviewer role attribution for reflection:** when a standing
+  `commit-reviewer` successor (holding no todo `session_bindings` row) records
+  a post-attempt `build_review` revision, `stamp.role` resolves from the
+  caller's recorded assignment role (`commit-reviewer` / `build-reviewer`), so
+  GitHub reflection selects the reviewer App rather than falling back to
+  `github.project_app` (`project/instrukt/spec/feature/work/github-apps`).
 
 ### Verification dispositions
 

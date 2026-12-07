@@ -1643,12 +1643,23 @@ spine:
 | --- | --- | --- | --- | --- |
 | `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
 
+`runner.review_input_received` and `runner.review_successor_needed` are
+occurrences on the runner's NATS event spine with subject
+`pull_request:<project>/<number>` carrying coordinates only (never raw forge
+comment text; `project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/runner/pull-request-review`):
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.review_input_received` | Admitted pull-request co-review input reaches a pull request whose target reviewer session is `Held` by `SessionPresence` | Project, pull request, head, base, optional todo slug, `comment_key`, `surface_kind`, `thread_key`, optional `diff_path`/`diff_line`, `target_session` | Project, pull request, `comment_key` | Retained NATS `review-delivery` consumer alone (delivering once to `target_session` via `runtime_inputs`, never subscribed by procedures) |
+| `runner.review_successor_needed` | Admitted pull-request co-review input reaches a reviewed pull request whose recording reviewer session is confirmed `NotHeld` (absent, archived or misplaced) by `SessionPresence` | Project, pull request, head, base, optional todo slug, `comment_key`, `surface_kind`, `thread_key`, optional `diff_path`/`diff_line`, `original_session` | Project, pull request, `comment_key` | `sdlc/procedure/lifecycle/work/review-commits` (`commit-reviewer`, keyed by `pull_request:<project>/<number>` under `session-continuity`) |
+
 `runner.candidate_held` is an occurrence with the integration branch,
 `repository_ref:<project>/origin/integrate`, as its subject.
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
-| `runner.candidate_held` | On a project that opted in to automatic review, workflow finds the active integration candidate held (`project/instrukt/spec/feature/workflow/integration-gate`) and the runtime has answered for every session its uncovered commits name | Project, candidate commit, and each uncovered commit with the sessions it names and whether each was asked or no author of ours can decide for it | Project, candidate commit: a candidate is reported held once | Workflow's subscribed integrator, told which candidate waits on whose decisions; the event authorizes nothing by itself (`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held candidate's authors) |
+| `runner.candidate_held` | Workflow finds the active integration candidate held (`project/instrukt/spec/feature/workflow/integration-gate`) — either for commits held by a revised change request or unsatisfied pull-request owner gate (on every project, regardless of `review.automatic`), or for uncovered commits once every named session is answered (on a project opted in to `review.automatic`) | Project, candidate commit, uncovered commits with author-decision standing, and gate-held commits with their hold cause (`revised_changes_requested` or `owner_gate`) | Project, candidate commit, and hold fingerprint (so a post-green or post-derivation gate hold wakes the integrator even after an earlier report) | Workflow's subscribed integrator, told which candidate is held and why; the event authorizes nothing by itself (`project/instrukt/spec/feature/runner/pull-request-review`) |
 
 `runner.proposal_approved` is a state: a newer head of the same pull request
 takes the place of an older one that delivery has not selected for handover.

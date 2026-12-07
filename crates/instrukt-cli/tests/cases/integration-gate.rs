@@ -842,3 +842,179 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
         "no automatic review starts once the delegated reviewer settles the candidate"
     );
 }
+
+// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG8
+#[test]
+fn a_revised_review_keeps_a_commit_off_canonical_main_even_after_green_ci_until_a_later_head_is_approved()
+ {
+    let project = finalized(true);
+    let c1 = project.repo.git(["rev-parse", "origin/tidy-imports/work"]);
+
+    // Integrator composes c1 into origin/integrate and CI reports green
+    // (note `review.automatic` is false on Tracked::integrating()).
+    project.repo.git([
+        "push",
+        "--quiet",
+        "origin",
+        &format!("{c1}:refs/heads/integrate"),
+    ]);
+    project.github.set_branch(REPOSITORY, "integrate", &c1);
+    project
+        .github
+        .set_status(REPOSITORY, &c1, "ci", StatusState::Success);
+    project.tick();
+
+    let events_of = |name: &str| -> Vec<serde_json::Value> {
+        let db = project
+            .env
+            .instrukt_home()
+            .join("state")
+            .join("instrukt.db");
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT payload FROM events WHERE name = ?1 ORDER BY seq ASC")
+            .unwrap();
+        stmt.query_map([name], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|raw| serde_json::from_str(&raw.unwrap()).unwrap())
+            .collect()
+    };
+    assert!(
+        events_of("runner.ci_completed")
+            .iter()
+            .any(|e| e["candidate"] == c1 && e["result"] == "success"),
+        "before revision, green CI reports candidate complete"
+    );
+
+    // Co-review revises c1's build verdict to changes_requested (post-attempt `--commit`).
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "s2")
+        .args([
+            "todo",
+            "artifacts",
+            "write",
+            "tidy-imports",
+            "review-findings",
+            "Revised findings: confirmed defect in import sorting.",
+        ])
+        .assert()
+        .success();
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "s2")
+        .args([
+            "todo",
+            "stamp",
+            "tidy-imports",
+            "--verdict",
+            "changes_requested",
+            "--phase",
+            "build_review",
+            "--commit",
+            &c1,
+        ])
+        .assert()
+        .success();
+
+    project.tick();
+    let held_events = events_of("runner.candidate_held");
+    assert!(
+        held_events.iter().any(|e| {
+            e["candidate"] == c1
+                && e["gate_holds"].as_array().is_some_and(|holds| {
+                    holds
+                        .iter()
+                        .any(|h| h["commit"] == c1 && h["cause"] == "revised_changes_requested")
+                })
+        }),
+        "integrator must be told the candidate is held for revised_changes_requested: {held_events:?}"
+    );
+    assert!(
+        events_of("runner.ci_completed")
+            .iter()
+            .any(|e| e["candidate"] == c1 && e["result"] == "failure"),
+        "revised change request must fail the candidate even after earlier green CI and with review.automatic off"
+    );
+
+    // Push a later fix commit c2 containing c1, approve c2 strictly after the
+    // revision, compose c2 into origin/integrate, and mark CI green.
+    let fix_wt = project.env.home().join("fix-wt");
+    project.repo.git([
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "tidy-imports/fix",
+        fix_wt.to_str().unwrap(),
+        &c1,
+    ]);
+    std::fs::write(fix_wt.join("src/lib.rs"), "// sorted cleanly\n").unwrap();
+    project.env.git(&fix_wt, ["add", "src/lib.rs"]);
+    project.env.git(
+        &fix_wt,
+        ["commit", "--quiet", "-m", "fix: address revised review"],
+    );
+    let c2 = project.env.git(&fix_wt, ["rev-parse", "HEAD"]);
+    project.env.git(
+        &fix_wt,
+        ["push", "--quiet", "origin", "HEAD:tidy-imports/work"],
+    );
+    project
+        .env
+        .git(&fix_wt, ["push", "--quiet", "origin", "HEAD:integrate"]);
+    project.repo.git(["fetch", "--quiet", "origin"]);
+    project.github.set_branch(REPOSITORY, "integrate", &c2);
+    project
+        .github
+        .set_status(REPOSITORY, &c2, "ci", StatusState::Success);
+
+    // Record independent approval on c2 strictly after the revision.
+    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+    let base = project.repo.git(["merge-base", &c2, "main"]);
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "s2")
+        .env("INSTRUKT_NOW", later.to_string())
+        .args([
+            "review",
+            "record",
+            "--head",
+            &c2,
+            "--base",
+            &base,
+            "--verdict",
+            "approve",
+            "--report",
+            "-",
+        ])
+        .write_stdin("# Follow-up review\n\nFix verified; approving.\n")
+        .assert()
+        .success();
+
+    project
+        .env
+        .instrukt(project.env.home())
+        .env(
+            "INSTRUKT_NOW",
+            (later + jiff::SignedDuration::from_secs(10)).to_string(),
+        )
+        .arg("tick")
+        .assert()
+        .success();
+    assert!(
+        !events_of("runner.candidate_held")
+            .iter()
+            .any(|e| e["candidate"] == c2),
+        "a candidate containing a later head approved after the revision is no longer held"
+    );
+    assert!(
+        events_of("runner.ci_completed")
+            .iter()
+            .any(|e| e["candidate"] == c2 && e["result"] == "success"),
+        "released candidate completes green"
+    );
+}

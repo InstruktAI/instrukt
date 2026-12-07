@@ -45,7 +45,7 @@ login/account association or runtime permission mode.
 | --- | --- | --- |
 | `project` | `instruktai[bot]` | Issues, their artifacts, bugs, the board, code's fixed mention replies and safety-screening escalation notices; roles without a specific mapping. |
 | `author` | `instruktai-author[bot]` | Authoring roles, their pull requests, bot-authored commits, and `todo-orchestrator` replies to admitted GitHub mentions on issues, pull-request conversations and pull-request review threads (`issues: write`, `contents: write`, `pull_requests: write`). |
-| `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles and their native GitHub reviews. |
+| `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles, their native GitHub reviews, pull-request co-review replies (`pull_requests: write`, `issues: write`), and `instrukt/review` commit statuses when automatic review is enabled (`statuses: write`). |
 
 The shipped role compositions live in the shipped `agents.yaml` defaults under
 `project/instrukt/spec/feature/configuration/roles-and-capabilities`. An
@@ -200,12 +200,19 @@ an exemption is not.
 | `instrukt review show <sha>` | What this computer holds for the commit: its head verdict with its versions and with whether it stands here, was handed off by an export or was set aside by an import; its exemption and its derived approval, or a derived approval the tick withdrew with the commit found uncovered; each of these with its pinned base and where it was recorded; every publication with its state and the cause of an outstanding or refused one; and a verdict recognised as already published where this computer holds none. |
 | `instrukt review export --to <file>` | Hands the project's review evidence that stands on this computer off into one file (Evidence when the serving computer changes). |
 | `instrukt review import <file> [--standing imported\|held]` | Takes in an export (Evidence when the serving computer changes). |
+| `instrukt review read --pull <number> [--comment <comment-key>]` | Live-reads admitted co-review input on a pull request (one addressed item or all pending co-review inputs) through work's forge boundary under the project identity's read-only review scope (`Operation::ReviewRead`: `pull_requests: read`, `issues: read`, `contents: read`), enforcing writer/edit-history, bot-exclusion, HTML-comment-stripping and context-screening admission without writing state (`project/instrukt/spec/feature/work/review-conversation`). |
+| `instrukt review reply --pull <number> [--comment <comment-key>] --body <text> [--ask-owner]` | Posts the reviewer's reply in-thread (when `--comment` is supplied) or a top-level pull-request conversation owner question (when `--ask-owner` is supplied without `--comment`) as the reviewer App (`Operation::ReviewReply`: `pull_requests: write`, `issues: write`, never human credentials) without recording a verdict version; `--ask-owner` records an `owner_asked` hold in `review_gates`. Admitted only for a resolved native session whose assigned role selects the configured reviewer App (refusing non-reviewer roles regardless of role class), satisfies independence from the pull request's commits and (for a todo PR) the todo's claimant, driver and commit writers, satisfies revision order when a verdict stands on the head, and — whenever `--comment` is supplied or `--ask-owner` is absent — targets an addressed co-review item/thread belonging to PR `<number>` (`project/instrukt/spec/feature/work/review-conversation`). |
+| `instrukt review owner-approve --pull <number> --head <sha> (--comment <comment-key> \| --carry-from <prior-head>)` | Records an owner's verbal approval on their own pull request or carries an existing owner approval from `<prior-head>` to `<sha>` while keeping the original owner's attribution (`review_owner_approvals`). Admitted only for a resolved native session satisfying the same reviewer-App role, independence, and revision-order invariants as `instrukt review reply` (and, for `--carry-from`, holding a current approving verdict on `<sha>`). For `--comment`, work live-verifies on GitHub under `Operation::ReviewRead` (outside `state/writer.lock`) that `<comment-key>` belongs to PR `<number>`, addressed the reviewer under `review-conversation` (handle mention after HTML-comment stripping, native PR review, inline diff comment, or reply in a reviewer-bot thread), is owner-only non-bot across its author and every GraphQL `userContentEdits` editor, and was authored by the pull request's author. |
 
 The first verdict admitted for a commit settles its review. A later version
-exists only as a revision: the session that recorded the current version
-judges its own findings again, as when the author disputes them with evidence
-and no new commit. The latest version is current and earlier ones are kept as
-history.
+exists only as a revision — when the reviewer judges its own findings again (as
+in an author dispute with no new commit) or when pull-request co-review changes
+its report or verdict while the canonical branch does not contain the commit
+(`project/instrukt/spec/feature/work/review-conversation`). Answers,
+explanations and rejected co-review points use `instrukt review reply` and
+record no new version; an identical revision carrying the same verdict and
+report digest as the current version is refused. The latest version is current
+and earlier ones are kept as history.
 
 A head verdict's versions are numbered from one in the order they are
 recorded, and `instrukt review show` names each by its number.
@@ -235,7 +242,7 @@ admission. Recording needs no opt-in; publication does (Verdict publication).
 | Reviewer | The calling session resolves to a native session and records its own verdict directly. |
 | Range | The first verdict pins the request's recorded base, or the head's merge base with the canonical branch. Revisions keep that pinned base. `--base` accepts the pinned base or an ancestor. A pinned base outside the canonical branch is recorded as non-covering. |
 | Independence | The reviewing session must differ from every authoring session named by a `Session:` trailer in the pinned range. The refusal lists matching commits. |
-| Settlement | The first verdict establishes the settlement. The same reviewing session may revise a verdict that stands locally. A different reviewer or a locally handed-off settlement is refused. |
+| Settlement | The first verdict establishes the settlement. A locally handed-off settlement, a revision of a commit already contained in the canonical branch, or a no-op revision matching the current verdict and report digest is refused. While the canonical branch does not contain the commit, the session that recorded the current version may revise it; another independent reviewing session may revise it only when the runner's session-presence check confirms the prior recording session is `NotHeld` (absent, archived or misplaced), failing closed on `Held` or `CannotSay` (`project/instrukt/spec/feature/work/review-conversation`, Revision of the verdict). |
 | Report | A non-empty report is retained whole with its digest. |
 
 A first verdict can record the number of the request already associated with
@@ -282,8 +289,13 @@ each tick before anything of the approval is written
 | A commit not covered | Is withdrawn. The tick records the withdrawal with the commit found uncovered, and the candidate carries no verdict. |
 | Nothing, the repository being unable to answer | Stays recorded and unpublished in that tick. |
 
-A derived approval that GitHub shows as the commit's status is withdrawn by
-nothing.
+A derived approval that GitHub shows as the commit's status is withdrawn only
+when workflow finds the candidate held by a revised change-requesting verdict
+or an unsatisfied pull-request owner gate
+(`project/instrukt/spec/feature/workflow/integration-gate`, A revised or
+owner-gated head); work then records the withdrawal and publishes the matching
+`failure` (for a revised change request) or `pending` (for an owner gate)
+`instrukt/review` status over the earlier `success` status.
 
 ### Verdict publication
 
@@ -354,6 +366,28 @@ whose latest already shows the current verdict is not written again, so a
 publication repeated after an interruption leaves no duplicate. What GitHub
 shows is recognised by the reviewer bot's verified identity. Nothing is
 reviewed again to complete a publication.
+
+When an approved head belongs to an owner-gated pull request
+(`project/instrukt/spec/feature/work/review-conversation`, Owner gate and
+Owner-review setting) and holds no owner approval in `review_owner_approvals`
+(direct or carried), work still publishes the reviewer bot's pull-request
+review showing its verdict, but withholds `success` on the commit's
+`instrukt/review` status by publishing `pending` (carrying the verdict's name
+and moment with an awaiting-owner-approval description) — including over a
+`success` status published earlier before an owner became involved. Once an
+owner approves that head or the reviewer carries an owner's approval to it, the
+next publication pass publishes `success`. Likewise, when a candidate's derived
+approval is withdrawn for a revised change request or an unsatisfied owner
+gate, work publishes `failure` (carrying the revision-hold marker) or `pending`
+(carrying the owner-gate hold marker) respectively on `instrukt/review` for the
+candidate commit over the earlier `success` status.
+
+Idempotent status matching checks the exact desired `(state, description
+marker, target_url)` — including `pending` — so an already-current `pending` or
+withdrawn-candidate status is not re-posted on later ticks; meanwhile,
+recognition on a computer holding no local evidence continues to recognise only
+`success` and `failure` statuses as verdicts (never treating `pending` as a
+decided verdict).
 
 Which commits are published follows from the evidence held, not from what the
 runner observes: a commit that heads no pull request any more still receives
@@ -464,6 +498,8 @@ or runtime I/O), and readers take no lock
 | `review_settlements`, `review_versions` | Head verdicts recorded on or imported to this computer, each with its versions, reports, moments, and standing (`stands`, `handed_off`, or `set_aside`). |
 | `review_exemptions` | Per-commit exemptions recorded by `instrukt review exempt` or `instrukt repo commit`. |
 | `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
+| `review_gates`, `review_owner_approvals`, `review_pull_heads` | Authoritative pull-request owner-gate holds (`owner_asked` / `owner_involved`), owner approvals (native review, verbal approval on owner's own PR, or reviewer-carried approval), and unmerged pull-request-to-head associations, all exported and imported with review evidence (`project/instrukt/spec/feature/work/state-database`). |
+| `review_input_cursors` | External bookkeeping for monotonic co-review surface cursors (not exported; rebuilt on conditional cold re-read). |
 
 No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
 exist. Conditional ETag validators for GitHub publication and recognition reads
@@ -561,8 +597,8 @@ credential changes.
 
 | Credential | Identity | Permissions | Used for |
 | --- | --- | --- | --- |
-| Review observation | The project identity | Read access to pull requests | The tick's pull-request listing. |
-| Review publication | The reviewer identity | Write access to pull requests and to commit statuses | The review status and pull-request reviews, with the reads that recognise what GitHub already shows. |
+| Review observation (`Operation::ReviewObserve`) | The project identity | Read access to pull requests and contents; write access to issues | The tick's pull-request listing, co-review observation (comments, reviews, edit history, collaborator permissions), and project-App fixed non-collaborator and screening replies on pull-request conversations (also covers `Operation::ReviewRead`). |
+| Review publication (`Operation::ReviewPublish`) | The reviewer identity | Write access to pull requests, issues, and commit statuses | The review status, pull-request reviews, pull-request conversation and inline review-thread replies (`Operation::ReviewReply`), and the reads that recognise what GitHub already shows. |
 
 Work verifies each by requesting the credential with exactly those
 permissions. A missing installation or permission is an unmet finding naming

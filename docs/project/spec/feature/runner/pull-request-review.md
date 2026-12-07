@@ -256,9 +256,72 @@ author of ours can decide for it. Its occurrence identity is the project and
 the candidate, so the event log appends it once, however often the candidate
 is found held.
 
+When workflow finds the active candidate held by a revised change request or an
+unsatisfied pull-request owner gate
+(`project/instrukt/spec/feature/workflow/integration-gate`, A revised or
+owner-gated head), the runner emits `runner.candidate_held` naming each held
+commit and its hold cause (`revised_changes_requested` or `owner_gate`),
+keyed by `(project, candidate, hold_fingerprint)` so a post-green or
+post-derivation hold wakes the integrator even if the candidate was previously
+reported complete or held for a different cause. This local candidate gate-hold
+check and `runner.candidate_held` emission run on every project with an active
+integration candidate regardless of whether `review.automatic` is enabled
+(requiring no GitHub API call or automatic-review readiness when
+`review.automatic` is off). Neither hold cause emits
+`runner.review_decision_needed` or starts a candidate review
+(`runner.review_needed`).
+
 **Candidate requests.** While the gate calls for no review of the candidate,
 its queued requests end (One review per commit); when it calls for one, the
 request is emitted as under Candidate requests.
+
+### Observing pull-request co-review input
+
+On every tick (for automatic pull requests on projects admitted for
+`review.automatic`, and in work's todo reflection pass for active reflected
+todo pull requests), work's shared co-review observation reads pull-request
+conversation comments, native pull-request reviews and inline diff comments
+using conditional requests backed by `request_validators` under the `coreview:`
+prefix (`coreview:<pull_request>:<surface_kind>`) and `review_input_cursors`
+(`project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/work/state-database`):
+
+- **Native owner approval:** every verified owner-only non-bot GitHub
+  `APPROVED` review observed on a pull request commits directly into
+  `review_owner_approvals` (`source_kind = 'native_review'`) against its own
+  `review.commit_id` (not restricted to the pull request's current head, so an
+  owner approval submitted before a follow-up push remains available for
+  `--carry-from`) and records `review_gates` (`owner_involved`) without waking
+  a reviewer unless the review also carries body text or inline comments.
+- **Owner involvement:** any admitted co-review input from a project owner
+  records `review_gates` (`owner_involved`) immediately.
+- **Coordinates-only wake routing:** once a target reviewer session exists for
+  the pull request's head (an active/handed-over reviewer or the recording
+  session `S_orig` of the current verdict), the runner queries
+  `SessionPresence` (`RuntimePresence`) on `S_orig` (resolving both unreleased
+  and released todo reviewer bindings in `SessionBindings::session_owner` so
+  placement verification covers released `build-reviewer` threads and fails
+  closed to `NotHeld` if misplaced):
+  - `Held` -> appends `runner.review_input_received` (coordinates only:
+    `project`, `pull_request`, `head`, `base`, optional `todo`, `comment_key`,
+    `surface_kind`, `thread_key`, optional `diff_path`/`diff_line`,
+    `target_session`, never raw GitHub text; occurrence ID `(event, project,
+    pull_request, comment_key)`), delivered exclusively by the retained NATS
+    `review-delivery` consumer into `target_session`'s `runtime_inputs`
+    (`kind: event`, with `verify_delivery_project` verifying project placement
+    for released todo reviewer threads as well).
+  - `NotHeld` (absent, archived or misplaced) -> appends
+    `runner.review_successor_needed` (subject `pull_request:<project>/<number>`,
+    same coordinates plus `original_session: S_orig`, occurrence ID `(event,
+    project, pull_request, comment_key)`), activating
+    `sdlc/procedure/lifecycle/work/review-commits` (`commit-reviewer`, keyed by
+    subject under `session-continuity`).
+  - `CannotSay` -> fails closed without emitting or advancing
+    `review_input_cursors`; retries on the next tick.
+- **Pre-verdict arrival:** while no reviewer session exists yet for a pull
+  request's head, `review_input_cursors` stays before unhandled co-review
+  comments so they reach the reviewer as soon as it binds or reads the pull
+  request (`instrukt review read --pull <n>`).
 
 ### Knowledge proposals in a company home
 
@@ -286,8 +349,10 @@ admitted proposal is the company context's answer
   whether the current head is an admitted proposal for that source
   (`project/instrukt/spec/domain/company`). When company admits the head and
   work answers that it holds a current approving verdict covering the
-  canonical branch, instrukt emits `runner.proposal_approved`, waking the
-  company's standing integrator to integrate that exact head. No person merges
+  canonical branch and is not held by an unsatisfied pull-request owner gate
+  (`project/instrukt/spec/feature/work/review-conversation`), instrukt emits
+  `runner.proposal_approved`, waking the company's standing integrator to
+  integrate that exact head. No person merges
   it: the integrator is the one writer of the company's default branch
   (`general/policy/commits`).
 - **Reports.** `instrukt events status` lists, with their doors, the

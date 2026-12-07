@@ -476,6 +476,38 @@ pub struct ConfirmedMentionHandover {
     pub disposition: HandoverDisposition,
 }
 
+/// Coordinates-only pull-request co-review wake handed to the runner for
+/// event emission. Never carries raw GitHub comment text (`review-conversation`,
+/// What reaches the reviewer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCoreviewWake {
+    pub pull_request: u64,
+    pub head: instrukt_core::ids::CommitSha,
+    pub base: instrukt_core::ids::CommitSha,
+    pub todo_slug: Option<TodoSlug>,
+    pub comment_key: String,
+    pub surface_kind: crate::events::CoreviewSurface,
+    pub thread_key: String,
+    pub diff_path: Option<String>,
+    pub diff_line: Option<u64>,
+    pub target_reviewer: SessionRef,
+}
+
+/// Confirmed co-review wake key passed back after runner logs the event.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConfirmedCoreviewWake {
+    pub pull_request: u64,
+    pub surface_kind: crate::events::CoreviewSurface,
+    pub comment_key: String,
+}
+
+/// What one tick's inbound reflection pass discovered on GitHub.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboundPull {
+    pub mentions: Vec<PendingGitHubMention>,
+    pub coreview: Vec<PendingCoreviewWake>,
+}
+
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
 /// inbound reads before pickup and outbound reflection after, preserving pass
 /// credentials and command-wide failure state without holding `reflection.lock`
@@ -484,10 +516,14 @@ pub trait ReflectionPass {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
-    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError>;
+    ) -> Result<InboundPull, WorkInterfaceError>;
     fn confirm_mention_handovers(
         &mut self,
         confirmed: &[ConfirmedMentionHandover],
+    ) -> Result<(), WorkInterfaceError>;
+    fn confirm_coreview_handovers(
+        &mut self,
+        confirmed: &[ConfirmedCoreviewWake],
     ) -> Result<(), WorkInterfaceError>;
     fn sync_reflection(self: Box<Self>) -> Result<ReflectionReport, WorkInterfaceError>;
 }
@@ -1527,8 +1563,33 @@ pub enum CandidateFinding {
     /// decision on whose decisions it waits for and whether it owes its own
     /// review.
     Held(crate::review::HeldCandidate),
+    /// One or more commits in the candidate are held by a local revised change
+    /// request or unsatisfied pull-request owner gate; no candidate review is
+    /// started.
+    HeldByGate(Vec<crate::events::HeldGateFact>),
     /// The repository cannot answer; derived again next tick.
     CannotAnswer(String),
+}
+
+/// One open eligible pull request passed into [`AutomaticReview::observe_coreview`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreviewObservedPull {
+    pub pull_request: u64,
+    pub head: instrukt_core::ids::CommitSha,
+    pub base: Option<instrukt_core::ids::CommitSha>,
+    pub target_reviewer: Option<SessionRef>,
+}
+
+/// In-memory cursor confirmation handle returned by
+/// [`AutomaticReview::observe_coreview`].
+pub trait CoreviewHandover: Send {
+    fn confirm(self: Box<Self>, confirmed: &[ConfirmedCoreviewWake]) -> Result<(), String>;
+}
+
+/// Result of one automatic-PR co-review observation pass.
+pub struct CoreviewPass {
+    pub wakes: Vec<PendingCoreviewWake>,
+    pub handover: Box<dyn CoreviewHandover>,
 }
 
 /// Work's answers the runner asks for automatic review
@@ -1562,6 +1623,15 @@ pub trait AutomaticReview: Send + Sync {
         project: &instrukt_core::ids::ProjectSlug,
         commit: &instrukt_core::ids::CommitSha,
     ) -> Result<bool, String>;
+    /// Local-only check of candidate gate holds (revised change requests and
+    /// unsatisfied pull-request owner gates), zero network I/O, evaluated on
+    /// every project with an active candidate regardless of `review.automatic`.
+    fn candidate_gate_holds(
+        &self,
+        project: &ProjectRef,
+        candidate: &instrukt_core::ids::CommitSha,
+        owner_approval_required: bool,
+    ) -> Result<Vec<crate::events::HeldGateFact>, String>;
     /// Derives whether the active integration candidate `query` names is
     /// covered and records, publishes or withdraws its derived approval
     /// accordingly. `now` is the pass's moment; `clock` is read again when
@@ -1583,7 +1653,7 @@ pub trait AutomaticReview: Send + Sync {
     /// is read again when publication's credential is issued.
     fn publish(
         &self,
-        project: &instrukt_core::ids::ProjectSlug,
+        project: &ProjectRef,
         repository: &str,
         eligible: &[(u64, instrukt_core::ids::CommitSha)],
         candidate: Option<&instrukt_core::ids::CommitSha>,
@@ -1611,12 +1681,24 @@ pub trait AutomaticReview: Send + Sync {
         proposal: &ProposalPull<'_>,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<ProposalOpening, String>;
+    /// Observes pull-request co-review surfaces for `pulls` and returns
+    /// coordinates-only wakes plus an in-memory cursor confirmation handle.
+    fn observe_coreview(
+        &self,
+        project: &ProjectRef,
+        pulls: &[CoreviewObservedPull],
+        now: Timestamp,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<CoreviewPass, String>;
     /// The pinned base of `head`'s current approving head verdict, when it
-    /// has one that covers the canonical branch.
+    /// has one that covers the canonical branch and any pull-request owner
+    /// gate is satisfied on `head`.
     fn approved_head(
         &self,
         project: &instrukt_core::ids::ProjectSlug,
+        pull_request: u64,
         head: &instrukt_core::ids::CommitSha,
+        owner_approval_required: bool,
     ) -> Result<Option<instrukt_core::ids::CommitSha>, String>;
 }
 

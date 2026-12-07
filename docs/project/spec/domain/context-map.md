@@ -328,6 +328,25 @@ their contracts are `project/instrukt/spec/feature/work/github-record`,
 | runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; published conditional-request validator contract (`RequestValidators` over `request_validators`, `mentions:%` namespace isolated from `ci.rs`) for GitHub-mention surface ETags and lifecycle pruning; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) and lock-free handover-existence check (`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions (including earlier-cited mentions without a separate receipt table) and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
 | work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work advancing its single compact cursor table (`github_mention_cursors`: per-surface monotonic high-water marks and per-thread context boundaries) and runner-owned ETag validators (`request_validators` via `RequestValidators`) atomically in `state/instrukt.db` |
 
+Pull-request co-review, owner gates and pre-delivery verdict revision add these
+crossings; their contracts are
+`project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/work/github-apps`,
+`project/instrukt/spec/feature/work/stamps`,
+`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/feature/workflow/delivery-cycle`,
+`project/instrukt/spec/feature/workflow/integration-gate`,
+`project/instrukt/spec/feature/runner/pull-request-review` and
+`project/instrukt/spec/feature/runner/thread-retention`:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → work, workflow, runner | Customer / Supplier | Project-only forge-agnostic `review.owner_approval` setting (default `false`, independent of `review.automatic` and `modules.todos`) |
+| runner → work | Customer / Supplier | `SessionPresence` (`RuntimePresence`) consulted fail-closed on head-verdict and todo `build_review` revision admission and co-review wake routing, plus `RequestValidators` under the disjoint `coreview:` prefix (`coreview:<pull_request>:<surface_kind>`) |
+| work → workflow | Customer / Supplier | Forge-agnostic owner-gate holds (`review_gates`, `review_owner_approvals`, `review_pull_heads`) and revised change-requesting verdicts consulted locally without network I/O by integration-gate coverage, candidate CI/review classification, `--finalize-ready` admission and `waiting_for_human_approval` |
+| work → runner | Customer / Supplier | Shared co-review observation and admission across todo and automatic pull requests, owner-gate satisfaction in company-home `approved_head` handoff, and protected recording reviewer sessions (`review_versions.reviewer` of unmerged standing head verdicts) added to `open_work_sessions` for thread retention |
+| runner → reviewer, workflow | Published language | Coordinates-only `runner.review_input_received` (delivered via `review-delivery` to a live reviewer), `runner.review_successor_needed` (activating `review-commits` keyed by `pull_request:<project>/<number>` when the prior reviewer is `NotHeld`), and extended `runner.candidate_held` reporting revised-change-request and owner-gate holds |
+
 External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into
 issues, artifacts, the work branch, its pull request and reviews, and people's

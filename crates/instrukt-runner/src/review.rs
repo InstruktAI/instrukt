@@ -24,6 +24,7 @@ use crate::interfaces::{AutomaticReview, ProjectRef};
 use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
+pub use _presence::RuntimePresence;
 pub use _proposals::ProposalReports;
 pub use _requests::{Disposition, Request, Standing, observed_red, requests};
 
@@ -173,13 +174,14 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
         .collect();
+    observe_pull_coreview(pass, &heads);
     if let Some(company) = proposals {
         let pulls: Vec<&_eligibility::Eligible> = heads.values().flatten().collect();
         _proposals::hand_off(pass, company, &pulls);
         _proposals::report(pass, company);
     }
     let recognised = match pass.port.publish(
-        project,
+        pass.project,
         pass.repository,
         &eligible,
         pass.candidate,
@@ -221,6 +223,17 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
                 ask_candidate(pass, candidate, &mut fetched)?;
             }
         }
+        (Some(candidate), Some(crate::interfaces::CandidateFinding::HeldByGate(gate_holds))) => {
+            _asks::presence_status(pass.home, project, None);
+            pass.log
+                .log(&Event::CandidateHeld {
+                    project: project.clone(),
+                    candidate: candidate.clone(),
+                    commits: Vec::new(),
+                    gate_holds: gate_holds.clone(),
+                })
+                .map_err(|error| error.to_string())?;
+        }
         // A derivation that finds no held candidate, or no candidate at all.
         (_, Some(_)) | (None, None) => _asks::presence_status(pass.home, project, None),
         (Some(_), None) => {}
@@ -229,6 +242,159 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         _requests::end_unowed_candidates(pass.state, project, &owed).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Observes pull-request co-review input on open eligible pull requests and
+/// routes coordinates-only wakes through [`RuntimePresence`] into
+/// `runner.review_input_received` or `runner.review_successor_needed`.
+fn observe_pull_coreview(
+    pass: &ReviewPass<'_>,
+    heads: &BTreeMap<CommitSha, Vec<_eligibility::Eligible>>,
+) {
+    let project = &pass.project.slug;
+    let mut observed = Vec::new();
+    for (head, pulls) in heads {
+        let active_session = match requests(pass.state, project, head) {
+            Ok(reqs) => reqs
+                .into_iter()
+                .rev()
+                .find(|req| req.standing == Standing::HandedOver)
+                .and_then(|req| req.session),
+            Err(error) => {
+                tracing::warn!(
+                    event = "coreview_requests_unreadable",
+                    project = %project,
+                    head = %head,
+                    error = %error
+                );
+                None
+            }
+        };
+        for pull in pulls {
+            observed.push(crate::interfaces::CoreviewObservedPull {
+                pull_request: pull.number,
+                head: head.clone(),
+                base: pull.base.clone(),
+                target_reviewer: active_session.clone(),
+            });
+        }
+    }
+    if observed.is_empty() {
+        return;
+    }
+    let coreview = match pass
+        .port
+        .observe_coreview(pass.project, &observed, pass.now, pass.clock)
+    {
+        Ok(coreview) => coreview,
+        Err(error) => {
+            tracing::warn!(
+                event = "coreview_observation_failed",
+                project = %project,
+                error = %error
+            );
+            return;
+        }
+    };
+    let confirmed = if coreview.wakes.is_empty() {
+        Vec::new()
+    } else {
+        let presence = _presence::RuntimePresence::new(
+            pass.home,
+            pass.env,
+            pass.runtimes,
+            pass.state,
+            pass.work,
+            project,
+            pass.now,
+        );
+        route_coreview_wakes(project, pass.log, &presence, coreview.wakes).0
+    };
+    if let Err(error) = coreview.handover.confirm(&confirmed) {
+        tracing::warn!(
+            event = "coreview_handover_confirm_failed",
+            project = %project,
+            error = %error
+        );
+    }
+}
+
+/// Routes coordinates-only co-review wakes through `presence` into
+/// `runner.review_input_received` (`Held`) or `runner.review_successor_needed`
+/// (`NotHeld`), leaving `CannotSay` unconfirmed so cursors do not advance and
+/// the next tick retries. Returns `(confirmed, newly_appended_count)`.
+pub(crate) fn route_coreview_wakes(
+    project: &instrukt_core::ids::ProjectSlug,
+    log: &DbEventLog,
+    presence: &dyn SessionPresence,
+    wakes: Vec<crate::interfaces::PendingCoreviewWake>,
+) -> (Vec<crate::interfaces::ConfirmedCoreviewWake>, usize) {
+    let mut confirmed = Vec::new();
+    let mut appended = 0usize;
+    for wake in wakes {
+        let answer = presence.presence(&wake.target_reviewer.to_string());
+        let event = match answer {
+            PresenceAnswer::Held => Event::ReviewInputReceived {
+                project: project.clone(),
+                pull_request: wake.pull_request,
+                head: wake.head,
+                base: wake.base,
+                todo: wake.todo_slug,
+                comment_key: wake.comment_key.clone(),
+                surface_kind: wake.surface_kind,
+                thread_key: wake.thread_key,
+                diff_path: wake.diff_path,
+                diff_line: wake.diff_line,
+                target_session: wake.target_reviewer,
+            },
+            PresenceAnswer::NotHeld => Event::ReviewSuccessorNeeded {
+                project: project.clone(),
+                pull_request: wake.pull_request,
+                head: wake.head,
+                base: wake.base,
+                todo: wake.todo_slug,
+                comment_key: wake.comment_key.clone(),
+                surface_kind: wake.surface_kind,
+                thread_key: wake.thread_key,
+                diff_path: wake.diff_path,
+                diff_line: wake.diff_line,
+                original_session: wake.target_reviewer,
+            },
+            PresenceAnswer::CannotSay => {
+                tracing::warn!(
+                    event = "coreview_presence_unanswered",
+                    project = %project,
+                    pull_request = wake.pull_request,
+                    comment_key = %wake.comment_key,
+                    session = %wake.target_reviewer,
+                    "failing closed without advancing co-review cursor"
+                );
+                continue;
+            }
+        };
+        match log.log(&event) {
+            Ok(outcome) => {
+                if outcome == crate::events::AppendOutcome::Appended {
+                    appended += 1;
+                }
+                confirmed.push(crate::interfaces::ConfirmedCoreviewWake {
+                    pull_request: wake.pull_request,
+                    surface_kind: wake.surface_kind,
+                    comment_key: wake.comment_key,
+                });
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "coreview_event_log_failed",
+                    project = %project,
+                    pull_request = wake.pull_request,
+                    comment_key = %wake.comment_key,
+                    error = %error
+                );
+            }
+        }
+    }
+    (confirmed, appended)
 }
 
 /// The candidate commits still owed a review after this pass, whose queued
@@ -446,6 +612,76 @@ mod tests {
                 Some(&CandidateFinding::CannotAnswer("busy".into()))
             ),
             None
+        );
+    }
+
+    #[test]
+    fn route_coreview_wakes_dispatches_held_not_held_and_fails_closed_on_cannot_say() {
+        use instrukt_core::ids::{ProjectSlug, SessionRef};
+        struct MapPresence(std::collections::HashMap<String, PresenceAnswer>);
+        impl SessionPresence for MapPresence {
+            fn presence(&self, session: &str) -> PresenceAnswer {
+                self.0
+                    .get(session)
+                    .copied()
+                    .unwrap_or(PresenceAnswer::CannotSay)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let now: Timestamp = "2026-12-06T12:00:00Z".parse().unwrap();
+        let log = DbEventLog::new(state.clone(), now);
+        let project = ProjectSlug::parse("demo").unwrap();
+
+        let make_wake = |comment: &str, session: &str| crate::interfaces::PendingCoreviewWake {
+            pull_request: 12,
+            head: sha('a'),
+            base: sha('b'),
+            todo_slug: None,
+            comment_key: comment.into(),
+            surface_kind: crate::events::CoreviewSurface::PrReviews,
+            thread_key: "pr:12".into(),
+            diff_path: None,
+            diff_line: None,
+            target_reviewer: SessionRef::parse(session).unwrap(),
+        };
+        let presence = MapPresence(std::collections::HashMap::from([
+            ("t3:live".into(), PresenceAnswer::Held),
+            ("t3:gone".into(), PresenceAnswer::NotHeld),
+            ("t3:unknown".into(), PresenceAnswer::CannotSay),
+        ]));
+        let (confirmed, appended) = route_coreview_wakes(
+            &project,
+            &log,
+            &presence,
+            vec![
+                make_wake("pr_review:1", "t3:live"),
+                make_wake("pr_review:2", "t3:gone"),
+                make_wake("pr_review:3", "t3:unknown"),
+            ],
+        );
+        assert_eq!(appended, 2);
+        assert_eq!(confirmed.len(), 2);
+        assert!(confirmed.iter().any(|c| c.comment_key == "pr_review:1"));
+        assert!(confirmed.iter().any(|c| c.comment_key == "pr_review:2"));
+        assert!(!confirmed.iter().any(|c| c.comment_key == "pr_review:3"));
+
+        let types: Vec<String> = state
+            .read(|conn, path| {
+                let mut stmt = conn
+                    .prepare("SELECT name FROM events ORDER BY seq ASC")
+                    .map_err(crate::state::sql(path))?;
+                stmt.query_map([], |row| row.get(0))
+                    .map_err(crate::state::sql(path))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(crate::state::sql(path))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            types,
+            vec![Event::REVIEW_INPUT_RECEIVED, Event::REVIEW_SUCCESSOR_NEEDED]
         );
     }
 }

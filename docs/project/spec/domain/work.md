@@ -212,6 +212,21 @@ owed a review and which review requests exist is the runner's decision,
 whether a candidate's content is covered and what follows an uncovered commit
 is workflow's, and how a head is reviewed is its review procedure's.
 
+Work also owns forge-agnostic pull-request co-review state (`review_gates`,
+`review_owner_approvals`, `review_pull_heads`, `review_input_cursors` in
+`state/instrukt.db`, decoupled from `todos.id` and `reflections`), co-review
+input observation and admission at its forge boundary, reviewer-bot in-thread
+replies (`instrukt review reply`), live admitted co-review reads (`instrukt
+review read`), owner-approval recording and carry (`instrukt review
+owner-approve`), owner-gate status withholding (`pending` on `instrukt/review`),
+and post-attempt verdict revision admission on both head verdicts and todo
+build reviews (`project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/work/github-apps`,
+`project/instrukt/spec/feature/work/stamps`). Work's protected-session snapshot
+for thread retention also includes the recording reviewer session
+(`review_versions.reviewer`) of every standing head verdict whose commit is not
+yet contained in the canonical branch (failing closed if git cannot answer).
+
 Work also answers whether a project's local work record claims a linked
 worktree path or a local branch name for any `active`, `iceboxed`, or
 `delivered` todo (`removed` todos are terminal and own neither; structural
@@ -354,6 +369,9 @@ record changes lead to are the runner's (`project/instrukt/spec/domain/runner`).
   — retain local progress through outages, discuss and decide on a todo's
   issue, follow the live pull request and read its reviews, and follow
   reflected delivery evidence.
+- **Review conversation** — `project/instrukt/spec/feature/work/review-conversation`
+  — co-review a pull request with its independent reviewer, gate its final
+  approval on an involved owner and revise its verdict before delivery.
 - **Stamps** — `project/instrukt/spec/feature/work/stamps` — retain
   attributed evidence for approval, workflow and evaluation goals.
 - **Approvals** — `project/instrukt/spec/feature/work/approvals` —
