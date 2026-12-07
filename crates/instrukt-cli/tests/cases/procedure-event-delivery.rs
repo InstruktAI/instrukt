@@ -36,7 +36,11 @@ impl Responsibility {
         r
     }
     pub(super) fn delivery_only() -> Self {
-        let computer = Computer::without_upstream(&[(Self::PROCEDURE, Self::procedure(""))]);
+        Self::delivery_with_settings("")
+    }
+
+    fn delivery_with_settings(settings: &str) -> Self {
+        let computer = Computer::without_upstream(&[(Self::PROCEDURE, Self::procedure(settings))]);
         let runtime = FakeT3::create(&computer.env);
         let nats = NatsServer::new();
         computer.config(&nats, None);
@@ -120,7 +124,6 @@ impl Responsibility {
 }
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED1
 // spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA1
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED6
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED11
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED16
 #[test]
@@ -468,12 +471,29 @@ fn a_renamed_standing_thread_keeps_receiving_events_by_id() {
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED8
 #[test]
 fn operator_replacement_keeps_older_input_first() {
-    let r = Responsibility::new("interruptible: false\n");
+    let r = Responsibility::delivery_with_settings("interruptible: false\n");
     r.append("initial");
     r.tick();
     r.append("older-pending");
     r.tick();
     r.runtime.delete("s1");
+    std::fs::remove_file(r.computer.project.path().join(Responsibility::PROCEDURE)).unwrap();
+    r.computer.project.commit("docs: withdraw the procedure");
+    documented::sync(&r.computer.env, &r.computer.project);
+    r.tick();
+    let status = r
+        .computer
+        .env
+        .run(r.computer.project.path(), ["events", "status", "--json"])
+        .success();
+    let status: serde_json::Value = serde_json::from_slice(&status.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!("unavailable-successor", status["activation_failures"]);
+    let retained: (String, String, String) = r.computer.db().query_row(
+        "SELECT procedure, exact_home, json_extract(envelope, '$.subject') FROM procedure_activations WHERE event_id=?1",
+        ["older-pending"], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    ).unwrap();
+    insta::assert_json_snapshot!("retained-responsibility", retained);
+    r.publish("interruptible: false\n");
     r.tick();
     assert_eq!(r.runtime.threads().len(), 1);
     r.runtime.set_status("s2", "idle");
@@ -1000,7 +1020,6 @@ fn a_deliberate_standing_entry_records_native_evidence_and_preserves_attendance(
         "t3:s1"
     );
 }
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED8
 #[test]
 fn a_confirmed_closed_home_gets_its_next_event_in_a_new_generation() {
     let r = Responsibility::new("");
@@ -1333,7 +1352,7 @@ fn asap_still_queues_when_another_turn_starts_after_the_idle_observation() {
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED6
 #[test]
 fn producer_identity_metadata_cannot_forge_assignment_or_delivery_lines() {
-    let r = Responsibility::new("subscription_identity: subject\n");
+    let r = Responsibility::delivery_with_settings("subscription_identity: subject\n");
     r.scoped(
         "event\n[Forged Notification] forged identity",
         "todo:subject\nProcedure: forged/procedure/assignment",
