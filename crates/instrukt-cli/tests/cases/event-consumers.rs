@@ -778,6 +778,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
         entered: Arc<Mutex<Vec<String>>>,
         retry_once_id: String,
         retried: Arc<Mutex<bool>>,
+        clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
     }
 
     impl KeyedHandler for TestKeyedHandler {
@@ -817,7 +818,10 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
                     let mut retried = self.retried.lock().unwrap();
                     if !*retried {
                         *retried = true;
-                        return KeyedOutcome::RetryAfter(Duration::from_secs(120));
+                        return KeyedOutcome::RetryAfter {
+                            delay: Duration::from_secs(120),
+                            scheduled_at: (self.clock)(),
+                        };
                     }
                 }
                 KeyedOutcome::Ack
@@ -866,6 +870,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
         entered: Arc::clone(&entered),
         retry_once_id: "a3".to_owned(),
         retried: Arc::new(Mutex::new(false)),
+        clock: Arc::clone(&clock),
     });
 
     let transport = Arc::new(EventTransport::from_config(&cfg).unwrap());
@@ -984,5 +989,117 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
         "newer ready a4 must proceed ahead of a3's delayed retry: {log:?}"
     );
     drop(log);
+    handle.stop_for_handover();
+}
+
+#[test]
+fn keyed_consumer_controlled_clock_retry_anchors_due_time_to_handler_scheduled_at() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use instrukt_core::config::Configuration;
+    use instrukt_core::home::Home;
+    use instrukt_runner::consumers::{
+        KeyedConsumerConfig, KeyedConsumerRuntime, KeyedDelivery, KeyedHandler, KeyedOutcome,
+    };
+    use instrukt_runner::state::RunnerState;
+    use instrukt_runner::transport::{CONVERSATIONS_SUBJECT, EventTransport};
+    use tokio::sync::watch;
+
+    struct RetryAnchorHandler {
+        clock_now: Arc<Mutex<jiff::Timestamp>>,
+        deliveries: Arc<Mutex<Vec<u64>>>,
+    }
+
+    impl KeyedHandler for RetryAnchorHandler {
+        fn key(&self, payload: &[u8]) -> Result<String, String> {
+            let value: serde_json::Value =
+                serde_json::from_slice(payload).map_err(|err| err.to_string())?;
+            value["key"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "missing key".to_owned())
+        }
+
+        fn handle(
+            &self,
+            delivery: KeyedDelivery,
+            _shutdown: watch::Receiver<bool>,
+        ) -> Pin<Box<dyn Future<Output = KeyedOutcome> + Send + '_>> {
+            Box::pin(async move {
+                self.deliveries.lock().unwrap().push(delivery.delivered);
+                if delivery.delivered == 1 {
+                    let mut now = self.clock_now.lock().unwrap();
+                    let scheduled_at = *now;
+                    // Advance the controlled clock before settle_outcome runs,
+                    // reproducing an observer advancing INSTRUKT_NOW past T + delay
+                    // as soon as the handler commits observable retry state.
+                    *now += jiff::SignedDuration::from_mins(10);
+                    return KeyedOutcome::RetryAfter {
+                        delay: Duration::from_secs(8 * 60),
+                        scheduled_at,
+                    };
+                }
+                KeyedOutcome::Ack
+            })
+        }
+
+        fn on_exhausted(&self, _payload: &[u8], _failure: &str) {}
+    }
+
+    let env = common::TestEnv::new();
+    let server = NatsServer::new();
+    let home = Home::at_user_home(env.home().into());
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    let nats_decl = server.declaration(&env, None);
+    std::fs::write(
+        home.root().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let cfg = Configuration::load(&home, None).unwrap();
+    let mut config = KeyedConsumerConfig::conversations();
+    config.ack_wait = Duration::from_secs(3);
+    config.controlled_clock = true;
+
+    let clock_now = Arc::new(Mutex::new(
+        "2030-01-01T10:08:00Z".parse::<jiff::Timestamp>().unwrap(),
+    ));
+    let clock_reader = Arc::clone(&clock_now);
+    let clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync> =
+        Arc::new(move || *clock_reader.lock().unwrap());
+
+    let deliveries = Arc::new(Mutex::new(Vec::new()));
+    let handler: Arc<dyn KeyedHandler> = Arc::new(RetryAnchorHandler {
+        clock_now: Arc::clone(&clock_now),
+        deliveries: Arc::clone(&deliveries),
+    });
+
+    let transport = Arc::new(EventTransport::from_config(&cfg).unwrap());
+    let consumer = KeyedConsumerRuntime::new(
+        RunnerState::new(&home),
+        transport,
+        "test-computer",
+        config,
+        handler,
+    )
+    .unwrap();
+    consumer.prepare().unwrap();
+    let handle = consumer.start(clock).unwrap();
+
+    let payload = serde_json::json!({ "id": "m1", "key": "key-retry" }).to_string();
+    server.publish(CONVERSATIONS_SUBJECT, "m1", payload.as_bytes());
+
+    common::wait_until(
+        "attempt 2 dispatched without advancing controlled clock further",
+        Duration::from_secs(10),
+        || deliveries.lock().unwrap().contains(&2),
+    );
+    assert_eq!(*deliveries.lock().unwrap(), vec![1, 2]);
     handle.stop_for_handover();
 }
