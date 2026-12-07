@@ -9,9 +9,6 @@
       "UC-DR1": 5,
       "UC-DR2": 5
     },
-    "project/instrukt/spec/feature/runner/event-activation": {
-      "UC-EA2": 3
-    },
     "project/instrukt/spec/feature/runner/github-webhook-normalization": {
       "UC-GH4": 2,
       "UC-GH8": 2
