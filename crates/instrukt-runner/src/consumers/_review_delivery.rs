@@ -31,10 +31,13 @@ pub(crate) fn consumer(
     Ok(Consumer {
         name: REVIEW_DELIVERY_CONSUMER.into(),
         interest: Interest {
-            patterns: vec![TypePattern::parse("runner.review_decision_needed")?],
+            patterns: vec![
+                TypePattern::parse("runner.review_decision_needed")?,
+                TypePattern::parse("runner.review_input_received")?,
+            ],
             own_computer_only: true,
             external_on_reacting: false,
-            subject_kinds: vec![ReferenceKind::Commit],
+            subject_kinds: vec![ReferenceKind::Commit, ReferenceKind::PullRequest],
             home_kinds: vec![HomeKind::Project],
         },
         scopes: vec![EventScope::Local],
@@ -52,8 +55,72 @@ fn react(
         "runner.review_decision_needed" => {
             deliver_review_decision_needed(state, wakeup, event, now)
         }
+        "runner.review_input_received" => deliver_review_input_received(state, wakeup, event, now),
         other => Ok(json!({"ignored": other})),
     }
+}
+
+fn deliver_review_input_received(
+    state: &RunnerState,
+    wakeup: &tokio::sync::mpsc::Sender<()>,
+    event: &EventEnvelope,
+    now: Timestamp,
+) -> Result<Value, ReactionError> {
+    let project = required_str(event, "project", "review-input-received")?;
+    let pull_request = event
+        .data
+        .get("pull_request")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            failure(
+                "review-input-received",
+                &format!(
+                    "event `{}` missing u64 field `pull_request`",
+                    event.event_type
+                ),
+            )
+        })?;
+    let head = required_str(event, "head", "review-input-received")?;
+    let comment_key = required_str(event, "comment_key", "review-input-received")?;
+    let surface_kind = required_str(event, "surface_kind", "review-input-received")?;
+    let session_text = required_str(event, "target_session", "review-input-received")?;
+    let target = SessionRef::parse(session_text)
+        .map_err(|error| failure("review-input-received", &error))?;
+    let envelope = event
+        .encode()
+        .map_err(|error| failure("review-input-received", &error))?;
+    let source_at = event.time.timestamp().to_string();
+    let input_id = format!("review-input:{}", event.id);
+    let assignment = format!(
+        "Pull request #{pull_request} (head {head}) of project {project} received co-review input on {surface_kind} ({comment_key}). Read it with `instrukt review read --pull {pull_request} --comment {comment_key}`, then respond via `instrukt review reply` or revise the verdict if warranted."
+    );
+    state
+        .write::<_, StateError>(|tx| {
+            inputs::retain(
+                tx,
+                &target,
+                &Entry {
+                    id: &input_id,
+                    kind: InputKind::Event,
+                    assignment: Some(&assignment),
+                    source_at: Some(&source_at),
+                    arrived_at: now,
+                    intent: Intent::Asap,
+                    content: &envelope,
+                },
+            )
+        })
+        .map_err(|error| failure("review-input-received", &error))?;
+    signal_wakeup(wakeup);
+    tracing::info!(
+        event = "review_input_retained",
+        project,
+        pull_request,
+        head,
+        comment_key,
+        session = %target
+    );
+    Ok(json!({"delivered": 1}))
 }
 
 fn deliver_review_decision_needed(
@@ -237,5 +304,113 @@ mod tests {
             same_author_new_candidate.occurrence_id(),
             "deduplicated once per (project, commit, session)"
         );
+    }
+
+    #[test]
+    fn review_input_received_retains_coordinates_only_input_for_target_reviewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let now = at("2026-12-05T12:00:00Z");
+        let project = ProjectSlug::parse("demo").unwrap();
+        let head = sha('e');
+        let base = sha('b');
+        let session = SessionRef::parse("t3:reviewer-1").unwrap();
+
+        let event = Event::ReviewInputReceived {
+            project,
+            pull_request: 17,
+            head,
+            base,
+            todo: None,
+            comment_key: "pr_review_comment:99".into(),
+            surface_kind: "pr_review_comments".into(),
+            thread_key: "review:99".into(),
+            diff_path: Some("src/lib.rs".into()),
+            diff_line: Some(42),
+            target_session: session,
+        }
+        .envelope(&emission_context(now))
+        .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let outcome = react(&state, &tx, &event, now).unwrap();
+        assert_eq!(outcome, json!({"delivered": 1}));
+        assert!(rx.try_recv().is_ok());
+
+        let (kind, assignment): (String, Option<String>) = state
+            .read(|conn, path| {
+                conn.query_row(
+                    "SELECT kind, assignment FROM runtime_inputs WHERE session = 'reviewer-1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(state::sql(path))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(kind, InputKind::Event.name());
+        insta::assert_snapshot!(
+            assignment.unwrap(),
+            @"Pull request #17 (head eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee) of project demo received co-review input on pr_review_comments (pr_review_comment:99). Read it with `instrukt review read --pull 17 --comment pr_review_comment:99`, then respond via `instrukt review reply` or revise the verdict if warranted."
+        );
+    }
+
+    #[test]
+    fn review_input_and_successor_events_declare_pull_subject_related_session_and_occurrence_id() {
+        use crate::events::{EventRef, ReferenceKind};
+        let demo = ProjectSlug::parse("demo").unwrap();
+        let head = sha('e');
+        let base = sha('b');
+        let ctx = emission_context(at("2026-12-05T12:00:00Z"));
+
+        let received = Event::ReviewInputReceived {
+            project: demo.clone(),
+            pull_request: 17,
+            head: head.clone(),
+            base: base.clone(),
+            todo: None,
+            comment_key: "pr_review:5".into(),
+            surface_kind: "pr_reviews".into(),
+            thread_key: "pr:17".into(),
+            diff_path: None,
+            diff_line: None,
+            target_session: SessionRef::parse("t3:rev-1").unwrap(),
+        };
+        let rec_env = received.envelope(&ctx).unwrap();
+        assert_eq!(rec_env.event_type, Event::REVIEW_INPUT_RECEIVED);
+        assert_eq!(
+            rec_env.subject,
+            EventRef::new(ReferenceKind::PullRequest, "demo/17").unwrap()
+        );
+        assert_eq!(
+            rec_env.related,
+            vec![EventRef::new(ReferenceKind::Session, "t3:rev-1").unwrap()]
+        );
+
+        let successor = Event::ReviewSuccessorNeeded {
+            project: demo,
+            pull_request: 17,
+            head,
+            base,
+            todo: None,
+            comment_key: "pr_review:5".into(),
+            surface_kind: "pr_reviews".into(),
+            thread_key: "pr:17".into(),
+            diff_path: None,
+            diff_line: None,
+            original_session: SessionRef::parse("t3:rev-1").unwrap(),
+        };
+        let suc_env = successor.envelope(&ctx).unwrap();
+        assert_eq!(suc_env.event_type, Event::REVIEW_SUCCESSOR_NEEDED);
+        assert_eq!(
+            suc_env.subject,
+            EventRef::new(ReferenceKind::PullRequest, "demo/17").unwrap()
+        );
+        assert_eq!(
+            suc_env.related,
+            vec![EventRef::new(ReferenceKind::Session, "t3:rev-1").unwrap()]
+        );
+        assert_ne!(received.occurrence_id(), successor.occurrence_id());
     }
 }

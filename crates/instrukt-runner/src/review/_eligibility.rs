@@ -23,6 +23,7 @@ pub(crate) enum TrustedAuthor {
 pub(crate) struct Eligible {
     pub number: u64,
     pub head: CommitSha,
+    pub base: Option<CommitSha>,
     pub head_branch: String,
     pub base_branch: String,
     pub author: TrustedAuthor,
@@ -99,6 +100,9 @@ pub(crate) fn eligibility(
             .as_str()
             .and_then(|sha| CommitSha::parse(sha).ok())
             .ok_or(Ineligible::Unreadable)?,
+        base: pull["base"]["sha"]
+            .as_str()
+            .and_then(|sha| CommitSha::parse(sha).ok()),
         head_branch: text(&pull["head"]["ref"])?,
         base_branch: text(&pull["base"]["ref"])?,
         author,

@@ -114,6 +114,16 @@ impl Event {
             Self::ReviewDecisionNeeded {
                 project, commit, ..
             } => EventRef::new(ReferenceKind::Commit, &format!("{project}/{commit}"))?,
+            Self::ReviewInputReceived {
+                project,
+                pull_request,
+                ..
+            }
+            | Self::ReviewSuccessorNeeded {
+                project,
+                pull_request,
+                ..
+            } => review_subject(project, Some(*pull_request))?,
             Self::ProposalApproved {
                 project,
                 pull_request,
@@ -155,6 +165,19 @@ impl Event {
                 .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
         }
         if let Self::ReviewDecisionNeeded { session, .. } = self {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
+        }
+        if let Self::ReviewInputReceived {
+            target_session: session,
+            ..
+        }
+        | Self::ReviewSuccessorNeeded {
+            original_session: session,
+            ..
+        } = self
+        {
             producer
                 .related
                 .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);

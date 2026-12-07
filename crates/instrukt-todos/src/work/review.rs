@@ -702,6 +702,37 @@ impl ReviewWork {
     }
 }
 
+struct ReviewCoreviewHandover {
+    home: Home,
+    project: ProjectSlug,
+    pending_surfaces: Vec<_coreview::PendingCoreviewSurface>,
+}
+
+impl instrukt_runner::interfaces::CoreviewHandover for ReviewCoreviewHandover {
+    fn confirm(
+        self: Box<Self>,
+        confirmed: &[instrukt_runner::interfaces::ConfirmedCoreviewWake],
+    ) -> Result<(), String> {
+        let set: BTreeSet<(u64, String, String)> = confirmed
+            .iter()
+            .map(|c| {
+                (
+                    c.pull_request,
+                    c.surface_kind.clone(),
+                    c.comment_key.clone(),
+                )
+            })
+            .collect();
+        _coreview::confirm_coreview_handovers(
+            &self.home,
+            &self.project,
+            &self.pending_surfaces,
+            &set,
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
 impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
     fn readiness(
         &self,
@@ -738,13 +769,96 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         super::_proposals::open(&self.access, proposal, clock)
     }
 
+    fn observe_coreview(
+        &self,
+        project: &instrukt_runner::interfaces::ProjectRef,
+        pulls: &[instrukt_runner::interfaces::CoreviewObservedPull],
+        now: Timestamp,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<instrukt_runner::interfaces::CoreviewPass, String> {
+        let review_project = self::project(project.slug.clone(), &project.root);
+        let mut observed = Vec::new();
+        for pull in pulls {
+            let held = evidence(&self.home, &project.slug, &pull.head)
+                .map_err(|error| error.to_string())?;
+            let current = held.current();
+            let base = pull
+                .base
+                .clone()
+                .or_else(|| current.map(|version| version.base.clone()));
+            let Some(base) = base else {
+                continue;
+            };
+            let target_reviewer = current
+                .map(|version| version.reviewer.clone())
+                .or_else(|| pull.target_reviewer.clone());
+            observed.push(_coreview::ObservedPull {
+                pull_number: pull.pull_request,
+                head: pull.head.clone(),
+                base,
+                todo_id: None,
+                todo_slug: None,
+                target_reviewer,
+            });
+        }
+        let result = _coreview::observe_pull_coreview_for_project(
+            &self.home,
+            &review_project,
+            &self.access,
+            &observed,
+            now,
+            clock,
+        )
+        .map_err(|error| error.to_string())?;
+        let wakes = result
+            .wakes
+            .into_iter()
+            .map(|wake| instrukt_runner::interfaces::PendingCoreviewWake {
+                pull_request: wake.pull_request,
+                head: wake.head,
+                base: wake.base,
+                todo_slug: wake.todo_slug,
+                comment_key: wake.comment_key,
+                surface_kind: wake.surface_kind,
+                thread_key: wake.thread_key,
+                diff_path: wake.diff_path,
+                diff_line: wake.diff_line,
+                target_reviewer: wake.target_reviewer,
+            })
+            .collect();
+        Ok(instrukt_runner::interfaces::CoreviewPass {
+            wakes,
+            handover: Box::new(ReviewCoreviewHandover {
+                home: self.home.clone(),
+                project: project.slug.clone(),
+                pending_surfaces: result.pending_surfaces,
+            }),
+        })
+    }
+
     fn approved_head(
         &self,
         project: &ProjectSlug,
+        pull_request: u64,
         head: &CommitSha,
+        owner_approval_required: bool,
     ) -> Result<Option<CommitSha>, String> {
         let held = evidence(&self.home, project, head).map_err(|error| error.to_string())?;
-        Ok(approving(&held).map(|version| version.base.clone()))
+        let Some(version) = approving(&held) else {
+            return Ok(None);
+        };
+        if _coreview_store::head_lacks_owner_approval(
+            &self.home,
+            project,
+            pull_request,
+            head,
+            owner_approval_required,
+        )
+        .map_err(|error| error.to_string())?
+        {
+            return Ok(None);
+        }
+        Ok(Some(version.base.clone()))
     }
 
     fn identities(&self) -> Result<instrukt_runner::interfaces::ReviewIdentities, String> {

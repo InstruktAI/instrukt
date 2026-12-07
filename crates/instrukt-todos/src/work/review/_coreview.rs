@@ -284,6 +284,32 @@ fn fetch_pull_meta(gh: &GitHub, pull_request: u64) -> Result<PullMeta, ReviewErr
     })
 }
 
+/// Fetches `(head, base)` for an open pull request; returns `Ok(None)` if the
+/// pull request is closed or merged.
+pub(crate) fn fetch_open_pull_commits(
+    gh: &GitHub,
+    pull_request: u64,
+) -> Result<Option<(CommitSha, CommitSha)>, ReviewError> {
+    let path = format!("/pulls/{pull_request}");
+    let value = gh.read(&path).map_err(|err| refused(err.to_string()))?;
+    if value["state"].as_str() != Some("open") {
+        return Ok(None);
+    }
+    let Some(head) = value["head"]["sha"]
+        .as_str()
+        .and_then(|s| CommitSha::parse(s).ok())
+    else {
+        return Ok(None);
+    };
+    let Some(base) = value["base"]["sha"]
+        .as_str()
+        .and_then(|s| CommitSha::parse(s).ok())
+    else {
+        return Ok(None);
+    };
+    Ok(Some((head, base)))
+}
+
 fn decode_surface_item(
     surface_kind: &'static str,
     pull_request: u64,
@@ -569,7 +595,7 @@ pub fn observe_pull_coreview_for_project(
         .configured_app_logins()
         .map_err(|err| refused(err.to_string()))?;
     let gh = access
-        .record_client(repository, clock)
+        .review_observe_client(repository, clock)
         .map_err(|err| refused(err.to_string()))?;
     observe_pull_coreview(&CoreviewObserveRequest {
         home,
