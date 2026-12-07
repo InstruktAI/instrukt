@@ -186,23 +186,27 @@ instrukt computes from its parents or it is not covered by reproduction.
 <!-- planned:github-pr-coreview -->
 ### A revised or owner-gated head
 
-While the canonical branch does not contain a commit whose current verdict a
-revision turned into a change request
-(`project/instrukt/spec/feature/work/review-conversation`, Revision of the
-verdict), no candidate that adds that commit is promoted, whatever else in
-Review coverage of a candidate covers it, until the candidate contains a later
-head that contains the commit and was approved after the revision. This holds
-also when the candidate's result was already reported complete or its derived
-approval already shows on GitHub: the integrator is told once that the candidate
-is held and for which commit. The revision's findings reach the commit's author
-as its verdict's owner publishes them, and a todo's work returns to address them
-under `project/instrukt/spec/feature/workflow/delivery-cycle`.
+A commit the canonical branch does not contain is held back while either of
+these stands
+(`project/instrukt/spec/feature/work/review-conversation`):
 
-A head that `review-conversation` reports owner-gated is an approved head only
-once an owner approved it, or the reviewer carried an owner's approval to it
-(`review-conversation`, Owner gate). A commit that reaches a candidate through
-no pull request is never owner-gated, and the owner-review setting changes
-nothing else in this gate.
+| Cause | Released when the candidate contains |
+| --- | --- |
+| Its current verdict is a change request a revision recorded (Revision of the verdict). | A later head that contains the commit and was approved after the revision. |
+| A pull request that adds it is owner-gated (Owner gate). | A head of that pull request that contains the commit and that an owner approved, or to which the reviewer carried an owner's approval. |
+
+No candidate that adds a held-back commit is promoted, whatever else in Review
+coverage of a candidate covers it, an exemption or a review of the candidate
+included. This holds also when the candidate's result was already reported
+complete or its derived approval already shows on GitHub. The integrator is
+told once that the candidate is held, for which commit and for which cause.
+Neither cause asks the commit's author to decide or starts a review of the
+candidate: a revision's findings reach the author as its verdict's owner
+publishes them, and a todo's work returns to address them under
+`project/instrukt/spec/feature/workflow/delivery-cycle`; an owner-gated commit
+waits for an owner. A commit that reaches a candidate through no pull request is
+never owner-gated, and the owner-review setting changes nothing else in this
+gate.
 <!-- /planned:github-pr-coreview -->
 
 ### Canonical-branch guard

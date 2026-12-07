@@ -58,11 +58,10 @@ The reviewer answers each piece where it was written, as the reviewer bot. It
 records a new version of the commit's verdict only when its report or its
 verdict changes, as when it adopts a point as a finding; an answer, an
 explanation or a point it rejects is a reply and records nothing. How it judges
-input, whose product or intent decision it accepts as decided, and when it asks
-an owner a question are its review procedure's
-(`sdlc/procedure/lifecycle/review`). On a todo's pull request a product or
-intent decision it accepts reaches the todo's orchestrator, which owns the
-todo's intent.
+input, whose product or intent decision it accepts as decided, how such a
+decision on a todo's pull request reaches the todo's orchestrator, and when it
+asks an owner a question are its review procedure's
+(`sdlc/procedure/lifecycle/review`).
 
 ### Owner gate
 
@@ -71,7 +70,8 @@ instrukt) defines them. An owner is involved in a pull request once the reviewer
 asks them a question on it, or once their own input on it reaches the reviewer.
 
 From then until its commit reaches the canonical branch, the pull request is
-owner-gated: no head of it is approved until an owner approves that head there.
+owner-gated: no head of it is approved until an owner approves that head there,
+or the reviewer carries an owner's approval to it.
 A pull request no owner answers stays held. The reviewer's verdict stays its
 own and stays required: an owner's approval adds to it and never replaces it. A
 collaborator who is not an owner co-reviews and releases nothing. A pull request
@@ -85,8 +85,9 @@ in. The reviewer may carry an owner's approval to a later head only when that
 head does nothing but address what the owner agreed; the carried approval keeps
 its original owner's attribution.
 
-Until an owner-gated head is approved by an owner, it does not carry instrukt's
-approving review status on GitHub; the reviewer's own review of it still shows
+Until an owner-gated head holds an owner's approval, given on it or carried to
+it, it does not carry instrukt's approving review status on GitHub; the
+reviewer's own review of it still shows
 its verdict. What an owner-gated head holds back from the canonical branch
 belongs to `project/instrukt/spec/feature/workflow/integration-gate`.
 
@@ -117,16 +118,13 @@ address them belongs to `project/instrukt/spec/feature/workflow/delivery-cycle`;
 what a current change-requesting verdict holds back belongs to
 `integration-gate`.
 
-A revision is made, in this order, by:
-
-1. the reviewer that recorded the current verdict, woken in its own thread,
-   which is kept while the commit is not on the canonical branch
-   (`project/instrukt/spec/feature/runner/thread-retention`);
-2. when that thread is gone, a successor reviewer that first reads the
-   original's reports, and its transcript where one can be read, and continues
-   from them;
-3. when nothing of the original can be read, a full new review of the commit,
-   never a revision without the original's reasoning.
+Co-review that reaches the reviewer of a reviewed commit wakes the reviewer that
+recorded its current verdict, in its own thread, which is kept while the commit
+is not on the canonical branch
+(`project/instrukt/spec/feature/runner/thread-retention`). When that thread is
+gone, a successor reviewer of the commit is started instead. What a successor
+reads of the original before it revises, and when it reviews the commit afresh
+instead, are its review procedure's (`sdlc/procedure/lifecycle/review`).
 
 Which version of a verdict is current and which revisions are admitted belong
 to the verdict's owner: for a pull request under automatic review,
@@ -164,7 +162,7 @@ Then it answers with its evidence and the commit's verdict keeps its current ver
 ```gherkin
 Given a developer owns their project's repository and a pull request is reviewed by instrukt's independent reviewer
 When the developer co-reviews the pull request, or the reviewer asks them a question on it
-Then no head of the pull request is approved until the developer or another owner approves it there
+Then no head of the pull request is approved until the developer or another owner approves it there, or the reviewer carries an owner's approval to it
 And it stays held while no owner answers
 But a pull request no owner is involved in is approved by its reviewer alone
 ```
@@ -174,7 +172,7 @@ But a pull request no owner is involved in is approved by its reviewer alone
 ```gherkin
 Given a developer owns their project's repository and turns on the project's owner-review setting
 When a pull request of the project is reviewed and its reviewer approves it
-Then that head is not approved until the developer or another owner approves it there
+Then that head is not approved until the developer or another owner approves it there, or the reviewer carries an owner's approval to it
 But when the reviewer requests changes
 Then the setting changes nothing about that round
 ```

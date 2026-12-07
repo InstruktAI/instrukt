@@ -456,8 +456,7 @@ there. A bot account receives no reply.
 Input that reaches no agent changes no todo record. Input that addresses a pull
 request's independent reviewer reaches no todo agent; which of it reaches the
 reviewer, and what follows, is
-`project/instrukt/spec/feature/work/review-conversation`'s, and it changes a
-todo's record only through that reviewer's own verdict. Code posts each fixed
+`project/instrukt/spec/feature/work/review-conversation`'s. Code posts each fixed
 reply as the project App from local `work`, `workflow` and `runner` state alone
 (no outside lookup), and no model reads the input it answers. The held reply
 says the todo is on hold, with its recorded reason, and that removing the
