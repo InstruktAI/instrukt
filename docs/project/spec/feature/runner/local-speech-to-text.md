@@ -82,10 +82,13 @@ and ownership).
 
 ### Withdrawal
 
-When the last declared connector is gone, read completely, and installation's
-own entry is in place, the next unfiltered `install` withdraws the owned unit.
-The model, the server program and the `llm.transcription` entry stay, so a
-connector declared again reuses them.
+When the last declared connector is gone, read completely, and no operator
+declaration of `llm.transcription` is in place, the next unfiltered `install`
+withdraws the owned unit. The model, the server program and installation's
+`llm.transcription` entry stay, so a connector declared again reuses them.
+While an operator declaration is in place the owned unit keeps running, even
+after the last connector goes; once the declaration is removed, the next
+install keeps the service again or withdraws it, as the connectors decide.
 
 ## Use cases
 
