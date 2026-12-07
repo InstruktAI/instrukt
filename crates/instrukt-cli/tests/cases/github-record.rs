@@ -656,7 +656,6 @@ fn exited_within(
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR2
-// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
 fn a_delivered_todo_shows_its_intent_artifacts_decisions_and_commit_on_github() {
     let crew = workflow::Crew::new();
