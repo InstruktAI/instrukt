@@ -713,17 +713,7 @@ pub(crate) fn observe_pull_coreview(
     if pulls.is_empty() {
         return Ok(out);
     }
-    let canonical = match project_repo.canonical() {
-        Ok(canonical) => Some(canonical),
-        Err(error) => {
-            tracing::warn!(
-                event = "coreview_observe_canonical_unavailable",
-                project = %project,
-                error = %error
-            );
-            None
-        }
-    };
+    let canonical = project_repo.canonical()?;
     let validators = RequestValidators::for_home(home);
 
     let mut role_cache: BTreeMap<String, CollaboratorRole> = BTreeMap::new();
@@ -737,32 +727,10 @@ pub(crate) fn observe_pull_coreview(
     let mut validator_updates: BTreeMap<String, Option<String>> = BTreeMap::new();
 
     for pull in pulls {
-        if let Some(canonical) = canonical.as_deref() {
-            match project_repo.holds(&pull.head) {
-                Ok(true) => match project_repo.contains(pull.head.as_str(), canonical) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            event = "coreview_observe_ancestry_failed",
-                            project = %project,
-                            pull = pull.pull_number,
-                            head = %pull.head,
-                            error = %error
-                        );
-                    }
-                },
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        event = "coreview_observe_ancestry_failed",
-                        project = %project,
-                        pull = pull.pull_number,
-                        head = %pull.head,
-                        error = %error
-                    );
-                }
-            }
+        if project_repo.holds(&pull.head)?
+            && project_repo.contains(pull.head.as_str(), &canonical)?
+        {
+            continue;
         }
         heads_to_record.push(PullHeadRecord {
             pull_request: pull.pull_number,
