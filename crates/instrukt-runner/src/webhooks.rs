@@ -431,6 +431,11 @@ struct HttpReply {
     headers: Vec<(&'static str, &'static str)>,
 }
 
+pub(crate) const SIGN_IN_RETURN_PREFIX: &str = "/hooks/inbound/sign-in/";
+pub(crate) const SIGN_IN_METHOD_NOT_ALLOWED_BODY: &str = "GET required\n";
+pub(crate) const SIGN_IN_CACHE_CONTROL: &str = "no-store";
+pub(crate) const SIGN_IN_REFERRER_POLICY: &str = "no-referrer";
+
 impl HttpReply {
     fn plain(status: u16, body: String) -> Self {
         Self {
@@ -446,8 +451,8 @@ impl HttpReply {
             body: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sign-in return received</title></head><body><p>Sign-in return received. You can return to your conversation.</p></body></html>\n".into(),
             headers: vec![
                 ("Content-Type", "text/html; charset=utf-8"),
-                ("Cache-Control", "no-store"),
-                ("Referrer-Policy", "no-referrer"),
+                ("Cache-Control", SIGN_IN_CACHE_CONTROL),
+                ("Referrer-Policy", SIGN_IN_REFERRER_POLICY),
             ],
         }
     }
@@ -461,7 +466,7 @@ fn is_hex_128(text: &str) -> bool {
 
 fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
     let url = request.url();
-    if url.starts_with("/hooks/inbound/sign-in/") {
+    if url.starts_with(SIGN_IN_RETURN_PREFIX) {
         let mut reply = receive_sign_in(home, request);
         // Every reply on the sign-in return path carries no-store & no-referrer,
         // including 4xx/5xx error replies, because the request URL may carry `code`/`state`.
@@ -470,14 +475,16 @@ fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timesta
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("Cache-Control"))
         {
-            reply.headers.push(("Cache-Control", "no-store"));
+            reply.headers.push(("Cache-Control", SIGN_IN_CACHE_CONTROL));
         }
         if !reply
             .headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("Referrer-Policy"))
         {
-            reply.headers.push(("Referrer-Policy", "no-referrer"));
+            reply
+                .headers
+                .push(("Referrer-Policy", SIGN_IN_REFERRER_POLICY));
         }
         return reply;
     }
@@ -489,7 +496,7 @@ fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timesta
 /// Never logs query parameters, state, code, or tokens.
 fn receive_sign_in(home: &Home, request: &Request) -> HttpReply {
     if request.method() != &Method::Get {
-        return HttpReply::plain(405, "GET required\n".into());
+        return HttpReply::plain(405, SIGN_IN_METHOD_NOT_ALLOWED_BODY.into());
     }
     let raw_url = request.url();
     if raw_url.len() > MAX_SIGN_IN_URL_BYTES {
@@ -499,7 +506,7 @@ fn receive_sign_in(home: &Home, request: &Request) -> HttpReply {
         Some((path, query)) => (path, Some(query)),
         None => (raw_url, None),
     };
-    let Some(return_id) = path.strip_prefix("/hooks/inbound/sign-in/") else {
+    let Some(return_id) = path.strip_prefix(SIGN_IN_RETURN_PREFIX) else {
         return HttpReply::plain(404, "endpoint absent\n".into());
     };
     if !is_hex_128(return_id) {

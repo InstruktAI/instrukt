@@ -85,6 +85,38 @@ impl Receiver {
         panic!("could not reserve a loopback port after ten bind collisions");
     }
 
+    pub fn start_sign_in_only_ingress(
+        env: &crate::common::TestEnv,
+        machine: &str,
+        reactions: &str,
+    ) -> Self {
+        let global = env.instrukt_home().join("instrukt.yaml");
+        let base = std::fs::read_to_string(&global).unwrap();
+        for _ in 0..10 {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let ingress_line = format!(
+                "ingress: {{computer: '{machine}', reactions: '{reactions}', port: {port}, url: 'http://127.0.0.1:{port}'}}\n"
+            );
+            std::fs::write(&global, format!("{base}{ingress_line}")).unwrap();
+            drop(listener);
+            match Self::spawn_env(env, port) {
+                Ok(receiver) => return receiver,
+                Err(detail) if detail.contains("Address already in use") => continue,
+                Err(detail) => panic!("receiver did not start: {detail}"),
+            }
+        }
+        panic!("could not reserve a loopback port after ten bind collisions");
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
