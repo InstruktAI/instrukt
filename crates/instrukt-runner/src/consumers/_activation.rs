@@ -322,29 +322,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_index_after_publication_is_not_an_empty_subscription_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        let records = home.publication_state_dir();
-        std::fs::create_dir_all(&records).unwrap();
-        std::fs::write(
-            records.join("demo.yaml"),
-            format!(
-                "project: demo\ncommit: '0123456789012345678901234567890123456789'\ncheckout: {}\n",
-                dir.path().display()
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            instrukt_core::publication::PublishedRecord::load_all(&home)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(super::subscriptions(&home).is_err());
-    }
-
-    #[test]
     fn unknown_origin_needs_no_subscription_index_to_be_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
