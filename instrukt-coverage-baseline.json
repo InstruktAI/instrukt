@@ -82,7 +82,6 @@
       "UC-GR6": 2
     },
     "project/instrukt/spec/feature/work/todos": {
-      "UC-TD2": 2,
       "UC-TD8": 2
     },
     "project/instrukt/spec/feature/workflow/delivery-cycle": {
