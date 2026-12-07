@@ -221,7 +221,7 @@ Given an adopted project repository with a compress-everything domain holding a 
 And an agent working on a non-todo ad-hoc branch writing pending documentation ahead for a todo
 When the agent stages a brand-new pending snippet carrying `delivered_by` for that todo without a compressed unit and a `planned-change` block on the live snippet with its current compressed unit unchanged, and runs `instrukt repo commit --todo <slug>`
 Then the documentation gate evaluates the staged index under the current contract lens and the commit succeeds carrying the todo attribution trailer
-When the agent stages a compressed unit for that pending snippet or renews the live snippet's unit to the todo's delivered digest on the ad-hoc branch and runs `instrukt repo commit --todo <slug>`
+When the agent stages a compressed unit for that pending snippet and renews the live snippet's unit to the todo's delivered digest on the ad-hoc branch and runs `instrukt repo commit --todo <slug>`
 Then nothing is committed and the documentation gate reports the pending snippet's unit as orphaned and the live snippet's unit as stale
 ```
 <!-- /planned:fix-written-ahead-pending-snippet-unit-gate -->
