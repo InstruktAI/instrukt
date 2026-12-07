@@ -35,7 +35,11 @@ commit. Intelligence owns all activity routing in clear prose
 - **Integration candidate:** an exact published commit SHA on `<slug>/work` carrying an independent reviewer's `build_review` `approve` stamp bound to that exact SHA and current `review-findings` report, and a current verification disposition for that SHA that admits handoff, handed to `integrate` via `--finalize-ready`.
 
 - **Review coverage:** whether every commit the active candidate adds to the canonical branch, whichever parent brought it in, is part of an independently approved head, a merge or documentation fold reproduced mechanically, a reproduced revert of a failing delivery, a reproduced rendering of the repository's agent material, or exempted by its author. The active candidate is the integration branch's head while the canonical branch does not contain it (`project/instrukt/spec/feature/workflow/integration-gate`).
+<!-- planned-change:github-pr-coreview -->
 - **Held candidate:** an active candidate with a commit that is not covered; what follows for it is `project/instrukt/spec/feature/workflow/integration-gate`'s (Review coverage of a candidate).
+<!-- change:github-pr-coreview -->
+- **Held candidate:** an active candidate with a commit that is not covered, or a commit held back by a revised change-requesting verdict or an unsatisfied pull-request owner gate; what follows for it is `project/instrukt/spec/feature/workflow/integration-gate`'s (Review coverage of a candidate; A revised or owner-gated head).
+<!-- /planned-change:github-pr-coreview -->
 
 - **Worktree standing:** whether a todo's worktree on a computer is delivered, idle or under way, derived from the todo's record and the repository.
 

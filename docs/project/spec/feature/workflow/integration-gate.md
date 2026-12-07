@@ -74,12 +74,21 @@ answer on the candidate commit
 evidence) and from the review status the commit carries. The first row that
 applies decides.
 
+<!-- planned-change:github-pr-coreview -->
 | Work's answer on the candidate commit, and its review status | The candidate's result |
 | --- | --- |
 | The commit's current verdict with work is needs work | `failure`, whatever review status the commit still carries. |
 | The commit carries no review status | Pending. |
 | The review status is a failure | `failure`. |
 | Anything else | The CI result. |
+<!-- change:github-pr-coreview -->
+| Work's answer on the candidate commit, and its review status | The candidate's result |
+| --- | --- |
+| The commit's current verdict with work is needs work, or the candidate is held by a revised change request | `failure`, whatever review status the commit still carries. |
+| The candidate is held by an owner gate, or the commit carries no review status or a `pending` review status | Pending. |
+| The review status is a failure | `failure`. |
+| The review status is `success` | The CI result. |
+<!-- /planned-change:github-pr-coreview -->
 
 <!-- planned-change:github-pr-coreview -->
 A status the reviewer bot published for an earlier version of the verdict

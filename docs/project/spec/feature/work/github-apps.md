@@ -199,13 +199,32 @@ an exemption is not.
 | `instrukt review exempt --commit <sha> --basis <text>` | Records an exemption for a commit the canonical branch does not contain yet. |
 | `instrukt review show <sha>` | What this computer holds for the commit: its head verdict with its versions and with whether it stands here, was handed off by an export or was set aside by an import; its exemption and its derived approval, or a derived approval the tick withdrew with the commit found uncovered; each of these with its pinned base and where it was recorded; every publication with its state and the cause of an outstanding or refused one; and a verdict recognised as already published where this computer holds none. |
 | `instrukt review export --to <file>` | Hands the project's review evidence that stands on this computer off into one file (Evidence when the serving computer changes). |
+<!-- planned-change:github-pr-coreview -->
 | `instrukt review import <file> [--standing imported\|held]` | Takes in an export (Evidence when the serving computer changes). |
+<!-- change:github-pr-coreview -->
+| `instrukt review import <file> [--standing imported\|held]` | Takes in an export (Evidence when the serving computer changes). |
+| `instrukt review read --pull <number> [--comment <comment-key>]` | Live-reads admitted co-review input on a pull request (one addressed item or all pending co-review inputs) through work's forge boundary, enforcing writer/edit-history, bot-exclusion, HTML-comment-stripping and context-screening admission without writing state (`project/instrukt/spec/feature/work/review-conversation`). |
+| `instrukt review reply --pull <number> --comment <comment-key> --body <text> [--ask-owner]` | Posts the reviewer's reply in-thread as the reviewer App (`Operation::Review`, never human credentials) without recording a verdict version; `--ask-owner` records an `owner_asked` hold in `review_gates` (`project/instrukt/spec/feature/work/review-conversation`). |
+| `instrukt review owner-approve --pull <number> --head <sha> (--comment <comment-key> \| --carry-from <prior-head>)` | Records an owner's verbal approval on their own pull request (live-verified on GitHub as owner-only non-bot by the pull request's author) or carries an existing owner approval from `<prior-head>` to `<sha>` while the calling independent reviewer holds a current approving verdict on `<sha>`, keeping the original owner's attribution (`review_owner_approvals`). |
+<!-- /planned-change:github-pr-coreview -->
 
+<!-- planned-change:github-pr-coreview -->
 The first verdict admitted for a commit settles its review. A later version
 exists only as a revision: the session that recorded the current version
 judges its own findings again, as when the author disputes them with evidence
 and no new commit. The latest version is current and earlier ones are kept as
 history.
+<!-- change:github-pr-coreview -->
+The first verdict admitted for a commit settles its review. A later version
+exists only as a revision — when the reviewer judges its own findings again (as
+in an author dispute with no new commit) or when pull-request co-review changes
+its report or verdict while the canonical branch does not contain the commit
+(`project/instrukt/spec/feature/work/review-conversation`). Answers,
+explanations and rejected co-review points use `instrukt review reply` and
+record no new version; an identical revision carrying the same verdict and
+report digest as the current version is refused. The latest version is current
+and earlier ones are kept as history.
+<!-- /planned-change:github-pr-coreview -->
 
 A head verdict's versions are numbered from one in the order they are
 recorded, and `instrukt review show` names each by its number.
@@ -235,7 +254,11 @@ admission. Recording needs no opt-in; publication does (Verdict publication).
 | Reviewer | The calling session resolves to a native session and records its own verdict directly. |
 | Range | The first verdict pins the request's recorded base, or the head's merge base with the canonical branch. Revisions keep that pinned base. `--base` accepts the pinned base or an ancestor. A pinned base outside the canonical branch is recorded as non-covering. |
 | Independence | The reviewing session must differ from every authoring session named by a `Session:` trailer in the pinned range. The refusal lists matching commits. |
+<!-- planned-change:github-pr-coreview -->
 | Settlement | The first verdict establishes the settlement. The same reviewing session may revise a verdict that stands locally. A different reviewer or a locally handed-off settlement is refused. |
+<!-- change:github-pr-coreview -->
+| Settlement | The first verdict establishes the settlement. A locally handed-off settlement, a revision of a commit already contained in the canonical branch, or a no-op revision matching the current verdict and report digest is refused. While the canonical branch does not contain the commit, the session that recorded the current version may revise it; another independent reviewing session may revise it only when the runner's session-presence check confirms the prior recording session is `NotHeld` (absent, archived or misplaced), failing closed on `Held` or `CannotSay` (`project/instrukt/spec/feature/work/review-conversation`, Revision of the verdict). |
+<!-- /planned-change:github-pr-coreview -->
 | Report | A non-empty report is retained whole with its digest. |
 
 A first verdict can record the number of the request already associated with
@@ -282,8 +305,18 @@ each tick before anything of the approval is written
 | A commit not covered | Is withdrawn. The tick records the withdrawal with the commit found uncovered, and the candidate carries no verdict. |
 | Nothing, the repository being unable to answer | Stays recorded and unpublished in that tick. |
 
+<!-- planned-change:github-pr-coreview -->
 A derived approval that GitHub shows as the commit's status is withdrawn by
 nothing.
+<!-- change:github-pr-coreview -->
+A derived approval that GitHub shows as the commit's status is withdrawn only
+when workflow finds the candidate held by a revised change-requesting verdict
+or an unsatisfied pull-request owner gate
+(`project/instrukt/spec/feature/workflow/integration-gate`, A revised or
+owner-gated head); work then records the withdrawal and publishes the matching
+`failure` (for a revised change request) or `pending` (for an owner gate)
+`instrukt/review` status over the earlier `success` status.
+<!-- /planned-change:github-pr-coreview -->
 
 ### Verdict publication
 
@@ -354,6 +387,22 @@ whose latest already shows the current verdict is not written again, so a
 publication repeated after an interruption leaves no duplicate. What GitHub
 shows is recognised by the reviewer bot's verified identity. Nothing is
 reviewed again to complete a publication.
+
+<!-- planned:github-pr-coreview -->
+When an approved head belongs to an owner-gated pull request
+(`project/instrukt/spec/feature/work/review-conversation`, Owner gate and
+Owner-review setting) and holds no owner approval in `review_owner_approvals`
+(direct or carried), work still publishes the reviewer bot's pull-request
+review showing its verdict, but withholds `success` on the commit's
+`instrukt/review` status by publishing `pending` (naming the owner-approval
+hold) — including over a `success` status published earlier before an owner
+became involved. Once an owner approves that head or the reviewer carries an
+owner's approval to it, the next publication pass publishes `success`.
+Likewise, when a candidate's derived approval is withdrawn for a revised change
+request or an unsatisfied owner gate, work publishes `failure` or `pending`
+respectively on `instrukt/review` for the candidate commit over the earlier
+`success` status.
+<!-- /planned:github-pr-coreview -->
 
 Which commits are published follows from the evidence held, not from what the
 runner observes: a commit that heads no pull request any more still receives
@@ -463,7 +512,13 @@ or runtime I/O), and readers take no lock
 | --- | --- |
 | `review_settlements`, `review_versions` | Head verdicts recorded on or imported to this computer, each with its versions, reports, moments, and standing (`stands`, `handed_off`, or `set_aside`). |
 | `review_exemptions` | Per-commit exemptions recorded by `instrukt review exempt` or `instrukt repo commit`. |
+<!-- planned-change:github-pr-coreview -->
 | `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
+<!-- change:github-pr-coreview -->
+| `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
+| `review_gates`, `review_owner_approvals` | Authoritative pull-request owner-gate holds (`owner_asked` / `owner_involved`) and owner approvals (native review, verbal approval on owner's own PR, or reviewer-carried approval), exported and imported with review evidence (`project/instrukt/spec/feature/work/state-database`). |
+| `review_pull_heads`, `review_input_cursors` | External bookkeeping mapping observed pull-request heads and monotonic co-review surface cursors (not exported; rebuilt on conditional cold re-read). |
+<!-- /planned-change:github-pr-coreview -->
 
 No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
 exist. Conditional ETag validators for GitHub publication and recognition reads

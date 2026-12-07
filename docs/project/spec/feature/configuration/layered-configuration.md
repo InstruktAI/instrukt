@@ -140,6 +140,30 @@ that computer; its other capabilities are unaffected. The readiness findings nee
 GitHub; while GitHub cannot be asked, admission waits and retries rather than
 refusing or admitting.
 
+<!-- planned:github-pr-coreview -->
+### Owner-review setting
+
+`review.owner_approval` is a boolean allowed in the project layer only and
+defaults off (`false`). On, every pull request covered by
+`project/instrukt/spec/feature/work/review-conversation` (both todo pull
+requests and pull requests under automatic review) is owner-gated from its
+first review, requiring a project owner's approval (given on that head or
+carried by the independent reviewer) before that head carries instrukt's
+approving review status or reaches the canonical branch
+(`project/instrukt/spec/feature/workflow/integration-gate`).
+
+The key lives under the forge-agnostic `review:` map beside `review.automatic`
+(never under `github:`), is independent of both `review.automatic` and
+`modules.todos`, introduces no extra readiness findings of its own, and is
+admitted as an optional project-layer key under the current project
+`schema_version` (`sdlc/policy/backward-compatibility-hygiene`, read through
+`Configuration::review_owner_approval`). A global value or non-boolean value is
+a validation finding at `review.owner_approval`: `config patch` refuses it and
+`config validate` reports it without changing anything. The setting governs
+final pull-request approval only: preparation reviews, change-requesting rounds
+and commits outside a pull request are unaffected.
+<!-- /planned:github-pr-coreview -->
+
 ### Regenerable output declaration
 
 `regenerable` is a list of paths allowed in the project layer only; absent or
@@ -326,8 +350,15 @@ layer or company home never decides or overrides a machine's release channel
 | `github.approvers` (GitHub logins) | project only | work |
 | `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
+<!-- planned-change:github-pr-coreview -->
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+<!-- change:github-pr-coreview -->
+| `review.automatic` (boolean, default `false`) | project only | runner automatic pull-request review and integration gate |
+| `review.owner_approval` (boolean, default `false`; independent of `review.automatic` and `modules.todos`) | project only | work review conversation and workflow integration gate (`project/instrukt/spec/feature/work/review-conversation`) |
+| `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+| `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+<!-- /planned-change:github-pr-coreview -->
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and

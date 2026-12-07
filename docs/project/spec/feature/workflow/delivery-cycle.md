@@ -34,6 +34,32 @@ ledger. The ledger and write commands expose three integrity checks.
    checks for a human task-plan approval. Both checks bind the current
    artifact digest.
 
+<!-- planned:github-pr-coreview -->
+### Pull-request owner gate and post-handoff verdict revision
+
+- **Owner-gated finalize readiness:** `--finalize-ready` refuses when the
+  todo's pull request is already owner-gated (by owner involvement, reviewer
+  question, or project `review.owner_approval: true`) and holds no owner
+  approval (direct or carried) on that exact candidate commit
+  (`project/instrukt/spec/feature/work/review-conversation`). A todo whose
+  pull request becomes owner-gated *after* `--finalize-ready` is held at the
+  integration gate (`project/instrukt/spec/feature/workflow/integration-gate`).
+- **Waiting for owner approval:** while an active todo has current
+  build-review approval and admitting verification disposition (or is held
+  awaiting owner approval on its owner-gated pull request), workflow reports
+  `waiting_for_human_approval: true`, which sets the `Needs you` board marker
+  and avoids false input-wait stall alerts without using `approval_attention`;
+  once owner approval lands on that head, `waiting_for_human_approval` clears
+  and runner pickup resumes `todo-orchestrator` to run `--finalize-ready`.
+- **Return from integration on revised verdict:** a `build_review`
+  `changes_requested` revision recorded after `--finalize-ready` clears
+  recorded finalize readiness (flipping `finalize_handoff_pending` back to
+  `false` and `open_findings` to `true`, without invalidating `plan_review`),
+  so runner pickup wakes `todo-orchestrator` with the converged findings and
+  the integration gate holds any candidate containing the commit
+  (`project/instrukt/spec/feature/work/stamps`).
+<!-- /planned:github-pr-coreview -->
+
 ### Live verification disposition
 
 The latest disposition covers the exact commit and findings digest it names.

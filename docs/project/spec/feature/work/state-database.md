@@ -43,6 +43,20 @@ meaning and the writes of the conversation tables.
   (`project/instrukt/spec/feature/work/github-apps`,
   `project/instrukt/spec/feature/runner/pull-request-review`).
 
+<!-- planned:github-pr-coreview -->
+- **Pull-request co-review state lives inside it (schema migration 52):**
+  Work-owned `review_gates`, `review_owner_approvals`, `review_pull_heads`, and
+  `review_input_cursors` live in `state/instrukt.db` under `state/writer.lock`
+  in short WAL transactions (zero new SQLite files, zero new lock files, zero
+  local pre-effect outboxes; `project/instrukt/adr/0003-two-store-sqlite-ceiling`,
+  `sdlc/policy/state-storage`). None carries a foreign key to `todos` or
+  `reflections` so todo and automatic pull-request co-review stay forge-agnostic
+  and decoupled from optional GitHub reflection. Conditional ETag validators
+  for co-review surface reads reuse Runner-owned `request_validators` under the
+  disjoint `coreview:` prefix (`coreview:<pull_request>:<surface_kind>`) via
+  `RequestValidators`.
+<!-- /planned:github-pr-coreview -->
+
 
 
 - **Runner background worker failures and wake-loop state stay outside it:**
@@ -414,6 +428,64 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   once-per-flagged-comment safety-screening escalation notices under
   `project/instrukt/spec/feature/work/github-record` `UC-GR18`, and tolerating
   rare crash-window duplicates per `sdlc/policy/state-storage`).
+
+<!-- planned:github-pr-coreview -->
+Pull-request co-review adds four forge-agnostic `work`-owned tables in
+`state/instrukt.db` via schema migration 52 (with zero foreign keys to `todos`
+or `reflections`, zero satellite databases, zero extra lock files, and zero
+local pre-effect outboxes; `sdlc/policy/state-storage`,
+`project/instrukt/adr/0003-two-store-sqlite-ceiling`):
+
+- **`review_gates`** — Nature: `Authoritative` (owner involvement and
+  reviewer-asked owner questions that engage the pull-request owner gate under
+  `project/instrukt/spec/feature/work/review-conversation`); Owner: `work`;
+  Loss cost: loses recorded owner-gate holds on active pull requests until
+  re-observed or imported; Scope: per home (`INSTRUKT_HOME`), exported and
+  imported with review evidence; Bound and retirement: one row per owner-gated
+  `(project, pull_request)`, retired once the pull request's head reaches the
+  canonical branch or passes review-evidence retention. Key: `(project,
+  pull_request)`. Columns: `cause` (`'owner_asked'` | `'owner_involved'`),
+  `asked_by` (nullable `<runtime>:<id>` session), `owner_actor` (nullable actor
+  JSON), `source_ref` (canonical review/comment reference), `head_commit`,
+  `involved_at`, `todo_id` (nullable correlation id, no FK).
+- **`review_owner_approvals`** — Nature: `Authoritative` (owner approvals of
+  exact pull-request heads, whether native approving review, verbal approval on
+  an owner's own pull request, or reviewer-carried approval); Owner: `work`;
+  Loss cost: loses recorded owner approvals, causing heads to wait again until
+  re-observed or re-recorded; Scope: per home (`INSTRUKT_HOME`), exported and
+  imported with review evidence; Bound and retirement: at most one row per
+  `(project, pull_request, head_commit)`, retired with commit review history.
+  Key: `id` + `UNIQUE (project, pull_request, head_commit)`. Columns:
+  `owner_actor` (original owner actor JSON), `source_kind` (`'native_review'` |
+  `'comment_words'` | `'carried'`), `source_ref`, `source_url`, `writers` (JSON
+  array), `decision_words`, `carried_from_head` (nullable), `carried_by_session`
+  (nullable), `recorded_at`.
+- **`review_pull_heads`** — Nature: `External bookkeeping` (compact observed
+  mapping between pull requests and their head commits so `workflow`'s
+  integration-gate derivation identifies pull-request-originated commits
+  without network I/O); Owner: `work`; Loss cost: `a conditional cold re-read`
+  on the next runner tick; Scope: per home (`INSTRUKT_HOME`); Bound and
+  retirement: bounded by observed open pull-request heads per project, pruned
+  once commits reach the canonical branch. Key: `(project, pull_request,
+  head_commit)`. Columns: `todo_id` (nullable correlation id, no FK),
+  `observed_at`.
+- **`review_input_cursors`** — Nature: `External bookkeeping` (per-pull-request
+  monotonic surface watermarks for co-review observation across both todo and
+  automatic pull requests, decoupled from `github_mention_cursors`'s `todos.id`
+  FK); Owner: `work`; Loss cost: `a conditional cold re-read` (duplicate wake
+  events are deduplicated by deterministic occurrence ID in `events` and NATS
+  JetStream); Scope: per home (`INSTRUKT_HOME`); Bound and retirement: at most
+  3 `surface:*` rows (`surface:pr_issue_comments`, `surface:pr_reviews`,
+  `surface:pr_review_comments`) per observed active pull request, pruned when
+  the pull request closes or its head reaches the canonical branch. Key:
+  `(project, pull_request, scope_key)`. Columns: `last_comment_key`,
+  `last_comment_at`.
+
+Every co-review write commits in a short local WAL transaction under
+`state/writer.lock` strictly outside GitHub, Git, screening, and runtime I/O.
+Reviewer bot replies post directly through the forge boundary outside
+`state/writer.lock` with no local outbox or receipt table.
+<!-- /planned:github-pr-coreview -->
 
 **`github_label_actions`** — applied inbound hold-label actions. Key:
 `(project, issue_number, action_id)`. Retains todo ID, add/remove, acting GitHub
@@ -944,6 +1016,7 @@ transaction, only when the generation is unchanged. A removal raises the
 generation, deletes the login and cancels the sign-ins that are open or being
 exchanged in one transaction.
 
+<!-- planned-change:github-pr-coreview -->
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
 reuses for CI polling and review observation/recognition reads, or `''` for
@@ -960,6 +1033,23 @@ cached review responses), while CI polling excludes both `mentions:` and
 pruned transactionally with todo delivery, withdrawal completion, purge,
 `forget_etag`, reactivation, and target-number changes; review validator
 entries are pruned by prefix as active pull requests and heads change.
+<!-- change:github-pr-coreview -->
+**`request_validators`** — runner-owned conditional-request validators. Key:
+`(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
+reuses for CI polling and review observation/recognition reads, or `''` for
+ETag-only GitHub-mention and co-review surface reads). GitHub-mention surface
+validators use the `mentions:` key prefix (`MENTIONS_PREFIX`,
+`mentions:<todo_id>:<surface_kind>:<target_number>`), co-review surface
+validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
+`coreview:<pull_request>:<surface_kind>`), and review observation/recognition
+validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
+exclusively through runner's unified `RequestValidators` contract, while CI
+polling excludes `mentions:`, `coreview:`, and `review:` prefixes via literal
+prefix checks. Mention validator entries are pruned transactionally with todo
+delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
+target-number changes; co-review and review validator entries are pruned by
+prefix as active pull requests and heads change.
+<!-- /planned-change:github-pr-coreview -->
 
 **`poll_deferrals`** — per project, the earliest time the next poll of a
 source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:
