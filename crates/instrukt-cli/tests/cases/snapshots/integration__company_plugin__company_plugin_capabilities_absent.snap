@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/company-plugin.rs
+expression: absent_out
+---
+company.yaml: missing; every company repository commits a valid `company.yaml`
+instrukt: the findings above left every skill and the catalog as they were; fix them and run `instrukt docs skills` again

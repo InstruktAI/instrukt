@@ -13,6 +13,7 @@ mod _agents;
 mod _agents_file;
 mod _autostart;
 mod _backup;
+mod _capabilities;
 mod _channel;
 mod _company;
 mod _company_document;
@@ -45,7 +46,7 @@ mod _thread_retention;
 mod _validate;
 mod _webhooks;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use _agents::{
     AgentPreference, AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
@@ -62,6 +63,10 @@ pub use _autostart::{AutostartConfig, AutostartPhase, AutostartPhaseConfig};
 pub use _backup::{
     BACKUP_KEY, BackupAdmission, BackupConfig, BackupTime, DEFAULT_BACKUP_KEEP,
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
+};
+pub use _capabilities::{
+    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedPerson,
+    ProjectedService, committed_company_capabilities,
 };
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
 pub use _company::{Member, Members};
@@ -82,18 +87,22 @@ pub use _github_org::{GITHUB_ORG_KEY, admit_github_org};
 pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
     CompanyNameError, IdentityFinding, catalog_owner, company_identity,
+    company_key_from_repository,
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
-    bring_current, converted_project_layer, document_lock_path, init, inspect_layer, migrate,
-    parse_patch, patch, review_switch, review_target, revision, unloadable_machine_layer,
+    bring_current, converted_company_document, converted_project_layer, document_lock_path, init,
+    inspect_layer, migrate, parse_patch, patch, review_switch, review_target, revision,
+    unloadable_machine_layer,
 };
 pub use _llm::{
-    DEFAULT_LLM_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig,
-    MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, validate_todos_screening,
-    withholds_llm, withholds_todos,
+    DEFAULT_LLM_TIMEOUT_SECS, DEFAULT_TRANSCRIPTION_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY,
+    LLM_TRANSCRIPTION_KEY, LlmAdmission, LlmEndpointConfig, MAX_LLM_TIMEOUT_SECS,
+    MIN_LLM_TIMEOUT_SECS, inspect_global_screening, inspect_global_transcription,
+    validate_todos_screening, withholds_llm, withholds_llm_screening, withholds_llm_transcription,
+    withholds_todos,
 };
-pub use _machine::{MachineMigration, PendingDocument, Uninspected, machine_migration};
+pub use _machine::{MachineMigration, PendingDocument, machine_migration};
 pub use _mcp::{
     McpClient, McpServer, McpSignIn, SignInClient, SignInIdentity, SpeakerLogin,
     admitted_address as mcp_address_admitted,
@@ -176,6 +185,44 @@ pub fn module_enabled(
 /// One folder below `~/.instrukt/companies/`: its name and its document as
 /// read, or why it is not a company.
 pub type CompanyHome = (ProjectSlug, Result<Configuration, ConfigError>);
+
+/// One recognized company on this computer: its key and home folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ListedCompany {
+    pub company: ProjectSlug,
+    pub home: PathBuf,
+}
+
+/// The recognized companies on this computer: every folder below
+/// `~/.instrukt/companies/` holding a valid company settings document
+/// (`project/instrukt/spec/feature/configuration/company-homes`), sorted by
+/// key, with its home path.
+///
+/// Valid older committed `company.yaml` documents are read converted in memory
+/// with nothing written. Folders that hold no valid company settings document
+/// are omitted; newer or below-baseline unsupported schema versions and
+/// unreadable companies directories are propagated.
+pub fn list_companies(home: &Home) -> Result<Vec<ListedCompany>, ConfigError> {
+    let mut companies = Vec::new();
+    for (company, entry) in company_homes(home)? {
+        match entry {
+            Ok(_) => companies.push(ListedCompany {
+                home: home.company_dir(&company),
+                company,
+            }),
+            Err(
+                ConfigError::NoLayer { .. }
+                | ConfigError::NotACompany { .. }
+                | ConfigError::Parse { .. }
+                | ConfigError::NotAMapping { .. }
+                | ConfigError::LinkedCompanyDocument { .. }
+                | ConfigError::Read { .. },
+            ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(companies)
+}
 
 /// The company homes on this computer: every folder below
 /// `~/.instrukt/companies/` whose name is a valid company name, with its

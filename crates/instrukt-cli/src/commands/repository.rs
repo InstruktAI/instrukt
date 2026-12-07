@@ -631,7 +631,7 @@ struct CommitArgs {
     #[arg(long, value_name = "SLUG")]
     todo: Option<String>,
     /// The commit goes to the independent review of a head that contains
-    /// it: a requested review, or its todo's build review.
+    /// it: a delegated commit review, or its todo's build review.
     #[arg(long)]
     review: bool,
     /// The commit owes no independent review, for this basis; recorded as

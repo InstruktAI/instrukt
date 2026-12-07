@@ -19,7 +19,7 @@ domain spec; this design owns the crossings and their sequence
 
 | Supplier | Consumer input | Owning contract |
 | --- | --- | --- |
-| Configuration | Committed identity/metadata and shipped generic values | `project/instrukt/spec/domain/configuration` |
+| Configuration | Committed identity/metadata, offline non-secret `company.yaml` capability projection and shipped generic values | `project/instrukt/spec/domain/configuration` |
 | Publication release source | Explicit compiler company-base inventory/index/schema/units/metadata for CI skill targets | `project/instrukt/spec/domain/publication` |
 | Docs | Ordinary source model and admitted selection with structured reference slots | `project/instrukt/spec/domain/docs` |
 | Publication | Entry-point-only operation and separate skill publication plan | `project/instrukt/spec/domain/publication` |
@@ -46,27 +46,36 @@ the reviewed shared workflow, not the rendering library.
 
 ### Standalone output
 
-1. Publication captures admitted ordinary repository sources and configuration's
-   committed identity facts. The CI company-skill target additionally receives
-   the explicit compiler release value through its source contract.
+1. Publication captures admitted ordinary repository sources, configuration's
+   committed identity facts and, for a company target, the committed
+   `company.yaml` bytes under the same symlink-confinement boundary so
+   configuration projects its non-secret capability facts offline without
+   consulting machine-local configuration or secrets. The CI company-skill
+   target additionally receives the explicit compiler release value through its
+   source contract.
 2. Publication selects the enabled body and supplies its ordinary source values
    to docs. Docs returns its admitted selection or findings.
 3. Publication consumes unit decisions, constructs the output's final prose map,
-   transforms structured slots and assembles authored framing.
+   transforms structured slots, assembles authored framing and appends the
+   shared rendered Company Capabilities section for company targets whenever at
+   least one capability group is non-empty.
 4. Publication compares owned skill contents, merges catalog changes and returns
    one repository plan. Render applies it; check and validate remain read-only.
 
 ### Company entrypoint and publication
 
-Repository generation supplies company-owned ordinary project sources to
-publication's local entrypoint operation. Local commits and workflow reproduction
-call that operation against their own tree views. Home sync validates and
-publishes that project position through the ordinary owner-scoped transaction;
-normal discovery and reads use its existing published source contract.
-Local unit inspection and compression decisions consume the same project-only
-input. No company-base source or description enters these crossings.
-Normal inventory admission is supplied by its one source owner; consumers add
-no duplicate inclusion rule or alternative reader.
+Repository generation supplies company-owned ordinary project sources and the
+initial committed `company.yaml` to publication's local entrypoint operation.
+Local commits and workflow reproduction call that operation against their own
+tree views, projecting non-secret Company Capabilities from committed
+`company.yaml` through configuration's offline contract and failing closed on
+an absent, invalid or symlinked document. Home sync validates and publishes
+that project position through the ordinary owner-scoped transaction; normal
+discovery and reads use its existing published source contract. Local unit
+inspection and compression decisions consume the same project-only input. No
+company-base source or description enters these crossings. Normal inventory
+admission is supplied by its one source owner; consumers add no duplicate
+inclusion rule or alternative reader.
 
 ### Knowledge proposals
 

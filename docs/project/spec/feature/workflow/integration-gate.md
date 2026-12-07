@@ -352,7 +352,7 @@ When the change reaches integration
 Then it is integrated without a review being started for it
 But when a commit reaches integration with neither a review nor a declared decision
 Then it is held back and the agent that authored it is asked to decide
-And no review of it starts unless that agent asks for one
+And no automatic review starts while that agent can still decide
 ```
 
 ## Known caveats

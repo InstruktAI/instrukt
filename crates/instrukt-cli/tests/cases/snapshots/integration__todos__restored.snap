@@ -1,7 +1,9 @@
 ---
 source: crates/instrukt-cli/tests/cases/todos.rs
-assertion_line: 166
-expression: "redact(&format!(\"{withdrawn}---\\n{restored}---\\n{shown}\"))"
+expression: "redact(&format!(\"{created}---\\n{withdrawn}---\\n{restored}---\\n{shown}---\\n{recovered_evidence}\"))"
+---
+created nested-lists (feature) with identity <id 1>
+reflection: pending: not yet reflected
 ---
 withdrew nested-lists (<id 1>); recoverable until <time> with `instrukt todo reactivate <id 1>`
 reflection: pending: not yet reflected
@@ -26,3 +28,5 @@ artifacts:
     <digest 2> by Test Developer at <time>
 stamps:
   none
+---
+Lists keep their depth through parse and render.

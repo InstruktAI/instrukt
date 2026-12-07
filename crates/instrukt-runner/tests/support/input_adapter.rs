@@ -1,0 +1,205 @@
+//! Recording runtime boundary shared by the runner input tests.
+use std::path::Path;
+use std::sync::Mutex;
+
+use instrukt_core::config::{AgentSelection, Env};
+use instrukt_core::home::Home;
+use instrukt_core::ids::SessionRef;
+use instrukt_core::interfaces::CallerIdentityLookup;
+use instrukt_runtime::{
+    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+    InputObservation, InputState, Presence, ProviderSnapshot, RuntimeAdapter, RuntimeStart,
+    SelectionOperation, SendEvidence, SessionState, Thread,
+};
+use jiff::Timestamp;
+
+pub(crate) struct StubAdapter {
+    pub(crate) realization: DeliveryRealization,
+    pub(crate) state: Mutex<SessionState>,
+    observe: Mutex<Result<InputState, ()>>,
+    pub(crate) sent: Mutex<Vec<String>>,
+}
+
+impl StubAdapter {
+    pub(crate) fn new(state: SessionState, observe: Result<InputState, ()>) -> Self {
+        Self {
+            realization: DeliveryRealization::Queued,
+            state: Mutex::new(state),
+            observe: Mutex::new(observe),
+            sent: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl CallerIdentityLookup for StubAdapter {
+    fn lookup_caller(&self, _env: &Env) -> Option<instrukt_core::interfaces::CallerIdentity> {
+        None
+    }
+    fn caller_variables(&self) -> &'static [&'static str] {
+        &[]
+    }
+}
+
+impl RuntimeAdapter for StubAdapter {
+    fn runtime_name(&self) -> &'static str {
+        "t3"
+    }
+    fn provider_snapshot(
+        &self,
+        _home: &Home,
+    ) -> Result<ProviderSnapshot, instrukt_runtime::RuntimeError> {
+        Err(instrukt_runtime::RuntimeError::Refused("unused".into()))
+    }
+    fn selection_realization(&self, _operation: SelectionOperation) -> String {
+        String::new()
+    }
+    fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
+        selection.clone()
+    }
+    fn launch_scope(&self, _home: &Home) -> String {
+        String::new()
+    }
+    fn resolve_launch(
+        &self,
+        request: &RuntimeStart,
+        _existing: Option<&SessionRef>,
+    ) -> Result<RuntimeStart, instrukt_runtime::RuntimeError> {
+        Ok(request.clone())
+    }
+    fn accepted_start(
+        &self,
+        _request: &RuntimeStart,
+    ) -> Result<bool, instrukt_runtime::RuntimeError> {
+        Ok(false)
+    }
+    fn create_thread(
+        &self,
+        _request: &RuntimeStart,
+    ) -> Result<SessionRef, instrukt_runtime::RuntimeError> {
+        Err(instrukt_runtime::RuntimeError::Refused("unused".into()))
+    }
+    fn verify_start(
+        &self,
+        _request: &RuntimeStart,
+        _thread: &Thread,
+    ) -> Result<(), instrukt_runtime::RuntimeError> {
+        Ok(())
+    }
+    fn verify_placement(
+        &self,
+        _request: &RuntimeStart,
+        _thread: &Thread,
+    ) -> Result<(), instrukt_runtime::RuntimeError> {
+        Ok(())
+    }
+    fn verify_thread_project(
+        &self,
+        _checkout: &Path,
+        _thread: &Thread,
+        _key: Option<&str>,
+    ) -> Result<(), instrukt_runtime::RuntimeError> {
+        Ok(())
+    }
+    fn execution_root(
+        &self,
+        _root: &Path,
+        _mode: ExecutionRootMode,
+    ) -> Result<ExecutionRootStatus, instrukt_runtime::RuntimeError> {
+        Err(instrukt_runtime::RuntimeError::Refused("unused".into()))
+    }
+    fn delivery_realization(&self) -> DeliveryRealization {
+        self.realization
+    }
+    fn supports(&self, _capability: Capability) -> bool {
+        true
+    }
+    fn observe_send(
+        &self,
+        _session: &SessionRef,
+        _text: &str,
+        _command_id: Option<&str>,
+    ) -> Result<SendEvidence, instrukt_runtime::RuntimeError> {
+        Ok(SendEvidence::Unresolved)
+    }
+    fn observe_input(
+        &self,
+        session: &SessionRef,
+        _text: &str,
+        now: Timestamp,
+    ) -> Result<InputObservation, instrukt_runtime::RuntimeError> {
+        match *self
+            .observe
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
+        {
+            Ok(state) => Ok(InputObservation {
+                state,
+                reference: Some("run-1".into()),
+                source: "stub".into(),
+                observed_at: now,
+            }),
+            Err(()) => Err(instrukt_runtime::RuntimeError::ThreadNotFound {
+                thread_id: session.id.to_string(),
+            }),
+        }
+    }
+    fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, instrukt_runtime::RuntimeError> {
+        Ok(Vec::new())
+    }
+    fn dispatch_send(
+        &self,
+        _session: &SessionRef,
+        _command_id: &str,
+        _text: &str,
+        _before_write: &mut (dyn FnMut() -> Result<(), instrukt_runtime::RuntimeError> + Send),
+    ) -> Result<(), DispatchError> {
+        Ok(())
+    }
+    fn read_conversation(
+        &self,
+        _session: &SessionRef,
+    ) -> Result<instrukt_runtime::Conversation, instrukt_runtime::RuntimeError> {
+        Err(instrukt_runtime::RuntimeError::Refused("unused".into()))
+    }
+    fn send(
+        &self,
+        _session: &SessionRef,
+        text: &str,
+    ) -> Result<(), instrukt_runtime::RuntimeError> {
+        self.sent
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
+            .push(text.to_owned());
+        Ok(())
+    }
+    fn read_state(&self, session: &SessionRef) -> Result<Thread, instrukt_runtime::RuntimeError> {
+        let state = *self
+            .state
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?;
+        let presence = if state == SessionState::Gone {
+            Presence::Absent
+        } else {
+            Presence::Present
+        };
+        Ok(Thread {
+            session: session.clone(),
+            project_id: None,
+            title: None,
+            semantic_key: None,
+            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(state, presence, None)?,
+            branch: None,
+            worktree: None,
+            provider: None,
+            model: None,
+            interrupted: false,
+            settled: false,
+            settled_at: None,
+            native_status: String::new(),
+            run_id: None,
+            activity: None,
+            recent_turns: Vec::new(),
+            native_details: serde_json::Value::Null,
+        })
+    }
+}

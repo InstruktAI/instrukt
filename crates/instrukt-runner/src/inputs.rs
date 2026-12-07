@@ -64,7 +64,7 @@ impl InputKind {
     }
 }
 /// SQL predicate matching session-addressed `event` inputs not owned by any
-/// standing delivery row (such as `review-delivery` notices and author asks).
+/// standing delivery row (such as `review-delivery` author decision asks).
 const UNOWNED_EVENT_SQL: &str = "kind='event' AND NOT EXISTS (SELECT 1 FROM standing_deliveries d WHERE d.input_id=runtime_inputs.input_id AND d.target=(runtime_inputs.runtime || ':' || runtime_inputs.session))";
 
 /// Pre-delivery standing and live-refresh outcome for a retained
@@ -1245,201 +1245,15 @@ pub(crate) fn record_initial_in(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/input_adapter.rs"]
+mod input_adapter;
+
+#[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::Mutex;
-
-    use instrukt_core::config::{AgentSelection, Env};
-    use instrukt_core::home::Home;
-    use instrukt_core::interfaces::CallerIdentityLookup;
-
+    use super::input_adapter::StubAdapter;
     use super::*;
-    use crate::runtime::{
-        Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-        InputObservation, InputState, Presence, ProviderSnapshot, RuntimeStart, SelectionOperation,
-        SendEvidence, Thread,
-    };
-
-    struct StubAdapter {
-        state: Mutex<SessionState>,
-        observe: Mutex<Result<InputState, ()>>,
-        sent: Mutex<Vec<String>>,
-    }
-
-    impl StubAdapter {
-        fn new(state: SessionState, observe: Result<InputState, ()>) -> Self {
-            Self {
-                state: Mutex::new(state),
-                observe: Mutex::new(observe),
-                sent: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl CallerIdentityLookup for StubAdapter {
-        fn lookup_caller(&self, _env: &Env) -> Option<instrukt_core::interfaces::CallerIdentity> {
-            None
-        }
-        fn caller_variables(&self) -> &'static [&'static str] {
-            &[]
-        }
-    }
-
-    impl RuntimeAdapter for StubAdapter {
-        fn runtime_name(&self) -> &'static str {
-            "t3"
-        }
-        fn provider_snapshot(
-            &self,
-            _home: &Home,
-        ) -> Result<ProviderSnapshot, crate::runtime::RuntimeError> {
-            Err(crate::runtime::RuntimeError::Refused("unused".into()))
-        }
-        fn selection_realization(&self, _operation: SelectionOperation) -> String {
-            String::new()
-        }
-        fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
-            selection.clone()
-        }
-        fn launch_scope(&self, _home: &Home) -> String {
-            String::new()
-        }
-        fn resolve_launch(
-            &self,
-            request: &RuntimeStart,
-            _existing: Option<&SessionRef>,
-        ) -> Result<RuntimeStart, crate::runtime::RuntimeError> {
-            Ok(request.clone())
-        }
-        fn accepted_start(
-            &self,
-            _request: &RuntimeStart,
-        ) -> Result<bool, crate::runtime::RuntimeError> {
-            Ok(false)
-        }
-        fn create_thread(
-            &self,
-            _request: &RuntimeStart,
-        ) -> Result<SessionRef, crate::runtime::RuntimeError> {
-            Err(crate::runtime::RuntimeError::Refused("unused".into()))
-        }
-        fn verify_start(
-            &self,
-            _request: &RuntimeStart,
-            _thread: &Thread,
-        ) -> Result<(), crate::runtime::RuntimeError> {
-            Ok(())
-        }
-        fn verify_placement(
-            &self,
-            _request: &RuntimeStart,
-            _thread: &Thread,
-        ) -> Result<(), crate::runtime::RuntimeError> {
-            Ok(())
-        }
-        fn verify_thread_project(
-            &self,
-            _checkout: &Path,
-            _thread: &Thread,
-            _key: Option<&str>,
-        ) -> Result<(), crate::runtime::RuntimeError> {
-            Ok(())
-        }
-        fn execution_root(
-            &self,
-            _root: &Path,
-            _mode: ExecutionRootMode,
-        ) -> Result<ExecutionRootStatus, crate::runtime::RuntimeError> {
-            Err(crate::runtime::RuntimeError::Refused("unused".into()))
-        }
-        fn delivery_realization(&self) -> DeliveryRealization {
-            DeliveryRealization::Queued
-        }
-        fn supports(&self, _capability: Capability) -> bool {
-            true
-        }
-        fn observe_send(
-            &self,
-            _session: &SessionRef,
-            _text: &str,
-            _command_id: Option<&str>,
-        ) -> Result<SendEvidence, crate::runtime::RuntimeError> {
-            Ok(SendEvidence::Unresolved)
-        }
-        fn observe_input(
-            &self,
-            session: &SessionRef,
-            _text: &str,
-            now: Timestamp,
-        ) -> Result<InputObservation, crate::runtime::RuntimeError> {
-            match *self.observe.lock().unwrap() {
-                Ok(state) => Ok(InputObservation {
-                    state,
-                    reference: Some("run-1".into()),
-                    source: "stub".into(),
-                    observed_at: now,
-                }),
-                Err(()) => Err(crate::runtime::RuntimeError::ThreadNotFound {
-                    thread_id: session.id.to_string(),
-                }),
-            }
-        }
-        fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, crate::runtime::RuntimeError> {
-            Ok(Vec::new())
-        }
-        fn dispatch_send(
-            &self,
-            _session: &SessionRef,
-            _command_id: &str,
-            _text: &str,
-            _before_write: &mut (dyn FnMut() -> Result<(), crate::runtime::RuntimeError> + Send),
-        ) -> Result<(), DispatchError> {
-            Ok(())
-        }
-        fn read_conversation(
-            &self,
-            _session: &SessionRef,
-        ) -> Result<crate::runtime::Conversation, crate::runtime::RuntimeError> {
-            Err(crate::runtime::RuntimeError::Refused("unused".into()))
-        }
-        fn send(
-            &self,
-            _session: &SessionRef,
-            text: &str,
-        ) -> Result<(), crate::runtime::RuntimeError> {
-            self.sent.lock().unwrap().push(text.to_owned());
-            Ok(())
-        }
-        fn read_state(&self, session: &SessionRef) -> Result<Thread, crate::runtime::RuntimeError> {
-            let state = *self.state.lock().unwrap();
-            let presence = if state == SessionState::Gone {
-                Presence::Absent
-            } else {
-                Presence::Present
-            };
-            Ok(Thread {
-                session: session.clone(),
-                project_id: None,
-                title: None,
-                semantic_key: None,
-                lifecycle: crate::runtime::ThreadLifecycle::from_observation(
-                    state, presence, None,
-                )?,
-                branch: None,
-                worktree: None,
-                provider: None,
-                model: None,
-                interrupted: false,
-                settled: false,
-                settled_at: None,
-                native_status: String::new(),
-                run_id: None,
-                activity: None,
-                recent_turns: Vec::new(),
-                native_details: serde_json::Value::Null,
-            })
-        }
-    }
+    use crate::runtime::InputState;
+    use instrukt_core::home::Home;
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()

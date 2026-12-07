@@ -421,15 +421,29 @@ const MESSAGE: &str =
 
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
-fn a_native_session_commits_with_its_session_without_guessing_an_agent_author() {
+fn an_assigned_agent_commits_with_its_author_and_session() {
     let mut env = TestEnv::new();
-    configure_machine(&env);
+    let github = env.with_fake_github();
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, format!("{text}runner: {{runtime: t3}}\n")).unwrap();
+    common::agent_profiles(
+        &env,
+        "roles: {local-author: {class: agent, can: [all], github_app: author}}",
+    );
     env.set_env("T3CODE_THREAD_ID", "thread-7");
-    env.set_env("AGENT_EMAIL", "claude-agent@example.test");
     let repo = env.git_repo("demo");
     repo.write("README.md", "# demo\n");
     repo.commit("the developer's first commit");
     repo.git(["switch", "-c", "ad-hoc"]);
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+    db.write::<_,instrukt_core::state_db::StateDbError>(|tx|{
+        tx.execute("INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('local','sdlc/procedure/local','platform',1,'local',?1,?2,'{}','t3:thread-7')",instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(),r#"{"role":"local-author"}"#]).unwrap(); Ok(())
+    }).unwrap();
+    drop(db);
+    // Local attribution has no repository-installation credential dependency.
+    std::fs::remove_file(env.instrukt_home().join("secrets.env")).unwrap();
     repo.write(
         "unstaged-by-developer.md",
         "unstaged, not part of the agent's work\n",
@@ -474,6 +488,7 @@ fn a_native_session_commits_with_its_session_without_guessing_an_agent_author() 
     insta::assert_snapshot!("session-line-refused", stderr(&env, &refused));
     assert_eq!(repo.head(), head, "nothing was committed");
     assert_eq!(staged(&repo), staged_before, "the index is untouched");
+    assert!(github.requests().is_empty());
 }
 
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC2

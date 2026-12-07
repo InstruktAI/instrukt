@@ -724,4 +724,109 @@ github:
         assert!(!cfg.workflow_irreversible_sign_off().unwrap());
         assert_eq!(cfg.github_approvers().unwrap(), vec!["alice"]);
     }
+
+    #[test]
+    fn golden_v7_company_without_connectors_converts_cleanly_to_v8() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
+        let company = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        let golden_v7 = "\
+schema_version: 7
+company: acme
+members:
+  alex:
+    name: Alex
+    email: alex@acme.test
+mcp:
+  linear:
+    url: https://mcp.linear.app/mcp
+    description: Issue tracking
+";
+        let path = company_dir.join(crate::config::COMPANY_DOCUMENT);
+        std::fs::write(&path, golden_v7).unwrap();
+
+        let upcycled = upcycle(yaml(golden_v7), LayerKind::Company, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(crate::config::COMPANY_SCHEMA_VERSION)
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Company).is_empty());
+
+        // Read-only load converts in memory without writing to disk.
+        let loaded = crate::config::Configuration::load_company(&home, &company).unwrap();
+        assert!(
+            loaded
+                .members()
+                .unwrap()
+                .by_email("alex@acme.test")
+                .is_some()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
+
+        // Pre-commit helper converts and returns v8 bytes.
+        let converted =
+            crate::config::converted_company_document(&company_dir, golden_v7.as_bytes())
+                .unwrap()
+                .expect("v7 converts to v8");
+        insta::assert_snapshot!(String::from_utf8(converted).unwrap(), @r"
+        schema_version: 8
+        company: acme
+        members:
+          alex:
+            name: Alex
+            email: alex@acme.test
+        mcp:
+          linear:
+            url: https://mcp.linear.app/mcp
+            description: Issue tracking
+        ");
+    }
+
+    #[test]
+    fn golden_v7_company_with_connector_lacking_handle_fails_closed_leaving_source_intact() {
+        crate::config::_connectors::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
+        let company = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        let golden_v7 = "\
+schema_version: 7
+company: acme
+connectors:
+  slack:
+    app_token: '${SLACK_APP}'
+    bot_token: '${SLACK_BOT}'
+";
+        let path = company_dir.join(crate::config::COMPANY_DOCUMENT);
+        std::fs::write(&path, golden_v7).unwrap();
+
+        let err = crate::config::converted_company_document(&company_dir, golden_v7.as_bytes())
+            .unwrap_err();
+        assert!(matches!(err, crate::config::ConfigError::Invalid(_)));
+        insta::assert_snapshot!(
+            err.to_string().replace(path.to_str().unwrap(), "[COMPANY]"),
+            @r"
+        refused; nothing was written:
+        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)
+        "
+        );
+
+        let migrate_err =
+            crate::config::migrate(&home, &crate::config::Layer::Company(company)).unwrap_err();
+        assert!(matches!(
+            migrate_err,
+            crate::config::ConfigError::Invalid(_)
+        ));
+        insta::assert_snapshot!(
+            migrate_err.to_string().replace(path.to_str().unwrap(), "[COMPANY]"),
+            @r"
+        refused; nothing was written:
+        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)
+        "
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
+    }
 }

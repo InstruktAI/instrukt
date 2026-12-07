@@ -34,8 +34,9 @@ use super::{
     CATALOG, PluginVersion, REFERENCES, SKILL_FILE, SKILLS, on_the_way, relative, same, within,
 };
 use crate::config::{
-    CONFIG_FILE_NAME, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, IdentityFinding,
-    SkillValues, catalog_owner, company_identity,
+    COMPANY_DOCUMENT, CONFIG_FILE_NAME, CatalogOwner, CatalogOwnerFinding, CompanyCapabilities,
+    CompanyCapabilitiesFinding, CompanyIdentity, IdentityFinding, SkillValues, catalog_owner,
+    committed_company_capabilities, company_identity,
 };
 use crate::docs::{
     self, Corpus, Finding, Lens, Position, RefTarget, StandaloneBody, StandaloneDocument,
@@ -57,6 +58,8 @@ pub enum SkillFinding {
     Source(Finding),
     /// The company's repository declares no company identity.
     Identity(IdentityFinding),
+    /// The company's committed `company.yaml` is absent, malformed, or invalid.
+    CompanyDocument(CompanyCapabilitiesFinding),
     /// A compressed unit of the company skill cannot stand in for its source.
     Unit(UnitFinding),
     /// A release asset or committed value the rendering needs is unusable.
@@ -83,6 +86,7 @@ impl std::fmt::Display for SkillFinding {
         match self {
             Self::Source(finding) => write!(f, "{finding}"),
             Self::Identity(finding) => write!(f, "{CONFIG_FILE_NAME}: {finding}"),
+            Self::CompanyDocument(finding) => write!(f, "{COMPANY_DOCUMENT}: {finding}"),
             Self::Unit(finding) => write!(f, "{finding}"),
             Self::Release { reason } => write!(f, "{reason}"),
             Self::Metadata(reason) => write!(
@@ -182,6 +186,7 @@ enum Owner {
     /// slot not yet substituted.
     Company {
         identity: CompanyIdentity,
+        capabilities: CompanyCapabilities,
         plugin_description: String,
         skill_description: String,
     },
@@ -341,12 +346,21 @@ fn owner(tree: &Committed, body: &StandaloneBody) -> Result<Owner, SkillFinding>
         StandaloneBody::Company(_) => {
             let identity =
                 company_identity(tree.file(CONFIG_FILE_NAME)).map_err(SkillFinding::Identity)?;
+            if tree.is_link(COMPANY_DOCUMENT) {
+                return Err(SkillFinding::Link {
+                    path: COMPANY_DOCUMENT.to_owned(),
+                });
+            }
+            let capabilities =
+                committed_company_capabilities(tree.file(COMPANY_DOCUMENT), Some(&identity.key))
+                    .map_err(SkillFinding::CompanyDocument)?;
             let base = company_base_source().map_err(|error| SkillFinding::Release {
                 reason: format!("{}: {error}", super::super::_company_base::ROOT),
             })?;
             let usage = base.usage();
             Ok(Owner::Company {
                 identity,
+                capabilities,
                 plugin_description: usage.plugin_description.clone(),
                 skill_description: usage.skill_description.clone(),
             })
@@ -446,6 +460,7 @@ fn render(
         ),
         Owner::Company {
             identity,
+            capabilities: _,
             plugin_description,
             skill_description,
         } => {
@@ -553,6 +568,11 @@ fn render(
         .collect();
     if !lines.is_empty() {
         blocks.push(lines.join("\n"));
+    }
+    if let Owner::Company { capabilities, .. } = owner
+        && let Some(section) = super::super::_capabilities::render(capabilities)
+    {
+        blocks.push(section);
     }
     if !findings.is_empty() {
         return Err(findings);

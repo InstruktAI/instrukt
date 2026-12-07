@@ -839,25 +839,24 @@ session or initiates a competing generation. These record-only reservations
 are distinct from instrukt-owned `runtime_starts`.
 
 **`runtime_inputs`** — durable inputs to a native target session, shared across
-procedure events (including NATS-delivered `runner.review_recorded` and
-`runner.review_decision_needed` events), approvals, GitHub todo mentions
-(`kind = 'github_mention'`), and runner-owned recovery inputs. Key:
-`(runtime, session, input_id)`. Retains intent (`asap` or `entry`), entry kind
-(`event`, `approval`, `github_mention`, or `recovery`), source and arrival
-timestamps, ordered item references and immutable selected content,
-pending/selected/accepted/entered/failed outcome, `dispatch_command_id` (indexed
-nullable column added by schema migration v49 and populated for
-`github_mention` deliveries: reused across uncertain-send retries for runtime
-receipt deduplication, freshly minted and persisted alongside a rotated envelope
-boundary token in `selected_content` on interrupted-turn replays and on
-runtime-reported previously-rejected command identities so the runtime accepts
-the new turn and observation never false-matches the prior interrupted run,
-correlating 1-to-1 with the runtime's observed active-turn input identity for
-turn-provenance checks, while `input_id` =
-`github-mention:<todo_id>:<comment_key>` and `assignment` carry immutable
-mention provenance metadata; partial index `runtime_inputs_github_mention_id`
-on `(input_id) WHERE kind = 'github_mention'` added by v49 supports lock-free
-cross-session waking deduplication
+procedure events (including NATS-delivered `runner.review_decision_needed`
+events), approvals, GitHub todo mentions (`kind = 'github_mention'`), and
+runner-owned recovery inputs. Key: `(runtime, session, input_id)`. Retains
+intent (`asap` or `entry`), entry kind (`event`, `approval`, `github_mention`,
+or `recovery`), source and arrival timestamps, ordered item references and
+immutable selected content, pending/selected/accepted/entered/failed outcome,
+`dispatch_command_id` (indexed nullable column added by schema migration v49
+and populated for `github_mention` deliveries: reused across uncertain-send
+retries for runtime receipt deduplication, freshly minted and persisted
+alongside a rotated envelope boundary token in `selected_content` on
+interrupted-turn replays and on runtime-reported previously-rejected command
+identities so the runtime accepts the new turn and observation never
+false-matches the prior interrupted run, correlating 1-to-1 with the runtime's
+observed active-turn input identity for turn-provenance checks, while
+`input_id` = `github-mention:<todo_id>:<comment_key>` and `assignment` carry
+immutable mention provenance metadata; partial index
+`runtime_inputs_github_mention_id` on `(input_id) WHERE kind = 'github_mention'`
+added by v49 supports lock-free cross-session waking deduplication
 (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`) and
 lock-free earlier-cited mention admission
 (`state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`)

@@ -387,11 +387,13 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     let (code, fit) = inspect(&repo);
     assert_eq!(code, Some(0));
     let report: serde_json::Value = serde_json::from_str(&fit).unwrap();
-    assert_eq!(report["entrypoints"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        report["entrypoints"][0]["over_budget"].as_bool(),
-        Some(false)
-    );
+    assert_eq!(report["entrypoints"].as_array().unwrap().len(), 2);
+    let codex_fit = entrypoint(&report, "codex");
+    assert_eq!(codex_fit["cap"].as_u64(), Some(32_768));
+    assert_eq!(codex_fit["over_budget"].as_bool(), Some(false));
+    let antigravity_fit = entrypoint(&report, "antigravity");
+    assert_eq!(antigravity_fit["cap"].as_u64(), Some(24_000));
+    assert_eq!(antigravity_fit["over_budget"].as_bool(), Some(false));
     assert!(report["findings"].as_array().unwrap().is_empty());
 
     let large = policy("Large", &"Apply the rule.\n".repeat(2500));
@@ -430,7 +432,11 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     assert_eq!(code, Some(1));
     let report: serde_json::Value = serde_json::from_str(&over).unwrap();
     assert_eq!(
-        report["entrypoints"][0]["over_budget"].as_bool(),
+        entrypoint(&report, "codex")["over_budget"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        entrypoint(&report, "antigravity")["over_budget"].as_bool(),
         Some(true)
     );
     assert!(report["findings"].as_array().unwrap().is_empty());
@@ -440,7 +446,7 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     assert_eq!(code, Some(1));
     let report: serde_json::Value = serde_json::from_str(&finding).unwrap();
     assert!(report["entrypoints"].as_array().unwrap().is_empty());
-    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 2);
 
     let domain = env.git_repo("domain-only");
     domain
@@ -507,11 +513,13 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
         valid_index,
         "published corpus must stay untouched on budget refusal"
     );
-    // The synced Antigravity file includes the absolute `live.instrukt_home()`
-    // uncompressed-copy path once, so normalize out that host-dependent path
-    // length while keeping the exact path-independent byte count under snapshot.
+    // Each synced global file includes the absolute `live.instrukt_home()`
+    // uncompressed-copy path once (`codex.uncompressed.md` is 6 bytes shorter
+    // than `antigravity.uncompressed.md`), so normalize out that host-dependent
+    // path length while keeping exact path-independent byte counts under snapshot.
     let home_len = live.instrukt_home().display().to_string().len();
-    let sync_base_bytes = 33_684usize;
+    let codex_sync_base_bytes = 33_678usize;
+    let antigravity_sync_base_bytes = 33_684usize;
     let sync_over = format!(
         "{}{}",
         shown(
@@ -525,8 +533,12 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     )
     .replace(&over_commit, "[COMMIT]")
     .replace(
-        &format!("{} B", sync_base_bytes + home_len),
-        &format!("{sync_base_bytes} B (+[HOME_LEN])"),
+        &format!("{} B", codex_sync_base_bytes + home_len),
+        &format!("{codex_sync_base_bytes} B (+[HOME_LEN])"),
+    )
+    .replace(
+        &format!("{} B", antigravity_sync_base_bytes + home_len),
+        &format!("{antigravity_sync_base_bytes} B (+[HOME_LEN])"),
     );
 
     insta::assert_snapshot!(
@@ -535,6 +547,16 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
             "FIT\n{fit}\nOVER\n{over}\nFINDING\n{finding}\nNONE\n{none}\nSYNC_OVER\n{sync_over}"
         )
     );
+}
+
+/// Locate one runtime's entry in a `docs budget --json` report.
+fn entrypoint<'a>(report: &'a serde_json::Value, runtime: &str) -> &'a serde_json::Value {
+    report["entrypoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["runtime"].as_str() == Some(runtime))
+        .unwrap()
 }
 
 /// A general principle titled `title`.
@@ -857,6 +879,7 @@ fn an_operators_company_skill_carries_its_knowledge_compressed_under_its_own_dec
         "instrukt.yaml",
         "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
     )
+    .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write("docs/project/index.yaml", &index("baseline"))
     .write(
         "docs/project/concept/frames.md",
@@ -1010,7 +1033,11 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     let report: serde_json::Value = serde_json::from_str(&target_budget).unwrap();
     assert_eq!(report["passed"].as_bool(), Some(true));
     assert_eq!(
-        report["entrypoints"][0]["over_budget"].as_bool(),
+        entrypoint(&report, "codex")["over_budget"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        entrypoint(&report, "antigravity")["over_budget"].as_bool(),
         Some(false)
     );
     assert!(report["findings"].as_array().unwrap().is_empty());
@@ -1030,7 +1057,11 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     let report: serde_json::Value = serde_json::from_str(&current_budget).unwrap();
     assert_eq!(report["passed"].as_bool(), Some(false));
     assert_eq!(
-        report["entrypoints"][0]["over_budget"].as_bool(),
+        entrypoint(&report, "codex")["over_budget"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        entrypoint(&report, "antigravity")["over_budget"].as_bool(),
         Some(true)
     );
 
@@ -1046,7 +1077,11 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     let report: serde_json::Value = serde_json::from_str(&other_budget).unwrap();
     assert_eq!(report["passed"].as_bool(), Some(false));
     assert_eq!(
-        report["entrypoints"][0]["over_budget"].as_bool(),
+        entrypoint(&report, "codex")["over_budget"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        entrypoint(&report, "antigravity")["over_budget"].as_bool(),
         Some(true)
     );
 
@@ -1127,7 +1162,11 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
     let report: serde_json::Value = serde_json::from_str(&over_target_budget).unwrap();
     assert_eq!(report["passed"].as_bool(), Some(false));
     assert_eq!(
-        report["entrypoints"][0]["over_budget"].as_bool(),
+        entrypoint(&report, "codex")["over_budget"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        entrypoint(&report, "antigravity")["over_budget"].as_bool(),
         Some(true)
     );
     assert_ne!(

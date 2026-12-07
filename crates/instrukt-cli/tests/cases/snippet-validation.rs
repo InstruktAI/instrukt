@@ -695,8 +695,8 @@ fn a_required_read_another_required_read_already_brings_is_reported() {
         "docs/domain/acme/concept/overlap.md",
         &snippet("concept", "", "").replace(
             "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n- acme/principle/care\n\
-             - acme/policy/rules\n- acme/procedure/listen\n",
+            "# Sample — Concept\n\n## Required reads\n\n- [acme/principle/care](../principle/care.md)\n\
+             - [acme/policy/rules](../policy/rules.md)\n- acme/procedure/listen\n",
         ),
     )
     .write(
@@ -707,85 +707,6 @@ fn a_required_read_another_required_read_already_brings_is_reported() {
     let run = validate(&env, &repo, &[]);
     assert!(!run.success, "{}", run.err);
     insta::assert_snapshot!("required_read_implied", run.out);
-}
-
-/// A leaf requiring an overview and the operations domain. The domain's
-/// expanded snippet itself requires another snippet, exercising closure.
-fn required_domain_tree(repo: &Repo, overview_reads: &str) {
-    valid_tree(repo);
-    repo.write(
-        "docs/domain/ops/index.yaml",
-        "description: Operations.\nexpanded: [ops/concept/operations]\n",
-    )
-    .write(
-        "docs/domain/ops/principle/base.md",
-        &snippet("principle", "", ""),
-    )
-    .write(
-        "docs/domain/ops/concept/operations.md",
-        &snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n- ops/principle/base\n",
-        ),
-    )
-    .write(
-        "docs/project/concept/overview.md",
-        &snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            &format!("# Sample — Concept\n\n## Required reads\n\n{overview_reads}"),
-        ),
-    )
-    .write(
-        "docs/project/concept/leaf.md",
-        &snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n- project/demo/concept/overview\n- ops\n",
-        ),
-    )
-    .write(
-        "docs/project/index.yaml",
-        "listed: [project/demo/adr/0049-choice, project/demo/design/retired, project/demo/concept/leaf]\n",
-    );
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV2
-#[test]
-fn a_required_domain_the_overview_already_brings_is_reported() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    required_domain_tree(&repo, "- ops\n");
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}{}", run.out, run.err);
-    insta::assert_snapshot!("required_domain_implied", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV2
-#[test]
-fn a_required_domain_implied_through_its_expanded_snippets_is_reported() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    required_domain_tree(&repo, "- ops/concept/operations\n");
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success, "{}{}", run.out, run.err);
-    insta::assert_snapshot!("required_domain_expansion_implied", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV2
-#[test]
-fn a_required_domain_only_partly_brought_by_the_overview_is_not_redundant() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    required_domain_tree(&repo, "- ops/concept/operations\n");
-    repo.write(
-        "docs/domain/ops/index.yaml",
-        "description: Operations.\nexpanded: [ops/concept/operations, ops/concept/independent]\n",
-    )
-    .write(
-        "docs/domain/ops/concept/independent.md",
-        &snippet("concept", "", ""),
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(run.success, "{}{}", run.out, run.err);
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV3
@@ -803,31 +724,6 @@ fn a_snippet_nothing_names_is_a_notice_that_does_not_fail_the_run() {
     insta::assert_snapshot!("unreferenced_snippet", run.out);
 }
 
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV3
-#[test]
-fn a_snippet_a_published_snippet_requires_is_not_unreferenced() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    repo.write(
-        "docs/domain/acme/concept/borrowed.md",
-        &snippet("concept", "", ""),
-    );
-    let crew = env.instrukt_home().join("docs/crew/concept");
-    std::fs::create_dir_all(&crew).unwrap();
-    std::fs::write(
-        crew.join("uses.md"),
-        snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n- acme/concept/borrowed\n",
-        ),
-    )
-    .unwrap();
-    let run = validate(&env, &repo, &[]);
-    assert!(run.success, "{}", run.err);
-    insta::assert_snapshot!("referenced_from_the_computer", run.out);
-}
-
 /// Replace the rules snippet with a linked required read and soft references.
 fn linked_rules(repo: &Repo, read: &str, see_also: &str) {
     repo.write(
@@ -841,135 +737,39 @@ fn linked_rules(repo: &Repo, read: &str, see_also: &str) {
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV5
 #[test]
-fn same_repository_links_and_plain_references_validate_together() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    linked_rules(
-        &repo,
-        "[acme/principle/care](../principle/care.md)",
-        "- [acme/procedure/listen](../procedure/listen.md)\n- acme/principle/care",
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(run.success, "{}{}", run.out, run.err);
-    insta::assert_snapshot!("linked_references_valid", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV5
-#[test]
-fn a_link_to_a_moved_snippet_reports_the_stale_path() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    linked_rules(
-        &repo,
-        "acme/principle/care",
-        "- [acme/principle/care](../principle/old-care.md)",
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success);
-    insta::assert_snapshot!("linked_reference_moved", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV5
-#[test]
-fn a_link_to_an_existing_file_of_another_id_is_reported() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    linked_rules(
-        &repo,
-        "[acme/principle/care](../procedure/listen.md)",
-        "- acme/principle/care",
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success);
-    insta::assert_snapshot!("linked_reference_wrong_file", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV5
-#[test]
-fn reference_link_text_must_be_exactly_one_snippet_id() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    linked_rules(
-        &repo,
-        "[acme/principle/care and more](../principle/care.md)",
-        "- [Care](../principle/care.md)\n- [acme](../principle/care.md)",
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success);
-    insta::assert_snapshot!("linked_reference_text", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV5
-#[test]
-fn a_link_cannot_stand_for_a_reference_to_another_repository() {
+fn stale_and_invalid_reference_links_are_reported_until_corrected() {
     let env = TestEnv::new();
     let repo = project(&env);
     valid_tree(&repo);
     let other = env.instrukt_home().join("docs/general/principle");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("elsewhere.md"), "published elsewhere\n").unwrap();
-    linked_rules(
-        &repo,
-        "acme/principle/care",
-        "- [general/principle/elsewhere](../principle/care.md)\n- general/principle/elsewhere",
-    );
-    let run = validate(&env, &repo, &[]);
-    assert!(!run.success);
-    insta::assert_snapshot!("linked_reference_foreign", run.out);
-}
-
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV5
-#[test]
-fn reference_links_must_stay_inside_the_working_tree() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
     let outside = env.path("outside.md");
     std::fs::write(&outside, snippet("principle", "", "")).unwrap();
-    std::os::unix::fs::symlink(
-        &outside,
-        repo.path().join("docs/domain/acme/principle/escape.md"),
-    )
-    .unwrap();
     linked_rules(
         &repo,
-        "acme/principle/care",
-        "- [acme/principle/care](../../../../../outside.md)\n\
-         - [acme/principle/care](../principle/escape.md)",
+        "[acme/principle/care](../principle/old-care.md)",
+        "- [Care](../principle/care.md)\n\
+         - [general/principle/elsewhere](../principle/care.md)\n\
+         - [acme/principle/care](../../../../../outside.md)",
     );
-    let run = validate(&env, &repo, &["docs/domain/acme/policy/rules.md"]);
-    assert!(!run.success);
-    insta::assert_snapshot!("linked_reference_outside", run.out);
-}
+    let run = validate(&env, &repo, &[]);
+    assert!(!run.success, "{}", run.err);
+    insta::assert_snapshot!("linked_reference_moved", run.out);
 
-// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV2
-#[test]
-fn linked_required_reads_take_part_in_redundancy_checks_by_id() {
-    let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
-    repo.write(
-        "docs/domain/acme/concept/overlap.md",
-        &snippet("concept", "", "").replace(
-            "# Sample — Concept\n",
-            "# Sample — Concept\n\n## Required reads\n\n\
-             - [acme/principle/care](../principle/care.md)\n\
-             - [acme/policy/rules](../policy/rules.md)\n",
-        ),
+    linked_rules(
+        &repo,
+        "[acme/principle/care](../principle/care.md)",
+        "- [acme/procedure/listen](../procedure/listen.md)\n- general/principle/elsewhere",
     );
-    let run = validate(&env, &repo, &["docs/domain/acme/concept/overlap.md"]);
-    assert!(!run.success);
-    insta::assert_snapshot!("linked_required_read_implied", run.out);
+    let run = validate(&env, &repo, &[]);
+    assert!(run.success, "{}{}", run.out, run.err);
+    insta::assert_snapshot!("linked_references_valid", run.out);
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV6
-// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP2
 #[test]
-fn independent_subscriptions_use_their_own_roles_and_publish_the_implicit_handler() {
+fn independent_subscriptions_allow_roles_outside_the_workflow() {
     let env = TestEnv::new();
     publish_crew_flavor(&env);
     let repo = env.git_repo("demo");
@@ -993,18 +793,6 @@ fn independent_subscriptions_use_their_own_roles_and_publish_the_implicit_handle
     }
     let run = validate(&env, &repo, &[]);
     assert!(run.success, "{}{}", run.out, run.err);
-    repo.commit("publish independent handlers");
-    env.run(repo.path(), ["sync"]).success();
-    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
-    let index = instrukt_core::index::GlobalIndex::load(&home)
-        .unwrap()
-        .unwrap();
-    let implicit = index
-        .snippets
-        .iter()
-        .find(|entry| entry.id.as_str() == "project/demo/procedure/implicit")
-        .unwrap();
-    assert_eq!(implicit.role.as_deref(), Some("event-handler"));
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV7

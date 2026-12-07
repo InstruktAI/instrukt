@@ -398,7 +398,7 @@ fn every_direct_message_reaches_the_agent_without_a_tag() {
         c.runtime.message_count(&session) == 5
     });
     let empty: Vec<usize> = (0..5).map(|n| c.delivered(&session, n).empty).collect();
-    assert_eq!(empty, [0, 0, 0, 1, 0]);
+    assert_eq!(empty, [0, 0, 0, 0, 0]);
     insta::assert_snapshot!(
         "direct-messages-delivered",
         (0..5)
@@ -538,7 +538,7 @@ fn two_named_slack_connectors_in_one_company_operate_independently() {
         &c.env,
         COMPANY,
         &format!(
-            "{{members: {MEMBERS}, connectors: {{slack: {{app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}, second: {{kind: slack, app_token: '${{SECOND_APP_TOKEN}}', bot_token: '${{SECOND_BOT_TOKEN}}'}}}}}}"
+            "{{members: {MEMBERS}, connectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}, second: {{kind: slack, handle: '@second', app_token: '${{SECOND_APP_TOKEN}}', bot_token: '${{SECOND_BOT_TOKEN}}'}}}}}}"
         ),
     );
     c.run();
@@ -602,4 +602,151 @@ fn two_named_slack_connectors_in_one_company_operate_independently() {
         recorded.1,
         instrukt_company::conversations::key(&c.company(), "second", &format!("C2/{second_ts}"))
     );
+}
+
+// spec: project/instrukt/spec/feature/company/slack-connector UC-SL8
+#[test]
+fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall() {
+    use crate::fixtures::conversing::{TranscriptionStub, patch_global};
+    use serde_json::json;
+
+    let mut c = Company::new("");
+    let stub = TranscriptionStub::start();
+    stub.expect_bearer(None);
+    stub.expect_model("whisper-1");
+    patch_global(
+        &c.env,
+        &format!(
+            "llm: {{transcription: {{url: '{}', model: 'whisper-1'}}}}",
+            stub.base_url()
+        ),
+    );
+
+    // Pre-upgrade Slack installation: all serving scopes except `files:read`,
+    // and private file downloads redirect to Slack's login page.
+    c.slack.scopes(Some(
+        "app_mentions:read,chat:write,channels:history,channels:read,groups:history,groups:read,im:history,im:read,users:read,users:read.email",
+    ));
+    c.slack
+        .host_file_redirect("F_DENIED", "https://slack.com/signin");
+    c.slack
+        .host_file("F_AFTER", "audio/mp4", b"AUDIO-AFTER-REINSTALL".to_vec());
+
+    c.run();
+
+    let connector_status = |c: &Company| {
+        let status: Status = serde_json::from_value(c.status()["conversations"].clone()).unwrap();
+        status
+            .connectors
+            .into_iter()
+            .find(|entry| entry.company == "acme" && entry.connector == "slack")
+    };
+    wait(
+        "Slack connector stays connected with missing files:read finding",
+        || {
+            connector_status(&c).is_some_and(|entry| {
+                entry.state == ConnectionState::Connected
+                    && entry
+                        .failure
+                        .as_ref()
+                        .and_then(instrukt_company::conversations::FailureStatus::cause)
+                        .is_some_and(|finding| !finding.is_empty())
+            })
+        },
+    );
+    let degraded_finding = connector_status(&c)
+        .and_then(|entry| entry.failure)
+        .and_then(|failure| failure.cause().map(str::to_owned))
+        .unwrap();
+    insta::assert_snapshot!("degraded-files-read-finding", degraded_finding);
+
+    // Typed messages continue to be answered without interruption.
+    let dm = "D80";
+    c.slack
+        .direct(dm, "USTEVEN", "Is typed chat still working?");
+    let session = c.session();
+    c.finish_turn(&session, 0, "Yes, typed chat works.");
+    wait("typed reply posts while files:read is missing", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.markdown.as_deref() == Some("Yes, typed chat works."))
+    });
+
+    // A voice message while `files:read` is missing delivers as untranscribable
+    // without calling the transcription endpoint.
+    let denied_url = c.slack.file_url("F_DENIED");
+    c.slack.direct_with_files(
+        dm,
+        "USTEVEN",
+        "",
+        Some("file_share"),
+        json!([{
+            "id": "F_DENIED",
+            "name": "denied.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 128,
+            "url_private_download": denied_url,
+        }]),
+    );
+    wait(
+        "untranscribable voice message delivers while degraded",
+        || c.runtime.message_count(&session) == 2,
+    );
+    assert_eq!(stub.count(), 0);
+    c.finish_turn(&session, 1, "Could not hear that voice note.");
+    wait("degraded voice reply posts", || c.slack.posts().len() == 2);
+
+    // Reinstall the Slack app with `files:read`, injecting one transient
+    // `auth.test` 503 first so the background re-check proves it survives
+    // transient errors, clears the finding on Ready, and keeps the single
+    // supervised Socket Mode connection alive without reconnecting.
+    let connections_before_recovery = c.slack.connections();
+    c.slack.fail_next_auth_test();
+    c.slack.scopes(None);
+    wait("background re-check survives transient 503", || {
+        c.slack.failed_auth_test_calls() >= 1
+    });
+    wait("background re-check clears files:read finding", || {
+        connector_status(&c).is_some_and(|entry| {
+            entry.state == ConnectionState::Connected && entry.failure.is_none()
+        })
+    });
+    assert_eq!(c.slack.connections(), connections_before_recovery);
+
+    // A subsequent voice message is downloaded and transcribed normally
+    // without sending an Authorization header (no api_key configured).
+    stub.push_ok_transcript("Audio works after reinstall.");
+    let after_url = c.slack.file_url("F_AFTER");
+    c.slack.direct_with_files(
+        dm,
+        "USTEVEN",
+        "",
+        Some("file_share"),
+        json!([{
+            "id": "F_AFTER",
+            "name": "after.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 21,
+            "url_private_download": after_url,
+        }]),
+    );
+    wait(
+        "voice message transcribes after files:read recovery",
+        || c.runtime.message_count(&session) == 3,
+    );
+    let stt_requests = stub.requests();
+    assert_eq!(stt_requests.len(), 1);
+    assert_eq!(stt_requests[0].file_bytes, b"AUDIO-AFTER-REINSTALL");
+    insta::assert_snapshot!(
+        "degraded-files-read-delivered",
+        (0..3)
+            .map(|n| c.input(&session, n))
+            .collect::<Vec<_>>()
+            .join("\n---\n")
+    );
+    c.finish_turn(&session, 2, "Loud and clear.");
+    wait("recovered voice reply posts", || c.slack.posts().len() == 3);
 }

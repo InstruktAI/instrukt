@@ -12,13 +12,15 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
-use instrukt_connector::{Connector, Place, Status};
+use instrukt_connector::{Connector, PermissionCheck, Place, Status};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
 
 use crate::conversations;
 
-use super::{Connection, LOG_TARGET, listen, sleep_until, stopped};
+use super::{
+    AdmittedPermission, Connection, LOG_TARGET, after_failure, listen, sleep_until, stopped,
+};
 
 /// How often the working pass looks at what is unfinished.
 const STATUS_TICK: Duration = Duration::from_secs(1);
@@ -67,6 +69,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 
 pub(super) async fn supervise(
     connection: Arc<Connection>,
+    admitted_permission: AdmittedPermission,
     mut stop: watch::Receiver<bool>,
 ) -> Result<(), String> {
     if *stop.borrow() {
@@ -107,6 +110,13 @@ pub(super) async fn supervise(
             "sign-in"
         }
     });
+    if let AdmittedPermission::Degraded(initial_wait) = admitted_permission {
+        let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
+        workers.spawn(async move {
+            permission_recheck_worker(&connection, initial_wait, stopping).await;
+            "permission-recheck"
+        });
+    }
     workers.spawn(async move {
         _read_back::worker(&connection, stopping, &scans).await;
         "read-back"
@@ -136,6 +146,58 @@ pub(super) async fn supervise(
         workers.shutdown().await;
     }
     result
+}
+
+/// Re-checks provider permissions while a degraded connector serves (for
+/// example, a Slack app installed before `files:read`), clearing the standing
+/// finding automatically once `PermissionCheck::Ready` returns. Parks until
+/// shutdown after clearing so `supervise`'s `JoinSet` never mistakes normal
+/// completion for an unexpected worker exit.
+async fn permission_recheck_worker(
+    connection: &Connection,
+    initial_wait: Option<Wait>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut wait = initial_wait;
+    while !*stop.borrow() {
+        let until = after_failure(wait.as_ref(), Instant::now());
+        tokio::select! {
+            biased;
+            () = stopped(&mut stop) => return,
+            () = sleep_until(until) => {}
+        }
+        if *stop.borrow() {
+            return;
+        }
+        let result = match connection.open() {
+            Ok(connector) => connector.check_permissions().await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(PermissionCheck::Ready) => {
+                connection.set_permission_finding(None);
+                stopped(&mut stop).await;
+                return;
+            }
+            Ok(PermissionCheck::Degraded {
+                finding,
+                wait: next_wait,
+            }) => {
+                connection.set_permission_finding(Some(finding));
+                wait = next_wait;
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    event = "connector_permission_recheck_failed",
+                    company = %connection.company,
+                    connector = %connection.key,
+                    error = %error,
+                );
+                wait = error.wait;
+            }
+        }
+    }
 }
 
 /// Evaluate notice eligibility in memory on `conversations::INTAKE_INTERVAL`.

@@ -135,3 +135,26 @@ fn native_placement(
     }
     serde_json::from_value(value)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::native_placement;
+
+    #[test]
+    fn an_older_public_placement_proof_recovers_its_original_title() -> anyhow::Result<()> {
+        let proof = serde_json::json!({
+            "session": "t3:driver",
+            "key": "retained-key",
+            "worktree": "/tmp/managed",
+            "branch": "original/work",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "source": "native recorded workspace"
+        });
+        let normalized = native_placement(&proof.to_string(), "todo-orchestrator")?;
+        let mut current = proof;
+        current["title"] = "todo-orchestrator · original · retained-key".into();
+        let expected = serde_json::from_value::<instrukt_todos::work::DriverPlacement>(current)?;
+        assert_eq!(normalized, expected);
+        Ok(())
+    }
+}

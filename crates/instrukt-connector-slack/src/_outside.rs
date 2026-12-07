@@ -10,6 +10,7 @@ use slack_morphism::SlackEnvelopeMessage;
 use slack_morphism::errors::SlackClientError;
 use tokio::time::error::Elapsed;
 
+use crate::_manifest::NON_WITHHOLDING_SCOPES;
 use crate::{SLACK, SlackError};
 
 const REJECTED_POST: [&str; 9] = [
@@ -183,9 +184,27 @@ fn transport<T>(method: &str, cause: &str, transport: TransportFailure) -> Tried
     )
 }
 
-fn scope_finding(required: &[String], reported: Option<&str>) -> Option<String> {
+/// Whether missing scopes withhold the connector or allow degraded serving.
+#[derive(Debug)]
+pub(crate) enum ScopeCheckError {
+    /// Only non-withholding scopes (such as `files:read`) are missing; the
+    /// connector serves while surfacing this finding until cleared.
+    Degraded(String),
+    /// A withholding scope is missing or Slack failed/refused the check.
+    Failed(SlackError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScopeFinding {
+    Withholding(String),
+    Degraded(String),
+}
+
+fn scope_finding(required: &[String], reported: Option<&str>) -> Option<ScopeFinding> {
     let Some(reported) = reported else {
-        return Some("Slack did not report the bot token's scopes".into());
+        return Some(ScopeFinding::Withholding(
+            "Slack did not report the bot token's scopes".into(),
+        ));
     };
     let granted: std::collections::HashSet<_> = reported.split(',').map(str::trim).collect();
     let missing: Vec<_> = required
@@ -193,7 +212,18 @@ fn scope_finding(required: &[String], reported: Option<&str>) -> Option<String> 
         .map(String::as_str)
         .filter(|scope| !granted.contains(scope))
         .collect();
-    (!missing.is_empty()).then(|| format!("Slack bot token missing scopes: {}", missing.join(", ")))
+    if missing.is_empty() {
+        return None;
+    }
+    let message = format!("Slack bot token missing scopes: {}", missing.join(", "));
+    let only_non_withholding = missing
+        .iter()
+        .all(|scope| NON_WITHHOLDING_SCOPES.contains(scope));
+    if only_non_withholding {
+        Some(ScopeFinding::Degraded(message))
+    } else {
+        Some(ScopeFinding::Withholding(message))
+    }
 }
 
 fn slack_envelope(text: &str) -> Option<SlackEnvelopeMessage> {
@@ -210,7 +240,7 @@ pub(crate) fn admission_answer(
     received_at: Timestamp,
     text: &str,
     required: &[String],
-) -> Tried<(), SlackError> {
+) -> Tried<(), ScopeCheckError> {
     let envelope = slack_envelope(text);
     let code = envelope.as_ref().and_then(slack_code);
     let accepted = envelope.as_ref().is_some_and(|body| body.ok);
@@ -236,16 +266,28 @@ pub(crate) fn admission_answer(
     if judgment == Judgment::Success && (200..300).contains(&status) && accepted {
         Tried::Done(())
     } else {
-        let cause = finding
-            .or_else(|| code.map(str::to_owned))
-            .unwrap_or_else(|| {
+        if let Some(ScopeFinding::Degraded(ref message)) = finding
+            && let Judgment::Unavailable(wait) = judgment
+        {
+            return Tried::Unavailable(wait, ScopeCheckError::Degraded(message.clone()));
+        }
+        let cause = match finding {
+            Some(ScopeFinding::Withholding(message) | ScopeFinding::Degraded(message)) => message,
+            None => code.map(str::to_owned).unwrap_or_else(|| {
                 if (200..300).contains(&status) {
                     "no valid Slack admission response".into()
                 } else {
                     format!("HTTP {status}")
                 }
-            });
-        failure("auth.test", &cause, judgment)
+            }),
+        };
+        match failure::<()>("auth.test", &cause, judgment) {
+            Tried::Done(()) => Tried::Done(()),
+            Tried::Unavailable(wait, error) => {
+                Tried::Unavailable(wait, ScopeCheckError::Failed(error))
+            }
+            Tried::Defect(error) => Tried::Defect(ScopeCheckError::Failed(error)),
+        }
     }
 }
 
@@ -253,7 +295,7 @@ pub(crate) fn admission_transport(
     response: Option<(u16, &HeaderMap)>,
     received_at: Timestamp,
     error: &reqwest::Error,
-) -> Tried<(), SlackError> {
+) -> Tried<(), ScopeCheckError> {
     let settings = Settings::default();
     let judgment = response
         .map(|(status, headers)| {
@@ -261,7 +303,11 @@ pub(crate) fn admission_transport(
         })
         .filter(|judgment| matches!(judgment, Judgment::Unavailable(_)))
         .unwrap_or_else(|| http::judge_reqwest_error(error, &settings));
-    failure("auth.test", &error.to_string(), judgment)
+    match failure::<()>("auth.test", &error.to_string(), judgment) {
+        Tried::Done(()) => Tried::Done(()),
+        Tried::Unavailable(wait, error) => Tried::Unavailable(wait, ScopeCheckError::Failed(error)),
+        Tried::Defect(error) => Tried::Defect(ScopeCheckError::Failed(error)),
+    }
 }
 
 /// Judge a WebSocket handshake or pre-hello error for the outside gate without
@@ -405,10 +451,59 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-oauth-scopes", "chat:write".parse().unwrap());
         let answer = admission_answer(200, &headers, now(), r#"{"ok":true}"#, &required);
-        let Tried::Unavailable(unavailable, SlackError::Api { cause, .. }) = answer else {
-            panic!("a wait");
+        let Tried::Unavailable(
+            unavailable,
+            super::ScopeCheckError::Failed(SlackError::Api { cause, .. }),
+        ) = answer
+        else {
+            panic!("a withholding wait");
         };
         assert_eq!(unavailable.extent, Extent::Key);
-        assert_eq!(cause, scope_finding(&required, Some("chat:write")).unwrap());
+        assert_eq!(
+            super::ScopeFinding::Withholding(cause),
+            scope_finding(&required, Some("chat:write")).unwrap()
+        );
+    }
+
+    #[test]
+    fn missing_files_read_alone_is_degraded_and_isolated_from_auth_test() {
+        let gate = gate();
+        let required = vec![
+            "channels:read".to_owned(),
+            "chat:write".to_owned(),
+            "files:read".to_owned(),
+        ];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-oauth-scopes",
+            "channels:read, chat:write".parse().unwrap(),
+        );
+        let scope_key = token_key("acme", "slack", false).item("scope_check");
+        let answer = gate.attempt(&scope_key, &Settings::default(), || {
+            admission_answer(200, &headers, now(), r#"{"ok":true}"#, &required)
+        });
+        let Attempted::Wait {
+            wait,
+            error: Some(super::ScopeCheckError::Degraded(finding)),
+        } = answer
+        else {
+            panic!("expected degraded wait");
+        };
+        assert_eq!(wait.extent(), Extent::Key);
+        assert!(!finding.is_empty());
+        // `scope_check` wait must not block `identity()`'s `auth.test` key.
+        assert!(reaches(&gate, false, "auth.test"));
+    }
+
+    #[test]
+    fn missing_files_read_plus_withholding_scope_still_withholds() {
+        let required = vec!["channels:read".to_owned(), "files:read".to_owned()];
+        let mut headers = HeaderMap::new();
+        headers.insert("x-oauth-scopes", "chat:write".parse().unwrap());
+        let answer = admission_answer(200, &headers, now(), r#"{"ok":true}"#, &required);
+        assert!(matches!(
+            answer,
+            Tried::Unavailable(_, super::ScopeCheckError::Failed(SlackError::Api { .. }))
+        ));
     }
 }

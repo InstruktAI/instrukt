@@ -51,12 +51,16 @@ profile, kind, instance, model and harness-native effort/options.
 
 ### Shipped defaults and upgrades
 
-The defaults are part of the program. It ships default profiles for every harness T3 has built in. The role map preserves the
-cross-model pattern: authors prefer Claude, reviewers prefer Codex. These are
-heuristics, not validation rules, and DeepSeek has no special default position.
-Shipped effort is `high`, never `xhigh` or `max`; each `premium` chain ends
-with the strong model. Exact models and chains belong to the shipped data,
-not a price promise or a rule enforced against user edits.
+The defaults are part of the program. It ships default profiles for every
+harness T3 has built in. The role map preserves the cross-provider
+producer-to-reviewer pattern across Claude, Antigravity, and Codex —
+balancing authoring, planning, orchestration, standing, and review roles
+between Claude and Antigravity while reserving Codex as first choice for
+code and commit review. These are heuristics, not validation rules, and
+DeepSeek has no special default position. Shipped effort is `high`, never
+`xhigh` or `max`; each `premium` chain ends with the strong model. Exact
+role orders, tiers, models, and chains belong to the shipped data, not a
+price promise or a rule enforced against user edits.
 
 `agents.yaml` is optional and holds the user's overrides. The effective
 selection is the shipped defaults with the file merged over them before

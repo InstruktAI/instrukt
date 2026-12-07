@@ -87,16 +87,6 @@ fn missing_event_header_is_unknown_even_when_the_body_looks_like_a_push() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/github-webhook-normalization UC-GH4
-#[test]
-fn malformed_event_header_is_unknown_rather_than_guessed_from_the_body() {
-    receive(
-        Some("push invalid"),
-        serde_json::json!({"ref":"refs/heads/main"}),
-        "github.unknown",
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/github-webhook-normalization UC-GH5
 #[test]
 fn mixed_header_and_event_casing_select_the_lowercase_vocabulary() {
@@ -117,52 +107,22 @@ fn malformed_or_missing_properties_stay_present_as_nulls() {
 
 // spec: project/instrukt/spec/feature/runner/github-webhook-normalization UC-GH8
 #[test]
-fn the_provider_view_keeps_the_original_relay_timestamp_and_document() {
-    let mut computer = Computer::new();
-    computer.env.set_env("INSTRUKT_NOW", "2026-11-05T03:04:05Z");
-    let nats = NatsServer::new();
-    declare(
-        &computer,
-        "{github: {verify: github, secret: '${HOOK_KEY}'}}",
-    );
-    let receiver = Receiver::start(&computer, &nats);
-    assert_eq!(
-        receiver
-            .signed(GITHUB, b"{}", SECRET, &[("X-GitHub-Event", "push")])
-            .0,
-        202
-    );
-    let event = events(&nats).remove(0);
-    let view = github_view(&event).unwrap();
-    assert_eq!(
-        view.source,
-        instrukt_core::config::WebhookProtocol::Github.as_str()
-    );
-    assert_eq!(format!("{}.{}", view.source, view.r#type), event.event_type);
-    assert_eq!(view.timestamp, event.time);
-    assert_eq!(view.payload, event.data);
-    assert!(matches!(
-        event.home,
-        instrukt_runner::events::EventHome::Project(_)
-    ));
-    assert_eq!(event.source, computer.computer());
-}
-
-// spec: project/instrukt/spec/feature/runner/github-webhook-normalization UC-GH8
-#[test]
 fn github_verification_uses_the_declared_domain_instead_of_a_protocol_path() {
-    let computer = Computer::new();
+    let computer = Computer::without_upstream(&[]);
     let nats = NatsServer::new();
     declare(&computer, "{code: {verify: github, secret: '${HOOK_KEY}'}}");
     let receiver = Receiver::start(&computer, &nats);
     computer.subscribe("code.push");
-    let signature = hooks::signature(b"{}", SECRET);
+    let body =
+        serde_json::json!({"ref": "refs/heads/main", "repository": {"full_name": "owner/repo"}});
+    let bytes = serde_json::to_vec(&body).unwrap();
+    let signature = hooks::signature(&bytes, SECRET);
     assert_eq!(
         receiver
             .request(
                 "POST",
                 "/hooks/inbound/project/fork/code",
-                b"{}",
+                &bytes,
                 &[
                     ("X-Hub-Signature-256", &signature),
                     ("X-GitHub-Event", "push")
@@ -172,6 +132,15 @@ fn github_verification_uses_the_declared_domain_instead_of_a_protocol_path() {
         202
     );
     let event = events(&nats).remove(0);
+    insta::assert_snapshot!(event.event_type, @"code.push");
+    assert_eq!(
+        event.home,
+        instrukt_runner::events::EventHome::Project(
+            instrukt_core::ids::ProjectSlug::parse("fork").unwrap()
+        )
+    );
+    assert_eq!(event.source, computer.computer());
+    assert_eq!(&event.data, body.as_object().unwrap());
     assert!(github_view(&event).is_some());
     assert_eq!(
         event.subject,

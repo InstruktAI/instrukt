@@ -86,35 +86,18 @@ fn invalid_signed_deliveries_never_reach_cluster() {
 
 // spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-4
 #[test]
-fn a_non_ingress_computer_refuses_to_start_a_listener() {
-    let computer = Computer::new();
-    let nats = NatsServer::new();
-    computer.config(&nats, None);
-    computer.tick();
-    let global = computer.env.instrukt_home().join("instrukt.yaml");
-    let config = std::fs::read_to_string(&global).unwrap()
-        + "ingress: {computer: 'abcdef0123456789', port: 19099}\n";
-    std::fs::write(global, config).unwrap();
-    let result = computer
-        .env
-        .run(&computer.env.path(""), ["webhooks", "serve"])
-        .failure();
-    insta::assert_snapshot!(
-        "wrong-ingress",
-        String::from_utf8_lossy(&result.get_output().stderr)
-    );
-}
-
-// spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-4
-#[test]
-fn changing_ingress_placement_withdraws_a_running_receiver() {
+fn losing_ingress_placement_withdraws_the_receiver_and_prevents_restart() {
     let (computer, _nats, mut receiver) = setup();
+    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
     let global = computer.env.instrukt_home().join("instrukt.yaml");
     let config = std::fs::read_to_string(&global)
         .unwrap()
         .replace(&computer.computer(), "abcdef0123456789");
     std::fs::write(global, config).unwrap();
     support::until(|| receiver.exited());
+    assert!(std::net::TcpStream::connect(receiver.url().strip_prefix("http://").unwrap()).is_err());
+    let error = receiver.restart_refusal(&computer);
+    insta::assert_snapshot!("wrong-ingress", error);
 }
 
 // spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-5

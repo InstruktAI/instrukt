@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use super::{_company_base, PublicationError};
-use crate::config::{self, CONFIG_FILE_NAME};
+use crate::config::{self, COMPANY_DOCUMENT, CONFIG_FILE_NAME};
 use crate::docs::SourceFile;
 use crate::fsx::atomic_write;
 use crate::git;
@@ -176,7 +176,7 @@ impl Committed {
                 earlier_manifests: true,
             },
         )?;
-        for boundary in [CONFIG_FILE_NAME, "docs"] {
+        for boundary in [CONFIG_FILE_NAME, COMPANY_DOCUMENT, "docs"] {
             let above = links_at_or_above(root, boundary)?;
             if above.is_empty() {
                 tree.links.extend(links_inside(root, boundary)?);
@@ -365,6 +365,7 @@ impl Committed {
             entrypoints.extend(patterns.iter().map(String::as_str));
             paths.extend(listed(&entrypoints)?);
             paths.insert(CONFIG_FILE_NAME.to_owned());
+            paths.insert(COMPANY_DOCUMENT.to_owned());
         } else {
             for entry in walkdir::WalkDir::new(root)
                 .follow_links(false)
@@ -720,6 +721,7 @@ pub(super) fn safe_relative(path: &str) -> Result<PathBuf, PublicationError> {
 fn is_read(path: &str) -> bool {
     ordinary_source(path)
         && (path == CONFIG_FILE_NAME
+            || path == COMPANY_DOCUMENT
             || path.starts_with("docs/")
             || path
                 .rsplit('/')
@@ -787,6 +789,26 @@ mod tests {
         let tree = Committed::working_tree(&root).unwrap();
         let links: Vec<&str> = tree.links().collect();
         assert_eq!(links, ["docs/_compressed/general"]);
+    }
+
+    #[test]
+    fn a_git_ignored_company_yaml_symlink_is_confined_in_working_tree_and_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let outside = dir.path().join("secret.yaml");
+        std::fs::write(&outside, "schema_version: 8\ncompany: acme\n").unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        crate::git::run(&root, ["init", "-q"]).unwrap();
+        std::fs::write(root.join(".gitignore"), "/company.yaml\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(COMPANY_DOCUMENT)).unwrap();
+
+        let tree = Committed::working_tree(&root).unwrap();
+        assert!(tree.is_link(COMPANY_DOCUMENT));
+        assert!(tree.file(COMPANY_DOCUMENT).is_none());
+
+        let skills_tree = Committed::working_tree_skills(&root).unwrap();
+        assert!(skills_tree.is_link(COMPANY_DOCUMENT));
+        assert!(skills_tree.file(COMPANY_DOCUMENT).is_none());
     }
 
     #[test]

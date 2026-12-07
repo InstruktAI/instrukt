@@ -70,6 +70,9 @@ pub enum FindingKind {
     /// A company home's local-only material that its repository tracks or
     /// does not ignore.
     LeavesTheComputer,
+    /// A company home's `company.yaml` that its repository does not track or
+    /// still ignores.
+    CompanyDocumentNotTracked,
     /// `review.automatic` is on and something automatic review needs is
     /// missing.
     AutomaticReviewNotReady,
@@ -97,6 +100,7 @@ impl FindingKind {
             Self::EventsNeedTransport => "events_need_transport",
             Self::ConnectorsNeedTransport => "connectors_need_transport",
             Self::LeavesTheComputer => "leaves_the_computer",
+            Self::CompanyDocumentNotTracked => "company_document_not_tracked",
             Self::AutomaticReviewNotReady => "automatic_review_not_ready",
             Self::NoCompanyIdentity => "no_company_identity",
         }

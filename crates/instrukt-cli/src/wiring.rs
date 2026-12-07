@@ -211,12 +211,6 @@ pub fn fleet_record(
     Ok(Arc::new(_work::work(ctx)?))
 }
 
-/// Work's answers for `instrukt review start`
-/// (`project/instrukt/spec/feature/runner/requested-review`).
-pub fn head_verdicts(ctx: &Ctx) -> Arc<dyn instrukt_runner::interfaces::HeadVerdicts> {
-    _work::head_verdicts(ctx)
-}
-
 /// Work's evidence read contract, for workflow's fact provider.
 pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
     _work::evidence(ctx)

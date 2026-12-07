@@ -135,6 +135,10 @@ reasoning, or conversational hypothesis.
   conversation that produced it reads that conversation: that check is where a
   wrong reading of the human is caught before work is built on it
   (`general/policy/human-contract`).
+- A search of past conversations for prior discussion the recorded sources do
+  not show reads them as leads (`general/policy/context-retrieval`): what it
+  finds establishes no intent until the human confirms it or a governing doc
+  or intent artifact holds it.
 - The scaling clause in Rules bounds what counts as consequential; it is not an
   exemption from the rule.
 

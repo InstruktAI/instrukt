@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: "String::from_utf8_lossy(&company_refused.get_output().stderr)"
+---
+instrukt: listing companies is the operator's: this session's recorded assignment is company `acme`'s, so `instrukt company list` is refused whatever its role, and nothing was read or changed; ask the operator to list companies

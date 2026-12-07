@@ -214,6 +214,26 @@ struct Workspace {
     /// Additional Slack apps hosted on the same fake Web API endpoint, routed
     /// by their app/bot Bearer tokens.
     extra_apps: Vec<Arc<Mutex<ExtraAppState>>>,
+    /// Hosted private files served under `/files/<id>` and `files.info`.
+    hosted_files: std::collections::BTreeMap<String, HostedFile>,
+    /// Number of HTTP file download requests received under `/files/<id>`.
+    file_downloads: usize,
+    /// Number of `files.info` Web API calls received.
+    files_info_calls: usize,
+    /// Remaining one-shot HTTP 503 failures to inject on `auth.test`.
+    fail_auth_test_remaining: usize,
+    /// Number of injected `auth.test` 503 failures served.
+    failed_auth_test_calls: usize,
+}
+
+const DEFAULT_SCOPES: &str = "app_mentions:read,chat:write,channels:history,channels:read,files:read,groups:history,groups:read,im:history,im:read,users:read,users:read.email";
+
+#[derive(Debug, Clone)]
+struct HostedFile {
+    status: u16,
+    content_type: String,
+    body: Vec<u8>,
+    redirect_location: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -354,11 +374,13 @@ impl FakeSlack {
         let sockets = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket_url = format!("ws://{}/", sockets.local_addr().unwrap());
         let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let api_url = format!("http://{}/api", http.server_addr().to_ip().unwrap());
+        let file_base = format!("http://{}", http.server_addr().to_ip().unwrap());
+        let api_url = format!("{file_base}/api");
         let mut threads = Vec::new();
         {
             let workspace = Arc::clone(&workspace);
             let stop = Arc::clone(&stop);
+            let file_base = file_base.clone();
             threads.push(std::thread::spawn(move || {
                 while !stop.load(Ordering::Acquire) {
                     let Ok(Some(mut request)) = http.recv_timeout(Duration::from_millis(50)) else {
@@ -369,16 +391,61 @@ impl FakeSlack {
                     let workspace = Arc::clone(&workspace);
                     let stop = Arc::clone(&stop);
                     let socket_url = socket_url.clone();
+                    let file_base = file_base.clone();
                     std::thread::spawn(move || {
                         let url = request.url().to_owned();
                         let (raw_path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
-                        let method = raw_path.trim_start_matches("/api/").to_owned();
                         let token = request
                             .headers()
                             .iter()
                             .find(|h| h.field.equiv("Authorization"))
                             .map(|h| h.value.as_str().trim_start_matches("Bearer ").to_owned())
                             .unwrap_or_default();
+                        if let Some(file_id) = raw_path.strip_prefix("/files/") {
+                            let (authorized, hosted) = {
+                                let mut w = workspace.lock().unwrap();
+                                w.file_downloads += 1;
+                                (token == BOT_TOKEN, w.hosted_files.get(file_id).cloned())
+                            };
+                            if !authorized {
+                                let _ = request.respond(
+                                    tiny_http::Response::from_string("unauthorized")
+                                        .with_status_code(401),
+                                );
+                                return;
+                            }
+                            let Some(hosted) = hosted else {
+                                let _ = request.respond(
+                                    tiny_http::Response::from_string("not found")
+                                        .with_status_code(404),
+                                );
+                                return;
+                            };
+                            if let Some(location) = hosted.redirect_location {
+                                let _ = request.respond(
+                                    tiny_http::Response::from_string("")
+                                        .with_status_code(302)
+                                        .with_header(
+                                            tiny_http::Header::from_bytes("Location", location)
+                                                .unwrap(),
+                                        ),
+                                );
+                                return;
+                            }
+                            let _ = request.respond(
+                                tiny_http::Response::from_data(hosted.body)
+                                    .with_status_code(hosted.status)
+                                    .with_header(
+                                        tiny_http::Header::from_bytes(
+                                            "Content-Type",
+                                            hosted.content_type,
+                                        )
+                                        .unwrap(),
+                                    ),
+                            );
+                            return;
+                        }
+                        let method = raw_path.trim_start_matches("/api/").to_owned();
                         let mut body = String::new();
                         request.as_reader().read_to_string(&mut body).unwrap();
                         let args = parse_args(query, &body);
@@ -503,7 +570,14 @@ impl FakeSlack {
                             );
                             return;
                         }
-                        let answer = Self::answer(&workspace, &socket_url, &method, &token, &args);
+                        let answer = Self::answer(
+                            &workspace,
+                            &socket_url,
+                            &file_base,
+                            &method,
+                            &token,
+                            &args,
+                        );
                         // A held post is accepted, and its answer waits: the
                         // poster may be gone by the time it is sent.
                         if method == "chat.postMessage"
@@ -539,11 +613,29 @@ impl FakeSlack {
                                     .unwrap(),
                             );
                         if method == "auth.test" {
+                            let inject_503 = {
+                                let mut w = workspace.lock().unwrap();
+                                if w.fail_auth_test_remaining > 0 {
+                                    w.fail_auth_test_remaining -= 1;
+                                    w.failed_auth_test_calls += 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if inject_503 {
+                                let _ = request.respond(
+                                    tiny_http::Response::from_string("service unavailable")
+                                        .with_status_code(503),
+                                );
+                                return;
+                            }
                             let workspace = workspace.lock().unwrap();
-                            let scopes = workspace.scope_header.as_deref().unwrap_or(
-                                "app_mentions:read,chat:write,channels:history,channels:read,groups:history,groups:read,im:history,im:read,users:read,users:read.email"
+                            let scopes =
+                                workspace.scope_header.as_deref().unwrap_or(DEFAULT_SCOPES);
+                            response = response.with_header(
+                                tiny_http::Header::from_bytes("x-oauth-scopes", scopes).unwrap(),
                             );
-                            response = response.with_header(tiny_http::Header::from_bytes("x-oauth-scopes", scopes).unwrap());
                         }
                         request.respond(response).unwrap();
                     });
@@ -615,6 +707,7 @@ impl FakeSlack {
     fn answer(
         workspace: &Mutex<Workspace>,
         socket_url: &str,
+        file_base: &str,
         method: &str,
         token: &str,
         args: &std::collections::BTreeMap<String, String>,
@@ -931,6 +1024,31 @@ impl FakeSlack {
             "chat.postMessage" if w.fail_posts => {
                 json!({"ok": false, "error": "not_in_channel"})
             }
+            "files.info" => {
+                w.files_info_calls += 1;
+                let has_files_read = w
+                    .scope_header
+                    .as_deref()
+                    .unwrap_or(DEFAULT_SCOPES)
+                    .split(',')
+                    .any(|scope| scope.trim() == "files:read");
+                if !has_files_read {
+                    return json!({"ok": false, "error": "missing_scope"});
+                }
+                let file_id = arg("file").unwrap_or_default();
+                if let Some(hosted) = w.hosted_files.get(file_id) {
+                    json!({
+                        "ok": true,
+                        "file": {
+                            "id": file_id,
+                            "url_private_download": format!("{file_base}/files/{file_id}"),
+                            "size": hosted.body.len(),
+                        }
+                    })
+                } else {
+                    json!({"ok": false, "error": "file_not_found"})
+                }
+            }
             // `conversations.open` requires `im:write` / `channels:manage` / `groups:write` / `mpim:write`,
             // none of which the documented Slack app manifest grants. Match real Slack by refusing it.
             "conversations.open" => {
@@ -1038,6 +1156,137 @@ impl FakeSlack {
 
     pub fn scopes(&self, scopes: Option<&str>) {
         self.workspace.lock().unwrap().scope_header = scopes.map(str::to_owned);
+    }
+
+    pub fn fail_next_auth_test(&self) {
+        self.workspace.lock().unwrap().fail_auth_test_remaining += 1;
+    }
+
+    pub fn failed_auth_test_calls(&self) -> usize {
+        self.workspace.lock().unwrap().failed_auth_test_calls
+    }
+
+    pub fn file_url(&self, id: &str) -> String {
+        format!("{}/files/{id}", self.api_url.trim_end_matches("/api"))
+    }
+
+    pub fn host_file(&self, id: &str, content_type: &str, body: impl Into<Vec<u8>>) {
+        self.host_file_status(id, 200, content_type, body);
+    }
+
+    pub fn host_file_status(
+        &self,
+        id: &str,
+        status: u16,
+        content_type: &str,
+        body: impl Into<Vec<u8>>,
+    ) {
+        self.workspace.lock().unwrap().hosted_files.insert(
+            id.to_owned(),
+            HostedFile {
+                status,
+                content_type: content_type.to_owned(),
+                body: body.into(),
+                redirect_location: None,
+            },
+        );
+    }
+
+    pub fn host_file_redirect(&self, id: &str, location: &str) {
+        self.workspace.lock().unwrap().hosted_files.insert(
+            id.to_owned(),
+            HostedFile {
+                status: 302,
+                content_type: "text/html".to_owned(),
+                body: Vec::new(),
+                redirect_location: Some(location.to_owned()),
+            },
+        );
+    }
+
+    pub fn file_downloads(&self) -> usize {
+        self.workspace.lock().unwrap().file_downloads
+    }
+
+    pub fn mention_with_files(
+        &self,
+        channel: &str,
+        user: &str,
+        text: &str,
+        thread: Option<&str>,
+        files: Value,
+    ) -> String {
+        let ts = self.say(channel, user, text, thread);
+        {
+            let mut w = self.workspace.lock().unwrap();
+            let message = w.messages.iter_mut().find(|m| m["ts"] == ts).unwrap();
+            message["subtype"] = json!("file_share");
+            message["files"] = files.clone();
+            message["upload"] = json!(true);
+        }
+        let mut event = json!({
+            "type": "app_mention",
+            "subtype": "file_share",
+            "channel": channel,
+            "user": user,
+            "text": text,
+            "ts": ts,
+            "event_ts": ts,
+            "files": files,
+            "upload": true,
+        });
+        if let Some(thread) = thread {
+            event["thread_ts"] = json!(thread);
+        }
+        self.deliver(&format!("envelope-{ts}"), event);
+        ts
+    }
+
+    pub fn direct_with_files(
+        &self,
+        channel: &str,
+        user: &str,
+        text: &str,
+        subtype: Option<&str>,
+        files: Value,
+    ) -> String {
+        let ts = self.say(channel, user, text, None);
+        {
+            let mut w = self.workspace.lock().unwrap();
+            w.dm_channels.insert(user.to_owned(), channel.to_owned());
+            let message = w.messages.iter_mut().find(|m| m["ts"] == ts).unwrap();
+            if let Some(subtype) = subtype {
+                message["subtype"] = json!(subtype);
+            }
+            message["files"] = files.clone();
+            message["upload"] = json!(true);
+        }
+        let mut event = json!({
+            "type": "message",
+            "channel_type": "im",
+            "channel": channel,
+            "user": user,
+            "text": text,
+            "ts": ts,
+            "event_ts": ts,
+            "files": files,
+            "upload": true,
+        });
+        if let Some(subtype) = subtype {
+            event["subtype"] = json!(subtype);
+        }
+        self.deliver(&format!("envelope-{ts}"), event);
+        ts
+    }
+
+    pub fn attach_files(&self, ts: &str, subtype: Option<&str>, files: Value) {
+        let mut w = self.workspace.lock().unwrap();
+        let message = w.messages.iter_mut().find(|m| m["ts"] == ts).unwrap();
+        if let Some(subtype) = subtype {
+            message["subtype"] = json!(subtype);
+        }
+        message["files"] = files;
+        message["upload"] = json!(true);
     }
 
     pub fn app_token(&self, token: &str) {

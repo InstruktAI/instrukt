@@ -79,6 +79,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "todo",
             "create" | "update" | "freeze" | "unfreeze" | "remove" | "reactivate",
         ] => TodoWrite,
+        ["company", "list"] => ConfigRead,
         ["company", "reply" | "status" | "message" | "targets"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
         ["history", "search" | "show" | "extract" | "maintain"] => HistoryRead,
@@ -101,7 +102,6 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ] => CodeCheck,
         ["eval", "report"] => EvalRead,
         ["review", "record" | "exempt"] => Stamp,
-        ["review", "start"] => AssignmentWrite,
         ["review", "show"] => ArtifactRead,
         ["review", "export" | "import"] => InstallationWrite,
         [
@@ -192,7 +192,9 @@ pub fn opening(matches: &ArgMatches) -> anyhow::Result<Opening> {
 pub fn untraced(matches: &ArgMatches) -> bool {
     matches!(
         command_path(matches).0.as_slice(),
-        ["docs", "render" | "skills" | "units" | "budget"] | ["workspace", ..]
+        ["docs", "render" | "skills" | "units" | "budget"]
+            | ["workspace", ..]
+            | ["company", "list"]
     )
 }
 
@@ -265,6 +267,7 @@ pub fn read_only(matches: &ArgMatches) -> bool {
     matches!(
         path.as_slice(),
         ["status"]
+            | ["company", "list"]
             | ["workspace", "show" | "list"]
             | ["bugs", "suppressions" | "list"]
             | ["config", "get" | "show" | "validate" | "schema"]
@@ -345,6 +348,21 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if path == ["company", "list"] {
+        // Listing companies is the operator's: a session bound to a company is
+        // refused it whatever its class, and nothing is read or changed
+        // (`company-homes`, Listing; `roles-and-capabilities`).
+        if let Some(company) = &assignment.company {
+            return Err(PermissionRefused(format!(
+                "listing companies is the operator's: this session's recorded assignment is company `{company}`'s, so `instrukt company list` is refused whatever its role, and nothing was read or changed; ask the operator to list companies"
+            ))
+            .into());
+        }
+        if grants.class == RoleClass::Focused && !grants.admits(action, false) {
+            return Err(PermissionRefused(grants.refusal(action, "company list")).into());
+        }
+        return Ok(());
+    }
     if path == ["repo", "submit"]
         && let Some(company) = &assignment.company
     {
@@ -418,7 +436,7 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
     use Action::*;
     let owned = match action {
         // Review evidence addresses the project the caller stands in.
-        ArtifactRead | Stamp | AssignmentWrite if path.first() == Some(&"review") => in_project,
+        ArtifactRead | Stamp if path.first() == Some(&"review") => in_project,
         ArtifactRead | ArtifactWrite | Stamp | AssignmentWrite | Integration
         | TodoOrchestration => own_todo,
         TodoRead | TodoWrite => {

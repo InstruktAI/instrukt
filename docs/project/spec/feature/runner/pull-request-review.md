@@ -245,8 +245,8 @@ separate attempt table. The runner's retained NATS `review-delivery` consumer
 delivers the event envelope to `session` through `runtime_inputs` (`kind:
 event`) with fixed guidance naming `general/policy/commits`,
 `instrukt review exempt --commit <commit> --basis <basis>`, and
-`instrukt review start`. No `review_asks` table or `review_ask` input kind
-exists.
+`general/procedure/repository-authoring`. No `review_asks` table or
+`review_ask` input kind exists.
 
 **Telling the integrator.** For a held candidate the runner emits
 `runner.candidate_held` (`project/instrukt/spec/domain/runner`) once every

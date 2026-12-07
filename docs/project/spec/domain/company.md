@@ -68,9 +68,9 @@ the host catalog does not traverse remote runtime peer links to read unmounted
 guests. Runner
 owns the history files within that location and the read-only attributed host
 search under `project/instrukt/spec/feature/runner/history`; the catalog grants
-no host-side upgrade, migration or mutation, and both the membership snapshot
-and hosted-home reads refuse behind stores or older company documents rather
-than converting them.
+no host-side upgrade, migration or mutation, reading a valid older committed
+company settings document converted in memory without writing to disk and
+refusing behind stores or unsupported, newer or invalid company documents.
 
 Company membership selects which bound runtime dialogue history can admit;
 it neither selects a retention inventory nor redefines native project
@@ -197,10 +197,11 @@ snapshot, rather than opening conversation tables. This boundary follows
 
 - **Root entity:** One company's named connector declaration of a registered
   kind.
-- **Contains:** Its declared name, its registered kind (defaulting to the name
-  when omitted), its role (default `company-agent`), its admission policy
-  (`members` or `admins_only`), its session scope (`conversation` or `company`),
-  its kind-specific settings, and its connection state.
+- **Contains:** Its declared name, its required non-blank channel `handle`, its
+  optional non-blank plain-language `purpose`, its registered kind (defaulting
+  to the name when omitted), its role (default `company-agent`), its admission
+  policy (`members` or `admins_only`), its session scope (`conversation` or
+  `company`), its kind-specific settings, and its connection state.
 - **Invariants:** A connector carries messages for the one company home that
   declares it; one company home may declare multiple named connectors of the
   same kind with isolated identities and provider rate limits. Explicit
@@ -361,6 +362,15 @@ whole-head path invariants apply.
   writes of the conversation tables of
   `project/instrukt/spec/feature/work/state-database`, and curated turn status
   files (`state/company-turn-status/`).
+  Also owns provider-neutral message-attachment routing (`audio/*` classified as
+  voice messages and transcribed in message order; non-audio files named by name
+  and media type without fetching content), the code-owned in-memory audio size
+  cap, the internal `Transcriber` port and its direct OpenAI-compatible
+  multipart HTTP adapter (`POST {url}/audio/transcriptions` through the
+  host-constructed `instrukt-outside::Gate`), member-envelope transcript and
+  attachment framing, and bounded JetStream retry (`CONVERSATION_MAX_DELIVER`)
+  with exhaustion settlement on transient attachment fetch or transcription
+  unavailability.
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
   boundary and concrete runtime adapters, owned by runtime
@@ -387,6 +397,28 @@ whole-head path invariants apply.
     `conversation` is accepted by `Connector::answer`, or a typed `TargetError`
     distinguishing `NotFound`, `Ambiguous`, and `Provider` failures). Provider
     details stay strictly inside each connector crate (`sdlc/principle/design-fundamentals`, DIP).
+    For message attachments (`project/instrukt/spec/feature/company/message-attachments`),
+    each `Incoming` message carries ordered provider-neutral `attachments`
+    (`Attachment { id, name, media_type, size: Option<u64>, locator: Option<String> }`):
+    each connector acts as an anti-corruption layer normalizing provider wrapper
+    content types (such as Microsoft Teams `application/vnd.microsoft.teams.file.download.info`
+    and `application/vnd.microsoft.card.audio`) into standard MIME `media_type`
+    values, permitting absent upfront `size` when a provider omits byte lengths
+    in message metadata, and keeping `locator` strictly credential-free (never
+    placing pre-authenticated bearer URLs or secrets on NATS JetStream). The
+    interface defines `fetch_attachment(conversation, message, attachment, max_bytes)`
+    returning `Result<FetchedAttachment, AttachmentFetchError>` (`TooLarge`,
+    `NotPermitted`, or transient `Unavailable(ConnectorError)`), passing full
+    `(conversation, message, attachment)` context so connectors resolve
+    provider- and context-dependent download locators (Slack `files.slack.com`
+    and `files.info`, Bot Framework media URLs, short-lived pre-authenticated
+    download URLs refreshed via provider APIs, or Graph `hostedContents`)
+    strictly inside the connector crate under `max_bytes` with no copy stored on
+    disk. `check_permissions` returns `Result<PermissionCheck, ConnectorError>`
+    distinguishing `Ready`, non-withholding `Degraded { finding, wait }` (so a
+    connector missing an optional capability scope such as Slack `files:read`
+    keeps serving while surfacing its finding in operator status and re-checking
+    on the outside-gate wait until cleared), and withholding `Err(ConnectorError)`.
   - Each connector kind's declaration: the fields its `connectors.<kind>` entry
     takes, published as data, against which configuration validates a company
     home (`project/instrukt/spec/domain/configuration`), together with the kind's
@@ -472,6 +504,11 @@ whole-head path invariants apply.
   `instrukt-connector-slack` (the Slack connector). Their place among the
   crates is `project/instrukt/design/architecture/overview`.
 
+`instrukt company list` shares the `company` CLI namespace and is not this
+context's: it lists the computer's recognised company homes and belongs to
+configuration (`project/instrukt/spec/domain/configuration`,
+`project/instrukt/spec/feature/configuration/company-homes`).
+
 Knowledge proposals extend this boundary:
 
 - **Owns:** which commits are knowledge proposals, and the unestablished
@@ -527,6 +564,9 @@ The company context emits no events.
   — ask a company's agent where the team talks, be answered there by the one session that knows the conversation.
 - **Slack connector** — [project/instrukt/spec/feature/company/slack-connector](../feature/company/slack-connector.md)
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
+
+- **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
+  — speak to the company's agent with a voice message and be answered as if typed; other files are named to it.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
 
@@ -534,6 +574,7 @@ The company context emits no events.
 
 - [project/instrukt/design/architecture/company-hosting](../../design/architecture/company-hosting.md) — uniform host-box to per-company Linux guest isolation and migration topology.
 - [project/instrukt/adr/0005-per-company-linux-guest-isolation](../../adr/0005-per-company-linux-guest-isolation.md) — why each company is isolated in its own full Linux guest rather than host-orchestrated thin Docker containers.
+- [project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client](../../adr/0006-direct-openai-compatible-audio-transcription-client.md) — why `instrukt-company`'s audio transcription adapter posts multipart requests directly through `instrukt_outside::http::build_client` and `instrukt-outside::Gate` rather than adopting `async-openai`, `genai`, or `openai-api-rs`.
 
 ## Context map position
 
@@ -554,6 +595,10 @@ The company context emits no events.
   homes, their members, resolved secrets and declared connectors. Published
   language: this context's connector declarations, which configuration
   validates against.
+  Configuration also supplies admitted global `llm.transcription` settings
+  (`LlmAdmission`, withheld alone when invalid) and optional resolved `${NAME}`
+  `api_key` from `~/.instrukt/secrets.env`
+  (`project/instrukt/spec/feature/configuration/layered-configuration`).
 - **Work** — customer / supplier: work supplies the state database's file,
   writer lock and migrations.
 - **Repository** — customer / supplier: this context supplies the proposal
@@ -564,6 +609,12 @@ The company context emits no events.
 - **Channel providers** — anti-corruption layer: each connector translates its
   provider's messages into conversation turns and answers back, at the
   connector interface.
+- **Configured transcription endpoint** — anti-corruption layer: `instrukt-company`'s
+  transcription adapter translates the admitted global OpenAI-compatible
+  `POST {url}/audio/transcriptions` endpoint behind its internal `Transcriber`
+  port, bringing every try through the host-constructed
+  `instrukt-outside::Gate`
+  (`project/instrukt/design/architecture/outside-gate`).
 
 ## Known caveats
 

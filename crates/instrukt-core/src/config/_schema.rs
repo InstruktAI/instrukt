@@ -21,10 +21,9 @@ pub const GLOBAL_SCHEMA_VERSION: u64 = 14;
 /// root) this instrukt writes. The first is 1.
 pub const PROJECT_SCHEMA_VERSION: u64 = 9;
 
-/// The schema version of a company home's document
-/// (`~/.instrukt/companies/<name>/company.yaml`) this instrukt writes. The
-/// first is 1.
-pub const COMPANY_SCHEMA_VERSION: u64 = 7;
+/// The schema version of a company home's committed document
+/// (`company.yaml`) this instrukt writes. The first is 1.
+pub const COMPANY_SCHEMA_VERSION: u64 = 8;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
 
@@ -68,7 +67,7 @@ impl LayerKind {
         match self {
             LayerKind::Global => 8,
             LayerKind::Project => 6,
-            LayerKind::Company => COMPANY_SCHEMA_VERSION,
+            LayerKind::Company => 7,
         }
     }
 

@@ -1,0 +1,29 @@
+---
+source: crates/instrukt-cli/tests/cases/preparation.rs
+expression: output
+---
+# instrukt docs get --target docs-first: project/demo/spec/feature/early-contract
+
+---
+id: project/demo/spec/feature/early-contract
+type: spec
+domain: project
+scope: project
+description: Contract authored in single worktree.
+source: [TODO_WORKTREE]/docs/project/spec/feature/early-contract.md
+---
+# Early contract — Spec
+
+## What it is
+
+Available from todo worktree.
+
+## Canonical fields
+
+A documented value.
+
+## Known caveats
+
+None.
+
+## See Also
