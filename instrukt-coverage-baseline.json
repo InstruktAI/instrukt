@@ -11,10 +11,6 @@
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
-    "project/instrukt/spec/feature/runner/github-webhook-normalization": {
-      "UC-GH4": 2,
-      "UC-GH8": 2
-    },
     "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
       "UC-IF22": 3,
       "UC-IF23": 2,
