@@ -102,7 +102,11 @@ not permission for an upstream module to depend on its consumer.
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
 | configuration → blueprint | Customer / Supplier | Project-only `modules.todos` enablement (implicit blueprint activation) and `blueprint.engine` selection |
 | configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
+<!-- planned-change:voice-message-transcription -->
 | configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
+<!-- change:voice-message-transcription -->
+| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors, plus admitted global `llm.transcription` settings (withheld alone when invalid so screening, `modules.todos`, and company conversations run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`) |
+<!-- /planned-change:voice-message-transcription -->
 | company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
 | runtime → configuration | Published language | Each compiled runtime's declaration (`RuntimeDeclaration` values, capability flags, shipped instruction catalog, and static legacy-history normalizer hook) and environment-only caller-identity lookup, installed once at CLI startup (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/domain/configuration`) |
 | runtime → publication | Customer / Supplier | Optional configured agent runtimes and their instruction homes reported by the selected runtime's adapter for global agent files; core-declared interface wired by the CLI |
@@ -341,6 +345,12 @@ retention, and restore operations into provider-neutral S3 API calls; the
 company context's connectors translate a channel provider's messages into
 conversation turns and explicit answers, at the connector interface company
 defines.
+<!-- planned:voice-message-transcription -->
+Company's audio transcription adapter translates the configured OpenAI-compatible
+`POST {url}/audio/transcriptions` endpoint (`llm.transcription`) behind its
+internal `Transcriber` port through the host-supplied outside gate
+(`project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client`).
+<!-- /planned:voice-message-transcription -->
 
 Distribution is **Conformist** to the Agent Skills format,
 the `skills` command and GitHub's release assets.

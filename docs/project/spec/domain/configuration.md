@@ -121,8 +121,12 @@ be absent outside that runtime and does not change runtime selection.
   connector before `instrukt install` writes `nats`); layer rules; validation
   of a layer
   document (including cross-setting `modules.todos` validation requiring valid
-  global `llm.screening` and resolved optional `api_key` secret); schema
-  versions and migration; the effective configuration;
+  global `llm.screening` and resolved optional `api_key` secret);
+<!-- planned:voice-message-transcription -->
+  global `llm.transcription` admission (withheld alone when invalid, keeping
+  `llm.screening`, `modules.todos`, and company conversations unaffected);
+<!-- /planned:voice-message-transcription -->
+  schema versions and migration; the effective configuration;
   revisions and safe patching; interpolation (keeping `backup` secret references
   as stored references and redacting non-reference credentials); validation of
   the runtime choice, agent-action instruction entries and derived caller identity.
@@ -548,6 +552,19 @@ This context emits no events.
   their settings, members, resolved secrets and declared connectors. Published
   language: configuration validates `connectors:` against the company
   context's connector declarations.
+<!-- planned:voice-message-transcription -->
+  Configuration also supplies the computer's admitted global
+  `llm.transcription` declaration under top-level `llm` (`url`, `model`,
+  optional `${NAME}` `api_key` resolved from `~/.instrukt/secrets.env` and
+  shareable across `llm.*`, and optional `timeout` in `1..=600` seconds
+  defaulting to `120` seconds in the global configuration schema), enforcing
+  per-purpose isolated withholding so findings under `llm.transcription`
+  withhold transcription alone without affecting `llm.screening`,
+  `modules.todos`, or company conversations, and findings under `llm.screening`
+  do not withhold transcription
+  (`project/instrukt/spec/feature/configuration/layered-configuration`,
+  `project/instrukt/spec/feature/company/message-attachments`).
+<!-- /planned:voice-message-transcription -->
 
 - **Runner (worktree reclamation)** — customer / supplier: configuration
   supplies a project's admitted declaration of regenerable output and decides
