@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
+use instrukt_core::docs::{DomainIndex, GeneralIndex, PositionSchema, ProjectIndex};
 
 /// The schema files instrukt generates.
 const SCHEMAS: [&str; 5] = [
@@ -75,6 +76,26 @@ fn authored(env: &TestEnv, name: &str) -> Repo {
     repo
 }
 
+/// Local validation needs a machine layer and the repository's remote identity.
+fn validation_context(env: &TestEnv, repo: &Repo) {
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/demo.git",
+    ]);
+    repo.git(["config", "branch.main.remote", "origin"]);
+}
+
 /// The file a modeline in `file` (relative to `repo`) points at.
 fn schema_of(repo: &Repo, file: &str) -> PathBuf {
     let text = repo.read(file);
@@ -108,8 +129,11 @@ const DESCRIBED: [&str; 5] = [
 fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
     let env = TestEnv::new();
     let repo = authored(&env, "demo");
-
+    validation_context(&env, &repo);
     env.run(repo.path(), ["init"]).success();
+
+    env.run(repo.path(), ["config", "validate"]).success();
+    env.run(repo.path(), ["docs", "validate"]).success();
 
     let first_lines: Vec<String> = DESCRIBED
         .iter()
@@ -124,6 +148,19 @@ fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
             "{file} names a schema inside the repository: {}",
             schema.display()
         );
+    }
+    // The owning types supply the grammar tested by the docs and config
+    // validators. Check the actual editor targets, not just a schema directory.
+    for (file, expected) in DESCRIBED.into_iter().zip([
+        instrukt_core::config::editor_schema(),
+        GeneralIndex::editor_schema(),
+        DomainIndex::editor_schema(),
+        PositionSchema::editor_schema(),
+        ProjectIndex::editor_schema(),
+    ]) {
+        let actual: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(schema_of(&repo, file)).unwrap()).unwrap();
+        assert_eq!(actual, expected, "{file}");
     }
     for (name, bytes) in schemas(&repo) {
         insta::assert_snapshot!(name, String::from_utf8(bytes).unwrap());
@@ -143,33 +180,23 @@ fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
             );
         }
     }
+    // A project index cannot declare the general index's agents key.
+    let file = "docs/project/index.yaml";
+    let schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(schema_of(&repo, file)).unwrap()).unwrap();
+    assert_eq!(schema["additionalProperties"], false);
+    assert!(schema["properties"].get("agents").is_none());
+    repo.write(file, &format!("{}\nagents: {{}}\n", repo.read(file)));
+    env.run(repo.path(), ["docs", "validate"]).failure();
 }
 
-// spec: project/instrukt/spec/feature/publication/editor-schemas UC-ES1
 #[test]
-fn the_modeline_changes_nothing_validation_reads_and_survives_a_configuration_write() {
+fn a_configuration_write_preserves_the_modeline() {
     let env = TestEnv::new();
-    std::fs::create_dir_all(env.instrukt_home()).unwrap();
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    let repo = authored(&env, "demo");
-    repo.git([
-        "remote",
-        "add",
-        "origin",
-        "https://github.com/acme/demo.git",
-    ]);
-    repo.git(["config", "branch.main.remote", "origin"]);
+    let repo = env.git_repo("demo");
+    validation_context(&env, &repo);
     env.run(repo.path(), ["init"]).success();
 
-    env.run(repo.path(), ["config", "validate"]).success();
-    env.run(repo.path(), ["docs", "validate"]).success();
     let out = env
         .run(repo.path(), ["config", "get", "--revision"])
         .success();
@@ -189,7 +216,6 @@ fn the_modeline_changes_nothing_validation_reads_and_survives_a_configuration_wr
     insta::assert_snapshot!("patched-layer", repo.read("instrukt.yaml"));
 }
 
-// spec: project/instrukt/spec/feature/publication/editor-schemas UC-ES1
 #[cfg(unix)]
 #[test]
 fn linked_schemas_are_replaced_and_a_linked_file_is_left_and_named() {
@@ -258,13 +284,8 @@ fn publication_brings_older_schemas_and_modelines_to_the_installed_instrukt() {
     env.finished_hook_run(repo.path(), instrukt_core::repository::Hook::PostCommit);
     env.run(repo.path(), ["sync"]).success();
 
-    // What an older instrukt left: other schema content and a modeline
-    // naming another path.
+    // What an older instrukt left: other schema content.
     repo.write(".instrukt/schemas/domain-index.schema.json", "{}\n");
-    let layer =
-        repo.read("instrukt.yaml")
-            .replacen("instrukt.schema.json", "config.schema.json", 1);
-    repo.write("instrukt.yaml", &layer);
     let synced = env.run(repo.path(), ["sync"]).success();
     insta::assert_snapshot!(
         "refresh-after-upgrade",
@@ -276,13 +297,27 @@ fn publication_brings_older_schemas_and_modelines_to_the_installed_instrukt() {
         schemas(&current),
         "the schemas are the installed instrukt's"
     );
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+    for file in DESCRIBED {
+        assert_eq!(
+            repo.read(file).lines().next(),
+            current.read(file).lines().next(),
+            "{file} still points at its refreshed schema"
+        );
+        assert!(schema_of(&repo, file).is_file());
+    }
+
+    // A developer's subsequent commit corrects an outdated modeline.
+    let layer =
+        repo.read("instrukt.yaml")
+            .replacen("instrukt.schema.json", "config.schema.json", 1);
+    repo.write("instrukt.yaml", &layer);
+    env.run(repo.path(), ["sync"]).success();
     assert_eq!(
         repo.read("instrukt.yaml"),
         layer,
         "sync writes no committed file"
     );
-
-    // The next commit brings each described file's modeline back.
     repo.commit("keep working");
     for file in DESCRIBED {
         assert_eq!(
@@ -294,7 +329,6 @@ fn publication_brings_older_schemas_and_modelines_to_the_installed_instrukt() {
     assert_eq!(repo.git(["status", "--porcelain"]), "");
 }
 
-// spec: project/instrukt/spec/feature/publication/editor-schemas UC-ES2
 #[test]
 fn a_refresh_that_cannot_write_fails_the_sync_and_the_next_sync_tries_again() {
     let env = TestEnv::new();
