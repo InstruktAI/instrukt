@@ -136,35 +136,22 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
         ),
     )
     .unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-    let _core = project(&env, "core", "{todos: false}");
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    env.run(env.home(), ["install"]).success();
-    // Nothing is demanded, so nothing is registered or changed; reading the
-    // crontab for this home's line is all a manager is asked.
-    assert!(!env.path("runtime-bin/mutations").exists());
-    insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
-"no_demand"
-"#);
-
-    // Declaring project and company `webhooks:` on a plain non-runner CLI host
-    // (`runner.runtime` absent, `modules.history: false`) still incurs zero
-    // NATS, receiver, or scheduler demand.
-    let web = project(&env, "web", "{todos: false}");
+    let web = documented::project(
+        &env,
+        "core",
+        &[(
+            "docs/domain/ideas/concept/idea.md",
+            documented::snippet("concept", "Idea", "An idea.", "", &[], "A fact."),
+        )],
+    );
     web.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: web\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
+            "schema_version: {}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    documented::sync(&env, &web);
     let company_dir = env.instrukt_home().join("companies/acme");
     std::fs::create_dir_all(&company_dir).unwrap();
     std::fs::write(
@@ -186,6 +173,15 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
 "no_demand"
 "#);
+    env.run(web.path(), ["docs", "get", "ideas/concept/idea"])
+        .success();
+    let config = env
+        .run(web.path(), ["config", "get", "modules.history", "--json"])
+        .success();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&config.get_output().stdout).unwrap(),
+        false
+    );
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI2
 #[test]
@@ -269,14 +265,50 @@ fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
     env.run(env.home(), ["install", "--check"]).success();
 }
 
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
-fn repeated_install_preserves_wakeup_and_repairs_missing_definition() {
+fn repeated_install_preserves_infrastructure_and_repairs_missing_definition() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let _repo = project(&env, "work", "{todos: true}");
-    let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    let _repo = project(&env, "work", "{todos: false}");
+    event_config(&env, None);
     env.run(env.home(), ["install"]).success();
+    use instrukt_runner::transport::{EventScope, nats};
+    let scope = EventScope::Cluster;
+    let cluster = nats_endpoints(&env).endpoint(scope).unwrap();
+    let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
+    let durable = format!("procedure-activation-{}", machine.trim());
+    let checkpoint = cluster
+        .publish(
+            scope.subject(),
+            nats::message_id("prior"),
+            b"prior".to_vec(),
+        )
+        .unwrap()
+        .sequence;
+    let [message]: [_; 1] = cluster
+        .fetch(scope.stream(), &durable, 1, None)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    nats::acknowledge(&message, async_nats::jetstream::AckKind::Ack).unwrap();
+    cluster
+        .publish(
+            scope.subject(),
+            nats::message_id("waiting"),
+            b"waiting".to_vec(),
+        )
+        .unwrap();
+    let readers = env.nats_readers();
+    assert_eq!(readers.1.unwrap().position, checkpoint);
+    assert_eq!(readers.1.unwrap().unread, 1);
+    let messages = env.nats_cluster_events();
+    let secrets = env.instrukt_home().join("secrets.env");
+    let credentials = std::fs::read(&secrets).unwrap();
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let declaration = std::fs::read(&config).unwrap();
+    let mutations = env.path("runtime-bin/mutations");
+    std::fs::remove_file(&mutations).unwrap();
     let file = if cfg!(target_os = "macos") {
         env.home()
             .join("Library/LaunchAgents")
@@ -293,12 +325,25 @@ fn repeated_install_preserves_wakeup_and_repairs_missing_definition() {
         modified,
         std::fs::metadata(&file).unwrap().modified().unwrap()
     );
+    assert!(!mutations.exists());
+    assert_eq!(before, std::fs::read(&file).unwrap());
     std::fs::remove_file(&file).unwrap();
     env.run(env.home(), ["install", "--check"]).failure();
     assert!(!file.exists());
     env.run(env.home(), ["install"]).success();
     assert_eq!(before, std::fs::read(file).unwrap());
     env.run(env.home(), ["install", "--check"]).success();
+    assert_eq!(readers, env.nats_readers());
+    assert_eq!(messages, env.nats_cluster_events());
+    assert_eq!(credentials, std::fs::read(secrets).unwrap());
+    assert_eq!(declaration, std::fs::read(config).unwrap());
+    assert!(!env.instrukt_home().join("state/nats").exists());
+    let [waiting]: [_; 1] = cluster
+        .fetch(scope.stream(), &durable, 1, None)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(waiting.payload.as_ref(), b"waiting");
 }
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI7
 #[test]
@@ -440,9 +485,8 @@ fn event_config(env: &TestEnv, ingress: Option<&str>) {
     )
     .unwrap();
 }
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
-fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
+fn event_status_distinguishes_unprovisioned_and_prepared_readers() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let _repo = project(&env, "events", "{todos: false}");
@@ -493,10 +537,6 @@ fn events_reuse_operator_local_nats_prepare_readers_and_check_without_writes() {
         unprovisioned["infrastructure"]["findings"]
     );
     env.run(env.home(), ["install"]).success();
-    let before = env.nats_readers();
-    assert!(before.0.is_some() && before.1.is_some(), "readers prepared");
-    env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(before, env.nats_readers());
     let status = json(&env, &["events", "status", "--json"]);
     insta::assert_json_snapshot!(status["enabled_projects"], @r#"
 [
@@ -1380,7 +1420,6 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
     insta::assert_snapshot!(response.lines().next().unwrap(), @"HTTP/1.1 401 Unauthorized");
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn installation_inspection_reads_retained_foreign_project_facts_without_entering_its_checkout() {
     let mut env = TestEnv::new();
@@ -1405,7 +1444,6 @@ fn installation_inspection_reads_retained_foreign_project_facts_without_entering
     assert_eq!(before, after);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 #[test]
 fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_install() {
     let mut env = TestEnv::new();
@@ -1449,15 +1487,6 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
         .replace("__HOME__", env.home().to_str().unwrap())
         .replace("__PATH__", env.injected("PATH").unwrap())
         .replace("__EXE__", env!("CARGO_BIN_EXE_instrukt"));
-    let golden: serde_json::Value = serde_json::from_str(&original).unwrap();
-    std::fs::write(
-        &table,
-        format!(
-            "{}\n",
-            golden["resources"]["wake-up"]["unit"].as_str().unwrap()
-        ),
-    )
-    .unwrap();
     std::fs::write(&table, "").unwrap();
     env.run(repo.path(), ["install"]).success();
     let path = env.instrukt_home().join("state/installation/owned.json");
@@ -1545,7 +1574,6 @@ fn assert_receiver_execution(
     insta::assert_snapshot!("receiver_execution", rendered);
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI5
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[cfg(target_os = "macos")]
 #[test]
