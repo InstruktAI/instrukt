@@ -371,13 +371,14 @@ impl<'w> ReflectionSession<'w> {
             {
                 reflected.reflection.board_failure = Some(error.clone());
             }
+            let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
             // The card is written only when owed: a repair of the owned fields
             // owes every card.
             let card = match &board {
                 Some((board, repaired))
                     if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
                 {
-                    let needs_you = Self::needs_you(&reflected.record);
+                    let needs_you = Self::needs_you(&reflected.record, irreversible_sign_off);
                     (*repaired || _reflect::card_owed(&reflected, board, needs_you))
                         .then_some((board, needs_you))
                 }
@@ -441,11 +442,12 @@ impl<'w> ReflectionSession<'w> {
 
     /// Whether a todo's card shows `Needs you`. A todo shown as held already
     /// needs you: its record is not projected for approval.
-    fn needs_you(record: &super::_model::TodoRecord) -> bool {
+    fn needs_you(record: &super::_model::TodoRecord, irreversible_sign_off: bool) -> bool {
         let Ok(needs) =
             super::_ports::waits_on_person(super::_envelope::record_status(record), || {
                 Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
                     &super::_ports::to_evidence(record.clone(), Vec::new()),
+                    irreversible_sign_off,
                 ))
             });
         needs
@@ -454,10 +456,11 @@ impl<'w> ReflectionSession<'w> {
     /// Each stored todo that has a card, or is about to get one with its
     /// issue, with whether that card shows `Needs you`.
     fn wanted_cards(&self) -> Result<Vec<(super::_store::LocalItem, bool)>, WorkError> {
+        let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         let mut wanted = Vec::new();
         for item in self.session.store.items()? {
             if item.reflection.issue.is_some() || item.reflection.pending {
-                let needs_you = Self::needs_you(&item.record);
+                let needs_you = Self::needs_you(&item.record, irreversible_sign_off);
                 wanted.push((item, needs_you));
             }
         }
