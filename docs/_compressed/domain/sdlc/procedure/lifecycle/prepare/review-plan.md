@@ -1,5 +1,5 @@
 ---
-source_sha256: d62066ad0e994253ce0ce44fab92696899e67237abbfdfbc1df99de229e53c8b
+source_sha256: f7f84d2ed94c091b36933c7c73fed9d4019a8526dd31396cd54334d6abcb23a7
 model: gemini-4-neon
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
@@ -88,9 +88,9 @@ model: gemini-4-neon
 - MUST check code quality against conventions and tests against standards; every fallback justified by UX necessity, judge substitute on primary failure/bad input not labels ("hardening", "graceful degradation", "defensive default", "safety net", "best-effort recovery", "tolerant parsing").
 - MUST reject regex/classifier/scorer/auto-fixer on free text per `general/principle/intelligence-boundaries`: hardcoded vocabulary, meaningfulness word counts, `is_*`/`should_*` natural language predicates, rubric auto-rewriters, tests/replays/scores on docs/prompts/skills by code or staged agent sessions; if correct briefing makes task unnecessary, belongs in briefing not plan; Critical.
 - MUST classify all violations per `sdlc/procedure/lifecycle/review`.
-- MUST for repository todos independently judge whether grounded change path crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or inaccurate classification -> record `instrukt todo stamp {slug} --irreversible <true|false> --reason "<evidence>"` directly; classified plan omitting concrete mitigation steps or rollback/recovery procedures -> finding (`general/policy/leadership`).
+- MUST for repository todos independently judge whether grounded change path crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or inaccurate classification -> record/revise irreversibility classification and evidence directly via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`); classified plan omitting concrete mitigation steps or rollback/recovery procedures -> finding (`general/policy/leadership`).
 ### 8. Preserve reviewer separation
-- NEVER edit plan, upstream prepare artifacts, snippets, code/tests/config/generated files; only writes complete `plan-review-findings` each pass, `plan_review` stamp, and an attributed `--irreversible` classification stamp when warranted by the review.
+- NEVER edit plan, upstream prepare artifacts, snippets, code/tests/config/generated files; only writes complete `plan-review-findings` each pass, `plan_review` stamp, and an attributed irreversibility classification stamp through `instrukt todo stamp` when warranted by the review.
 - MUST record localized defect -> `needs_work`; drafter corrects, `todo-orchestrator` routes findings/re-review from factual ledger.
 ### 8a. Forbidden reviewer moves
 - severity/verdict arithmetic = `sdlc/procedure/lifecycle/review`, no added tiers.

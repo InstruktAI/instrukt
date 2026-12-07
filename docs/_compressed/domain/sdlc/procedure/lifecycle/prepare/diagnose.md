@@ -1,5 +1,5 @@
 ---
-source_sha256: bd74d6e596a95537ded372564c20a67edfd527a7174e2117847409e0ebadd853
+source_sha256: 3055c8c05fae11fdb2a3f0a4eb71f1845acc08dfef44250051eb9504b308c1c0
 model: gemini-4-neon
 ---
 - entry = `kind == bug`, non-obvious cause routed by `todo-orchestrator`, symptom and discovery context in `instrukt todo artifacts read {slug} input`; absent current settled stamp = mid-exchange.
@@ -47,7 +47,7 @@ model: gemini-4-neon
 - MUST read three conditions from artifact (1a: confirmation record): every transition evidenced, strongest rival no longer explains observations, discrepancy explained across all reported occurrences. Exclude only with evidence occurrence lacks discrepancy; missing observation/outside proposed chain insufficient.
 - MUST after peer completes challenged revision and releases own attempt, driver runs `instrukt todo stamp {slug} --diagnosis-settled` then checks ledger via `instrukt todo show {slug}`; stamp binds current digest, revision requires resettlement. Planner derives fix; plan reviewer retests cause and derivation.
 - NEVER settle likely cause, located symptom, persuasive prose, exhaustion or agreement by standing; unmet conditions -> unresolved recovery.
-- MUST before advancing a settled repository bug/incident diagnosis judge in prose whether removing the cause or repairing affected state crosses a one-way door `git revert` cannot undo (lossy data repair, irreversible migration, breaking published contract, trust-boundary shift, unrecallable external effect; `general/principle/intelligence-boundaries`); crossing -> `instrukt todo stamp {slug} --irreversible true --reason "<one-way door>"` so planning/review require mitigation and rollback analysis (`general/policy/leadership`).
+- MUST before advancing a settled repository bug/incident diagnosis judge in prose whether removing the cause or repairing affected state crosses a one-way door `git revert` cannot undo (lossy data repair, irreversible migration, breaking published contract, trust-boundary shift, unrecallable external effect; `general/principle/intelligence-boundaries`); crossing -> record irreversible classification and one-way-door reason via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`) so planning/review require mitigation and rollback analysis (`general/policy/leadership`).
 
 ### Pre-completion checklist
 - MUST locate earliest violated contract inside stated boundary and explain comparable non-failing cases; evidence-backed census of all shared-contract implementations.

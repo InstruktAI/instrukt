@@ -269,7 +269,7 @@ driver's authority. It is the unresolved outcome in Recovery. On step 1a's route
 confirmation record is the evidence the three conditions are read from.
 
 <!-- planned:hitl-irreversibility-gate -->
-Before advancing a settled repository bug or incident diagnosis, judge in prose whether removing the diagnosed cause or repairing affected state crosses a one-way door whose harm reverting a commit cannot undo — such as lossy data repair, irreversible migration, breaking a published contract, changing a trust boundary, or unrecallable external side effects (`general/principle/intelligence-boundaries`). When it does, record `instrukt todo stamp {slug} --irreversible true --reason "<one-way door>"` so downstream planning and review require explicit mitigation and rollback analysis (`general/policy/leadership`).
+Before advancing a settled repository bug or incident diagnosis, judge in prose whether removing the diagnosed cause or repairing affected state crosses a one-way door whose harm reverting a commit cannot undo — such as lossy data repair, irreversible migration, breaking a published contract, changing a trust boundary, or unrecallable external side effects (`general/principle/intelligence-boundaries`). When it does, record the irreversible classification and one-way-door reason through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) so downstream planning and review require explicit mitigation and rollback analysis (`general/policy/leadership`).
 <!-- /planned:hitl-irreversibility-gate -->
 
 ### Pre-completion checklist
