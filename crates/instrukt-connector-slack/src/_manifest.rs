@@ -5,6 +5,10 @@
 /// scopes are the ones admission requires.
 pub(crate) const MANIFEST: &str = include_str!("app-manifest.yaml");
 
+/// Manifest bot scopes whose absence does not withhold serving: the connector
+/// serves while surfacing a standing finding until the app is reinstalled.
+pub(crate) const NON_WITHHOLDING_SCOPES: [&str; 1] = ["files:read"];
+
 /// The bot scopes the app's manifest requests: the scopes admission requires
 /// the bot token to hold (`slack-connector` spec, Connection).
 pub(crate) fn manifest_bot_scopes() -> Result<Vec<String>, serde_yaml_ng::Error> {

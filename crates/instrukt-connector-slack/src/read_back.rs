@@ -271,7 +271,7 @@ fn recover(
             text: text.to_owned(),
             is_direct: direct,
             thread: (!direct).then(|| thread.to_owned()),
-            attachments: Vec::new(),
+            attachments: crate::_files::extract_attachments(message),
         },
         format!("https://app.slack.com/archives/{channel}/p{timestamp}"),
     )))

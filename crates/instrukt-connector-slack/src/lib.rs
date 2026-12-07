@@ -254,6 +254,7 @@ pub struct SlackApi {
     bot_token: SlackApiToken,
     client: Arc<Client>,
     admission_client: reqwest::Client,
+    download_client: reqwest::Client,
 }
 
 /// A Slack message time (`<seconds>.<micros>`) as microseconds.
@@ -670,6 +671,7 @@ fn own_message(message: &Value, me: &Me) -> bool {
 }
 
 mod _api;
+mod _files;
 mod _manifest;
 mod _outside;
 mod _socket_mode;
@@ -686,11 +688,18 @@ impl Connector for Slack {
                 "the Slack app manifest names no bot scopes: {error}"
             ))
         })?;
-        self.api
-            .check_scopes(&required)
-            .await
-            .map(|()| instrukt_connector::PermissionCheck::Ready)
-            .map_err(slack_failed)
+        self.api.check_scopes(&required).await.map_err(slack_failed)
+    }
+
+    async fn fetch_attachment(
+        &self,
+        _conversation: &str,
+        _message: &str,
+        attachment: &instrukt_connector::Attachment,
+        max_bytes: usize,
+    ) -> Result<instrukt_connector::FetchedAttachment, instrukt_connector::AttachmentFetchError>
+    {
+        _files::fetch_attachment(&self.api, attachment, max_bytes).await
     }
 
     async fn read_back_page(
@@ -1303,7 +1312,8 @@ mod tests {
         let incoming = receive(
             "assistant-two",
             &me(),
-            serde_json::from_value(event).unwrap(),
+            &event,
+            serde_json::from_value(event.clone()).unwrap(),
         )
         .unwrap()
         .unwrap();
