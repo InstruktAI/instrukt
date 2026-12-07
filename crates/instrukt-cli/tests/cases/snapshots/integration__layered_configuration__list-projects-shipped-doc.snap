@@ -1,0 +1,37 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: shipped_doc
+---
+# instrukt docs get: acme/procedure/orient
+
+---
+id: acme/procedure/orient
+type: procedure
+domain: acme
+scope: global
+description: List adopted projects on this computer.
+source: [TMP]/demo/docs/domain/acme/procedure/orient.md
+---
+# Orient — Procedure
+
+## Goal
+
+```
+Call t3_project_list without environmentId (paging with cursor until complete) to read every project's workspaceRoot on this computer's T3 environment. For each root, run instrukt status --json (or instrukt status) in that root: keep every project whose repository.adoption is adopted, reporting its repository.project slug with workspaceRoot, and leave every other project (including unreadable roots) out. Query no linked environment.
+```
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.

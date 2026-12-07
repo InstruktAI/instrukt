@@ -102,8 +102,7 @@ that exercise these operations live in the consuming feature specifications
 (`project/instrukt/spec/feature/runner/session-continuity`,
 `project/instrukt/spec/feature/company/conversations`,
 `project/instrukt/spec/feature/runner/history`,
-`project/instrukt/spec/feature/runner/thread-retention`,
-`project/instrukt/spec/feature/runner/requested-review`, and
+`project/instrukt/spec/feature/runner/thread-retention`, and
 `project/instrukt/spec/feature/publication/agent-entrypoints`).
 
 ## Known caveats
@@ -124,7 +123,6 @@ that exercise these operations live in the consuming feature specifications
 - [project/instrukt/spec/feature/runner/procedure-event-delivery](../runner/procedure-event-delivery.md)
 - [project/instrukt/spec/feature/runner/history](../runner/history.md)
 - [project/instrukt/spec/feature/runner/thread-retention](../runner/thread-retention.md)
-- [project/instrukt/spec/feature/runner/requested-review](../runner/requested-review.md)
 - [project/instrukt/spec/feature/configuration/agent-selection](../configuration/agent-selection.md)
 - [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)
 - [project/instrukt/spec/feature/publication/agent-entrypoints](../publication/agent-entrypoints.md)

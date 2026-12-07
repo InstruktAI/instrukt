@@ -72,6 +72,8 @@ coordination:
 
 <!-- @config: runtime.look_around -->
 
+<!-- @config: runtime.list_projects -->
+
 <!-- @config: runtime.inspect_thread -->
 
 <!-- @config: runtime.read_thread -->
@@ -86,6 +88,9 @@ coordination:
    (`general/principle/grounding`):
    - the home's git-backed `docs/` (recorded systems, architectural decisions,
      and operating conventions);
+   - at platform level, discover adopted projects on this computer with
+     `runtime.list_projects` and read a listed project's published
+     documentation by its slug with `instrukt docs index`;
    - each target repository's active work via `instrukt todo list` (from that
      repository or with `--project <slug>`) and `instrukt todo show <slug>` in
      that repository for overlapping items;
