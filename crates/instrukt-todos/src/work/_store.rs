@@ -485,51 +485,116 @@ impl Store {
         })
     }
 
-    /// Recorded creator, bound and claimed sessions of non-terminal work, in text order.
-    pub fn open_work_sessions(&self) -> Result<Vec<SessionRef>, WorkError> {
+    /// Recorded creator, bound and claimed sessions of non-terminal work plus
+    /// reviewers of standing head verdicts whose commits have not yet reached
+    /// the canonical branch, resolving containment against `project_root` when
+    /// supplied (failing closed to protected if git cannot determine
+    /// containment), in text order.
+    pub fn open_work_sessions_at(
+        &self,
+        project_root: Option<&Path>,
+    ) -> Result<Vec<SessionRef>, WorkError> {
         let delivered = text_of(&TodoStatus::Delivered);
         let removed = text_of(&TodoStatus::Removed);
-        self.read(Vec::new(), |conn, path, project| {
-            let sql = StateDbError::sqlite(path);
-            let mut statement = conn
-                .prepare_cached(
-                    "SELECT b.session,0 FROM todos AS t
-                     JOIN session_bindings AS b ON b.todo_id = t.id
-                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
-                       AND b.session IS NOT NULL
-                     UNION
-                     SELECT t.claim_session,0 FROM todos AS t
-                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
-                       AND t.claim_session IS NOT NULL
-                     UNION
-                     SELECT t.created_by,1 FROM todos AS t
-                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
-                     ORDER BY 1,2",
-                )
-                .map_err(&sql)?;
-            let sessions = statement
-                .query_map(params![project.as_str(), delivered, removed], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-                })
-                .map_err(&sql)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(&sql)?;
-            let mut protected = std::collections::BTreeMap::new();
-            for (text, creator) in sessions {
-                let recorded = if creator {
-                    match actor(path, &text)? {
-                        Actor::Session(session) => Some(session),
-                        Actor::GitHub { .. } | Actor::Person { .. } => None,
+        let (mut protected, standing_reviewers) = self.read(
+            (std::collections::BTreeMap::new(), Vec::new()),
+            |conn, path, project| {
+                let sql = StateDbError::sqlite(path);
+                let mut statement = conn
+                    .prepare_cached(
+                        "SELECT b.session,0 FROM todos AS t
+                         JOIN session_bindings AS b ON b.todo_id = t.id
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                           AND b.session IS NOT NULL
+                         UNION
+                         SELECT t.claim_session,0 FROM todos AS t
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                           AND t.claim_session IS NOT NULL
+                         UNION
+                         SELECT t.created_by,1 FROM todos AS t
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                         ORDER BY 1,2",
+                    )
+                    .map_err(&sql)?;
+                let sessions = statement
+                    .query_map(params![project.as_str(), delivered, removed], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                    })
+                    .map_err(&sql)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(&sql)?;
+                let mut protected = std::collections::BTreeMap::new();
+                for (text, creator) in sessions {
+                    let recorded = if creator {
+                        match actor(path, &text)? {
+                            Actor::Session(session) => Some(session),
+                            Actor::GitHub { .. } | Actor::Person { .. } => None,
+                        }
+                    } else {
+                        Some(session(path, &text)?)
+                    };
+                    if let Some(recorded) = recorded {
+                        protected.insert(recorded.to_string(), recorded);
                     }
-                } else {
-                    Some(session(path, &text)?)
-                };
-                if let Some(recorded) = recorded {
-                    protected.insert(recorded.to_string(), recorded);
                 }
+                let mut review_stmt = conn
+                    .prepare_cached(
+                        "SELECT s.commit_id, v.reviewer
+                         FROM review_settlements AS s
+                         JOIN review_versions AS v ON v.settlement_id = s.id
+                         WHERE s.project = ?1
+                           AND s.standing = 'stands'
+                           AND v.number = (
+                               SELECT MAX(w.number) FROM review_versions AS w
+                               WHERE w.settlement_id = s.id
+                           )",
+                    )
+                    .map_err(&sql)?;
+                let reviewers = review_stmt
+                    .query_map(params![project.as_str()], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(&sql)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(&sql)?;
+                let mut parsed = Vec::with_capacity(reviewers.len());
+                for (commit_id, reviewer) in reviewers {
+                    parsed.push((commit_id, session(path, &reviewer)?));
+                }
+                Ok((protected, parsed))
+            },
+        )?;
+        let canonical = project_root.and_then(|root| {
+            let branch = instrukt_core::git::default_branch(root, "origin").ok()?;
+            let remote = format!("refs/remotes/origin/{branch}");
+            if instrukt_core::git::succeeds(root, ["rev-parse", "--verify", "--quiet", &remote])
+                .ok()
+                .unwrap_or(false)
+            {
+                Some((root, remote))
+            } else {
+                Some((root, branch))
             }
-            Ok(protected.into_values().collect())
-        })
+        });
+        for (commit_id, reviewer) in standing_reviewers {
+            let merged = canonical.as_ref().is_some_and(|(root, canon)| {
+                instrukt_core::git::succeeds(
+                    root,
+                    [
+                        "merge-base",
+                        "--is-ancestor",
+                        commit_id.as_str(),
+                        canon.as_str(),
+                    ],
+                )
+                .ok()
+                .unwrap_or(false)
+            });
+            if !merged {
+                protected.insert(reviewer.to_string(), reviewer);
+            }
+        }
+        Ok(protected.into_values().collect())
     }
 
     /// Every local item of the project, in identity order.
@@ -2735,6 +2800,76 @@ mod tests {
             count_validators(),
             0,
             "Store::delete_if must prune mentions:<todo_id>:% rows in request_validators"
+        );
+    }
+
+    #[test]
+    fn open_work_sessions_protects_unmerged_standing_head_verdict_reviewer_until_merged() {
+        use crate::work::review;
+        use instrukt_runner::review::{PresenceAnswer, SessionPresence};
+        struct NotHeld;
+        impl SessionPresence for NotHeld {
+            fn presence(&self, _: &str) -> PresenceAnswer {
+                PresenceAnswer::NotHeld
+            }
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@example.com"],
+        ] {
+            instrukt_core::git::run(&root, args).unwrap();
+        }
+        let commit = |file: &str, msg: &str| {
+            std::fs::write(root.join(file), msg).unwrap();
+            instrukt_core::git::run(&root, ["add", "-A"]).unwrap();
+            instrukt_core::git::run(&root, ["commit", "-qm", msg]).unwrap();
+            instrukt_core::git::run(&root, ["rev-parse", "HEAD"]).unwrap()
+        };
+        let base = commit("base.txt", "base");
+        instrukt_core::git::run(&root, ["checkout", "-qb", "side"]).unwrap();
+        let head = commit("side.txt", "side");
+        instrukt_core::git::run(&root, ["checkout", "-q", "main"]).unwrap();
+
+        let home = Home::at_user_home(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        let slug = ProjectSlug::parse("demo").unwrap();
+        let review_project = review::project(slug.clone(), &root);
+        let reviewer = SessionRef::parse("t3:pr-reviewer").unwrap();
+        review::record(
+            &home,
+            &review_project,
+            &review::RecordRequest {
+                head: head.clone(),
+                base,
+                verdict: review::Verdict::Approve,
+                report: "looks good".into(),
+                caller: Some(reviewer.clone()),
+            },
+            &NotHeld,
+            &|| Timestamp::from_second(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+
+        let store = Store::new(&home, &slug);
+        assert!(
+            store
+                .open_work_sessions_at(Some(&root))
+                .unwrap()
+                .contains(&reviewer),
+            "unmerged standing head verdict reviewer must stay protected"
+        );
+
+        instrukt_core::git::run(&root, ["merge", "--ff-only", &head]).unwrap();
+        assert!(
+            !store
+                .open_work_sessions_at(Some(&root))
+                .unwrap()
+                .contains(&reviewer),
+            "once the commit reaches main, the standing head verdict reviewer is no longer protected"
         );
     }
 }
