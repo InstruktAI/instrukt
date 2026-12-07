@@ -10,10 +10,10 @@ use instrukt_runner::transport::EventScope;
 use std::os::unix::fs::PermissionsExt;
 use t3::FakeT3;
 use transport::Computer;
-struct Responsibility {
-    computer: Computer,
+pub(super) struct Responsibility {
+    pub(super) computer: Computer,
     nats: NatsServer,
-    runtime: FakeT3,
+    pub(super) runtime: FakeT3,
 }
 impl Responsibility {
     fn new(settings: &str) -> Self {
@@ -35,7 +35,7 @@ impl Responsibility {
         r.computer.tick();
         r
     }
-    fn delivery_only() -> Self {
+    pub(super) fn delivery_only() -> Self {
         let computer = Computer::without_upstream(&[(Self::PROCEDURE, Self::procedure(""))]);
         let runtime = FakeT3::create(&computer.env);
         let nats = NatsServer::new();
@@ -84,7 +84,7 @@ impl Responsibility {
         documented::sync(&self.computer.env, &self.computer.project);
     }
 
-    fn append(&self, id: &str) {
+    pub(super) fn append(&self, id: &str) {
         self.scoped(id, "todo:demo", "project:fork");
     }
 
@@ -97,12 +97,12 @@ impl Responsibility {
         );
     }
 
-    fn tick(&self) {
+    pub(super) fn tick(&self) {
         self.computer.tick();
     }
     /// The session instrukt handed the event `id` to, as its delivery
     /// record names it.
-    fn delivered_to(&self, id: &str) -> instrukt_core::ids::SessionRef {
+    pub(super) fn delivered_to(&self, id: &str) -> instrukt_core::ids::SessionRef {
         let target: String = self
             .computer
             .db()
@@ -675,34 +675,6 @@ fn keyed_standing_discovery_reuses_a_settled_thread() {
     assert_eq!(r.runtime.threads().len(), 1);
     assert_eq!(r.runtime.message_count("s1"), 2);
     insta::assert_snapshot!("settled-standing-thread-woken", r.conversation());
-}
-
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS20
-#[test]
-fn an_older_settled_standing_agent_is_discovered_without_the_listing_window() {
-    let mut r = Responsibility::new("");
-    r.computer
-        .env
-        .set_env("INSTRUKT_NOW", "2030-01-08T00:00:00Z");
-    r.append("initial");
-    r.tick();
-    r.runtime.set_status("s1", "completed");
-    r.runtime.change("s1", "settled", true.into());
-    r.runtime
-        .change("s1", "settledAt", "2030-01-04T00:00:00Z".into());
-    r.runtime
-        .change("s1", "updatedAt", "2030-01-04T00:00:00Z".into());
-    let listed = r
-        .computer
-        .env
-        .run(r.computer.project.path(), ["sessions", "list", "--json"])
-        .success();
-    let rows: serde_json::Value = serde_json::from_slice(&listed.get_output().stdout).unwrap();
-    assert!(rows.as_array().unwrap().is_empty());
-    r.append("next");
-    r.tick();
-    assert_eq!(r.runtime.threads().len(), 1);
-    assert_eq!(r.runtime.message_count("s1"), 2);
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED9
