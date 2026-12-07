@@ -31,9 +31,9 @@ Meanwhile, `reqwest 0.13` is already a workspace dependency; enabling its `"mult
 
 ## Decision
 
-Implement `instrukt-company`'s OpenAI-compatible audio transcription adapter directly over `instrukt_outside::http::build_client` (`reqwest` 0.13 with `"multipart"`, `follow_redirects: false`) and the host-supplied `instrukt-outside::Gate` behind an internal `Transcriber` port, using a minimal lenient local `serde` response struct (`{ text: Option<String> }`).
+Implement `instrukt-company`'s OpenAI-compatible audio transcription adapter directly over `instrukt_outside::http` (`reqwest` 0.13 with `"multipart"`) and the host-supplied `instrukt-outside::Gate` behind an internal `Transcriber` port, decoding the response with a minimal lenient local `serde` struct rather than adopting an OpenAI SDK.
 
-Each try builds one `POST {url}/audio/transcriptions` `multipart/form-data` request (`file` with bounded in-memory bytes, safe filename carrying an audio extension, and MIME type; `model`; `response_format=json`; optional `Authorization: Bearer` header only when configured), stamps `received_at = gate.now()` on response header receipt, judges `(status, headers, received_at)` before reading any body (`429`/`408`/`425`/`5xx` and transient transport errors as `Unavailable` via `instrukt_outside::http::judge_response` / `judge_reqwest_error`; non-transient `4xx`, `3xx`, and non-`200` `2xx` as terminal untranscribable outcomes with unread bodies), streams only `200 OK` bodies under a 1 MiB cap, requires non-empty trimmed `text`, scrubs all errors with `reqwest::Error::without_url()` and `redact_url`, and never logs audio bytes, transcripts, raw bodies, or credentials.
+The governing transport, status-classification, streaming-bound, and privacy contracts remain owned by `project/instrukt/spec/feature/company/message-attachments`, `project/instrukt/spec/domain/company`, and `project/instrukt/design/architecture/outside-gate` rather than being restated here.
 
 Keep transcription transport ownership inside `instrukt-company` rather than importing `instrukt-screening`: the two contexts have independent domain semantics and failure contracts (chat completions for safety screening vs. multipart speech-to-text for company messages), and both already share the common HTTP and retry primitives in `instrukt-outside::http`.
 
@@ -45,10 +45,10 @@ Keep transcription transport ownership inside `instrukt-company` rather than imp
 
 ## Consequences
 
-- **Positive:** `instrukt-company` keeps a small, self-contained (~150-line) multipart audio client over `instrukt_outside::http::build_client` and `reqwest`'s `"multipart"` feature with zero new third-party SDK dependencies, zero workspace crate-dependency changes, and zero `deny.toml` exceptions.
-- **Positive:** `instrukt-outside::Gate` remains the single retry/availability layer with `Retry-After` preservation and shared per-`(host[:port], model)` cooldowns across concurrent company conversation workers; `200 OK` transcript responses stay capped at 1 MiB while streaming; and audio, transcripts, raw bodies, and credentials never enter logs.
-- **Positive:** Placing transcription behind an internal `Transcriber` port in `instrukt-company` keeps provider-neutral message-attachment routing isolated from HTTP transport details and testable through the port or a loopback HTTP fake.
-- **Negative:** `instrukt` now maintains two small direct OpenAI-compatible HTTP adapters (`POST /chat/completions` in `instrukt-screening` and `POST /audio/transcriptions` in `instrukt-company`). If OpenAI's audio transcription multipart/JSON surface changes, `instrukt-company` must update its adapter directly (a narrow surface of three form fields and one response field).
+- **Positive:** `instrukt-company` keeps a small, self-contained multipart audio adapter over `instrukt_outside::http` and `reqwest`'s `"multipart"` feature with zero new third-party SDK dependencies and zero `deny.toml` exceptions.
+- **Positive:** `instrukt-outside::Gate` remains the single availability and retry layer with `Retry-After` preservation and shared cooldowns across concurrent company conversation workers, while preserving bounded response streaming and zero audio, transcript, raw-body, or credential logging.
+- **Positive:** Placing transcription behind an internal `Transcriber` port in `instrukt-company` keeps provider-neutral message-attachment routing isolated from HTTP transport details.
+- **Negative:** `instrukt` maintains two small direct OpenAI-compatible HTTP adapters (`instrukt-screening` for chat completions and `instrukt-company` for audio transcriptions) and must update the audio adapter directly if the OpenAI-compatible audio transcription surface changes.
 - **Negative:** Re-evaluating SDK adoption remains warranted if a future `async-openai` release adds pre-body status/header hooks without raw-body logging, bounded streaming reads, and non-retrying execution, or if `instrukt` expands to broad multi-endpoint OpenAI API coverage.
 
 ## See Also
