@@ -660,7 +660,6 @@ fn an_interrupted_native_turn_gets_its_same_batch_again() {
     insta::assert_snapshot!("interrupted-batch-replay", r.conversation());
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS18
 #[test]
 fn keyed_standing_discovery_reuses_a_settled_thread() {
     let r = Responsibility::new("");
