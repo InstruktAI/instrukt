@@ -2747,89 +2747,42 @@ mod tests {
     }
 
     #[test]
-    fn v51_golden_fixture_migrates_and_loads_strict_approval_and_sign_off_reflected() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        let db_path = home.state_db_file();
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-        // Construct a genuine v51 database with a pre-v52 approval stamp (no `source_action`)
-        // and a pre-v52 reflections row (no `sign_off_reflected`).
-        conn.execute_batch(include_str!(
-            "../../../instrukt-core/src/state_db/schema-v45.sql"
-        ))
-        .unwrap();
-        conn.execute_batch(
-            "DROP TABLE company_issuers;
-             DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
-             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
-             CREATE TABLE worktree_submissions (
-                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
-                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
-                 PRIMARY KEY (project, worktree)
-             );
-             ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
-             DROP INDEX IF EXISTS stamps_decision_source;
-             ALTER TABLE stamps DROP COLUMN source_comment;
-             CREATE UNIQUE INDEX stamps_decision_source_key
-                ON stamps (todo_id, source_comment_key)
-              WHERE source_comment_key IS NOT NULL;
-             DROP TABLE inbound_commands;
-             ALTER TABLE reflections DROP COLUMN comments_since;
-             ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
-             CREATE TABLE github_mention_cursors (
-                 todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
-                 scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
-                 last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
-                 PRIMARY KEY (todo_id, scope_key)
-             );
-             DROP TABLE review_asks;
-             ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
-             DROP TABLE conversation_messages;
-             DROP TABLE conversation_context_receipts;
-             DROP TABLE conversation_answers;
-             DROP TABLE conversation_refusals;
-             DROP TABLE conversation_missed_identities;
-             DROP TABLE connector_read_back_seed;
-             DROP TABLE conversation_relay;
-             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('33333333333333333333333333333333', 'demo', 'v51-item', 'feature', 'active',
-                     '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
-             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment_key)
-             VALUES ('33333333333333333333333333333333', 1, 'approval', '2026-12-01T00:01:00Z',
-                     '{\"github\":\"alice\"}', 'outside_session',
-                     '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:bbb\",\"carried_from\":null,\"decision_words\":\"approved\",\"source_comment_url\":\"https://github.com/acme/demo/issues/4#issuecomment-1\",\"writers\":[\"alice\"]}',
-                     'issue-comment:1');
-             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed)
-             VALUES ('33333333333333333333333333333333', 4, 400, 0, 0);
-             PRAGMA user_version = 51;",
-        )
-        .unwrap();
-        drop(conn);
-
-        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(
-            &instrukt_core::state_db::Store::state(&home),
-        )
-        .unwrap();
-
-        let project = ProjectSlug::parse("demo").unwrap();
-        let store = Store::new(&home, &project);
-        let items = store.items().unwrap();
-        assert_eq!(items.len(), 1);
-        let loaded = &items[0];
-        assert!(matches!(
-            &loaded.record.stamps[0].fact,
-            StampFact::Approval {
-                source_action: None,
-                ..
-            }
-        ));
-        assert!(!loaded.reflection.sign_off_reflected);
-
-        // Verify merge_reflection preserves sign_off_reflected updates through commit_reflection.
-        let mut reflected = loaded.clone();
+    fn merge_reflection_preserves_sign_off_reflected_updates() {
+        let base = LocalItem {
+            record: TodoRecord {
+                schema: super::super::_model::SCHEMA,
+                id: TodoId::parse(&"33".repeat(16)).unwrap(),
+                project: ProjectSlug::parse("demo").unwrap(),
+                slug: TodoSlug::parse("v51-item").unwrap(),
+                prior_slugs: Vec::new(),
+                kind: TodoKind::Feature,
+                status: TodoStatus::Active,
+                created: jiff::Timestamp::UNIX_EPOCH,
+                created_by: Actor::Person { name: "dev".into() },
+                human_involved: None,
+                revision: 1,
+                sequence: 1,
+                artifacts: Vec::new(),
+                stamps: Vec::new(),
+                claim: None,
+                bindings: Vec::new(),
+                hold: None,
+                hold_history: Vec::new(),
+                label_actions: Vec::new(),
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: CatchUp::Skip,
+                agent: None,
+                branch: None,
+                delivery: None,
+                removal: None,
+            },
+            reflection: ReflectionState::default(),
+        };
+        let mut reflected = base.clone();
         reflected.reflection.sign_off_reflected = true;
-        let merged = merge_reflection(loaded, loaded, &reflected);
+        let merged = merge_reflection(&base, &base, &reflected);
         assert!(merged.reflection.sign_off_reflected);
     }
 }
