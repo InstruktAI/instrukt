@@ -7,7 +7,7 @@ use crate::procedure_event_delivery::Responsibility;
 #[test]
 fn first_matching_event_is_retained_before_the_project_agent_starts()
 -> Result<(), Box<dyn std::error::Error>> {
-    let r = Responsibility::new("");
+    let r = Responsibility::delivery_only();
     assert!(r.runtime.threads().is_empty());
     r.runtime.flag("hold-start", true);
     r.append("first");
@@ -36,20 +36,29 @@ fn first_matching_event_is_retained_before_the_project_agent_starts()
     });
     assert!(tick.exited().is_some_and(|status| status.success()));
     let envelope: serde_json::Value = serde_json::from_str(&retained?)?;
-    assert_eq!(envelope["id"], "first");
-    assert_eq!(envelope["type"], "example.changed");
-    assert_eq!(envelope["home"], "project:fork");
+    insta::assert_json_snapshot!(
+        [&envelope["id"], &envelope["type"], &envelope["home"]],
+        @r#"
+        [
+          "first",
+          "example.changed",
+          "project:fork"
+        ]
+        "#
+    );
     assert!(no_agent_yet);
     assert_eq!(r.runtime.threads().len(), 1);
     assert_eq!(
         r.runtime.folder("s1").canonicalize()?,
         r.computer.project.path().canonicalize()?
     );
-    let input = r.runtime.input_log("s1");
-    assert!(input.contains("[Instrukt Assignment]"));
-    assert!(input.contains("Procedure: reactions/procedure/respond\n"));
-    assert!(input.contains("Role: responder\n"));
-    assert!(input.contains("Home: project:fork\n"));
-    assert!(input.contains("Entry: event:first:reactions/procedure/respond:project:fork"));
+    assert_eq!(r.runtime.message_count("s1"), 1);
+    let message = r.runtime.message("s1", 0);
+    let assignments: Vec<_> = message
+        .lines()
+        .filter_map(|line| line.strip_prefix("Assignment facts: "))
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<_, _>>()?;
+    insta::assert_json_snapshot!(assignments);
     Ok(())
 }
