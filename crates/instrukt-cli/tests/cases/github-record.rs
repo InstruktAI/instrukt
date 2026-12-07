@@ -1198,14 +1198,8 @@ fn a_card_write_failure_after_field_recreation_leaves_that_card_owed() {
     project.tick();
     assert!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)).is_empty());
     project.tick();
-    assert_eq!(
-        record_status_on_board(github, "acme", 1, &issue_node(&project, 1)),
-        "active"
-    );
-    assert_eq!(
-        record_status_on_board(github, "acme", 1, &issue_node(&project, 2)),
-        "held"
-    );
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)), @"active");
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 1, &issue_node(&project, 2)), @"held");
 }
 
 #[test]
@@ -1231,14 +1225,8 @@ fn setup_failure_after_field_recreation_leaves_every_card_owed() {
     project.tick();
     assert!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)).is_empty());
     project.tick();
-    assert_eq!(
-        record_status_on_board(github, "acme", 1, &issue_node(&project, 1)),
-        "active"
-    );
-    assert_eq!(
-        record_status_on_board(github, "acme", 1, &issue_node(&project, 2)),
-        "held"
-    );
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)), @"active");
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 1, &issue_node(&project, 2)), @"held");
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR9
@@ -2670,10 +2658,7 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap(),
         config
     );
-    assert_eq!(
-        record_status_on_board(&project.github, "acme", 2, &issue_node(&project, 1)),
-        "active"
-    );
+    insta::assert_snapshot!(record_status_on_board(&project.github, "acme", 2, &issue_node(&project, 1)), @"active");
     let github = &project.github;
     assert_eq!(original_projects, vec![1]);
     assert!(github.project_items("acme", 1).is_empty());
@@ -2715,10 +2700,7 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     ]);
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
-    assert_eq!(
-        record_status_on_board(github, "acme", 2, &issue_node(&project, 1)),
-        "held"
-    );
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
     project.ok(["update", "person-wait", "--release"]);
     project.tick();
     assert!(!marked_needs_you(&project, 2, 1));
@@ -2840,12 +2822,12 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     project.tick();
     assert!(marked_needs_you(&project, 2, 2));
     // The next card update repairs owned resources while retaining user resources.
-    github.drift_project_option("acme", 2, "Needs you");
+    github.drift_project_options("acme", 2, "Needs you", "No");
     github.edit_project_view(
         "acme",
         2,
         "Board",
-        &serde_json::json!({"layout":"table","filter":"label:drift"}),
+        &serde_json::json!({"layout":"table","filter":"label:drift", "vertical_group_by":[user_field["databaseId"]]}),
     );
     github.seed_project_view("acme", 2, "Board", "table", "is:closed", &[]);
     github.edit_project_view(
@@ -2900,14 +2882,8 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     );
     assert_eq!(github.project_workflows("acme", 2), workflows);
     assert_eq!(github.project_items("acme", 2).len(), 2);
-    assert_eq!(
-        record_status_on_board(github, "acme", 2, &issue_node(&project, 1)),
-        "active"
-    );
-    assert_eq!(
-        record_status_on_board(github, "acme", 2, &issue_node(&project, 2)),
-        "active"
-    );
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"active");
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 2)), @"active");
     assert!(marked_needs_you(&project, 2, 1));
     assert!(marked_needs_you(&project, 2, 2));
 }
