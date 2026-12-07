@@ -1038,10 +1038,21 @@ fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_
     project.env.upgrade().success();
 
     // After upgrade, real binary loads the strict Approval record cleanly.
-    let shown = project.ok(["show", "v51-item", "--json"]);
-    let parsed: serde_json::Value = serde_json::from_str(&shown).unwrap();
-    assert_eq!(parsed["record"]["slug"], "v51-item");
-    assert_eq!(parsed["record"]["issue"], 4);
+    insta::assert_snapshot!(project.ok(["show", "v51-item"]), @"
+    v51-item · feature · active
+    identity: 33333333333333333333333333333333
+    record status: active
+    created: 2026-12-01T00:00:00Z by dev
+    revision: 1
+    reflection: reflected to GitHub
+    issue: #4
+    claim: not held
+    hold: none
+    artifacts:
+      none
+    stamps:
+      #1 2026-12-01T00:01:00Z prd approved by a human — sha256:bbb, source https://github.com/acme/demo/issues/4#issuecomment-1, writers alice — words: approved — by @alice (issue-comment:1)
+    ");
 
     let db = Connection::open(&db_path).unwrap();
     let version: u32 = db
