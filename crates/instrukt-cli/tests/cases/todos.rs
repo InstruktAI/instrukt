@@ -149,52 +149,39 @@ fn a_request_filed_with_its_kind_is_retained_as_a_todo_with_a_durable_identity()
 
 // spec: project/instrukt/spec/feature/work/todos UC-TD2
 #[test]
-fn withdrawn_work_is_restored_with_its_intent_and_evidence_under_its_identity() {
-    let project = Project::new();
-    project.create(
+fn withdrawn_work_is_recoverable_with_its_intent_and_evidence_until_the_window_passes() {
+    let mut project = Project::new();
+    let id = identity(&project.create(
         "nested-lists",
         "feature",
         "Keep the depth of nested lists when parsing Markdown.",
-    );
-    project.ok([
-        "artifacts",
-        "write",
-        "nested-lists",
-        "prd",
-        "Lists keep their depth through parse and render.",
-    ]);
+    ));
+    let evidence = "Lists keep their depth through parse and render.";
+    project.ok(["artifacts", "write", "nested-lists", "prd", evidence]);
     let withdrawn = project.ok(["remove", "nested-lists"]);
 
     let restored = project.ok(["reactivate", "nested-lists"]);
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(
-        project.github.requests().is_empty(),
-        "todo remove, reactivate, and show must not contact GitHub"
+    assert!(shown.contains(&format!("identity: {id}")));
+    assert_eq!(
+        project.ok(["artifacts", "read", "nested-lists", "prd"]),
+        format!("{evidence}\n")
     );
-
     insta::assert_snapshot!(
         "restored",
         redact(&format!("{withdrawn}---\n{restored}---\n{shown}"))
     );
-}
 
-// spec: project/instrukt/spec/feature/work/todos UC-TD2
-#[test]
-fn withdrawn_work_past_its_recovery_window_is_gone_and_cannot_be_restored() {
-    let mut project = Project::new();
-    project.create(
-        "nested-lists",
-        "feature",
-        "Keep the depth of nested lists when parsing Markdown.",
-    );
     project.ok(["remove", "nested-lists"]);
-
-    // Eight days later: past the seven-day recovery window.
+    // Eight days after the second withdrawal: past the seven-day recovery window.
     let later =
         jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 8 * 86_400).unwrap();
     project.env.set_env("INSTRUKT_NOW", &later.to_string());
     let restore = project.todo(["reactivate", "nested-lists"]).failure();
     let withdrawn = project.todo(["list", "--removed"]).success();
+    project
+        .todo(["show", &format!("nested-lists@{}", &id[..8])])
+        .failure();
 
     insta::assert_snapshot!(
         "gone-after-the-window",
@@ -204,6 +191,10 @@ fn withdrawn_work_past_its_recovery_window_is_gone_and_cannot_be_restored() {
             String::from_utf8_lossy(&withdrawn.get_output().stderr),
             stdout(&withdrawn)
         ))
+    );
+    assert!(
+        project.github.requests().is_empty(),
+        "todo remove, reactivate, and show must not contact GitHub"
     );
 }
 
