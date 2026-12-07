@@ -268,6 +268,7 @@ runtimes:
     inspect_thread: fixture inspect_thread
     schedule_check: fixture schedule_check
     look_around: fixture look_around
+    list_projects: fixture list_projects
     steer: fixture steer
     start_thread: fixture start_thread
     cancel_child: fixture cancel_child
@@ -285,7 +286,7 @@ runtimes:
 /// Agent actions as `(name, contract)`: the contract is the one line the
 /// configuration schema prints for the action; its execution wording lives
 /// only in configuration data.
-pub(crate) const ACTIONS: [(&str, &str); 16] = [
+pub(crate) const ACTIONS: [(&str, &str); 17] = [
     (
         "prepare_workspace",
         "Prepare or reuse this conversation's isolated runtime-recognized checkout for the supplied project, branch, base and continuing task; confirm repository, branch and head.",
@@ -321,6 +322,10 @@ pub(crate) const ACTIONS: [(&str, &str); 16] = [
     (
         "look_around",
         "Discover current conversations in the supplied project or scope.",
+    ),
+    (
+        "list_projects",
+        "List the projects the runtime knows on this computer whose repository instrukt has adopted, each with its root and project slug; write nothing and query no other computer.",
     ),
     (
         "steer",

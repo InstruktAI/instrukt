@@ -1035,3 +1035,106 @@ fn a_focused_authors_hook_runs_are_admitted_in_its_own_workspace() {
     A  docs/project/policy/house.md
     ");
 }
+
+#[test]
+fn company_list_refuses_company_sessions_and_requires_config_read_any_for_focused_roles() {
+    let env = focused_reviewer();
+    let home_str = env.instrukt_home().display().to_string();
+
+    // Seed two valid companies so an admitted caller observes real output.
+    for name in ["sunfield", "acme"] {
+        let dir = env.instrukt_home().join("companies").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("company.yaml"),
+            format!(
+                "schema_version: {}\ncompany: {name}\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+    }
+
+    // Record a company-bound conversation session (`company-agent`, `standing` class).
+    {
+        let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:company-conv','company-agent')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // A company-bound conversation session is unconditionally refused `instrukt company list`
+    // regardless of its `standing` role class, writing nothing to home or logs.
+    let before_company =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let company_refused = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "company-conv")
+        .args(["company", "list"])
+        .assert()
+        .failure();
+    assert!(
+        before_company.changed().is_empty(),
+        "company-session refusal changed {:?}",
+        before_company.changed()
+    );
+    insta::assert_snapshot!(
+        "company-list-company-session-refusal",
+        String::from_utf8_lossy(&company_refused.get_output().stderr)
+    );
+
+    // A focused role holding `config-read: any` without a company assignment succeeds.
+    let before_admitted =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let focused_ok = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["company", "list"])
+        .assert()
+        .success();
+    assert!(
+        before_admitted.changed().is_empty(),
+        "focused company list changed {:?}",
+        before_admitted.changed()
+    );
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&focused_ok.get_output().stdout)
+            .replace(&home_str, "[INSTRUKT_HOME]"),
+        @"
+    acme	[INSTRUKT_HOME]/companies/acme
+    sunfield	[INSTRUKT_HOME]/companies/sunfield
+    "
+    );
+
+    // Removing `config-read: any` from the focused role refuses `instrukt company list`.
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        instrukt_core::config::SHIPPED_AGENTS
+            .replace("    - {action: config-read, scope: any}\n", ""),
+    )
+    .unwrap();
+    let before_denied =
+        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
+    let focused_denied = env
+        .instrukt(env.home())
+        .env("T3CODE_THREAD_ID", "focused")
+        .args(["company", "list"])
+        .assert()
+        .failure();
+    assert!(
+        before_denied.changed().is_empty(),
+        "focused refusal changed {:?}",
+        before_denied.changed()
+    );
+    insta::assert_snapshot!(
+        "company-list-focused-refusal",
+        String::from_utf8_lossy(&focused_denied.get_output().stderr)
+    );
+}

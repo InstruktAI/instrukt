@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/company-homes.rs
+expression: "stderr(&refused).replace(&home, \"[INSTRUKT_HOME]\")"
+---
+instrukt: [INSTRUKT_HOME]/companies/future/company.yaml has schema_version 9, newer than this instrukt supports (8); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
