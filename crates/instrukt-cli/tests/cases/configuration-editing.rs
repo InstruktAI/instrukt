@@ -87,10 +87,10 @@ fn a_revision_checked_patch_preserves_settings_and_refuses_stale_or_invalid_chan
     // Another writer using the revision it originally read must read again.
     let content = repo.read("instrukt.yaml");
     let refused = patch(&env, &repo, &before, "board: acme/8").failure();
-    let diagnostic = stderr(&env, &refused);
-    assert!(diagnostic.contains(&before));
-    assert!(diagnostic.contains(&after));
-    assert!(diagnostic.contains("read it again"));
+    let diagnostic = stderr(&env, &refused)
+        .replace(&before, "[ORIGINAL]")
+        .replace(&after, "[CURRENT]");
+    insta::assert_snapshot!("stale-revision", diagnostic);
     assert_eq!(repo.read("instrukt.yaml"), content);
 
     // A current revision does not authorize an invalid resulting document.
