@@ -96,9 +96,11 @@ pub use _layer::{
     unloadable_machine_layer,
 };
 pub use _llm::{
-    DEFAULT_LLM_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig,
-    MAX_LLM_TIMEOUT_SECS, MIN_LLM_TIMEOUT_SECS, inspect_global_screening, validate_todos_screening,
-    withholds_llm, withholds_todos,
+    DEFAULT_LLM_TIMEOUT_SECS, DEFAULT_TRANSCRIPTION_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY,
+    LLM_TRANSCRIPTION_KEY, LlmAdmission, LlmEndpointConfig, MAX_LLM_TIMEOUT_SECS,
+    MIN_LLM_TIMEOUT_SECS, inspect_global_screening, inspect_global_transcription,
+    validate_todos_screening, withholds_llm, withholds_llm_screening, withholds_llm_transcription,
+    withholds_todos,
 };
 pub use _machine::{MachineMigration, PendingDocument, machine_migration};
 pub use _mcp::{

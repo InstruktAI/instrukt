@@ -20,6 +20,7 @@ use serde_yaml_ng::Value;
 use super::_connectors::DeclaredConnector;
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_layer::{Layer, inspected, read, read_layer};
+use super::_llm::LlmAdmission;
 use super::_module::Module;
 use super::_secrets::SecretSnapshot;
 use super::_validate::{Given, findings_given};
@@ -51,8 +52,12 @@ pub struct Admitted {
     thread_retention: Option<jiff::SignedDuration>,
     /// Whether global `backup` findings withheld home backup admission.
     backup_withheld: bool,
-    /// Whether global `llm` findings withheld screening admission.
-    llm_withheld: bool,
+    /// Whether global `llm` / `llm.screening` findings withheld screening admission.
+    llm_screening_withheld: bool,
+    /// Whether global `llm` / `llm.transcription` findings withheld transcription admission.
+    llm_transcription_withheld: bool,
+    /// Global `llm.transcription` admission resolved once for this generation.
+    llm_transcription: LlmAdmission,
     /// Whether `TodosNeedScreening` withheld todos admission.
     todos_withheld: bool,
     /// Whether event responses are active on this machine (`runner.runtime`
@@ -216,7 +221,8 @@ impl Admitted {
         let mut findings = Vec::new();
         let mut thread_retention = super::_thread_retention::admitted(global_layer.as_ref());
         let mut backup_withheld = false;
-        let mut llm_withheld = false;
+        let mut llm_screening_withheld = false;
+        let mut llm_transcription_withheld = false;
         let mut todos_withheld = false;
         let mut machine_events_withheld = false;
         if let Some(value) = &global_layer {
@@ -227,7 +233,8 @@ impl Admitted {
                     findings: found,
                     thread_retention: withhold_retention,
                     backup: withhold_backup,
-                    llm: withhold_llm,
+                    llm_screening: withhold_llm_screening,
+                    llm_transcription: withhold_llm_transcription,
                     todos: withhold_todos,
                     events: withhold_events,
                 } => {
@@ -235,7 +242,8 @@ impl Admitted {
                         thread_retention = None;
                     }
                     backup_withheld = withhold_backup;
-                    llm_withheld = withhold_llm;
+                    llm_screening_withheld = withhold_llm_screening;
+                    llm_transcription_withheld = withhold_llm_transcription;
                     todos_withheld = withhold_todos;
                     machine_events_withheld = withhold_events;
                     findings.extend(found);
@@ -245,6 +253,28 @@ impl Admitted {
                 }
             }
         }
+        let llm_transcription = if llm_transcription_withheld {
+            let withheld = findings
+                .iter()
+                .filter(|f| super::withholds_llm_transcription(f))
+                .cloned()
+                .collect();
+            LlmAdmission::Withheld(withheld)
+        } else if let Some(value) = &global_layer {
+            let admission = super::_llm::admit_purpose_from_layer(
+                home,
+                &global_path,
+                value,
+                super::LLM_TRANSCRIPTION_KEY,
+                super::DEFAULT_TRANSCRIPTION_TIMEOUT_SECS,
+            )?;
+            if matches!(admission, LlmAdmission::Withheld(_)) {
+                llm_transcription_withheld = true;
+            }
+            admission
+        } else {
+            LlmAdmission::Unconfigured
+        };
         let global = Configuration::from_layers(home, global_layer.clone(), None)?.pinned(&agents);
         let events_active = global.events_active(home)?;
         let missing_transport = events_active && global.nats_declaration()?.is_none();
@@ -305,7 +335,7 @@ impl Admitted {
         }
         let mut projects = Vec::new();
         let gates = ProjectGates {
-            todos_withheld: todos_withheld || llm_withheld,
+            todos_withheld: todos_withheld || llm_screening_withheld,
             events_active,
             events_withheld,
         };
@@ -331,7 +361,9 @@ impl Admitted {
                 projects,
                 thread_retention,
                 backup_withheld,
-                llm_withheld,
+                llm_screening_withheld,
+                llm_transcription_withheld,
+                llm_transcription,
                 todos_withheld,
                 events_active,
                 events_withheld,
@@ -357,10 +389,24 @@ impl Admitted {
         self.backup_withheld
     }
 
-    /// Whether global `llm` findings withheld screening admission in this
-    /// generation while leaving the rest of the global layer admitted.
-    pub fn llm_withheld(&self) -> bool {
-        self.llm_withheld
+    /// Whether global `llm` / `llm.screening` findings withheld screening
+    /// admission in this generation while leaving the rest of the global layer
+    /// admitted.
+    pub fn llm_screening_withheld(&self) -> bool {
+        self.llm_screening_withheld
+    }
+
+    /// Whether global `llm` / `llm.transcription` findings withheld
+    /// transcription admission in this generation while leaving the rest of
+    /// the global layer admitted.
+    pub fn llm_transcription_withheld(&self) -> bool {
+        self.llm_transcription_withheld
+    }
+
+    /// The machine's global `llm.transcription` admission resolved once for
+    /// this generation.
+    pub fn llm_transcription(&self) -> &LlmAdmission {
+        &self.llm_transcription
     }
 
     /// Whether `TodosNeedScreening` withheld todos admission in this generation
@@ -462,13 +508,14 @@ enum MachineLayer {
     /// No finding: the layer is admitted whole.
     Admitted,
     /// Only findings that withhold thread retention, home backup, LLM
-    /// screening, todos, and/or events: the layer is admitted with those
+    /// purposes, todos, and/or events: the layer is admitted with those
     /// capabilities withheld, and these are reported.
     Withheld {
         findings: Vec<Finding>,
         thread_retention: bool,
         backup: bool,
-        llm: bool,
+        llm_screening: bool,
+        llm_transcription: bool,
         todos: bool,
         events: bool,
     },
@@ -496,14 +543,16 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
     }) {
         let thread_retention = found.iter().any(super::withholds_thread_retention);
         let backup = found.iter().any(super::withholds_backup);
-        let llm = found.iter().any(super::withholds_llm);
+        let llm_screening = found.iter().any(super::withholds_llm_screening);
+        let llm_transcription = found.iter().any(super::withholds_llm_transcription);
         let todos = found.iter().any(super::withholds_todos);
         let events = found.iter().any(withholds_events);
         MachineLayer::Withheld {
             findings: found,
             thread_retention,
             backup,
-            llm,
+            llm_screening,
+            llm_transcription,
             todos,
             events,
         }
@@ -907,7 +956,8 @@ mod tests {
                 findings: vec![retention_capability()],
                 thread_retention: true,
                 backup: false,
-                llm: false,
+                llm_screening: false,
+                llm_transcription: false,
                 todos: false,
                 events: false,
             }
@@ -923,7 +973,8 @@ mod tests {
                 findings: vec![backup_finding.clone()],
                 thread_retention: false,
                 backup: true,
-                llm: false,
+                llm_screening: false,
+                llm_transcription: false,
                 todos: false,
                 events: false,
             }
@@ -934,7 +985,8 @@ mod tests {
                 findings: vec![retention_capability(), backup_finding],
                 thread_retention: true,
                 backup: true,
-                llm: false,
+                llm_screening: false,
+                llm_transcription: false,
                 todos: false,
                 events: false,
             }
@@ -942,15 +994,42 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_layer_with_llm_findings_only_withholds_llm_alone() {
-        let llm_finding = finding("llm.screening.url");
+    fn a_machine_layer_with_llm_findings_only_withholds_the_affected_purpose() {
+        let screening_finding = finding("llm.screening.url");
         assert_eq!(
-            admit_machine_layer(vec![llm_finding.clone()]),
+            admit_machine_layer(vec![screening_finding.clone()]),
             MachineLayer::Withheld {
-                findings: vec![llm_finding],
+                findings: vec![screening_finding],
                 thread_retention: false,
                 backup: false,
-                llm: true,
+                llm_screening: true,
+                llm_transcription: false,
+                todos: false,
+                events: false,
+            }
+        );
+        let transcription_finding = finding("llm.transcription.url");
+        assert_eq!(
+            admit_machine_layer(vec![transcription_finding.clone()]),
+            MachineLayer::Withheld {
+                findings: vec![transcription_finding],
+                thread_retention: false,
+                backup: false,
+                llm_screening: false,
+                llm_transcription: true,
+                todos: false,
+                events: false,
+            }
+        );
+        let root_finding = finding("llm");
+        assert_eq!(
+            admit_machine_layer(vec![root_finding.clone()]),
+            MachineLayer::Withheld {
+                findings: vec![root_finding],
+                thread_retention: false,
+                backup: false,
+                llm_screening: true,
+                llm_transcription: true,
                 todos: false,
                 events: false,
             }
@@ -969,7 +1048,8 @@ mod tests {
                 findings: vec![todos_finding],
                 thread_retention: false,
                 backup: false,
-                llm: false,
+                llm_screening: false,
+                llm_transcription: false,
                 todos: true,
                 events: false,
             }
@@ -988,7 +1068,8 @@ mod tests {
                 findings: vec![events_finding],
                 thread_retention: false,
                 backup: false,
-                llm: false,
+                llm_screening: false,
+                llm_transcription: false,
                 todos: false,
                 events: true,
             }
@@ -1102,7 +1183,9 @@ mod tests {
             projects: Vec::new(),
             thread_retention: None,
             backup_withheld: false,
-            llm_withheld: false,
+            llm_screening_withheld: false,
+            llm_transcription_withheld: false,
+            llm_transcription: LlmAdmission::Unconfigured,
             todos_withheld: false,
             events_active,
             events_withheld: false,
@@ -1311,6 +1394,109 @@ mod tests {
             admitted_company.connectors.is_empty(),
             "connectors must be withheld when global nats is absent"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn admitted_load_isolates_invalid_transcription_from_screening_and_todos() {
+        let dir = scratch("llm-transcription-isolation");
+        let home = Home::at_user_home(dir.join("home")).opened(crate::home::Opening::Diagnostic);
+        let checkout = dir.join("proj");
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain\n  transcription:\n    url: http://remote.example.com/v1\n    model: whisper\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            checkout.join(super::super::CONFIG_FILE_NAME),
+            format!(
+                "schema_version: {}\nproject: proj\ngithub: {{repository: acme/proj}}\n",
+                super::super::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        let record = crate::publication::PublishedRecord {
+            project: ProjectSlug::parse("proj").unwrap(),
+            checkout: checkout.clone(),
+            commit: crate::ids::CommitSha::parse("0123456789abcdef0123456789abcdef01234567")
+                .unwrap(),
+            remote: None,
+        };
+        std::fs::write(
+            home.publication_state_dir().join("proj.yaml"),
+            serde_yaml_ng::to_string(&record).unwrap(),
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete);
+        assert!(candidate.generation.llm_transcription_withheld());
+        assert!(!candidate.generation.llm_screening_withheld());
+        assert!(!candidate.generation.todos_withheld());
+        assert!(matches!(
+            candidate.generation.llm_transcription(),
+            LlmAdmission::Withheld(_)
+        ));
+        assert!(
+            candidate.generation.projects()[0].todos,
+            "invalid llm.transcription must not withhold modules.todos"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn admitted_load_isolates_invalid_screening_from_valid_transcription() {
+        let dir = scratch("llm-screening-isolation");
+        let home = Home::at_user_home(dir.clone()).opened(crate::home::Opening::Diagnostic);
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\nllm:\n  screening:\n    url: http://remote.example.com/v1\n    model: plain\n  transcription:\n    url: http://127.0.0.1:8000/v1\n    model: whisper-1\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete);
+        assert!(candidate.generation.llm_screening_withheld());
+        assert!(!candidate.generation.llm_transcription_withheld());
+        assert!(matches!(
+            candidate.generation.llm_transcription(),
+            LlmAdmission::Admitted(cfg) if cfg.model == "whisper-1"
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn admitted_load_non_mapping_llm_withholds_both_purposes_while_admitting_global_layer() {
+        let dir = scratch("llm-non-mapping");
+        let home = Home::at_user_home(dir.clone()).opened(crate::home::Opening::Diagnostic);
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\nllm: not-a-mapping\n",
+                super::super::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete);
+        assert!(candidate.generation.llm_screening_withheld());
+        assert!(candidate.generation.llm_transcription_withheld());
+        assert!(matches!(
+            candidate.generation.llm_transcription(),
+            LlmAdmission::Withheld(_)
+        ));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
