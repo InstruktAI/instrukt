@@ -32,10 +32,8 @@
       "UC-IF8": 3
     },
     "project/instrukt/spec/feature/runner/module-installation": {
-      "UC-MI1": 3,
       "UC-MI11": 2,
       "UC-MI12": 3,
-      "UC-MI5": 4,
       "UC-MI8": 4
     },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {
