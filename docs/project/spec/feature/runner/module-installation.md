@@ -499,6 +499,22 @@ daemon fallback. Cron can supply ticks but cannot meet receiver socket custody.
 Unsupported managers refuse receiver installation with the missing prerequisite.
 Non-ingress installations skip receiver creation; direct serving there refuses.
 
+<!-- planned-change:fix-sign-in-only-receiver-health -->
+The socket and receiver agree on loopback and configured port. A receiver exits
+before serving after loss of ingress designation; a later convergence removes
+only its obsolete owned units. Valid source edits are read per request without
+restart. Invalid changes do not replace a working validated listener config.
+The receiver's invocation is written on every install and the receiver is
+restarted; the receiver validates the invocation it reads at its boundary.
+Same-port restarts retain the registered listening socket; health establishes
+that the receiver rejects an unsigned request. See the
+[receiver activation implementation](../../../../../crates/instrukt-runner/src/installation/_launch.rs)
+for the concrete mechanism. A port change
+registers and checks the replacement listener before withdrawing the prior owned
+units, and reports the edge-route change for operator alignment without waiting
+for the operator. An interrupted replacement is completed by the next
+installation run.
+<!-- change:fix-sign-in-only-receiver-health -->
 The socket and receiver agree on loopback and configured port. A receiver exits
 before serving after loss of ingress designation; a later convergence removes
 only its obsolete owned units. Valid source edits are read per request without
@@ -517,6 +533,7 @@ registers and checks the replacement listener before withdrawing the prior owned
 units, and reports the edge-route change for operator alignment without waiting
 for the operator. An interrupted replacement is completed by the next
 installation run.
+<!-- /planned-change:fix-sign-in-only-receiver-health -->
 
 Prepare all new retained readers at the present before admitting relevant
 producers or enabling intake. Existing readers keep their own progress; startup
@@ -785,16 +802,18 @@ But when that backup cannot be written
 Then nothing migrates and installation reports why
 ```
 
+<!-- planned:fix-sign-in-only-receiver-health -->
 ### UC-MI19: Verify receiver health on a sign-in-only ingress without issuing a sign-in
 
 ```gherkin
-Given a designated ingress computer has events active and ingress.url set with no declared webhook source
+Given a designated ingress computer has events active and a public ingress address configured with no declared webhook source
 When the operator runs writing installation against the active loopback receiver
 Then installation converges the receiver, passes receiver health without issuing a sign-in or publishing an event, and a subsequent check succeeds
 And the installed receiver serves sign-in returns on GET
 But when another listener at the configured ingress port answers the sign-in probe without the sign-in handler's own refusal
 Then installation reports receiver health unmet and claims no success
 ```
+<!-- /planned:fix-sign-in-only-receiver-health -->
 
 ## Known caveats
 
