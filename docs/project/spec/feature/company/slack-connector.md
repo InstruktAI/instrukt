@@ -89,7 +89,7 @@ settings:
   token_rotation_enabled: false
 ```
 <!-- change:voice-message-transcription -->
-`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. The manifest configures the `agent` bot with Socket Mode enabled, `app_mention` and `message.im` event subscriptions, and the bot scopes needed for conversation serving plus `files:read` for downloading member voice attachments.
+`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading member voice attachments.
 <!-- /planned-change:voice-message-transcription -->
 
 The app token is generated in the app's settings as an app-level token with
