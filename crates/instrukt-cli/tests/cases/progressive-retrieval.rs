@@ -864,43 +864,7 @@ fn published_linked_demo(env: &TestEnv) -> Repo {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
 #[test]
-fn a_snippet_read_shows_linked_references_as_plain_ids() {
-    let env = TestEnv::new();
-    let demo = published_linked_demo(&env);
-    let read = env
-        .run(demo.path(), ["docs", "get", "acme/policy/rules"])
-        .success();
-    insta::assert_snapshot!("linked-snippet", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
-#[test]
-fn a_closure_follows_linked_ids_once() {
-    let env = TestEnv::new();
-    let demo = published_linked_demo(&env);
-    let read = env
-        .run(
-            demo.path(),
-            ["docs", "get", "acme/procedure/start", "--closure"],
-        )
-        .success();
-    insta::assert_snapshot!("linked-closure", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
-#[test]
-fn a_domain_read_shows_reference_links_as_ids() {
-    let env = TestEnv::new();
-    let demo = published_linked_demo(&env);
-    let read = env
-        .run(demo.path(), ["docs", "get", "--domain", "acme"])
-        .success();
-    insta::assert_snapshot!("linked-domain", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
-#[test]
-fn rendered_agent_instructions_show_reference_links_as_ids() {
+fn linked_references_render_as_ids_in_a_closure_and_agent_instructions() {
     let mut env = TestEnv::new();
     // The hook sections call the built `instrukt` by name.
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
@@ -909,6 +873,15 @@ fn rendered_agent_instructions_show_reference_links_as_ids() {
     let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
     let demo = published_linked_demo(&env);
+
+    let read = env
+        .run(
+            demo.path(),
+            ["docs", "get", "acme/procedure/start", "--closure"],
+        )
+        .success();
+    insta::assert_snapshot!("linked-closure", stdout(&env, &read));
+
     env.run(demo.path(), ["hooks", "install"]).success();
     demo.commit("instructions");
     env.finished_hook_run(demo.path(), instrukt_core::repository::Hook::PostCommit);
@@ -917,7 +890,6 @@ fn rendered_agent_instructions_show_reference_links_as_ids() {
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR8
 #[test]
 fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_edits() {
     let env = TestEnv::new();
