@@ -8,7 +8,7 @@ use crate::fixtures::event_transport as support;
 use common::nats::NatsServer;
 use common::nats_proxy::{NatsGate, Rule};
 use instrukt_runner::consumers::{MAX_HANDLING_ATTEMPTS, STALE_PENDING};
-use instrukt_runner::events::EventEnvelope;
+use instrukt_runner::events::{EventEnvelope, occurrence_id};
 use instrukt_runner::transport::EventScope;
 use serde_json::json;
 use support::Computer;
@@ -46,6 +46,70 @@ fn dead_letters(server: &NatsServer, scope: EventScope) -> Vec<serde_json::Value
         .iter()
         .map(|record| serde_json::from_slice(record).unwrap())
         .collect()
+}
+
+/// Inspect the parked malformed payload and the CLI's complete failure metadata.
+fn inspect_malformed_dead_letters(
+    computer: &Computer,
+    server: &NatsServer,
+    scope: EventScope,
+    endpoint_url: &str,
+) -> Vec<serde_json::Value> {
+    let records = dead_letters(server, scope);
+    let source = occurrence_id(&["nats", endpoint_url]);
+    let cli_output = computer
+        .env
+        .run(&computer.env.path(""), ["events", "dead-letters", "--json"])
+        .success();
+    let mut inspected: Vec<serde_json::Value> =
+        serde_json::from_slice(&cli_output.get_output().stdout).unwrap();
+    assert_eq!(inspected.len(), records.len());
+    inspected.sort_by_key(|record| {
+        record["dead_letter_id"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    });
+    for (index, record) in records.iter().enumerate() {
+        assert_eq!(record["source"], json!(source));
+        assert_eq!(record["original_stream"], json!(scope.stream()));
+        assert_eq!(record["original_entry_id"], json!("1"));
+        assert_eq!(record["attempt_count"], json!(MAX_HANDLING_ATTEMPTS));
+        assert_eq!(
+            record["original_envelope"]["raw_payload"],
+            json!([0, 255, 128])
+        );
+        let consumer = record["consumer"].as_str().unwrap();
+        assert_eq!(
+            record["consumer_id"],
+            json!(format!("{consumer}-{}", computer.computer()))
+        );
+        let first: jiff::Timestamp = record["first_attempt_at"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let last: jiff::Timestamp = record["last_attempt_at"].as_str().unwrap().parse().unwrap();
+        assert!(first <= last);
+        assert_eq!(
+            inspected[index],
+            json!({
+                "consumer": consumer,
+                "consumer_id": record["consumer_id"],
+                "source": source,
+                "original_stream": scope.stream(),
+                "original_entry_id": "1",
+                "attempt_count": MAX_HANDLING_ATTEMPTS,
+                "first_attempt_at": record["first_attempt_at"],
+                "last_attempt_at": record["last_attempt_at"],
+                "failure": record["failure"].as_str().unwrap(),
+                "dead_letter_id": (index + 1).to_string(),
+                "transport_source": source,
+            })
+        );
+    }
+    records
 }
 
 /// Logged events named `name`, each with its publication state.
@@ -95,6 +159,7 @@ fn repeated_occurrences_are_dropped_until_the_duplicate_window_expires() {
     computer.tick();
     let reader = computer.reader(&server, EventScope::Local);
     assert_eq!((reader.position, reader.in_flight), (2, 0));
+    assert_eq!(computer.accepted(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC4
@@ -264,6 +329,47 @@ fn a_message_whose_attempts_ran_out_without_an_outcome_is_parked_from_the_server
     );
 }
 
+// The final handling attempt has the decode failure that advisory recovery cannot know.
+#[test]
+fn normal_parking_preserves_the_malformed_entry_decode_diagnosis() {
+    let computer = Computer::new();
+    let server = NatsServer::new();
+    computer.config(&server, None);
+    computer.subscribe("erp.invoice.*");
+    computer.tick();
+    server.publish(EventScope::Local.subject(), "malformed", &[0, 255, 128]);
+    for _ in 1..MAX_HANDLING_ATTEMPTS {
+        computer.tick();
+        assert!(dead_letters(&server, EventScope::Local).is_empty());
+    }
+    computer.tick();
+    assert_eq!((computer.accepted(), pending(&server, &computer)), (0, 0));
+    let mut records =
+        inspect_malformed_dead_letters(&computer, &server, EventScope::Local, &server.url);
+    records.sort_by(|a, b| a["consumer"].as_str().cmp(&b["consumer"].as_str()));
+    let diagnoses: Vec<_> = records
+        .iter()
+        .map(|record| {
+            json!({
+                "consumer": record["consumer"],
+                "failure": record["failure"],
+            })
+        })
+        .collect();
+    insta::assert_json_snapshot!(diagnoses, @r#"
+    [
+      {
+        "consumer": "procedure-activation",
+        "failure": "decode: invalid utf-8 sequence of 1 bytes from index 1"
+      },
+      {
+        "consumer": "review-delivery",
+        "failure": "decode: invalid utf-8 sequence of 1 bytes from index 1"
+      }
+    ]
+    "#);
+}
+
 // spec: project/instrukt/spec/feature/runner/event-consumers UC-EC8
 #[test]
 fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure() {
@@ -309,36 +415,20 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
             },
         );
     }
-    let records = dead_letters(&cluster, EventScope::Cluster);
-    assert_eq!(records.len(), 1);
-    assert_eq!(
-        records[0]["original_envelope"]["raw_payload"],
-        json!([0, 255, 128])
-    );
-    assert_eq!(records[0]["attempt_count"], json!(MAX_HANDLING_ATTEMPTS));
-    assert_eq!(records[0]["original_entry_id"], json!("1"));
-    insta::assert_snapshot!(
-        records[0]["failure"].as_str().unwrap(),
-        @"attempts ran out without an outcome"
-    );
-    let first: jiff::Timestamp = records[0]["first_attempt_at"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let last: jiff::Timestamp = records[0]["last_attempt_at"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(first <= last);
-
     local.restart();
     computer.tick();
     computer.tick();
     assert_eq!(
         logged(&computer, "instrukt.system.event.dead_lettered"),
         [Some("confirmed".to_owned())]
+    );
+    let records =
+        inspect_malformed_dead_letters(&computer, &cluster, EventScope::Cluster, &gate.url);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["consumer_id"], json!(computer.group()));
+    insta::assert_snapshot!(
+        records[0]["failure"].as_str().unwrap(),
+        @"attempts ran out without an outcome"
     );
     let announcements: Vec<EventEnvelope> = local
         .messages(EventScope::Local.stream())
@@ -355,24 +445,6 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
     );
     assert_eq!(
         announcement.data["original_stream"],
-        records[0]["original_stream"]
-    );
-    let cli_output = computer
-        .env
-        .run(&computer.env.path(""), ["events", "dead-letters", "--json"])
-        .success();
-    let inspected: Vec<serde_json::Value> =
-        serde_json::from_slice(&cli_output.get_output().stdout).unwrap();
-    assert_eq!(inspected.len(), 1);
-    assert_eq!(inspected[0]["consumer_id"], json!(computer.group()));
-    assert_eq!(inspected[0]["attempt_count"], records[0]["attempt_count"]);
-    assert_eq!(inspected[0]["failure"], records[0]["failure"]);
-    assert_eq!(
-        inspected[0]["original_entry_id"],
-        records[0]["original_entry_id"]
-    );
-    assert_eq!(
-        inspected[0]["original_stream"],
         records[0]["original_stream"]
     );
 }
