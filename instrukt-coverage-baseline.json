@@ -157,7 +157,6 @@
       "UC-SR1": 7
     },
     "project/instrukt/spec/feature/specs/use-case-coverage": {
-      "UC-SC1": 10,
       "UC-SC2": 2
     },
     "project/instrukt/spec/feature/work/approvals": {
