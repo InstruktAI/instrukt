@@ -499,7 +499,6 @@ daemon fallback. Cron can supply ticks but cannot meet receiver socket custody.
 Unsupported managers refuse receiver installation with the missing prerequisite.
 Non-ingress installations skip receiver creation; direct serving there refuses.
 
-<!-- planned-change:fix-sign-in-only-receiver-health -->
 The socket and receiver agree on loopback and configured port. A receiver exits
 before serving after loss of ingress designation; a later convergence removes
 only its obsolete owned units. Valid source edits are read per request without
@@ -514,26 +513,6 @@ registers and checks the replacement listener before withdrawing the prior owned
 units, and reports the edge-route change for operator alignment without waiting
 for the operator. An interrupted replacement is completed by the next
 installation run.
-<!-- change:fix-sign-in-only-receiver-health -->
-The socket and receiver agree on loopback and configured port. A receiver exits
-before serving after loss of ingress designation; a later convergence removes
-only its obsolete owned units. Valid source edits are read per request without
-restart. Invalid changes do not replace a working validated listener config.
-The receiver's invocation is written on every install and the receiver is
-restarted; the receiver validates the invocation it reads at its boundary.
-Same-port restarts retain the registered listening socket; health establishes
-that the receiver rejects an unsigned request on a declared signed webhook
-route, or, on a sign-in-only ingress with no declared webhook source, that the
-sign-in return route answers a non-`GET` probe with the sign-in handler's own
-method refusal (`project/instrukt/spec/feature/runner/mcp-access`) without
-issuing a sign-in or publishing an event. See the
-[receiver activation implementation](../../../../../crates/instrukt-runner/src/installation/_launch.rs)
-for the concrete mechanism. A port change
-registers and checks the replacement listener before withdrawing the prior owned
-units, and reports the edge-route change for operator alignment without waiting
-for the operator. An interrupted replacement is completed by the next
-installation run.
-<!-- /planned-change:fix-sign-in-only-receiver-health -->
 
 Prepare all new retained readers at the present before admitting relevant
 producers or enabling intake. Existing readers keep their own progress; startup
