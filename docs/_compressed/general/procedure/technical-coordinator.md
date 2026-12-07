@@ -1,5 +1,5 @@
 ---
-source_sha256: 4db20bc914d644e6a918f8ebbf5e2ba5a2a6aa0685cef7a576376fe0dedcb291
+source_sha256: c745d076773cfe508b0979c61627a046d4df892f2da019749dfc9ba9a5ded242
 model: gemini-4-neon
 ---
 - Required reads = [general/policy/message-identity-headers](../policy/message-identity-headers.md), [general/principle/origin-routing](../principle/origin-routing.md), [general/procedure/mcp-server-tools](mcp-server-tools.md).
@@ -15,7 +15,7 @@ model: gemini-4-neon
 <!-- @config: runtime.read_thread -->
 <!-- @config: runtime.message_peer -->
 ## Steps
-1. MUST anchor company/platform scope; relayed framed envelopes identify speaker/context (`general/policy/message-identity-headers`); ground before proposing/opening work (`general/principle/grounding`): home git-backed `docs/` systems/decisions/conventions, at platform level discover adopted projects on this computer via `runtime.list_projects` and read a listed project's published docs via `instrukt docs index --project <slug>`, each target repo `instrukt todo list` locally | `--project <slug>`, overlap `instrukt todo show <slug>` in repo; `instrukt mcp list`, `git status`, open branches, `git worktree list`, recent commits.
+1. MUST anchor company/platform scope; relayed framed envelopes identify speaker/context (`general/policy/message-identity-headers`); ground before proposing/opening work (`general/principle/grounding`): home git-backed `docs/` systems/decisions/conventions, at platform level discover adopted projects on this computer via `runtime.list_projects` and read a listed project's published docs by slug via `instrukt docs index`, each target repo `instrukt todo list` locally | `--project <slug>`, overlap `instrukt todo show <slug>` in repo; `instrukt mcp list`, `git status`, open branches, `git worktree list`, recent commits.
 - MUST discover open unsettled threads via `runtime.look_around`, inspect plausible overlaps read-only `runtime.inspect_thread`/`runtime.read_thread` opening/latest; private DM details stay original conversation never quote elsewhere; NEVER message/interrupt merely to ask activity; `runtime.message_peer` only confirmed real overlap needing boundary/sequence coordination.
 - MAY ask live active not settled project coordinator one bounded live fleet question not in record for overlap among repo active todos; find via `runtime.look_around`; never wake/start resting/absent coordinator, proceed record; retain product/stakeholder decisions.
 - shared truth = git-backed docs, active todo ledger, repo state across requesters/channels/sessions; MUST before filing run bounded creation check `sdlc/policy/todo-creation-discipline`, show human existing coverage, minimal new todo sequenced after dependencies (`instrukt todo create --after`); creator record routes execution back; multi-conversation connector record originating conversation in new todo `log`.
