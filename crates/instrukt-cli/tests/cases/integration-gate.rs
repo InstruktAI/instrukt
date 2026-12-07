@@ -602,10 +602,17 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     report_failure(901);
     assert_eq!(project.rt.started_count(), 1);
     let opening = project.rt.opening("s1");
-    assert!(
-        opening.contains("Procedure: acme/procedure/integrate"),
-        "{opening}"
-    );
+    let destination: Vec<_> = opening
+        .lines()
+        .filter(|line| {
+            line.starts_with("Procedure:") || line.starts_with("Role:") || line.starts_with("Home:")
+        })
+        .collect();
+    insta::assert_snapshot!(destination.join("\n"), @r"
+    Procedure: acme/procedure/integrate
+    Role: integrator
+    Home: project:demo
+    ");
     assert_evidence(&opening, 901);
     project.rt.set_status("s1", "ended ok");
     report_failure(901);
