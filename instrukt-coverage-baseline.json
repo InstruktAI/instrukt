@@ -20,10 +20,6 @@
       "UC-DR8": 2,
       "UC-DR9": 4
     },
-    "project/instrukt/spec/feature/publication/instrukt-status": {
-      "UC-IS1": 3,
-      "UC-IS2": 2
-    },
     "project/instrukt/spec/feature/publication/project-publication": {
       "UC-PUB1": 3,
       "UC-PUB3": 2,
