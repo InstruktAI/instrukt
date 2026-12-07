@@ -101,8 +101,8 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "affected" | "path" | "query" | "explain" | "status",
         ] => CodeCheck,
         ["eval", "report"] => EvalRead,
-        ["review", "record" | "exempt"] => Stamp,
-        ["review", "show"] => ArtifactRead,
+        ["review", "record" | "exempt" | "reply" | "owner-approve"] => Stamp,
+        ["review", "show" | "read"] => ArtifactRead,
         ["review", "export" | "import"] => InstallationWrite,
         [
             "mcp",
@@ -285,7 +285,7 @@ pub fn read_only(matches: &ArgMatches) -> bool {
             | ["sessions", "list"]
             | ["history", "search" | "show"]
             | ["todo", "list" | "show"]
-            | ["review", "show"]
+            | ["review", "show" | "read"]
             | ["todo", "artifacts", "list" | "read" | "diff"]
             | ["specs", "trace" | "reserve"]
             | [
@@ -596,4 +596,54 @@ pub fn help(mut command: Command, path: &mut Vec<String>, caps: &Capabilities) -
         command = command.hide(hidden);
     }
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory as _;
+
+    #[test]
+    fn review_coreview_commands_map_to_expected_actions_and_openings() {
+        assert_eq!(action(&["review", "read"]), Some(Action::ArtifactRead));
+        assert_eq!(action(&["review", "reply"]), Some(Action::Stamp));
+        assert_eq!(action(&["review", "owner-approve"]), Some(Action::Stamp));
+
+        let read_matches = crate::Cli::command()
+            .try_get_matches_from(["instrukt", "review", "read", "--pull", "7"])
+            .unwrap();
+        assert!(read_only(&read_matches));
+        assert_eq!(opening(&read_matches).unwrap(), Opening::Read);
+
+        let reply_matches = crate::Cli::command()
+            .try_get_matches_from([
+                "instrukt",
+                "review",
+                "reply",
+                "--pull",
+                "7",
+                "--body",
+                "ok",
+                "--ask-owner",
+            ])
+            .unwrap();
+        assert!(!read_only(&reply_matches));
+        assert_eq!(opening(&reply_matches).unwrap(), Opening::Write);
+
+        let approve_matches = crate::Cli::command()
+            .try_get_matches_from([
+                "instrukt",
+                "review",
+                "owner-approve",
+                "--pull",
+                "7",
+                "--head",
+                &"a".repeat(40),
+                "--comment",
+                "issue-comment:1",
+            ])
+            .unwrap();
+        assert!(!read_only(&approve_matches));
+        assert_eq!(opening(&approve_matches).unwrap(), Opening::Write);
+    }
 }
