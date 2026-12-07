@@ -373,9 +373,7 @@ fn unresolved_previous_secret_blocks_the_whole_declaration_safely() {
     );
     let (status, diagnostic) = receiver.signed(NATIVE, BODY, SECRET, &[]);
     assert_eq!(status, 500);
-    assert!(diagnostic.contains("project fork"));
-    assert!(diagnostic.contains("${MISSING}"));
-    assert!(!diagnostic.contains(SECRET));
+    insta::assert_snapshot!(diagnostic, @"project fork: `${MISSING}` machine-local secrets.env: missing or blank required value");
     assert!(events(&nats).is_empty());
 }
 
