@@ -478,26 +478,52 @@ pub(super) fn candidate_finding(
             } else {
                 GateHoldCause::OwnerGate
             };
-            if let Ok(gh) = work.access.review_client(repository, clock)
-                && let Ok(identities) = work.access.review_identities()
-            {
-                let publication = _recognition::Publication {
-                    validators: instrukt_runner::validators::RequestValidators::for_home(
-                        &work.home,
-                    ),
-                    gh: &gh,
-                    project: &project.slug,
-                    repository,
-                    reviewer: &identities.reviewer,
-                };
-                if let Err(error) = publication.publish_gate_hold_status(candidate, cause) {
+            let gh = match work.access.review_client(repository, clock) {
+                Ok(gh) => Some(gh),
+                Err(error) => {
                     tracing::warn!(
-                        event = "review_gate_hold_status_failed",
+                        event = "review_gate_hold_status_client_unavailable",
                         project = %project.slug,
                         candidate = %candidate,
                         cause = cause.as_str(),
+                        stage = "review_client",
                         error = %error
                     );
+                    None
+                }
+            };
+            if let Some(gh) = gh {
+                match work.access.review_identities() {
+                    Ok(identities) => {
+                        let publication = _recognition::Publication {
+                            validators: instrukt_runner::validators::RequestValidators::for_home(
+                                &work.home,
+                            ),
+                            gh: &gh,
+                            project: &project.slug,
+                            repository,
+                            reviewer: &identities.reviewer,
+                        };
+                        if let Err(error) = publication.publish_gate_hold_status(candidate, cause) {
+                            tracing::warn!(
+                                event = "review_gate_hold_status_failed",
+                                project = %project.slug,
+                                candidate = %candidate,
+                                cause = cause.as_str(),
+                                error = %error
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "review_gate_hold_status_client_unavailable",
+                            project = %project.slug,
+                            candidate = %candidate,
+                            cause = cause.as_str(),
+                            stage = "review_identities",
+                            error = %error
+                        );
+                    }
                 }
             }
             return Ok(CandidateFinding::HeldByGate(holds));

@@ -230,33 +230,84 @@ impl<'w> ReflectionSession<'w> {
         if pulls.is_empty() {
             return Vec::new();
         }
-        let Ok(project_bot) = self.session.work.github.project_bot() else {
-            return Vec::new();
+        let project_bot = match self.session.work.github.project_bot() {
+            Ok(bot) => bot,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "project_bot",
+                    error = %error
+                );
+                return Vec::new();
+            }
         };
-        let Ok(reviewer_bot) = self
+        let reviewer_bot = match self
             .session
             .work
             .github
             .review_identities()
             .map(|id| id.reviewer)
-        else {
-            return Vec::new();
+        {
+            Ok(bot) => bot,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "reviewer_bot",
+                    error = %error
+                );
+                return Vec::new();
+            }
         };
-        let Ok(reviewer_slug) = self.session.work.github.author_app_slug(Some(REVIEW_ROLE)) else {
-            return Vec::new();
+        let reviewer_slug = match self.session.work.github.author_app_slug(Some(REVIEW_ROLE)) {
+            Ok(slug) => slug,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "reviewer_app_slug",
+                    error = %error
+                );
+                return Vec::new();
+            }
         };
-        let Ok(configured_app_logins) = self.session.work.github.configured_app_logins() else {
-            return Vec::new();
+        let configured_app_logins = match self.session.work.github.configured_app_logins() {
+            Ok(logins) => logins,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "configured_app_logins",
+                    error = %error
+                );
+                return Vec::new();
+            }
         };
         let configured_approvers: Vec<String> =
-            Configuration::load(self.session.home(), Some(&self.session.project.root))
-                .ok()
-                .and_then(|cfg| {
-                    cfg.github_approvers()
-                        .ok()
-                        .map(|list| list.into_iter().map(str::to_owned).collect())
-                })
-                .unwrap_or_default();
+            match Configuration::load(self.session.home(), Some(&self.session.project.root)) {
+                Ok(cfg) => match cfg.github_approvers() {
+                    Ok(list) => list.into_iter().map(str::to_owned).collect(),
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "todo_coreview_config_unreadable",
+                            project = %self.session.project.slug,
+                            stage = "github_approvers",
+                            error = %error
+                        );
+                        return Vec::new();
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(
+                        event = "todo_coreview_config_unreadable",
+                        project = %self.session.project.slug,
+                        stage = "configuration_load",
+                        error = %error
+                    );
+                    return Vec::new();
+                }
+            };
         match super::review::_coreview::observe_pull_coreview(
             &super::review::_coreview::CoreviewObserveRequest {
                 home: self.session.home(),
@@ -838,7 +889,16 @@ fn todo_target_reviewer(
     }) {
         return Some(session);
     }
-    super::review::evidence(home, project, head)
-        .ok()
-        .and_then(|ev| ev.current().map(|version| version.reviewer.clone()))
+    match super::review::evidence(home, project, head) {
+        Ok(ev) => ev.current().map(|version| version.reviewer.clone()),
+        Err(error) => {
+            tracing::warn!(
+                event = "todo_coreview_reviewer_evidence_failed",
+                project = %project,
+                head = %head,
+                error = %error
+            );
+            None
+        }
+    }
 }
