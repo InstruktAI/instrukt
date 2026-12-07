@@ -37,6 +37,9 @@ pub(super) struct Destination {
     pub loading: Option<LoadingKey>,
 }
 
+/// Codex global instruction-file byte cap (32 KiB).
+const CODEX_GLOBAL_MAX_BYTES: usize = 32_768;
+
 /// Native file metadata for established loader families, independent of name admission.
 pub(super) const DESTINATIONS: [Destination; 9] = [
     Destination {
@@ -56,7 +59,7 @@ pub(super) const DESTINATIONS: [Destination; 9] = [
     },
     Destination {
         cli: "codex",
-        max_bytes: None,
+        max_bytes: Some(CODEX_GLOBAL_MAX_BYTES),
         file: "AGENTS.md",
         loading: None,
     },

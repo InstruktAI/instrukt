@@ -1,12 +1,17 @@
 ---
 source: crates/instrukt-cli/tests/cases/compressed-units.rs
-assertion_line: 518
 expression: "format!(\"FIT\\n{fit}\\nOVER\\n{over}\\nFINDING\\n{finding}\\nNONE\\n{none}\\nSYNC_OVER\\n{sync_over}\")"
 ---
 FIT
 {
   "passed": true,
   "entrypoints": [
+    {
+      "runtime": "codex",
+      "bytes": 731,
+      "cap": 32768,
+      "over_budget": false
+    },
     {
       "runtime": "antigravity",
       "bytes": 737,
@@ -21,6 +26,12 @@ OVER
 {
   "passed": false,
   "entrypoints": [
+    {
+      "runtime": "codex",
+      "bytes": 33757,
+      "cap": 32768,
+      "over_budget": true
+    },
     {
       "runtime": "antigravity",
       "bytes": 33763,
@@ -41,6 +52,12 @@ FINDING
       "path": "docs/_compressed/general/policy/large.md",
       "finding": "unreadable",
       "detail": "cannot be read as a unit: it opens with no frontmatter"
+    },
+    {
+      "runtime": "codex",
+      "path": "docs/_compressed/general/policy/large.md",
+      "finding": "unreadable",
+      "detail": "cannot be read as a unit: it opens with no frontmatter"
     }
   ]
 }
@@ -53,5 +70,6 @@ NONE
 }
 
 SYNC_OVER
+codex: 33678 B (+[HOME_LEN]) / 32768 B (over budget)
 antigravity: 33684 B (+[HOME_LEN]) / 24000 B (over budget)
-instrukt: platform at [COMMIT] is not published: 1 global runtime entrypoint(s) exceed their declared byte cap; trim or compress the always-on selection and verify with `instrukt docs budget` before committing
+instrukt: platform at [COMMIT] is not published: 2 global runtime entrypoint(s) exceed their declared byte cap; trim or compress the always-on selection and verify with `instrukt docs budget` before committing
