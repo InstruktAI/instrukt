@@ -642,18 +642,18 @@ pub(super) fn retire(
     cutoff: Timestamp,
     aged: &Aged,
 ) -> Result<(), ReviewError> {
-    let cutoff = cutoff.to_string();
+    let cutoff_text = cutoff.to_string();
     tx.execute(
         "DELETE FROM review_versions WHERE recorded_at < ?1 AND number < (SELECT MAX(v.number) FROM review_versions v WHERE v.settlement_id = review_versions.settlement_id)",
-        params![cutoff],
+        params![cutoff_text],
     )?;
     tx.execute(
         "DELETE FROM review_versions WHERE settlement_id IN (SELECT id FROM review_settlements WHERE standing IN ('set_aside','handed_off') AND changed_at < ?1)",
-        params![cutoff],
+        params![cutoff_text],
     )?;
     tx.execute(
         "DELETE FROM review_settlements WHERE standing IN ('set_aside','handed_off') AND changed_at < ?1",
-        params![cutoff],
+        params![cutoff_text],
     )?;
     for (project, commit) in &aged.contained {
         tx.execute(
@@ -675,6 +675,7 @@ pub(super) fn retire(
             params![project.as_str(), commit.as_str()],
         )?;
     }
+    super::_coreview_store::retire_commit_history(tx, cutoff, aged)?;
     Ok(())
 }
 
@@ -690,7 +691,10 @@ pub(super) fn aged_commits(
     let mut statement = conn.prepare(
         "SELECT commit_id FROM review_settlements WHERE project=?1 AND changed_at < ?2
          UNION SELECT commit_id FROM review_exemptions WHERE project=?1 AND recorded_at < ?2
-         UNION SELECT candidate FROM review_derived_approvals WHERE project=?1 AND imported=1 AND recorded_at < ?2",
+         UNION SELECT candidate FROM review_derived_approvals WHERE project=?1 AND imported=1 AND recorded_at < ?2
+         UNION SELECT head_commit FROM review_owner_approvals WHERE project=?1 AND recorded_at < ?2
+         UNION SELECT head_commit FROM review_gates WHERE project=?1 AND involved_at < ?2
+         UNION SELECT head_commit FROM review_pull_heads WHERE project=?1 AND observed_at < ?2",
     )?;
     let rows = statement
         .query_map(params![project.as_str(), cutoff], |row| {
