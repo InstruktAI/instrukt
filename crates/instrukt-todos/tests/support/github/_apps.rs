@@ -5,8 +5,8 @@
 
 use serde_json::{Value, json};
 
-use super::super::TestEnv;
 use super::_model::actor;
+use std::path::Path;
 
 pub(super) fn app_login(id: u64) -> &'static str {
     match id {
@@ -19,8 +19,8 @@ pub(super) fn app_login(id: u64) -> &'static str {
 /// Publicly committed RSA fixtures used only by the isolated fake App.
 fn test_keys() -> (&'static str, &'static str) {
     (
-        include_str!("../../fixtures/test-app-private.pem"),
-        include_str!("../../fixtures/test-app-public.pem"),
+        include_str!("fixtures/test-app-private.pem"),
+        include_str!("fixtures/test-app-public.pem"),
     )
 }
 pub(super) fn jwt_app(authorization: &str, now: jiff::Timestamp) -> Option<u64> {
@@ -54,13 +54,13 @@ pub(super) fn jwt_app(authorization: &str, now: jiff::Timestamp) -> Option<u64> 
         .filter(|id| (1..=3).contains(id))
 }
 
-pub fn configure_apps(env: &TestEnv, api: &str, clock: &std::path::Path) {
-    std::fs::write(
-        env.home().join(".fake-github-clock"),
+pub fn configure_apps_at(user_home: &Path, instrukt_home: &Path, api: &str, clock: &Path) {
+    instrukt_core::fsx::write(
+        user_home.join(".fake-github-clock"),
         clock.to_str().unwrap(),
     )
     .unwrap();
-    let file = env.instrukt_home().join("instrukt.yaml");
+    let file = instrukt_home.join("instrukt.yaml");
     let mut layer: serde_yaml_ng::Value = std::fs::read_to_string(&file)
         .ok()
         .map(|s| serde_yaml_ng::from_str(&s).unwrap())
@@ -79,10 +79,9 @@ pub fn configure_apps(env: &TestEnv, api: &str, clock: &std::path::Path) {
     layer["github"]["api_url"] = api.into();
     layer["github"]["project_app"] = "project".into();
     layer["github"]["apps"] = serde_yaml_ng::to_value(profiles).unwrap();
-    std::fs::write(file, serde_yaml_ng::to_string(&layer).unwrap()).unwrap();
-    let home = instrukt_core::home::Home::at_user_home(
-        env.instrukt_home().parent().unwrap().to_path_buf(),
-    );
+    instrukt_core::fsx::write(file, serde_yaml_ng::to_string(&layer).unwrap()).unwrap();
+    let home =
+        instrukt_core::home::Home::at_user_home(instrukt_home.parent().unwrap().to_path_buf());
     instrukt_core::config::set_secret(&home, "TEST_APP_KEY", test_keys().0).unwrap();
 }
 
@@ -109,7 +108,7 @@ pub fn sync_auth_clock(home: &std::path::Path, now: Option<&str>) {
     {
         // Replaced whole, so the fake's reader never finds it half written.
         let next = format!("{file}.next");
-        std::fs::write(&next, now.unwrap_or("system")).unwrap();
-        std::fs::rename(&next, &file).unwrap();
+        instrukt_core::fsx::write(&next, now.unwrap_or("system")).unwrap();
+        instrukt_core::fsx::rename(&next, &file).unwrap();
     }
 }
