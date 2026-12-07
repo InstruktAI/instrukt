@@ -39,12 +39,11 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-latest
-          # Installed updaters use the original Linux archive names.
+          # Installed updaters use the original Linux x86-64 archive name.
           - target: x86_64-unknown-linux-musl
             archive_target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-          - target: aarch64-unknown-linux-musl
-            archive_target: aarch64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     steps:
@@ -56,28 +55,48 @@ jobs:
       - name: Install release target for the repository toolchain
         run: rustup target add ${{ matrix.target }}
       - name: Refresh Linux package index
-        if: runner.os == 'Linux'
+        if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update -qq
       - name: Install native musl compiler
-        if: runner.os == 'Linux'
+        if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get install -y musl-tools
+      - name: Keep the pinned Debian 12 baseline image between runs
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/debian-12-slim.tar
+          key: debian-12-slim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-linux-arm64-baseline.env') }}
       - name: build
+        if: matrix.target != 'aarch64-unknown-linux-gnu'
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
-          CC_aarch64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          # crates/instrukt-cli/build.rs compiles it into instrukt --version.
+          # crates/instrukt-core/build.rs compiles it into instrukt --version.
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
           # Marks a CI release build, the only build that may use a live
-          # instrukt home; both channels compile through this one step.
+          # instrukt home; macOS and Linux x86-64 compile here while Linux ARM64
+          # compiles in the Debian 12 baseline step below.
           INSTRUKT_RELEASE_BUILD: "1"
         run: cargo build --release --locked --bin instrukt --target ${{ matrix.target }}
+      - name: build (Debian 12 baseline)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        env:
+          DEBIAN_IMAGE_CACHE_FILE: ${{ runner.temp }}/debian-12-slim.tar
+          INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
+          INSTRUKT_RELEASE_BUILD: "1"
+        run: scripts/build-linux-arm64-gnu.sh
       - name: package
         env:
           RELEASE_LABEL: ${{ inputs.release_label }}
           ARCHIVE_TARGET: ${{ matrix.archive_target || matrix.target }}
         run: scripts/package-release.sh "$RELEASE_LABEL" "$ARCHIVE_TARGET" ${{ matrix.target }}
+      - name: verify packaged executable (Debian 12)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        env:
+          RELEASE_LABEL: ${{ inputs.release_label }}
+          ARCHIVE_TARGET: ${{ matrix.archive_target || matrix.target }}
+          EDGE_SHA: ${{ inputs.edge_sha }}
+        run: scripts/verify-linux-arm64-gnu-archive.sh "instrukt-${RELEASE_LABEL}-${ARCHIVE_TARGET}.tar.gz" "$RELEASE_LABEL" "$EDGE_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: instrukt-${{ matrix.target }}
