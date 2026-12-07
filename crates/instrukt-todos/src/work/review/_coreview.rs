@@ -1603,10 +1603,12 @@ fn admit_reviewer_caller(
     if let Some((todo_id, _)) = linked_todo {
         todo_id_out = Some(todo_id.clone());
         let store = WorkStore::new(home, &project.slug);
-        if let Ok(items) = store.items()
-            && let Some(item) = items
-                .into_iter()
-                .find(|it| it.record.id.as_str() == todo_id)
+        let items = store
+            .items()
+            .map_err(|err| ReviewError::Record(err.to_string()))?;
+        if let Some(item) = items
+            .into_iter()
+            .find(|it| it.record.id.as_str() == todo_id)
         {
             crate::workflow::require_independent(
                 &item.record,
@@ -2049,10 +2051,12 @@ fn head_holds_current_approval(
     }
     if let Some(todo_id) = todo_id {
         let store = WorkStore::new(home, project);
-        if let Ok(items) = store.items()
-            && let Some(item) = items
-                .into_iter()
-                .find(|it| it.record.id.as_str() == todo_id)
+        let items = store
+            .items()
+            .map_err(|err| ReviewError::Record(err.to_string()))?;
+        if let Some(item) = items
+            .into_iter()
+            .find(|it| it.record.id.as_str() == todo_id)
             && let Some(last) = item.record.stamps.iter().rev().find(
                 |s| matches!(&s.fact, StampFact::BuildVerdict { target, .. } if target == head),
             )
