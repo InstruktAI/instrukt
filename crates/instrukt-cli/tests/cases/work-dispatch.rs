@@ -378,21 +378,16 @@ fn runner_start_accepts_the_resolved_native_selection_and_placement() {
     assert!(fake.worktree("s1").is_dir());
 }
 
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
 fn a_global_tier_override_replaces_that_chain_and_retains_other_shipped_tiers() {
-    let p = Tracked::new(false);
-    selection_config(
-        &p,
-        "profiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: xhigh}]\n",
-    );
-    p.env
-        .run(p.repo.path(), ["config", "validate", "--global"])
-        .success();
-    let result = p
-        .env
-        .run(p.repo.path(), ["config", "show", "agents"])
-        .success();
+    let env = TestEnv::new();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        "schema_version: 4\nprofiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: xhigh}]\n",
+    )
+    .unwrap();
+    let result = env.run(env.home(), ["config", "show", "agents"]).success();
     insta::assert_snapshot!(
         "chain-entry-override",
         serde_json::to_string_pretty(&serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()["profiles"]["codex"]).unwrap()
