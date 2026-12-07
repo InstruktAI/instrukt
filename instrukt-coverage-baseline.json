@@ -17,13 +17,6 @@
       "UC-IS1": 3,
       "UC-IS2": 2
     },
-    "project/instrukt/spec/feature/publication/project-publication": {
-      "UC-PUB1": 3,
-      "UC-PUB3": 2,
-      "UC-PUB7": 3,
-      "UC-PUB8": 2,
-      "UC-PUB9": 2
-    },
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
