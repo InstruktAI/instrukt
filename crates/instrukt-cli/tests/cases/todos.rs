@@ -151,25 +151,24 @@ fn a_request_filed_with_its_kind_is_retained_as_a_todo_with_a_durable_identity()
 #[test]
 fn withdrawn_work_is_recoverable_with_its_intent_and_evidence_until_the_window_passes() {
     let mut project = Project::new();
-    let id = identity(&project.create(
+    let created = project.create(
         "nested-lists",
         "feature",
         "Keep the depth of nested lists when parsing Markdown.",
-    ));
+    );
+    let id = identity(&created);
     let evidence = "Lists keep their depth through parse and render.";
     project.ok(["artifacts", "write", "nested-lists", "prd", evidence]);
     let withdrawn = project.ok(["remove", "nested-lists"]);
 
     let restored = project.ok(["reactivate", "nested-lists"]);
     let shown = project.ok(["show", "nested-lists"]);
-    assert!(shown.contains(&format!("identity: {id}")));
-    assert_eq!(
-        project.ok(["artifacts", "read", "nested-lists", "prd"]),
-        format!("{evidence}\n")
-    );
+    let recovered_evidence = project.ok(["artifacts", "read", "nested-lists", "prd"]);
     insta::assert_snapshot!(
         "restored",
-        redact(&format!("{withdrawn}---\n{restored}---\n{shown}"))
+        redact(&format!(
+            "{created}---\n{withdrawn}---\n{restored}---\n{shown}---\n{recovered_evidence}"
+        ))
     );
 
     project.ok(["remove", "nested-lists"]);
