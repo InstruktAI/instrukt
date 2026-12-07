@@ -1187,13 +1187,5 @@ fn docs_get_reports_why_a_requested_published_entry_was_dropped() {
     let shown = env
         .run(demo.path(), ["docs", "get", id, "acme/procedure/unknown"])
         .failure();
-    let error = stderr(&env, &shown);
-    assert!(
-        error.contains("unknown snippet id: acme/procedure/unknown"),
-        "{error}"
-    );
-    assert!(
-        error.contains(id) && error.contains("missing field `description`"),
-        "{error}"
-    );
+    insta::assert_snapshot!("requested-dropped-and-unknown-entry", stderr(&env, &shown));
 }
