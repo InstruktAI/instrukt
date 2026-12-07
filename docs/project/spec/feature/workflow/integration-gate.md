@@ -81,6 +81,7 @@ applies decides.
 | The review status is a failure | `failure`. |
 | Anything else | The CI result. |
 
+<!-- planned-change:github-pr-coreview -->
 A status the reviewer bot published for an earlier version of the verdict
 therefore completes no result that the current verdict withholds. From the
 tick that finds needs work current, the result is a failure, before GitHub
@@ -90,6 +91,15 @@ recalled. On a
 project that has not opted in,
 classification reads every status and check run as before, a review status
 published earlier included.
+<!-- change:github-pr-coreview -->
+A status the reviewer bot published for an earlier version of the verdict
+therefore completes no result that the current verdict withholds. From the
+tick that finds needs work current, the result is a failure, before GitHub
+shows the failure status. A result that was reported complete before the
+verdict changed is held as A revised or owner-gated head states. On a project
+that has not opted in, classification reads every status and check run as
+before, a review status published earlier included.
+<!-- /planned-change:github-pr-coreview -->
 
 CI evidence applies to the exact commit reported in the result.
 
@@ -147,11 +157,19 @@ this way.
 | A commit is not covered | The candidate is held. A derived approval recorded earlier that GitHub does not show yet is withdrawn through work and publishes nothing. Each commit not covered whose authoring session can decide is asked of that session once: ask for the independent review of its head, or record why it owes none (`general/policy/commits`). The integrator is told once that the candidate is held, for which commits and whose decisions. While the runtime cannot be asked, nothing is asked or started on that account; the ask is retried and the runtime's state reported (`project/instrukt/design/architecture/outside-gate`). A commit that names no authoring session, or one the runtime answers it does not hold or holds archived or deleted, has no author of ours who can decide. Only when no commit left uncovered has an author of ours who can decide does the runner ask for an independent review of the exact candidate (`project/instrukt/spec/feature/runner/pull-request-review`, Candidate requests), and that review's verdict is the candidate's review status. |
 | The repository cannot answer | Nothing is recorded, withdrawn, published or asked; the next tick derives again. |
 
+<!-- planned-change:github-pr-coreview -->
 A derived approval thus reaches GitHub only from a finding of the tick that
 publishes it: a covering head whose approval a needs-work version replaced
 gives the candidate no first approving status.
 Once GitHub shows the status, a later version of a covering head withdraws
 nothing.
+<!-- change:github-pr-coreview -->
+A derived approval thus reaches GitHub only from a finding of the tick that
+publishes it: a covering head whose approval a needs-work version replaced
+gives the candidate no first approving status. Once GitHub shows the status,
+a later version of a covering head holds the candidate as A revised or
+owner-gated head states.
+<!-- /planned-change:github-pr-coreview -->
 
 A candidate is never approved on its covered part alone, and a different
 candidate commit is derived afresh. Whether a commit owes review stays its
@@ -164,6 +182,28 @@ starts that the author did not ask for.
 Reproduction compares trees and judges no content
 (`general/principle/intelligence-boundaries`): a commit either equals what
 instrukt computes from its parents or it is not covered by reproduction.
+
+<!-- planned:github-pr-coreview -->
+### A revised or owner-gated head
+
+While the canonical branch does not contain a commit whose current verdict a
+revision turned into a change request
+(`project/instrukt/spec/feature/work/review-conversation`, Revision of the
+verdict), no candidate that adds that commit is promoted, whatever else in
+Review coverage of a candidate covers it, until the candidate contains a later
+head that contains the commit and was approved after the revision. This holds
+also when the candidate's result was already reported complete or its derived
+approval already shows on GitHub: the integrator is told once that the candidate
+is held and for which commit. The revision's findings reach the commit's author
+as its verdict's owner publishes them, and a todo's work returns to address them
+under `project/instrukt/spec/feature/workflow/delivery-cycle`.
+
+A head that `review-conversation` reports owner-gated is an approved head only
+once an owner approved it, or the reviewer carried an owner's approval to it
+(`review-conversation`, Owner gate). A commit that reaches a candidate through
+no pull request is never owner-gated, and the owner-review setting changes
+nothing else in this gate.
+<!-- /planned:github-pr-coreview -->
 
 ### Canonical-branch guard
 
@@ -354,6 +394,19 @@ But when a commit reaches integration with neither a review nor a declared decis
 Then it is held back and the agent that authored it is asked to decide
 And no review of it starts unless that agent asks for one
 ```
+
+<!-- planned:github-pr-coreview -->
+### UC-IG8: A developer's revised review keeps a commit off the canonical branch
+
+```gherkin
+Given a developer's commit was approved by its reviewer and is part of an integration candidate the canonical branch does not contain
+When co-review on its pull request revises its verdict to a change request
+Then the candidate does not reach the canonical branch, also when its result was already reported complete
+And the integrator is told the candidate is held
+But when a later head that contains the commit is approved after the revision
+Then a candidate containing that head is judged by its coverage as before
+```
+<!-- /planned:github-pr-coreview -->
 
 ## Known caveats
 
