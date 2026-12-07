@@ -787,6 +787,7 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             },
             2,
         ));

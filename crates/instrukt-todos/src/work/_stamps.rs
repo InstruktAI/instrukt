@@ -176,6 +176,7 @@ pub(crate) fn resolve(
                     decision_words: None,
                     source_comment_url: None,
                     writers: None,
+                    source_action: None,
                 },
                 branch: None,
                 actor: session.map(Actor::Session),
@@ -184,6 +185,11 @@ pub(crate) fn resolve(
             }
         }
         StampRequest::CarriedApproval { gate, from } => {
+            if *gate == ApprovalGate::Irreversibility {
+                return Err(WorkError::refused(
+                    "an irreversibility sign-off is never carried; a human signs off the current preparation directly",
+                ));
+            }
             let target = approval_target(record, *gate)?;
             let earlier = record
                 .stamps
@@ -230,6 +236,8 @@ pub(crate) fn resolve(
                     match gate {
                         ApprovalGate::Prd => artifact_names::PRD,
                         ApprovalGate::Task => artifact_names::TASK_PLAN,
+                        ApprovalGate::Irreversibility =>
+                            unreachable!("irreversibility sign-off is never carried"),
                     }
                 )));
             }
@@ -243,6 +251,7 @@ pub(crate) fn resolve(
                     decision_words: None,
                     source_comment_url: None,
                     writers: None,
+                    source_action: None,
                 },
                 branch: None,
                 // The original approver stays attributed.
@@ -533,6 +542,24 @@ pub(super) fn approval_target(
             }
             current(record, artifact_names::TASK_PLAN)
         }
+        ApprovalGate::Irreversibility => {
+            if record.kind == TodoKind::Task {
+                return Err(WorkError::refused(
+                    "a task todo is outside the irreversibility sign-off gate; approve its task plan with `--task-approved`",
+                ));
+            }
+            if !crate::evidence::latest_irreversibility(&record.stamps)
+                .is_some_and(|(_, irreversible, _)| irreversible)
+            {
+                return Err(WorkError::refused(
+                    "this todo is not currently classified as irreversible",
+                ));
+            }
+            let histories = super::_ops::artifact_histories(record);
+            crate::evidence::preparation_digest(&histories).ok_or_else(|| {
+                WorkError::refused("this todo has no preparation artifact to sign off")
+            })
+        }
     }
 }
 
@@ -610,6 +637,9 @@ fn review_of(gate: ApprovalGate) -> PreparationReview {
     match gate {
         ApprovalGate::Prd => PreparationReview::PrdReview,
         ApprovalGate::Task => PreparationReview::PlanReview,
+        ApprovalGate::Irreversibility => {
+            unreachable!("irreversibility sign-off is never carried")
+        }
     }
 }
 
@@ -850,6 +880,7 @@ mod tests {
             decision_words: None,
             source_comment_url: None,
             writers: None,
+            source_action: None,
         };
         stamp(&mut record, 4, approval(ApprovedBy::Human));
         stamp(&mut record, 5, approval(ApprovedBy::Peer));
@@ -891,6 +922,7 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             })
         );
         assert!(refused(carry(5)));

@@ -455,6 +455,7 @@ impl Work {
                 decision_words: Some(decision_words),
                 source_comment_url: Some(source_comment_url),
                 writers: Some(writer_logins),
+                source_action: None,
             },
             GitHubDecisionKind::RequestChanges(gate) => StampFact::ChangesRequested {
                 gate,
