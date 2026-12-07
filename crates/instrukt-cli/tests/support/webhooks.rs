@@ -194,6 +194,13 @@ impl Receiver {
         self.request("POST", route, body, &headers)
     }
 
+    pub fn restart_refusal(&self, computer: &Computer) -> String {
+        match Self::spawn(computer, self.port) {
+            Ok(_) => panic!("receiver unexpectedly restarted"),
+            Err(error) => error,
+        }
+    }
+
     pub fn exited(&mut self) -> bool {
         self.child.try_wait().unwrap().is_some()
     }

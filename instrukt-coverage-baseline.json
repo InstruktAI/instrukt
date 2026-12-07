@@ -46,9 +46,6 @@
       "UC-SS10": 3,
       "UC-SS13": 3
     },
-    "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
-      "UC-SIT-4": 2
-    },
     "project/instrukt/spec/feature/work/todos": {
       "UC-TD8": 2
     },
