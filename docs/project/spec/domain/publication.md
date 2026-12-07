@@ -888,9 +888,19 @@ This context emits no events.
   the configured agent runtimes and their homes the global agent files are
   written for, through an interface core declares and the CLI wires
   (`project/instrukt/spec/domain/runtime`).
+<!-- planned-change:codex-budget-and-config-prerequisite -->
 - **runner** — Customer / Supplier, both ways. Publication supplies project
   checkout paths beside published commits in its existing state
   (`project/instrukt/spec/domain/runner`); runner supplies both the local-only,
+<!-- change:codex-budget-and-config-prerequisite -->
+- **runner** — Customer / Supplier, both ways. Publication supplies project
+  checkout paths beside published commits in its existing state
+  (`project/instrukt/spec/domain/runner`), published-position ownership, and
+  its read-only Codex configuration prerequisite check consumed by
+  `instrukt install`
+  (`project/instrukt/spec/feature/publication/agent-entrypoints`); runner
+  supplies both the local-only,
+<!-- /planned-change:codex-budget-and-config-prerequisite -->
   lock-free home backup standing query (`HomeBackupStanding`) and the
   local-only, lock-free self-update standing query (`SelfUpdateStanding`)
   rendered verbatim in `instrukt status`'s additive `backup` and `self_update`

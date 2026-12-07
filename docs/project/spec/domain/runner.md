@@ -1824,7 +1824,11 @@ reference.
 | work → runner | Customer / Supplier | Work reads and command-contract writes: claims and reflection flushes, last-fired stamps, automatic holds, expired-record purge and per-role session bindings |
 | runner → work | Customer / Supplier | Event-log append used when the finalize-ready stamp records `workflow.finalized` |
 | docs → runner | Customer / Supplier | Procedures and their event subscriptions |
+<!-- planned-change:codex-budget-and-config-prerequisite -->
 | publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
+<!-- change:codex-budget-and-config-prerequisite -->
+| publication → runner | Customer / Supplier | Project checkout paths recorded in publication state, published-position ownership (`general`), and publication's read-only Codex configuration prerequisite check (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
+<!-- /planned-change:codex-budget-and-config-prerequisite -->
 | work → runner | Customer / Supplier | The state database's file, writer lock and migrations, holding the runner's tables |
 | company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
 | runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
