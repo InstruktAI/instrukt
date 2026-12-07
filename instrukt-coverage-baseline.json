@@ -74,12 +74,6 @@
     "project/instrukt/spec/feature/runner/event-activation": {
       "UC-EA2": 3
     },
-    "project/instrukt/spec/feature/runner/event-consumers": {
-      "UC-EC13": 2,
-      "UC-EC2": 2,
-      "UC-EC8": 8,
-      "UC-EC9": 2
-    },
     "project/instrukt/spec/feature/runner/event-discovery": {
       "UC-ED2": 3,
       "UC-ED3": 2
