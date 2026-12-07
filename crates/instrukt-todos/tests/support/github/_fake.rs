@@ -17,6 +17,8 @@ use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo
 /// One request the fake received, with the status it answered.
 #[derive(Debug, Clone)]
 pub struct RecordedRequest {
+    /// App authenticated by the fake, without retaining the credential.
+    pub app_login: Option<&'static str>,
     pub method: String,
     /// The path without the query.
     pub path: String,

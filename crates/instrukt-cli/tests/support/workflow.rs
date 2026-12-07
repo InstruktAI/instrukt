@@ -210,6 +210,31 @@ impl Crew {
         folder
     }
 
+    /// Prepares and approves a feature, starts its build on its work branch.
+    pub fn prepare_for_build(&self, slug: &str, intent: &str, prd: &str, plan: &str) -> PathBuf {
+        let project = &self.project;
+        project.create(slug, "feature", intent);
+        project.ok(["artifacts", "write", slug, "prd", prd]);
+        project.ok(["artifacts", "write", slug, "implementation-plan", plan]);
+        let workspace = self.workspace(slug);
+        self.write(
+            slug,
+            "prd-review-findings",
+            "The product requirement is approved.",
+        );
+        self.stamp(slug, &["--verdict", "approve", "--phase", "prd_review"]);
+        self.stamp(slug, &["--prd-approved", "--by", "human"]);
+        self.write(
+            slug,
+            "plan-review-findings",
+            "The implementation plan is approved.",
+        );
+        self.stamp(slug, &["--verdict", "approve", "--phase", "plan_review"]);
+        self.next("work", slug);
+        self.todo_in(&workspace, ["stamp", slug, "--build-started"]);
+        workspace
+    }
+
     pub fn phase_workspace(&self, slug: &str, _prepare: bool) -> PathBuf {
         self.workspace(slug)
     }
