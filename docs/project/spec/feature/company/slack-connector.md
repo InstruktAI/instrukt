@@ -89,43 +89,7 @@ settings:
   token_rotation_enabled: false
 ```
 <!-- change:voice-message-transcription -->
-```yaml
-display_information:
-  name: agent
-  description: The company's agent. Tag it in a channel or message it directly.
-features:
-  app_home:
-    home_tab_enabled: false
-    messages_tab_enabled: true
-    messages_tab_read_only_enabled: false
-  bot_user:
-    display_name: agent
-    always_online: true
-oauth_config:
-  scopes:
-    bot:
-      - app_mentions:read
-      - chat:write
-      - channels:history
-      - channels:read
-      - files:read
-      - groups:history
-      - groups:read
-      - im:history
-      - im:read
-      - users:read
-      - users:read.email
-settings:
-  event_subscriptions:
-    bot_events:
-      - app_mention
-      - message.im
-  interactivity:
-    is_enabled: false
-  org_deploy_enabled: false
-  socket_mode_enabled: true
-  token_rotation_enabled: false
-```
+`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. The manifest configures the `agent` bot with Socket Mode enabled, `app_mention` and `message.im` event subscriptions, and the bot scopes needed for conversation serving plus `files:read` for downloading member voice attachments.
 <!-- /planned-change:voice-message-transcription -->
 
 The app token is generated in the app's settings as an app-level token with
