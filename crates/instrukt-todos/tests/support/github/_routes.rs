@@ -553,7 +553,7 @@ fn create_repo(state: &mut State, org: &str, input: &Value) -> Reply {
     state.repos.insert(full, repo);
     if let Some(remotes) = &state.remotes {
         let remote = remotes.join(org).join(format!("{name}.git"));
-        std::fs::create_dir_all(&remote).unwrap();
+        instrukt_core::fsx::create_dir_all(&remote).unwrap();
         let initialised = std::process::Command::new("git")
             .args(["init", "--bare", "--quiet", "--initial-branch=main"])
             .arg(&remote)

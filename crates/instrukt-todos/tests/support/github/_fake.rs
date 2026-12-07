@@ -10,8 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::TestEnv;
-use super::_apps::configure_apps;
+use super::_apps::configure_apps_at;
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
 use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
 
@@ -199,9 +198,9 @@ impl FakeGitHub {
         let addr = listener.local_addr().unwrap();
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let backend = server.server_addr().to_ip().unwrap();
-        let auth_clock = tempfile::tempdir().unwrap();
+        let auth_clock = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let clock_file = auth_clock.path().join("clock");
-        std::fs::write(&clock_file, "system").unwrap();
+        instrukt_core::fsx::write(&clock_file, "system").unwrap();
         let state = Arc::new(Mutex::new(State::new(format!("http://{addr}"), clock_file)));
         let front = Arc::new(Mutex::new(Front {
             reach: Reach::Answering,
@@ -228,29 +227,15 @@ impl FakeGitHub {
         format!("http://{}", self.addr)
     }
 
-    /// Writes `github.api_url` into `env`'s global layer
-    /// (`~/.instrukt/instrukt.yaml`), keeping whatever else it holds.
-    pub fn configure(&self, env: &TestEnv) {
-        let path = env.instrukt_home().join("instrukt.yaml");
-        let mut layer: serde_yaml_ng::Value = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_yaml_ng::from_str(&text).unwrap(),
-            Err(_) => serde_yaml_ng::from_str(&format!(
-                "schema_version: {}",
-                instrukt_core::config::GLOBAL_SCHEMA_VERSION
-            ))
-            .unwrap(),
-        };
-        let root = layer.as_mapping_mut().unwrap();
-        let github = root
-            .entry("github".into())
-            .or_insert_with(|| serde_yaml_ng::Value::Mapping(serde_yaml_ng::Mapping::new()));
-        github
-            .as_mapping_mut()
-            .unwrap()
-            .insert("api_url".into(), self.url().into());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, serde_yaml_ng::to_string(&layer).unwrap()).unwrap();
-        configure_apps(env, &self.url(), &self.auth_clock.path().join("clock"));
+    /// Configure this server as the API for an isolated test home.
+    pub fn configure_at(&self, user_home: &std::path::Path, instrukt_home: &std::path::Path) {
+        instrukt_core::fsx::create_dir_all(instrukt_home).unwrap();
+        configure_apps_at(
+            user_home,
+            instrukt_home,
+            &self.url(),
+            &self.auth_clock.path().join("clock"),
+        );
     }
 
     /// Stops answering. When this returns, every connection the fake was
@@ -993,16 +978,6 @@ impl Drop for FakeGitHub {
         } else {
             panic!("{report}");
         }
-    }
-}
-
-impl TestEnv {
-    /// Starts a fake GitHub and points this machine's `github.api_url` at
-    /// it.
-    pub fn with_fake_github(&self) -> FakeGitHub {
-        let fake = FakeGitHub::start();
-        fake.configure(self);
-        fake
     }
 }
 
