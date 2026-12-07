@@ -844,6 +844,12 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
             && ledger.current(artifact_names::PRD) == Some(target)
             && ledger.current(artifact_names::PRD_REVIEW_FINDINGS) == Some(report)
     });
+    let awaiting_pr_owner = evidence.owner_gate.as_ref().is_some_and(|gate| {
+        gate.owner_gated
+            && current_build_verdict(evidence).is_some_and(|(verdict, target, _)| {
+                verdict == BuildVerdict::Approve && !gate.approved_heads.contains(target)
+            })
+    });
     eligible_prd
         && needs(
             ApprovalGate::Prd,
@@ -852,6 +858,7 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
         )
         || (evidence.kind == TodoKind::Task
             && needs(ApprovalGate::Task, artifact_names::TASK_PLAN, None))
+        || awaiting_pr_owner
 }
 
 /// The current build verdict if any (ignoring superseded verdicts).
@@ -2052,5 +2059,56 @@ mod tests {
             10,
         ));
         assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+    }
+
+    #[test]
+    fn waiting_for_human_approval_reflects_owner_gated_pr_approval_state() {
+        let head = sha('a');
+        let mut evidence = todo(TodoKind::Bug).build();
+        evidence.owner_gate = Some(crate::evidence::PullRequestOwnerGate {
+            owner_gated: true,
+            approved_heads: std::collections::BTreeSet::new(),
+        });
+        assert!(!waiting_for_human_approval(&evidence));
+
+        // Approved build verdict on unapproved owner-gated head -> waits for human.
+        evidence.stamps.push(phase_stamp(
+            StampFact::BuildVerdict {
+                verdict: BuildVerdict::Approve,
+                target: head.clone(),
+                report: digest("findings"),
+            },
+            1,
+        ));
+        assert!(waiting_for_human_approval(&evidence));
+
+        // Revised changes_requested -> no longer waiting on owner.
+        evidence.stamps.push(phase_stamp(
+            StampFact::BuildVerdict {
+                verdict: BuildVerdict::ChangesRequested,
+                target: head.clone(),
+                report: digest("findings-v2"),
+            },
+            2,
+        ));
+        assert!(!waiting_for_human_approval(&evidence));
+
+        // Re-approved, then owner approves head -> no longer waiting on owner.
+        evidence.stamps.push(phase_stamp(
+            StampFact::BuildVerdict {
+                verdict: BuildVerdict::Approve,
+                target: head.clone(),
+                report: digest("findings-v3"),
+            },
+            3,
+        ));
+        assert!(waiting_for_human_approval(&evidence));
+        evidence
+            .owner_gate
+            .as_mut()
+            .unwrap()
+            .approved_heads
+            .insert(head);
+        assert!(!waiting_for_human_approval(&evidence));
     }
 }

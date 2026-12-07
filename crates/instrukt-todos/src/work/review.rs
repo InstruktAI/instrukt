@@ -899,6 +899,15 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
             .is_some_and(|version| version.verdict == Verdict::NeedsWork))
     }
 
+    fn candidate_gate_holds(
+        &self,
+        project: &instrukt_runner::interfaces::ProjectRef,
+        candidate: &CommitSha,
+        owner_approval_required: bool,
+    ) -> Result<Vec<instrukt_runner::events::HeldGateFact>, String> {
+        _candidate::candidate_gate_holds(self, project, candidate, owner_approval_required)
+    }
+
     fn candidate(
         &self,
         query: &instrukt_runner::interfaces::CandidateQuery<'_>,
@@ -910,7 +919,7 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
 
     fn publish(
         &self,
-        project: &ProjectSlug,
+        project: &instrukt_runner::interfaces::ProjectRef,
         repository: &str,
         eligible: &[(u64, CommitSha)],
         candidate: Option<&CommitSha>,
@@ -944,13 +953,18 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
 fn publish(
     home: &Home,
     access: &super::GitHubAccess,
-    project: &ProjectSlug,
+    project_ref: &instrukt_runner::interfaces::ProjectRef,
     repository: &str,
     eligible: &[(u64, CommitSha)],
     candidate: Option<&CommitSha>,
     now: Timestamp,
     clock: &dyn Fn() -> Timestamp,
 ) -> Result<BTreeSet<CommitSha>, ReviewError> {
+    let project = &project_ref.slug;
+    let owner_approval_required =
+        instrukt_core::config::Configuration::load(home, Some(&project_ref.root))
+            .and_then(|cfg| cfg.review_owner_approval())
+            .map_err(|error| refused(error.to_string()))?;
     let gh = access
         .review_client(repository, clock)
         .map_err(|error| refused(error.to_string()))?;
@@ -972,11 +986,39 @@ fn publish(
             .map(|(number, _)| *number)
             .collect()
     };
-    let standing = match _store::reader(home)? {
-        Some(conn) => _store::standing(&conn, project)?,
-        None => Vec::new(),
+    let (standing, recorded_pull_heads) = match _store::reader(home)? {
+        Some(conn) => (
+            _store::standing(&conn, project)?,
+            _coreview_store::load_pull_heads(&conn, project)?,
+        ),
+        None => (Vec::new(), Vec::new()),
     };
     for (commit, version) in &standing {
+        let pulls = pulls_at(commit);
+        let status_override = if version.verdict == Verdict::Approve {
+            let mut headed_pulls: BTreeSet<u64> = pulls.iter().copied().collect();
+            for head_row in &recorded_pull_heads {
+                if &head_row.head_commit == commit {
+                    headed_pulls.insert(head_row.pull_request);
+                }
+            }
+            let mut awaiting_owner = false;
+            for pr in headed_pulls {
+                if _coreview_store::head_lacks_owner_approval(
+                    home,
+                    project,
+                    pr,
+                    commit,
+                    owner_approval_required,
+                )? {
+                    awaiting_owner = true;
+                    break;
+                }
+            }
+            awaiting_owner.then_some(_recognition::StatusOverride::PendingOwnerApproval)
+        } else {
+            None
+        };
         let target = _recognition::Target {
             published: _publication::Published {
                 verdict: version.verdict,
@@ -990,8 +1032,9 @@ fn publish(
                 commit,
             )),
             status_first: false,
+            status_override,
         };
-        publication.deliver(commit, &target, &pulls_at(commit))?;
+        publication.deliver(commit, &target, &pulls)?;
     }
     let mut current: Vec<CommitSha> = standing.iter().map(|(commit, _)| commit.clone()).collect();
     current.extend(candidate.cloned());
@@ -1045,10 +1088,29 @@ fn publish(
         };
         recognised_commits.insert(commit.clone());
         tracing::info!(event = "review_verdict_recognised", project = %project, commit = %commit, verdict = recognised.published.verdict.as_str());
+        let status_override = if recognised.published.verdict == Verdict::Approve {
+            let mut awaiting_owner = false;
+            for &pr in &pulls {
+                if _coreview_store::head_lacks_owner_approval(
+                    home,
+                    project,
+                    pr,
+                    commit,
+                    owner_approval_required,
+                )? {
+                    awaiting_owner = true;
+                    break;
+                }
+            }
+            awaiting_owner.then_some(_recognition::StatusOverride::PendingOwnerApproval)
+        } else {
+            None
+        };
         let target = _recognition::Target {
             published: recognised.published,
             body: recognised.body,
             status_first: false,
+            status_override,
         };
         publication.deliver(commit, &target, &pulls)?;
     }
@@ -1567,6 +1629,7 @@ fn derived_target(approval: &Derived) -> _recognition::Target {
             &approval.candidate,
         )),
         status_first: true,
+        status_override: None,
     }
 }
 

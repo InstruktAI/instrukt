@@ -726,6 +726,26 @@ impl Work {
         ) {
             if matches!(request, StampRequest::FinalizeReady) {
                 ready_head = _attempts::readiness(&record, cwd, &project.root)?;
+                let owner_approval_required = s.config.review_owner_approval()?;
+                if let Some(pull_number) = s.items[index].reflection.pull {
+                    let lacks_owner = super::review::_coreview_store::head_lacks_owner_approval(
+                        self.home(),
+                        &project.slug,
+                        pull_number,
+                        &ready_head,
+                        owner_approval_required,
+                    )
+                    .map_err(|error| WorkError::refused(error.to_string()))?;
+                    if lacks_owner {
+                        return Err(WorkError::refused(format!(
+                            "pull request #{pull_number} on `{slug}` requires owner approval on head {ready_head} before finalizing"
+                        )));
+                    }
+                } else if owner_approval_required {
+                    return Err(WorkError::refused(format!(
+                        "`{slug}` requires owner approval on head {ready_head} before finalizing (`review.owner_approval: true`), and no owner-approved pull request head is recorded yet"
+                    )));
+                }
                 workspace_head = Some(&ready_head);
             } else {
                 _attempts::require_prd_approval(&record)?;

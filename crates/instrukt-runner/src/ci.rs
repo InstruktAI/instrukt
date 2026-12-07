@@ -47,19 +47,25 @@ impl CiState {
     }
 }
 
-/// What the candidate's review says of its result on a project that opted
-/// in to automatic review.
+/// What the candidate's review and local gate holds say of its result.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewGate {
+    /// Local gate hold (revised change request or unsatisfied pull-request
+    /// owner gate), evaluated on every project regardless of `review.automatic`.
+    pub gate_hold: Option<crate::events::GateHoldCause>,
+    /// Whether automatic-review verdict and status rules apply.
+    pub automatic_review: bool,
     /// The commit's current verdict with work is needs work.
     pub needs_work: bool,
     /// The state of the reviewer bot's review status the commit carries.
     pub status: Option<String>,
 }
 
-/// The candidate's result: on a project that opted in, its review decides
-/// first (`integration-gate`, Candidate and verification): needs work
-/// current with work fails it, no review status keeps it pending, a failure
+/// The candidate's result: local gate holds decide first on every project
+/// regardless of `review.automatic` (`integration-gate`, Candidate and
+/// verification): a revised change request fails it, an unsatisfied owner gate
+/// keeps it pending. Then, when `automatic_review` is true, needs work fails
+/// it, an absent or `pending` review status keeps it pending, and a failure
 /// status fails it. Then its own CI's completed result, or — only while
 /// nothing has reported for the candidate — "no CI" when the canonical
 /// head carries no status and no check run either. A candidate with nothing
@@ -70,13 +76,22 @@ pub fn candidate_result(
     review: Option<&ReviewGate>,
 ) -> Option<CiResult> {
     if let Some(review) = review {
-        if review.needs_work {
-            return Some(CiResult::Failure);
+        match review.gate_hold {
+            Some(crate::events::GateHoldCause::RevisedChangesRequested) => {
+                return Some(CiResult::Failure);
+            }
+            Some(crate::events::GateHoldCause::OwnerGate) => return None,
+            None => {}
         }
-        match review.status.as_deref() {
-            None => return None,
-            Some("failure" | "error") => return Some(CiResult::Failure),
-            Some(_) => {}
+        if review.automatic_review {
+            if review.needs_work {
+                return Some(CiResult::Failure);
+            }
+            match review.status.as_deref() {
+                None | Some("pending") => return None,
+                Some("failure" | "error") => return Some(CiResult::Failure),
+                Some(_) => {}
+            }
         }
     }
     match (candidate, canonical_head) {
@@ -1037,9 +1052,49 @@ mod tests {
 
     fn gate(needs_work: bool, status: Option<&str>) -> ReviewGate {
         ReviewGate {
+            gate_hold: None,
+            automatic_review: true,
             needs_work,
             status: status.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn local_gate_holds_govern_candidate_even_when_automatic_review_is_off() {
+        use crate::events::GateHoldCause;
+        let revised = ReviewGate {
+            gate_hold: Some(GateHoldCause::RevisedChangesRequested),
+            automatic_review: false,
+            needs_work: false,
+            status: Some("success".into()),
+        };
+        assert_eq!(
+            candidate_result(CiState::Green, Some(CiState::Green), Some(&revised)),
+            Some(CiResult::Failure)
+        );
+        let owner = ReviewGate {
+            gate_hold: Some(GateHoldCause::OwnerGate),
+            automatic_review: false,
+            needs_work: false,
+            status: Some("success".into()),
+        };
+        assert_eq!(
+            candidate_result(CiState::Green, Some(CiState::Green), Some(&owner)),
+            None
+        );
+        assert_eq!(
+            candidate_result(
+                CiState::NothingReported,
+                Some(CiState::NothingReported),
+                Some(&owner)
+            ),
+            None
+        );
+        let pending_status = gate(false, Some("pending"));
+        assert_eq!(
+            candidate_result(CiState::Green, Some(CiState::Green), Some(&pending_status)),
+            None
+        );
     }
 
     #[test]

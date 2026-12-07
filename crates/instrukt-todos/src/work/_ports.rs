@@ -1101,9 +1101,15 @@ impl WorkEvidence for Work {
         let Some(index) = s.find(todo, true) else {
             return Ok(None);
         };
+        let pull = s.items[index].reflection.pull;
         let record = s.items[index].record.clone();
         let prerequisites = expand(&s, &record);
-        Ok(Some(to_evidence(record, prerequisites)))
+        let owner_gate = owner_gate_for_todo(self.home(), project, pull)?;
+        Ok(Some(to_evidence_with_gate(
+            record,
+            prerequisites,
+            owner_gate,
+        )))
     }
 
     fn evidence_by_id(
@@ -1115,9 +1121,15 @@ impl WorkEvidence for Work {
         let Some(index) = s.find_id(id) else {
             return Ok(None);
         };
+        let pull = s.items[index].reflection.pull;
         let record = s.items[index].record.clone();
         let prerequisites = expand(&s, &record);
-        Ok(Some(to_evidence(record, prerequisites)))
+        let owner_gate = owner_gate_for_todo(self.home(), project, pull)?;
+        Ok(Some(to_evidence_with_gate(
+            record,
+            prerequisites,
+            owner_gate,
+        )))
     }
 
     fn local_evidence(
@@ -1130,11 +1142,14 @@ impl WorkEvidence for Work {
             .iter()
             .map(|path| path.display().to_string())
             .collect();
-        Ok(_store::Store::new(self.home(), &project.slug)
+        let mut out = Vec::new();
+        for item in _store::Store::new(self.home(), &project.slug)
             .items_naming(&worktrees, &listed.branches)?
-            .into_iter()
-            .map(|item| to_evidence(item.record, Vec::new()))
-            .collect())
+        {
+            let owner_gate = owner_gate_for_todo(self.home(), project, item.reflection.pull)?;
+            out.push(to_evidence_with_gate(item.record, Vec::new(), owner_gate));
+        }
+        Ok(out)
     }
 }
 
@@ -1226,7 +1241,45 @@ pub(crate) fn waits_on_person<E>(
     awaiting_human_approval()
 }
 
+pub(crate) fn owner_gate_for_todo(
+    home: &instrukt_core::home::Home,
+    project: &ProjectRef,
+    pull_number: Option<u64>,
+) -> Result<Option<crate::evidence::PullRequestOwnerGate>, WorkError> {
+    let owner_approval_required =
+        instrukt_core::config::Configuration::load(home, Some(&project.root))
+            .and_then(|cfg| cfg.review_owner_approval())?;
+    if let Some(pr) = pull_number {
+        let (owner_gated, approved_heads) = super::review::_coreview_store::pull_owner_gate_facts(
+            home,
+            &project.slug,
+            pr,
+            owner_approval_required,
+        )
+        .map_err(|error| WorkError::refused(error.to_string()))?;
+        Ok(Some(crate::evidence::PullRequestOwnerGate {
+            owner_gated,
+            approved_heads,
+        }))
+    } else if owner_approval_required {
+        Ok(Some(crate::evidence::PullRequestOwnerGate {
+            owner_gated: true,
+            approved_heads: std::collections::BTreeSet::new(),
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn to_evidence(record: TodoRecord, prerequisites: Vec<Prerequisite>) -> TodoEvidence {
+    to_evidence_with_gate(record, prerequisites, None)
+}
+
+pub(crate) fn to_evidence_with_gate(
+    record: TodoRecord,
+    prerequisites: Vec<Prerequisite>,
+    owner_gate: Option<crate::evidence::PullRequestOwnerGate>,
+) -> TodoEvidence {
     TodoEvidence {
         branch: record.branch.clone(),
         timing: timing(&record),
@@ -1280,6 +1333,7 @@ pub(crate) fn to_evidence(record: TodoRecord, prerequisites: Vec<Prerequisite>) 
         prerequisites,
         delivery: record.delivery.map(|d| d.commit),
         agent: record.agent,
+        owner_gate,
     }
 }
 

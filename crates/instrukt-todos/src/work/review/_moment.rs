@@ -14,6 +14,11 @@ impl Moment {
         Self(at.as_millisecond())
     }
 
+    /// Milliseconds since Unix epoch.
+    pub fn as_millisecond(self) -> i64 {
+        self.0
+    }
+
     /// The first moment after this one.
     pub fn next(self) -> Self {
         Self(self.0 + 1)

@@ -1563,6 +1563,10 @@ pub enum CandidateFinding {
     /// decision on whose decisions it waits for and whether it owes its own
     /// review.
     Held(crate::review::HeldCandidate),
+    /// One or more commits in the candidate are held by a local revised change
+    /// request or unsatisfied pull-request owner gate; no candidate review is
+    /// started.
+    HeldByGate(Vec<crate::events::HeldGateFact>),
     /// The repository cannot answer; derived again next tick.
     CannotAnswer(String),
 }
@@ -1619,6 +1623,15 @@ pub trait AutomaticReview: Send + Sync {
         project: &instrukt_core::ids::ProjectSlug,
         commit: &instrukt_core::ids::CommitSha,
     ) -> Result<bool, String>;
+    /// Local-only check of candidate gate holds (revised change requests and
+    /// unsatisfied pull-request owner gates), zero network I/O, evaluated on
+    /// every project with an active candidate regardless of `review.automatic`.
+    fn candidate_gate_holds(
+        &self,
+        project: &ProjectRef,
+        candidate: &instrukt_core::ids::CommitSha,
+        owner_approval_required: bool,
+    ) -> Result<Vec<crate::events::HeldGateFact>, String>;
     /// Derives whether the active integration candidate `query` names is
     /// covered and records, publishes or withdraws its derived approval
     /// accordingly. `now` is the pass's moment; `clock` is read again when
@@ -1640,7 +1653,7 @@ pub trait AutomaticReview: Send + Sync {
     /// is read again when publication's credential is issued.
     fn publish(
         &self,
-        project: &instrukt_core::ids::ProjectSlug,
+        project: &ProjectRef,
         repository: &str,
         eligible: &[(u64, instrukt_core::ids::CommitSha)],
         candidate: Option<&instrukt_core::ids::CommitSha>,
