@@ -1042,7 +1042,6 @@ fn proven_native_no_start_retries_with_the_next_available_model() {
     );
 }
 
-// spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC1
 #[test]
 fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_tree() {
     let p = Tracked::new(true);
