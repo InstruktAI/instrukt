@@ -106,6 +106,12 @@ Apply these configured action values to the identified assignment and session.
   candidate's own independent review, which the runner asks for once no
   decision is left to an author. The candidate proceeds once every listed
   commit is covered, with nothing further asked of you for it.
+
+<!-- planned:github-pr-coreview -->
+  When `runner.candidate_held` lists `gate_holds` (`revised_changes_requested` or `owner_gate`), do not promote the candidate to canonical main — even if CI already reported green or complete for it. Neither cause asks an author to decide or starts a candidate review:
+  - **`revised_changes_requested`:** co-review revised a commit's verdict to change-requested; its findings have returned to the author (and cleared finalize readiness for a todo). Wait for a later approved head containing the commit, or compose the next candidate without the held delivery.
+  - **`owner_gate`:** an owner-gated pull request adding the commit lacks an owner's approval (given or carried) on a contained head. Wait for owner approval, or compose the next candidate without the held delivery.
+<!-- /planned:github-pr-coreview -->
 - **`runner.main_failing`:** take the recovery path under Step 5: revert the
   offending delivery first, then repair it in its own todo.
 - **`runner.proposal_approved`:** a company's knowledge proposal is ready to
