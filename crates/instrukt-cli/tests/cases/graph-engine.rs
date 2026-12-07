@@ -151,7 +151,6 @@ esac
 
 /// Dedicated CI contract test: ordinary checks never enable this feature, so
 /// only this job needs network access and a real Graphify installation.
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI12
 #[cfg(feature = "graphify-contract")]
 #[test]
 fn real_pinned_graphify_contract() {
