@@ -2,11 +2,7 @@
   "orphans": 0,
   "anonymous": 0,
   "bindings": {
-    "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {
-      "UC-IF28": 3,
-      "UC-IF31": 4,
-      "UC-IF32": 5
-    },
+    "project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework": {},
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {}
   }
 }

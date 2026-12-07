@@ -133,7 +133,7 @@ fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{WebhookSource, decode, strict_form};
+    use super::{SigningSecrets, WebhookProtocol, WebhookSource, decode, strict_form, verify};
 
     #[test]
     fn native_wrapper_rejects_unknown_fields() -> Result<(), serde_yaml_ng::Error> {
@@ -185,6 +185,36 @@ mod tests {
     #[test]
     fn github_form_rejects_empty_trailing_fields() {
         assert!(strict_form(b"payload=%7B%7D&").is_err());
+    }
+
+    #[test]
+    fn unrelated_digest_is_refused_during_key_rotation() {
+        let keys = SigningSecrets {
+            current: "current-test-key".into(),
+            previous: Some("previous-test-key".into()),
+        };
+        let unrelated_digest = hex::encode([0; 32]);
+        assert!(!verify(
+            b"{}",
+            Some(&unrelated_digest),
+            &keys,
+            WebhookProtocol::HmacSha256
+        ));
+    }
+
+    #[test]
+    fn generic_verification_requires_a_decodable_digest() {
+        let keys = SigningSecrets {
+            current: "current-test-key".into(),
+            previous: None,
+        };
+        assert!(!verify(b"{}", None, &keys, WebhookProtocol::HmacSha256));
+        assert!(!verify(
+            b"{}",
+            Some("invalid"),
+            &keys,
+            WebhookProtocol::HmacSha256
+        ));
     }
 
     #[test]
