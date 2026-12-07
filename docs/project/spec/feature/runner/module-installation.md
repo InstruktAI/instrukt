@@ -785,6 +785,17 @@ But when that backup cannot be written
 Then nothing migrates and installation reports why
 ```
 
+### UC-MI19: Verify receiver health on a sign-in-only ingress without issuing a sign-in
+
+```gherkin
+Given a designated ingress computer has events active and ingress.url set with no declared webhook source
+When the operator runs writing installation against the active loopback receiver
+Then installation converges the receiver, passes receiver health without issuing a sign-in or publishing an event, and a subsequent check succeeds
+And the installed receiver serves sign-in returns on GET
+But when another listener at the configured ingress port answers the sign-in probe without the sign-in handler's own refusal
+Then installation reports receiver health unmet and claims no success
+```
+
 ## Known caveats
 
 - Outside conversation demand this contract keeps no process running:

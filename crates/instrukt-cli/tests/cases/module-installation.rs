@@ -3885,7 +3885,7 @@ fn provisioning_an_existing_consumer_applies_changed_settings() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/module-installation UC-MI14
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI19
 #[test]
 fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sources() {
     use instrukt_runner::transport::EventScope;
@@ -3956,5 +3956,14 @@ fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sour
         ),
     )
     .unwrap();
-    env.run(env.home(), ["install"]).failure();
+    let failed = env.run(env.home(), ["install", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
+    assert!(!report["findings"].as_array().unwrap().is_empty());
+    assert!(
+        !report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|resource| resource["name"] == "receiver")
+    );
 }
