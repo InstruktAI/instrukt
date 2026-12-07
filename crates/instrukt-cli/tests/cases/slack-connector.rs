@@ -612,6 +612,8 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
 
     let mut c = Company::new("");
     let stub = TranscriptionStub::start();
+    stub.expect_bearer(None);
+    stub.expect_model("whisper-1");
     patch_global(
         &c.env,
         &format!(
@@ -737,8 +739,7 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
     );
     let stt_requests = stub.requests();
     assert_eq!(stt_requests.len(), 1);
-    assert_eq!(stt_requests[0].path, "/v1/audio/transcriptions");
-    assert_eq!(stt_requests[0].authorization, None);
+    assert_eq!(stt_requests[0].file_bytes, b"AUDIO-AFTER-REINSTALL");
     insta::assert_snapshot!(
         "degraded-files-read-delivered",
         (0..3)
