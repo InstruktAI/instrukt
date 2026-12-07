@@ -133,47 +133,29 @@ mod tests {
     }
 
     #[test]
-    fn channel_title_prefers_typed_text_over_attachment_fallback() {
+    fn channel_titles_render_typed_voice_file_and_empty_fallbacks() {
         let display = ConversationDisplay::Channel("ops".into());
-        let title = conversation_title(
-            "acme",
-            Some(&display),
-            "Please review the Q4 numbers",
-            &[attachment("voice.m4a", "audio/mp4")],
-        );
-        assert_eq!(title, "acme · #ops · \"Please review the Q4 numbers\"");
-    }
-
-    #[test]
-    fn channel_title_uses_transcript_free_voice_fallback_for_audio_only() {
-        let display = ConversationDisplay::Channel("ops".into());
-        let title = conversation_title(
-            "acme",
-            Some(&display),
-            "   ",
-            &[attachment("clip.ogg", "audio/ogg; codecs=opus")],
-        );
-        assert_eq!(title, "acme · #ops · \"voice message\"");
-    }
-
-    #[test]
-    fn channel_title_sanitizes_first_non_audio_attachment_name() {
-        let display = ConversationDisplay::Channel("ops".into());
-        let title = conversation_title(
-            "acme",
-            Some(&display),
-            "",
-            &[attachment("invoice\n2026.pdf", "application/pdf")],
-        );
-        assert_eq!(title, "acme · #ops · \"invoice 2026.pdf\"");
-    }
-
-    #[test]
-    fn channel_title_preserves_empty_preview_without_text_or_attachments() {
-        let display = ConversationDisplay::Channel("ops".into());
-        assert_eq!(
+        let cases = [
+            conversation_title(
+                "acme",
+                Some(&display),
+                "Please review the Q4 numbers",
+                &[attachment("voice.m4a", "audio/mp4")],
+            ),
+            conversation_title(
+                "acme",
+                Some(&display),
+                "   ",
+                &[attachment("clip.ogg", "audio/ogg; codecs=opus")],
+            ),
+            conversation_title(
+                "acme",
+                Some(&display),
+                "",
+                &[attachment("invoice\n2026.pdf", "application/pdf")],
+            ),
             conversation_title("acme", Some(&display), "", &[]),
-            "acme · #ops · \"\""
-        );
+        ];
+        insta::assert_snapshot!("channel-conversation-titles", cases.join("\n"));
     }
 }

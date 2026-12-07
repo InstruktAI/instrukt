@@ -648,20 +648,21 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
                         .failure
                         .as_ref()
                         .and_then(instrukt_company::conversations::FailureStatus::cause)
-                        .is_some_and(|finding| finding.contains("files:read"))
+                        .is_some_and(|finding| !finding.is_empty())
             })
         },
     );
+    let degraded_finding = connector_status(&c)
+        .and_then(|entry| entry.failure)
+        .and_then(|failure| failure.cause().map(str::to_owned))
+        .unwrap();
+    insta::assert_snapshot!("degraded-files-read-finding", degraded_finding);
 
     // Typed messages continue to be answered without interruption.
     let dm = "D80";
     c.slack
         .direct(dm, "USTEVEN", "Is typed chat still working?");
     let session = c.session();
-    assert!(
-        c.input(&session, 0)
-            .contains("Is typed chat still working?")
-    );
     c.finish_turn(&session, 0, "Yes, typed chat works.");
     wait("typed reply posts while files:read is missing", || {
         c.slack
@@ -691,11 +692,6 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
         "untranscribable voice message delivers while degraded",
         || c.runtime.message_count(&session) == 2,
     );
-    let degraded_input = c.input(&session, 1);
-    assert!(
-        degraded_input.contains("Voice message (denied.m4a, audio/mp4): could not be transcribed."),
-        "expected untranscribable voice notice:\n{degraded_input}"
-    );
     assert_eq!(stub.count(), 0);
     c.finish_turn(&session, 1, "Could not hear that voice note.");
     wait("degraded voice reply posts", || c.slack.posts().len() == 2);
@@ -717,7 +713,8 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
     });
     assert_eq!(c.slack.connections(), connections_before_recovery);
 
-    // A subsequent voice message is downloaded and transcribed normally.
+    // A subsequent voice message is downloaded and transcribed normally
+    // without sending an Authorization header (no api_key configured).
     stub.push_ok_transcript("Audio works after reinstall.");
     let after_url = c.slack.file_url("F_AFTER");
     c.slack.direct_with_files(
@@ -738,12 +735,17 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
         "voice message transcribes after files:read recovery",
         || c.runtime.message_count(&session) == 3,
     );
-    let recovered_input = c.input(&session, 2);
-    assert!(
-        recovered_input.contains("Audio works after reinstall."),
-        "expected transcribed audio after recovery:\n{recovered_input}"
+    let stt_requests = stub.requests();
+    assert_eq!(stt_requests.len(), 1);
+    assert_eq!(stt_requests[0].path, "/v1/audio/transcriptions");
+    assert_eq!(stt_requests[0].authorization, None);
+    insta::assert_snapshot!(
+        "degraded-files-read-delivered",
+        (0..3)
+            .map(|n| c.input(&session, n))
+            .collect::<Vec<_>>()
+            .join("\n---\n")
     );
-    assert_eq!(stub.count(), 1);
     c.finish_turn(&session, 2, "Loud and clear.");
     wait("recovered voice reply posts", || c.slack.posts().len() == 3);
 }

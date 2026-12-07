@@ -492,12 +492,6 @@ mod tests {
         .await
         .unwrap();
         let body = compose_member_body("Typed context.", &prepared);
-        assert_eq!(
-            body,
-            "Typed context.\n\nVoice message (first.m4a, audio/mp4 — transcribed speech):\nFirst voice note.\n\nAttached file: notes.pdf (application/pdf)\n\nVoice message (second.webm, audio/webm — transcribed speech):\nSecond voice note."
-        );
-
-        // File-only message produces non-empty body.
         let file_only = compose_member_body(
             "",
             &[PreparedAttachment::Named {
@@ -505,7 +499,7 @@ mod tests {
                 media_type: "application/pdf".into(),
             }],
         );
-        assert_eq!(file_only, "Attached file: invoice.pdf (application/pdf)");
+        insta::assert_snapshot!("composed-member-body", format!("{body}\n---\n{file_only}"));
 
         // Transient transcription error propagates as Err.
         let c2 = StubConnector::new(vec![Ok(FetchedAttachment {
