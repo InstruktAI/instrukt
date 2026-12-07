@@ -6,6 +6,8 @@ use crate::fixtures::runtime;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow;
 use flavor::{Tracked, change};
+use instrukt_core::config::TODO_ORCHESTRATOR_ROLE;
+use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
 fn shown(project: &Tracked, bytes: &[u8]) -> String {
     support::redact(&String::from_utf8_lossy(bytes).replace(
@@ -405,16 +407,81 @@ fn native_failure_or_input_wait_never_becomes_instrukt_completion() {
 }
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
 #[test]
-fn renaming_a_todo_keeps_its_reserved_semantic_identity() {
+fn a_later_todo_reusing_a_slug_dispatches_under_its_own_identity() {
     let p = Tracked::new(true);
-    change(&p, "parser");
+    let create = || {
+        p.todo([
+            "create",
+            "parser",
+            "Scheduled parser check.",
+            "--kind",
+            "task",
+            "--schedule",
+            "cron:0 9 * * *",
+            "--approved",
+        ]);
+    };
+    let identity = |slug: &str| -> String {
+        state_db(&p)
+            .query_row("SELECT id FROM todos WHERE slug=?1", [slug], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let binding = |id: &str| -> (String, String) {
+        state_db(&p)
+            .query_row(
+                "SELECT b.semantic_key,b.session FROM session_bindings b
+                 JOIN todos t ON t.id=b.todo_id
+                 WHERE b.todo_id=?1 AND b.released_at IS NULL AND b.session=t.claim_session",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    create();
     p.tick();
     let fake = FakeT3::create(&p.env);
-    let key = fake.title("s1");
-    p.todo(["update", "parser", "--slug", "parser-depth"]);
+    let earlier_id = identity("parser");
+    let earlier_key = fake.key("s1");
+    let earlier_session = fake.native_id("s1");
+    let earlier_title = fake.title("s1");
+    p.todo(["update", "parser", "--slug", "earlier-parser"]);
+
+    create();
+    let later_id = identity("parser");
+    assert_ne!(later_id, earlier_id);
     p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.title("s1"), key);
+    assert_eq!(fake.threads().len(), 2);
+    let later_session = fake.native_id("s2");
+    assert_ne!(later_session, earlier_session);
+    assert_eq!(fake.title("s2"), earlier_title);
+    let later_key = fake.key("s2");
+    assert_eq!(
+        later_key,
+        todo_key("demo", &later_id, TODO_ORCHESTRATOR_ROLE, 1)
+    );
+    assert_eq!(
+        earlier_key,
+        todo_key("demo", &earlier_id, TODO_ORCHESTRATOR_ROLE, 1)
+    );
+    assert_ne!(later_key, earlier_key);
+    let later_binding = (later_key.clone(), format!("t3:{later_session}"));
+    assert_eq!(binding(&later_id), later_binding);
+    assert_eq!(
+        binding(&earlier_id),
+        (earlier_key.clone(), format!("t3:{earlier_session}"))
+    );
+    assert_eq!(fake.message_count("s1"), 1);
+
+    p.todo(["update", "parser", "--slug", "later-parser"]);
+    p.tick();
+    assert_eq!(identity("later-parser"), later_id);
+    assert_eq!(fake.threads().len(), 2);
+    assert_eq!(fake.native_id("s2"), later_session);
+    assert_eq!(fake.key("s2"), later_key);
+    assert_eq!(binding(&later_id), later_binding);
+    assert_eq!(fake.key("s1"), earlier_key);
 }
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS18
 #[test]
@@ -423,6 +490,9 @@ fn approval_wakes_a_settled_orchestrator_in_its_retained_conversation() {
     change(&p, "parser");
     p.tick();
     let fake = FakeT3::create(&p.env);
+    let native = fake.native_id("s1");
+    let key = fake.key("s1");
+    let initial_run = fake.active_run("s1");
     fake.set_status("s1", "completed");
     fake.change("s1", "settled", true.into());
     p.todo(["artifacts", "write", "parser", "prd", "Keep parser depth."]);
@@ -441,9 +511,14 @@ fn approval_wakes_a_settled_orchestrator_in_its_retained_conversation() {
         "--phase",
         "prd_review",
     ]);
+    assert!(fake.settled("s1"));
     p.todo(["stamp", "parser", "--prd-approved", "--by", "human"]);
     assert_eq!(fake.threads().len(), 1);
     assert_eq!(fake.message_count("s1"), 2);
+    assert_eq!(fake.native_id("s1"), native);
+    assert_eq!(fake.key("s1"), key);
+    assert!(!fake.settled("s1"));
+    assert_ne!(fake.active_run("s1"), initial_run);
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS5
@@ -681,7 +756,6 @@ fn deliberate_entry_requires_native_recorded_placement_and_never_adopts_incident
     assert_eq!(crew.runtime.calls().len(), runtime_calls);
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
 #[test]
 fn renaming_during_a_lost_start_preserves_the_original_key_branch_and_opening_input() {
     let p = Tracked::new(true);
@@ -771,7 +845,6 @@ fn releasing_a_driver_resumes_its_same_native_phase_and_tree_on_pickup() {
     );
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
 #[test]
 fn renamed_target_retrieval_reads_the_retained_preparation_assignment() {
     let p = Tracked::new(true);
@@ -1123,7 +1196,6 @@ fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, Str
     let title = fake.title(&id);
     (p, fake, id, tree, title)
 }
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
 #[test]
 fn renamed_deliberate_driver_resumes_with_its_captured_title() {
     let (p, fake, id, tree, title) = deliberate_preparation();
