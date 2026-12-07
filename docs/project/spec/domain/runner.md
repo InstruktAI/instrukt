@@ -1614,11 +1614,23 @@ serialization. Producer declarations expose the existing payloads as typed data.
 
 ### Domain events emitted
 
+<!-- planned-change:github-events-replace-minute-polling -->
 The first build reads watched upstream refs with `git ls-remote` and uses
 conditional requests for integrate candidates, canonical main and configured dependency-update branch heads.
 Polling follows the cost contract in
 `project/instrukt/spec/feature/runner/event-activation`. Missed
 ticks are caught by the next state read. Signed native and GitHub requests also enter as ordinary cluster events; polling remains source reconciliation, with its own authoritative state.
+<!-- change:github-events-replace-minute-polling -->
+Watched upstream refs are read with `git ls-remote` on each tick. A change
+to an integrate candidate, canonical main or a configured dependency-update
+branch head arrives as a signed GitHub event and is read with conditional
+requests; a sweep reads the same subjects at start and at the sweep cadence.
+Events, the sweep and their cost follow
+`project/instrukt/spec/feature/runner/event-activation`. A missed delivery is
+caught by the next sweep. Signed native and GitHub requests also enter as
+ordinary cluster events; the sweep remains source reconciliation, with its
+own authoritative state.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
