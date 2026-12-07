@@ -781,8 +781,10 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     assert_ne!(repo.head(), head_before);
     repo.git(["checkout", "--quiet", "--", "docs/general/policy/care.md"]);
 
-    // 3. Target-aware --todo <slug> evaluates pending documentation and its
-    //    target compressed unit without false positives.
+    // 3. On a todo's pre-fold work branch `<slug>/work`, the doc gate evaluates
+    //    pending documentation and its target compressed unit under that todo's
+    //    delivered view without false positives.
+    repo.git(["checkout", "--quiet", "-b", "doc-wave/work"]);
     let pending_care = "---\ndescription: About Care.\n---\n\n# Care — Policy\n\n## Rules\n\n<!-- planned-change:doc-wave -->\nTake care every day.\n<!-- change:doc-wave -->\nTake care every single day.\n<!-- /planned-change:doc-wave -->\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
     let target_body = "\n# Care — Policy\n\n## Rules\n\nTake care every single day.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
     let target_digest = hex::encode(Sha256::digest(target_body.as_bytes()));
@@ -832,4 +834,115 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     assert_eq!(commit_paths(&repo), "README.md");
 
     insta::assert_snapshot!("doc_gate_aggregated_refusal", refused_stderr);
+}
+
+// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC7
+#[test]
+fn written_ahead_pending_docs_on_ad_hoc_branch_use_current_lens() {
+    let unit_for = |doc: &str, body: &str| {
+        let prose = doc.split_once("\n---\n").unwrap().1;
+        let digest = hex::encode(Sha256::digest(prose.as_bytes()));
+        format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n{body}")
+    };
+
+    let mut env = TestEnv::new();
+    configure_machine(&env);
+    env.set_env("T3CODE_THREAD_ID", "thread-9")
+        .set_env("AGENT_EMAIL", "agent@example.test");
+
+    let repo = env.git_repo("demo");
+    let care = "---\ndescription: About Care.\n---\n\n# Care — Policy\n\n## Rules\n\nTake care.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n"
+        ),
+    )
+    .write("README.md", "# demo\n")
+    .write(
+        "docs/domain/acme/index.yaml",
+        "description: Acme domain rules.\ncompression: everything\nexpanded:\n  - acme/policy/care\n",
+    )
+    .write("docs/domain/acme/policy/care.md", care)
+    .write(
+        "docs/_compressed/domain/acme/policy/care.md",
+        &unit_for(care, "- MUST take care\n"),
+    );
+    repo.commit("initial valid acme domain docs");
+    repo.git(["checkout", "--quiet", "-b", "docs/wave"]);
+
+    // 1. On an ad-hoc branch, staging a brand-new `delivered_by` snippet without
+    //    a unit and a `planned-change` block on the live snippet with its
+    //    current compressed unit intact passes under Lens::Current and writes
+    //    the todo attribution trailer.
+    let pending_care = "---\ndescription: About Care.\n---\n\n# Care — Policy\n\n## Rules\n\n<!-- planned-change:wave -->\nTake care.\n<!-- change:wave -->\nTake care every day.\n<!-- /planned-change:wave -->\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    let pending_new = "---\ndescription: Pending new policy.\ndelivered_by:\n  - wave\n---\n\n# Guard — Policy\n\n## Rules\n\nGuard everything.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    repo.write("docs/domain/acme/policy/care.md", pending_care)
+        .write("docs/domain/acme/policy/guard.md", pending_new);
+    repo.git(["add", "docs"]);
+    env.run(
+        repo.path(),
+        [
+            "repo",
+            "commit",
+            "--review",
+            "--todo",
+            "wave",
+            "--message",
+            "docs: write wave carriers ahead\n\nCurrent-lens units stay valid for main.",
+        ],
+    )
+    .success();
+    insta::assert_snapshot!(
+        last_commit(&repo),
+        @"
+    author: Test Developer <developer@example.test>
+    committer: Test Developer <developer@example.test>
+
+    docs: write wave carriers ahead
+
+    Current-lens units stay valid for main.
+
+    Session: t3:thread-9
+    Human-Involved: false
+    Todo: wave
+    "
+    );
+
+    // 2. Staging a compressed unit for that pending snippet and renewing the
+    //    live snippet's unit to wave's delivered digest on the ad-hoc branch
+    //    is refused under Lens::Current with both orphaned and stale units.
+    let delivered_care_body = "\n# Care — Policy\n\n## Rules\n\nTake care every day.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    let delivered_care_digest = hex::encode(Sha256::digest(delivered_care_body.as_bytes()));
+    repo.write(
+        "docs/_compressed/domain/acme/policy/guard.md",
+        &unit_for(pending_new, "- MUST guard everything\n"),
+    )
+    .write(
+        "docs/_compressed/domain/acme/policy/care.md",
+        &format!(
+            "---\nsource_sha256: {delivered_care_digest}\nmodel: test-model\n---\n- MUST take care every day\n"
+        ),
+    );
+    repo.git(["add", "docs"]);
+    let head_before = repo.head();
+    let refused = env
+        .run(
+            repo.path(),
+            [
+                "repo",
+                "commit",
+                "--review",
+                "--todo",
+                "wave",
+                "--message",
+                "docs: premature target units\n\nShould be refused on ad-hoc branch.",
+            ],
+        )
+        .failure();
+    assert_eq!(repo.head(), head_before, "failed gate must commit nothing");
+    insta::assert_snapshot!(
+        stderr(&env, &refused),
+        @"instrukt: nothing was committed: staged documentation failed the commit gate (2 issue(s)): units: stale acme/policy/care (docs/domain/acme/policy/care.md): renew docs/_compressed/domain/acme/policy/care.md declaring source_sha256 1efe7bcf16fb8b433cc521e9c602dc9c8b36d462dd845e63e4aaf297de785a3c; units: orphaned docs/_compressed/domain/acme/policy/guard.md: its source no longer exists or is outside compression scope; remove it"
+    );
 }

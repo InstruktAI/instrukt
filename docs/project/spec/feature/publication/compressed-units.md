@@ -198,7 +198,8 @@ agent files against each runtime's declared vendor instruction-file size cap
   the checkout as that todo will deliver it: each source, position index,
   listing, and triggered procedure with that todo's pending documentation in
   the checkout applied (and other todos' pending material withheld), matching
-  `instrukt docs units --target <slug>` and `instrukt repo commit --todo <slug>`.
+  `instrukt docs units --target <slug>` (commit-gate lens selection is owned by
+  `project/instrukt/spec/feature/repository/attributed-commit`).
   A unit written for a source the todo changes is held compressed there rather
   than falling back to prose before the delivery folds; read without the slug,
   the same unit is stale and renders in prose until the fold.
