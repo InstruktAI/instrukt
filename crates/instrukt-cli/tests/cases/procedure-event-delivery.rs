@@ -119,7 +119,6 @@ impl Responsibility {
     }
 }
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED1
-// spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA1
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED6
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED11
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED16
@@ -1389,7 +1388,6 @@ fn a_missing_retained_role_refuses_manual_and_automatic_entry_before_creation() 
     assert_eq!(r.runtime.threads().len(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA1
 #[test]
 fn a_standing_agent_starts_with_its_procedures_resolved_model_instead_of_project_defaults() {
     let r = Responsibility::new("");

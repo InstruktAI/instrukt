@@ -104,6 +104,8 @@ mod pending_documentation;
 mod preparation;
 #[path = "cases/procedure-event-delivery.rs"]
 mod procedure_event_delivery;
+#[path = "cases/procedure-standing-agent.rs"]
+mod procedure_standing_agent;
 #[path = "cases/procedure-subscription-routing.rs"]
 mod procedure_subscription_routing;
 #[path = "cases/progressive-retrieval.rs"]
