@@ -11,7 +11,7 @@
     "dead_code": 33,
     "shellcheck::SC2016": 2,
     "shellcheck::SC2086": 3,
-    "unused_imports": 2
+    "unused_imports": 1
   },
   "threshold": 1000
 }
