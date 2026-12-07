@@ -35,6 +35,8 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 
     let stub = TranscriptionStub::start();
     let api_key = "stt-super-secret-token";
+    stub.expect_bearer(Some(api_key));
+    stub.expect_model("whisper-1");
     let here = c.env.path("");
     c.env
         .instrukt(&here)
@@ -177,13 +179,15 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     c.finish_turn(&dm_session, 0, "Prioritized both notes.");
     wait("dm voice+text reply posts", || c.slack.posts().len() == 3);
 
-    // Verify endpoint path and Bearer secret reached the transcription stub.
+    // Verify each validated multipart `file` part carried the exact audio bytes
+    // in order (stub already enforces POST /v1/audio/transcriptions, Bearer
+    // auth, `model=whisper-1`, and `response_format=json`).
     let requests = stub.requests();
     assert_eq!(requests.len(), 4);
-    assert!(requests.iter().all(|req| {
-        req.path == "/v1/audio/transcriptions"
-            && req.authorization.as_deref() == Some("Bearer stt-super-secret-token")
-    }));
+    assert_eq!(requests[0].file_bytes, b"FAKE-AUDIO-BYTES-OFFLINE");
+    assert_eq!(requests[1].file_bytes, b"FAKE-AUDIO-BYTES-CHAN");
+    assert_eq!(requests[2].file_bytes, b"FAKE-AUDIO-BYTES-CLIP1");
+    assert_eq!(requests[3].file_bytes, b"FAKE-AUDIO-BYTES-CLIP2");
 
     // 4. Refused non-member voice message performs zero downloads and zero
     //    transcription calls.
