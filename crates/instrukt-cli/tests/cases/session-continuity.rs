@@ -1537,8 +1537,7 @@ fn an_older_settled_standing_agent_is_discovered_without_the_listing_window() {
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS10
 #[test]
 fn a_failed_delivery_remains_pending_for_the_same_standing_conversation() {
-    use super::procedure_event_delivery::Responsibility;
-    let r = Responsibility::delivery_only();
+    let r = super::procedure_event_delivery::Responsibility::delivery_only();
     r.append("initial");
     r.tick();
     let original = r.delivered_to("initial");
@@ -1563,5 +1562,10 @@ fn a_failed_delivery_remains_pending_for_the_same_standing_conversation() {
     assert_eq!(r.runtime.threads(), [r.runtime.native_id("s1")]);
     assert_eq!(r.delivered_to("next"), original);
     assert_eq!(r.runtime.message_count("s1"), 2);
-    assert!(r.runtime.input_log("s1").contains("next"));
+    let retry = r.runtime.message("s1", 1);
+    let entries: Vec<_> = retry
+        .lines()
+        .filter(|line| line.starts_with("Entry:"))
+        .collect();
+    insta::assert_snapshot!(entries.join("\n"), @"Entry: event:next:reactions/procedure/respond:project:fork");
 }
