@@ -2,20 +2,40 @@
 #[path = "support/input_adapter.rs"]
 mod input_adapter;
 
+#[path = "support/runtime_declaration.rs"]
+mod runtime_declaration;
+
+use std::sync::Arc;
 use std::time::Duration;
 
 use input_adapter::StubAdapter;
-use instrukt_core::config::PROJECT_SCHEMA_VERSION;
+use instrukt_core::config::{Env, PROJECT_SCHEMA_VERSION, install_runtime_declarations};
 use instrukt_core::docs::{ValidationRequest, validate};
 use instrukt_core::interfaces::CoreWiring;
 use instrukt_core::{fsx, home::Home, ids::SessionRef};
 use instrukt_runner::inputs::{Entry, InputKind, InputOutcome, Intent, enqueue};
+use instrukt_runner::interfaces::RunnerWiring;
 use instrukt_runner::keyed::RuntimeInvocation;
+use instrukt_runner::runner::{RunnerContext, TickOutcome, tick};
 use instrukt_runtime::{DeliveryRealization, InputState, RuntimeAdapter, SessionState};
+use instrukt_runtime::{RuntimeFactory, RuntimeRegistry};
+use jiff::tz::TimeZone;
+
+struct RecordingRuntime(Arc<StubAdapter>);
+
+impl RuntimeFactory for RecordingRuntime {
+    fn runtime_name(&self) -> &'static str {
+        self.0.runtime_name()
+    }
+    fn create(&self, _: &Env) -> Arc<dyn RuntimeAdapter> {
+        self.0.clone()
+    }
+}
 
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED3
 #[test]
 fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Result<()> {
+    install_runtime_declarations(&runtime_declaration::RUNTIMES);
     let root = fsx::temp_dir(&tempfile::Builder::new())?;
     let home = Home::at_user_home(root.path().join("home"));
     let project = root.path().join("demo");
@@ -36,15 +56,17 @@ fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Re
         wiring: &CoreWiring::default(),
     })?;
     assert!(validation.findings.is_empty(), "{:?}", validation.findings);
-    let invocation = RuntimeInvocation::acquire(&home, Duration::from_secs(5))?;
     for (capability, session) in [
+        (DeliveryRealization::EntryOnly, "entry"),
         (DeliveryRealization::Steering, "steering"),
         (DeliveryRealization::Queued, "queued"),
-        (DeliveryRealization::EntryOnly, "entry"),
     ] {
-        let target = SessionRef::parse(&format!("t3:{session}"))?;
+        let home = Home::at_user_home(root.path().join(session));
+        let invocation = RuntimeInvocation::acquire(&home, Duration::from_secs(5))?;
+        let target = SessionRef::parse("t3:working")?;
         let mut adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Accepted));
         adapter.realization = capability;
+        let adapter = Arc::new(adapter);
         let event = Entry {
             id: "first",
             kind: InputKind::Event,
@@ -55,7 +77,7 @@ fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Re
             content: r#"{"id":"first"}"#,
         };
         let next_id = "second";
-        let outcome = enqueue(&invocation, &adapter, None, &target, &event)?;
+        let outcome = enqueue(&invocation, adapter.as_ref(), None, &target, &event)?;
         assert_eq!(adapter.read_state(&target)?.state(), SessionState::Running);
         if capability == DeliveryRealization::EntryOnly {
             assert_eq!(outcome, InputOutcome::Pending);
@@ -65,7 +87,7 @@ fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Re
                 ..event
             };
             assert_eq!(
-                enqueue(&invocation, &adapter, None, &target, &next)?,
+                enqueue(&invocation, adapter.as_ref(), None, &target, &next)?,
                 InputOutcome::Pending
             );
             assert!(
@@ -79,10 +101,18 @@ fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Re
                 .state
                 .lock()
                 .map_err(|error| anyhow::anyhow!("{error}"))? = SessionState::InputReady;
-            assert_eq!(
-                enqueue(&invocation, &adapter, None, &target, &next)?,
-                InputOutcome::Accepted
-            );
+            let wiring = RunnerWiring {
+                runtimes: RuntimeRegistry::new().with(Arc::new(RecordingRuntime(adapter.clone()))),
+                ..RunnerWiring::default()
+            };
+            let context = RunnerContext {
+                home: &home,
+                env: &Env::default(),
+                tz: &TimeZone::UTC,
+                wiring: &wiring,
+                reports: &Default::default(),
+            };
+            assert_eq!(tick(&context, &|| event.arrived_at)?, TickOutcome::Done);
         } else {
             assert_eq!(outcome, InputOutcome::Accepted);
         }
@@ -91,15 +121,11 @@ fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Re
             .lock()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         assert_eq!(sent.len(), 1);
-        let entries: Vec<_> = sent[0]
-            .lines()
-            .filter_map(|line| line.strip_prefix("Entry: "))
-            .collect();
-        if capability == DeliveryRealization::EntryOnly {
-            assert_eq!(entries, [event.id, next_id]);
-        } else {
-            assert_eq!(entries, [event.id]);
-        }
+        let snapshot = match capability {
+            DeliveryRealization::EntryOnly => "asap-combined-at-entry",
+            DeliveryRealization::Steering | DeliveryRealization::Queued => "asap-while-running",
+        };
+        insta::assert_snapshot!(snapshot, sent[0].as_str());
     }
     Ok(())
 }

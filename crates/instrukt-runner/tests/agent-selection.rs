@@ -1,34 +1,15 @@
 //! Persisted operator restrictions and the ordered selection they govern.
 
+#[path = "support/runtime_declaration.rs"]
+mod runtime_declaration;
+
 use instrukt_core::config::{
-    AgentPreference, Configuration, NativeCapabilities, RuntimeDeclaration, SHIPPED_AGENTS, Tier,
-    install_runtime_declarations,
+    AgentPreference, Configuration, SHIPPED_AGENTS, Tier, install_runtime_declarations,
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProfileName;
 use instrukt_runner::agents::{Availability, AvailabilityStatus, mark_availability, selections};
-
-// Selection reads configuration, not a live runtime. Give the configuration
-// registry the declaration it requires without installing a runtime adapter.
-static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
-    name: "t3",
-    purges_threads: true,
-    worktree_create: true,
-    worktree_attach: true,
-    cold_text_source: true,
-    link: false,
-    notify: false,
-    unattended_agent_selection: true,
-    native_capabilities: NativeCapabilities {
-        shared_delegation: true,
-        worktree_attach: true,
-        agent_selection: true,
-    },
-    shipped_yaml: "",
-    legacy_history_normalizer: None,
-};
-static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
 
 fn check_first_eligible(
     model: Option<&str>,
@@ -36,7 +17,7 @@ fn check_first_eligible(
     profile_index: usize,
     model_index: usize,
 ) -> anyhow::Result<()> {
-    install_runtime_declarations(&RUNTIMES);
+    install_runtime_declarations(&runtime_declaration::RUNTIMES);
     let dir = fsx::temp_dir(&tempfile::Builder::new())?;
     let home = Home::at_user_home(dir.path().to_path_buf());
     fsx::create_dir_all(home.root())?;
