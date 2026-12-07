@@ -131,7 +131,6 @@ fn the_first_event_has_a_procedure_assignment_and_a_separately_marked_timestampe
     assert_eq!(r.runtime.threads().len(), 1);
     insta::assert_snapshot!("first-assignment-log", r.conversation());
 }
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED3
 // spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA2
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED5
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED12
@@ -1291,7 +1290,6 @@ fn lost_send_acknowledgement_reconciles_visible_waiting_input_without_a_second_c
     assert_eq!(r.runtime.message_count("s1"), 3);
 }
 
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED3
 #[test]
 fn continuous_acceptance_wakes_delivery_without_waiting_for_a_periodic_source_poll() {
     let r = Responsibility::new("");
@@ -1317,7 +1315,6 @@ fn continuous_acceptance_wakes_delivery_without_waiting_for_a_periodic_source_po
     r.append("after-startup");
     transport::until(|| r.runtime.message_count("s1") == 2);
 }
-// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED3
 #[test]
 fn asap_still_queues_when_another_turn_starts_after_the_idle_observation() {
     let r = Responsibility::new("");
