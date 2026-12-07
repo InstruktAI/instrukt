@@ -51,6 +51,16 @@ fn newest_review_status(project: &Reviewed, sha: &str) -> Option<(String, String
         })
 }
 
+fn normalize_coreview(project: &Reviewed, text: &str) -> String {
+    let scrubbed = text
+        .replace(&project.root().to_string_lossy().into_owned(), "<repo>")
+        .replace(
+            &project.env.instrukt_home().to_string_lossy().into_owned(),
+            "<home>",
+        );
+    crate::fixtures::work::redact(&scrubbed)
+}
+
 fn logged_events(project: &Reviewed, name: &str) -> Vec<serde_json::Value> {
     let db = project
         .env
@@ -141,15 +151,9 @@ fn collaborator_coreview_wakes_live_reviewer_with_coordinates_only_and_replies_a
         "collaborator co-review input must wake the live reviewer without @mention"
     );
     let input_log = project.rt.input_log("s1");
-    assert!(
-        input_log.contains(&format!("instrukt review read --pull {pr}")),
-        "wake must give coordinates and `instrukt review read` command; got: {input_log}"
-    );
-    assert!(
-        !input_log.contains("nil edge case in parser")
-            && !input_log.contains("drops the trailing newline")
-            && !input_log.contains("Drive-by comment"),
-        "runner wake must never embed raw GitHub comment text; got: {input_log}"
+    insta::assert_snapshot!(
+        "coreview-reviewer-input-log",
+        normalize_coreview(&project, &input_log)
     );
 
     // Non-collaborator received one collaborators-only fixed reply from project App;
@@ -202,9 +206,10 @@ fn collaborator_coreview_wakes_live_reviewer_with_coordinates_only_and_replies_a
         .assert()
         .success();
     let read_stdout = String::from_utf8_lossy(&read_out.get_output().stdout);
-    assert!(read_stdout.contains(&format!("item {inline_key}")));
-    assert!(read_stdout.contains("author=alice"));
-    assert!(read_stdout.contains("This line drops the trailing newline."));
+    insta::assert_snapshot!(
+        "coreview-review-read-inline",
+        normalize_coreview(&project, &read_stdout)
+    );
 
     // Reviewer replies in-thread under the reviewer bot identity.
     project
@@ -646,10 +651,13 @@ fn owner_approval_setting_holds_approved_pr_head_at_pending_without_affecting_ne
         Some("pending"),
         "review.owner_approval: true must hold approved PR head at pending"
     );
-    assert!(
-        status_after_t2
-            .as_ref()
-            .is_some_and(|(_, desc)| desc.contains("awaiting owner approval"))
+    let rendered_status = status_after_t2
+        .as_ref()
+        .map(|(state, desc)| format!("{state}: {desc}"))
+        .unwrap_or_default();
+    insta::assert_snapshot!(
+        "coreview-owner-approval-pending-status",
+        normalize_coreview(&project, &rendered_status)
     );
     let status_count_after_t2 = project.github.statuses(REPOSITORY, &head2).len();
 
