@@ -8,7 +8,6 @@
       "UC-IF32": 5
     },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {
-      "UC-PED3": 3,
       "UC-PED6": 2,
       "UC-PED8": 2
     }
