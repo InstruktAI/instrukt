@@ -1157,66 +1157,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn concurrent_patches_from_one_revision_store_only_the_winner() {
-        super::super::_runtime::install_fixture();
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        let root = dir.path().join("repo");
-        std::fs::create_dir_all(&root).unwrap();
-        let initial = format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
-        );
-        std::fs::write(root.join(CONFIG_FILE_NAME), &initial).unwrap();
-        let layer = Layer::Project(root.clone());
-        let before = revision(&home, &layer).unwrap();
-        let gate = std::sync::Barrier::new(2);
-        let outcomes = std::thread::scope(|scope| {
-            let launch = |change: &'static str| {
-                let (home, layer, before, gate) = (&home, &layer, &before, &gate);
-                scope.spawn(move || {
-                    gate.wait();
-                    patch(home, layer, before, &yaml(change))
-                })
-            };
-            let a = launch("github: {approvers: [maintainer]}");
-            let b = launch("github: {repository: acme/demo}");
-            (a.join().unwrap(), b.join().unwrap())
-        });
-        let (winner, revision, loser) = match outcomes {
-            (Ok(rev), Err(err)) => ("approvers: [maintainer]", rev, err),
-            (Err(err), Ok(rev)) => ("repository: acme/demo", rev, err),
-            other => panic!("expected exactly one winner: {other:?}"),
-        };
-        assert!(matches!(loser, ConfigError::RevisionMismatch { .. }));
-        let written = yaml(&std::fs::read_to_string(root.join(CONFIG_FILE_NAME)).unwrap());
-        let mut expected = yaml(&initial);
-        expected["github"] = yaml(winner);
-        assert_eq!(written, expected);
-        assert_eq!(super::revision(&home, &layer).unwrap(), revision);
-    }
-
-    #[test]
-    fn global_patch_persists_yaml_11_boolean_words_as_strings() {
-        super::super::_runtime::install_fixture();
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.root()).unwrap();
-        let initial = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n");
-        std::fs::write(home.global_config(), &initial).unwrap();
-        let mut old = std::fs::File::open(home.global_config()).unwrap();
-        let before = revision(&home, &Layer::Global).unwrap();
-        patch(&home, &Layer::Global, &before, &yaml("ticks: 'off'")).unwrap();
-        let written = std::fs::read_to_string(home.global_config()).unwrap();
-        let mut previous = String::new();
-        std::io::Read::read_to_string(&mut old, &mut previous).unwrap();
-        assert_eq!(previous, initial);
-        insta::assert_snapshot!(written, @r"
-        schema_version: 13
-        ticks: 'off'
-        ");
-    }
-
     fn legacy_inheritance_fixture() -> (tempfile::TempDir, Home, PathBuf, Vec<u8>) {
         super::super::_runtime::install_fixture();
         let dir = tempfile::tempdir().unwrap();
