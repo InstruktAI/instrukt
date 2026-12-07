@@ -35,10 +35,6 @@
       "UC-DR8": 2,
       "UC-DR9": 4
     },
-    "project/instrukt/spec/feature/docs/snippet-schema": {
-      "UC-SH1": 4,
-      "UC-SH2": 2
-    },
     "project/instrukt/spec/feature/docs/snippet-validation": {
       "UC-SV2": 5,
       "UC-SV3": 2,
