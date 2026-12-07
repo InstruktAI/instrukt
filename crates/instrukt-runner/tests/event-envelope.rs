@@ -1,6 +1,74 @@
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::events::{EventEnvelope, EventHome, EventHomeOwner};
 
+// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
+#[test]
+fn failure_and_recovery_for_one_thing_keep_the_subject_and_origin()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_core::event_type::DeliveryKind;
+    use instrukt_runner::events::{
+        EmissionContext, EventCatalog, EventDeclaration, EventRef, HomeKind, LifecycleState,
+        ProducerEvent, ReferenceKind, StateDeclaration, StateStanding,
+    };
+
+    let declaration = |state: LifecycleState| EventDeclaration {
+        name: format!("instrukt.example.work.{}", state.as_str()),
+        delivery_kind: DeliveryKind::State,
+        version: 1,
+        description: "The project's work changed state.".into(),
+        subject_kind: Some(ReferenceKind::Todo),
+        home_kinds: vec![HomeKind::Project],
+        data_fields: vec![],
+        related_kinds: vec![],
+        state: Some(StateDeclaration::new("instrukt.example.work", state)),
+    };
+    let catalog = EventCatalog::new(vec![
+        declaration(LifecycleState::Failed),
+        declaration(LifecycleState::Recovered),
+    ])?;
+    let failed = catalog
+        .get("instrukt.example.work.failed")
+        .ok_or("missing failed state")?;
+    let recovered = catalog
+        .get("instrukt.example.work.recovered")
+        .ok_or("missing recovered state")?;
+    assert_eq!(failed.subject_kind, Some(ReferenceKind::Todo));
+    assert_eq!(recovered.subject_kind, failed.subject_kind);
+    assert_eq!(
+        recovered
+            .state
+            .as_ref()
+            .ok_or("missing lifecycle")?
+            .standing,
+        StateStanding::Ok
+    );
+
+    let subject = EventRef::new(ReferenceKind::Todo, "ready")?;
+    let home = EventHome::Project(ProjectSlug::parse("demo")?);
+    let context = EmissionContext {
+        source: "computer-one".into(),
+        time: "2026-11-05T12:00:00Z".parse()?,
+        project_owner: EventHomeOwner::Unresolved,
+        caller_session: None,
+    };
+    let emit = |state: &EventDeclaration, id: &str| {
+        ProducerEvent::new(
+            state.clone(),
+            subject.clone(),
+            home.clone(),
+            Default::default(),
+        )
+        .emit(&context, || id.to_owned())
+    };
+    let failure = emit(failed, "failure")?;
+    let recovery = emit(recovered, "recovery")?;
+    assert_eq!(failure.subject, subject);
+    assert_eq!(failure.home, home);
+    assert_eq!(recovery.subject, subject);
+    assert_eq!(recovery.home, home);
+    Ok(())
+}
+
 // spec: project/instrukt/spec/feature/runner/event-envelope UC-EE4
 #[test]
 fn recipient_distinguishes_declared_owner_ownerless_and_unresolved_projects()
