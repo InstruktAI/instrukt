@@ -97,6 +97,21 @@ pub(crate) fn read_events(
     }
 }
 
+/// The bidirectional label applied while a todo waits on human
+/// irreversibility sign-off (`github-record`, `needs-sign-off`).
+pub(crate) const NEEDS_SIGN_OFF_LABEL: &str = "needs-sign-off";
+
+/// Options passed from [`super::_reflection_session::ReflectionSession::flush_pass`]
+/// into [`flush`] for one reflected item.
+pub(crate) struct FlushOptions<'a> {
+    pub board: Option<&'a BoardRef>,
+    pub needs_you: bool,
+    pub irreversible_sign_off: bool,
+    pub waiting_sign_off: bool,
+    pub preserve_remote_bidirectional_labels: bool,
+    pub issue_sync_owed: bool,
+}
+
 /// Writes the item's pending changes to GitHub: its issue, any artifact
 /// versions not yet uploaded and the issue's visible fields; then the
 /// linked pull request and the board. No comment is read or written: the
@@ -106,21 +121,25 @@ pub(crate) fn flush(
     item: &mut LocalItem,
     root: &std::path::Path,
     base: &str,
-    board: Option<&BoardRef>,
-    needs_you: bool,
-    preserve_remote_on_hold: bool,
+    opts: &FlushOptions<'_>,
 ) -> Result<(), GitHubError> {
-    if item.reflection.pending {
-        let Some(issue) = ensure_issue(gh, item)? else {
+    if item.reflection.pending || opts.issue_sync_owed {
+        let Some(issue) = ensure_issue(gh, item, opts.irreversible_sign_off)? else {
             // GitHub refused the issue itself: kept with its reason, and
             // not sent again until the record changes it.
             item.reflection.pending = false;
             return Ok(());
         };
-        upload_artifacts(gh, item, issue)?;
-        let mut fields = _envelope::issue(&item.record);
+        if item.reflection.pending && !opts.preserve_remote_bidirectional_labels {
+            upload_artifacts(gh, item, issue)?;
+        }
+        let mut fields = _envelope::issue(&item.record, opts.irreversible_sign_off);
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
-        fields.labels = merge_issue_labels(fields.labels, &snapshot, preserve_remote_on_hold);
+        fields.labels = merge_issue_labels(
+            fields.labels,
+            &snapshot,
+            opts.preserve_remote_bidirectional_labels,
+        );
         let path = format!("/issues/{}", issue.number);
         let body = fields.update_json();
         send(
@@ -130,9 +149,18 @@ pub(crate) fn flush(
             || gh.patch(&path, &body),
         )?;
         item.reflection.etag = None;
-        item.reflection.pending = false;
+        let deferred_artifacts = opts.preserve_remote_bidirectional_labels
+            && item
+                .record
+                .artifacts
+                .iter()
+                .any(|artifact| artifact.versions.iter().any(|v| v.remote.is_none()));
+        item.reflection.pending = deferred_artifacts;
         item.reflection.failure = None;
         item.reflection.remote_revision = Some(item.record.revision);
+        if !opts.preserve_remote_bidirectional_labels {
+            item.reflection.sign_off_reflected = opts.waiting_sign_off;
+        }
         tracing::debug!(
             event = "work_reflected",
             todo = %item.record.slug,
@@ -146,8 +174,8 @@ pub(crate) fn flush(
     {
         reflect_pull_request(gh, item, issue, root, base)?;
     }
-    if let (Some(board), Some(issue)) = (board, item.reflection.issue) {
-        reflect_board(gh, board, item, issue, needs_you)?;
+    if let (Some(board), Some(issue)) = (opts.board, item.reflection.issue) {
+        reflect_board(gh, board, item, issue, opts.needs_you)?;
     }
     Ok(())
 }
@@ -258,14 +286,18 @@ pub(crate) fn pull_request_owed(item: &LocalItem) -> bool {
 
 /// The item's issue, created when GitHub holds none yet; `None` while
 /// GitHub refuses its creation.
-fn ensure_issue(gh: &GitHub, item: &mut LocalItem) -> Result<Option<IssueRef>, GitHubError> {
+fn ensure_issue(
+    gh: &GitHub,
+    item: &mut LocalItem,
+    irreversible_sign_off: bool,
+) -> Result<Option<IssueRef>, GitHubError> {
     if let Some(issue) = item.reflection.issue {
         return Ok(Some(issue));
     }
     let issue = match find_issue(gh, &item.record)? {
         Some(issue) => issue,
         None => {
-            let body = _envelope::issue(&item.record).create_json();
+            let body = _envelope::issue(&item.record, irreversible_sign_off).create_json();
             let sent = send(
                 &mut item.reflection,
                 RefusedTarget::Issue,
@@ -852,23 +884,26 @@ pub(super) fn encode(text: &str) -> String {
 }
 
 /// Combines locally derived output labels with collaborator-owned labels from
-/// `snapshot`. When `preserve_remote_on_hold` is true (inbound `on-hold` events
-/// remained unverified or unread on this tick), preserves remote `on-hold`
-/// presence from `snapshot` instead of overwriting it from local hold state.
+/// `snapshot`. When `preserve_remote_bidirectional_labels` is true (inbound
+/// `on-hold` or `needs-sign-off` events remained unverified or unread on this
+/// tick), preserves remote presence of both bidirectional labels from
+/// `snapshot` instead of overwriting them from local state.
 fn merge_issue_labels(
     mut labels: Vec<String>,
     snapshot: &Value,
-    preserve_remote_on_hold: bool,
+    preserve_remote_bidirectional_labels: bool,
 ) -> Vec<String> {
     let remote_names: Vec<&str> = snapshot["labels"]
         .as_array()
         .map(|arr| arr.iter().filter_map(|l| l["name"].as_str()).collect())
         .unwrap_or_default();
-    if preserve_remote_on_hold {
-        let remote_has_on_hold = remote_names.contains(&"on-hold");
-        labels.retain(|l| l != "on-hold");
-        if remote_has_on_hold {
-            labels.push("on-hold".to_owned());
+    if preserve_remote_bidirectional_labels {
+        for bidirectional in ["on-hold", NEEDS_SIGN_OFF_LABEL] {
+            let remote_has = remote_names.contains(&bidirectional);
+            labels.retain(|l| l != bidirectional);
+            if remote_has {
+                labels.push(bidirectional.to_owned());
+            }
         }
     }
     labels.extend(
@@ -884,6 +919,7 @@ pub(crate) fn output_label(label: &str) -> bool {
     label == TODO_LABEL
         || label == "instrukt:todo"
         || label == "on-hold"
+        || label == NEEDS_SIGN_OFF_LABEL
         || label.strip_prefix("kind:").is_some_and(|k| {
             instrukt_runner::interfaces::TodoKind::ALL
                 .iter()
@@ -977,12 +1013,15 @@ mod tests {
     }
 
     #[test]
-    fn merge_issue_labels_preserves_remote_on_hold_when_deferred_even_while_pending() {
-        let local_unheld = vec![
+    fn merge_issue_labels_preserves_remote_bidirectional_labels_when_deferred() {
+        let local_waiting = vec![
             "instrukt".to_owned(),
             "kind:change".to_owned(),
             "status:active".to_owned(),
+            super::NEEDS_SIGN_OFF_LABEL.to_owned(),
         ];
+        // Remote has on-hold added and needs-sign-off removed while inbound
+        // verification is deferred.
         let remote_snapshot = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -992,12 +1031,14 @@ mod tests {
                 {"name": "team-owned"}
             ]
         });
-        let preserved = super::merge_issue_labels(local_unheld.clone(), &remote_snapshot, true);
+        let preserved = super::merge_issue_labels(local_waiting.clone(), &remote_snapshot, true);
         assert!(preserved.contains(&"on-hold".to_owned()));
+        assert!(!preserved.contains(&super::NEEDS_SIGN_OFF_LABEL.to_owned()));
         assert!(preserved.contains(&"team-owned".to_owned()));
 
-        let overwritten = super::merge_issue_labels(local_unheld, &remote_snapshot, false);
+        let overwritten = super::merge_issue_labels(local_waiting, &remote_snapshot, false);
         assert!(!overwritten.contains(&"on-hold".to_owned()));
+        assert!(overwritten.contains(&super::NEEDS_SIGN_OFF_LABEL.to_owned()));
         assert!(overwritten.contains(&"team-owned".to_owned()));
     }
 
@@ -1041,7 +1082,7 @@ mod tests {
                         delivery: None,
                         removal: None,
                     };
-                    for label in super::_envelope::issue(&record).labels {
+                    for label in super::_envelope::issue(&record, true).labels {
                         assert!(
                             super::output_label(&label),
                             "emitted label `{label}` for ({kind:?}, {status:?}, held={held}) must be an output label"
@@ -1050,6 +1091,7 @@ mod tests {
                 }
             }
         }
+        assert!(super::output_label(super::NEEDS_SIGN_OFF_LABEL));
         assert!(!super::output_label("team-owned"));
     }
 
@@ -1102,5 +1144,308 @@ mod tests {
             withdrawn,
             vec!["instrukt", "kind:bug", "status:removed", "team-owned"]
         );
+    }
+
+    type RecordedHttp = Vec<(String, String, Option<serde_json::Value>)>;
+
+    fn spawn_issue_server(
+        expected_requests: usize,
+        snapshot_labels: Vec<&'static str>,
+    ) -> (String, std::thread::JoinHandle<RecordedHttp>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut recorded = Vec::new();
+            for _ in 0..expected_requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        for line in headers.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_length
+                    {
+                        break;
+                    }
+                }
+                let end = header_end.unwrap_or(raw.len());
+                let head = String::from_utf8_lossy(&raw[..end]);
+                let first = head.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("").to_owned();
+                let path = parts.next().unwrap_or("").to_owned();
+                let body_bytes = &raw[end..];
+                let body_json = if body_bytes.is_empty() {
+                    None
+                } else {
+                    serde_json::from_slice::<serde_json::Value>(body_bytes).ok()
+                };
+                recorded.push((method, path, body_json));
+                let labels: Vec<serde_json::Value> = snapshot_labels
+                    .iter()
+                    .map(|name| json!({"name": name}))
+                    .collect();
+                let reply_body = json!({
+                    "number": 7,
+                    "id": 70,
+                    "node_id": "I_70",
+                    "labels": labels,
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                    reply_body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            recorded
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn waiting_item(held: bool, plan_remote: Option<u64>) -> super::LocalItem {
+        use super::super::_model::{Artifact, TodoId, Version};
+        use super::super::_store::{IssueRef, LocalItem, ReflectionState};
+        use crate::evidence::{
+            ArtifactName, ContentDigest, Grounding, ModelProvenance, PreparationReview,
+            ReviewVerdict, StampFact, StampRecord, TodoStatus, artifact_names,
+        };
+
+        let plan_digest = ContentDigest::of("plan v1");
+        let report_digest = ContentDigest::of("ok");
+        let hold = held.then(|| HoldRecord {
+            source: HoldSource::Manual,
+            reason: "manual hold".into(),
+            by: Actor::Person { name: "dev".into() },
+            at: jiff::Timestamp::UNIX_EPOCH,
+        });
+        LocalItem {
+            record: super::TodoRecord {
+                schema: super::super::_model::SCHEMA,
+                id: TodoId::parse(&"22".repeat(16)).unwrap(),
+                project: ProjectSlug::parse("demo").unwrap(),
+                slug: TodoSlug::parse("item").unwrap(),
+                prior_slugs: Vec::new(),
+                kind: TodoKind::Change,
+                status: TodoStatus::Active,
+                created: jiff::Timestamp::UNIX_EPOCH,
+                created_by: Actor::Person { name: "dev".into() },
+                human_involved: None,
+                revision: 2,
+                sequence: 4,
+                artifacts: vec![
+                    Artifact {
+                        name: ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
+                        address: plan_remote.map(|_| 1),
+                        versions: vec![Version {
+                            digest: plan_digest.clone(),
+                            writer: Actor::Person { name: "dev".into() },
+                            created: jiff::Timestamp::UNIX_EPOCH,
+                            derived_from: Vec::new(),
+                            sequence: 1,
+                            grounding: Grounding::default(),
+                            remote: plan_remote,
+                            content: Some("plan v1".into()),
+                        }],
+                    },
+                    Artifact {
+                        name: ArtifactName::new(artifact_names::PLAN_REVIEW_FINDINGS),
+                        address: Some(2),
+                        versions: vec![Version {
+                            digest: report_digest.clone(),
+                            writer: Actor::Person { name: "dev".into() },
+                            created: jiff::Timestamp::UNIX_EPOCH,
+                            derived_from: Vec::new(),
+                            sequence: 2,
+                            grounding: Grounding::default(),
+                            remote: Some(1),
+                            content: Some("ok".into()),
+                        }],
+                    },
+                ],
+                stamps: vec![
+                    StampRecord {
+                        sequence: 3,
+                        fact: StampFact::PreparationVerdict {
+                            phase: PreparationReview::PlanReview,
+                            verdict: ReviewVerdict::Approve,
+                            target: plan_digest,
+                            report: report_digest,
+                        },
+                        at: jiff::Timestamp::UNIX_EPOCH,
+                        actor: Actor::Person { name: "dev".into() },
+                        role: None,
+                        model: None,
+                        model_provenance: ModelProvenance::OutsideSession,
+                        eval_fingerprint: None,
+                        human_involved: None,
+                        source_comment_key: None,
+                    },
+                    StampRecord {
+                        sequence: 4,
+                        fact: StampFact::Irreversibility {
+                            irreversible: true,
+                            reason: "drops table".into(),
+                        },
+                        at: jiff::Timestamp::UNIX_EPOCH,
+                        actor: Actor::Person { name: "dev".into() },
+                        role: None,
+                        model: None,
+                        model_provenance: ModelProvenance::OutsideSession,
+                        eval_fingerprint: None,
+                        human_involved: None,
+                        source_comment_key: None,
+                    },
+                ],
+                claim: None,
+                bindings: Vec::new(),
+                hold,
+                hold_history: Vec::new(),
+                label_actions: Vec::new(),
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: CatchUp::Once,
+                agent: None,
+                branch: None,
+                delivery: None,
+                removal: None,
+            },
+            reflection: ReflectionState {
+                issue: Some(IssueRef { number: 7, id: 70 }),
+                etag: Some("\"v1\"".into()),
+                pending: true,
+                sign_off_reflected: false,
+                ..ReflectionState::default()
+            },
+        }
+    }
+
+    #[test]
+    fn flush_defers_artifact_uploads_and_sign_off_reflected_while_bidirectional_labels_deferred() {
+        let (api_url, handle) = spawn_issue_server(
+            2,
+            vec!["instrukt", "kind:change", "status:active", "on-hold"],
+        );
+        let gh = super::GitHub::new(&api_url, "acme/demo", "tok".into());
+        let mut item = waiting_item(false, None);
+        let opts = super::FlushOptions {
+            board: None,
+            needs_you: true,
+            irreversible_sign_off: true,
+            waiting_sign_off: true,
+            preserve_remote_bidirectional_labels: true,
+            issue_sync_owed: false,
+        };
+        super::flush(&gh, &mut item, std::path::Path::new("."), "main", &opts).unwrap();
+        let requests = handle.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|(_, path, _)| !path.contains("artifacts")),
+            "artifact upload must be skipped while bidirectional labels are deferred: {requests:?}"
+        );
+        let patch_body = requests[1].2.as_ref().unwrap();
+        let labels: Vec<&str> = patch_body["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(labels.contains(&"on-hold"));
+        assert!(!labels.contains(&super::NEEDS_SIGN_OFF_LABEL));
+        assert!(
+            item.reflection.pending,
+            "pending must remain true while artifacts are deferred"
+        );
+        assert!(!item.reflection.sign_off_reflected);
+        assert!(item.record.artifacts[0].versions[0].remote.is_none());
+    }
+
+    #[test]
+    fn flush_syncs_mid_flight_sign_off_toggle_without_board_and_while_held_then_goes_quiet() {
+        let (api_url, handle) = spawn_issue_server(
+            2,
+            vec!["instrukt", "kind:change", "status:active", "on-hold"],
+        );
+        let gh = super::GitHub::new(&api_url, "acme/demo", "tok".into());
+        let mut item = waiting_item(true, Some(1));
+        item.reflection.pending = false;
+        item.reflection.sign_off_reflected = false;
+
+        let opts = super::FlushOptions {
+            board: None,
+            needs_you: true,
+            irreversible_sign_off: true,
+            waiting_sign_off: true,
+            preserve_remote_bidirectional_labels: false,
+            issue_sync_owed: true,
+        };
+        super::flush(&gh, &mut item, std::path::Path::new("."), "main", &opts).unwrap();
+        let requests = handle.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].0, "PATCH");
+        let patch_body = requests[1].2.as_ref().unwrap();
+        let labels: Vec<&str> = patch_body["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(labels.contains(&super::NEEDS_SIGN_OFF_LABEL));
+        assert!(labels.contains(&"on-hold"));
+        assert!(
+            patch_body["body"]
+                .as_str()
+                .unwrap()
+                .contains("**Awaiting approval:** irreversibility `")
+        );
+        assert!(item.reflection.sign_off_reflected);
+        assert!(item.reflection.etag.is_none());
+        assert!(!item.reflection.pending);
+
+        // Next tick with sign_off_reflected == waiting_sign_off issues zero HTTP calls.
+        let (quiet_url, quiet_handle) = spawn_issue_server(0, vec![]);
+        let quiet_gh = super::GitHub::new(&quiet_url, "acme/demo", "tok".into());
+        let quiet_opts = super::FlushOptions {
+            board: None,
+            needs_you: true,
+            irreversible_sign_off: true,
+            waiting_sign_off: true,
+            preserve_remote_bidirectional_labels: false,
+            issue_sync_owed: false,
+        };
+        super::flush(
+            &quiet_gh,
+            &mut item,
+            std::path::Path::new("."),
+            "main",
+            &quiet_opts,
+        )
+        .unwrap();
+        assert!(quiet_handle.join().unwrap().is_empty());
     }
 }
