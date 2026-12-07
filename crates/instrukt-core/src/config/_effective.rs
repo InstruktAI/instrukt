@@ -671,6 +671,16 @@ impl Configuration {
         }
     }
 
+    /// Whether every reviewed pull request requires an owner's approval
+    /// (`review.owner_approval`, `layered-configuration`, "Owner-review setting").
+    pub fn review_owner_approval(&self) -> Result<bool, ConfigError> {
+        match self.at(&["review", "owner_approval"]) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(on)) => Ok(*on),
+            Some(_) => Err(invalid("review.owner_approval", "is not a boolean")),
+        }
+    }
+
     /// The locations the project declares regenerable (`regenerable`);
     /// none when it declares nothing.
     pub fn regenerable(&self) -> Result<Vec<RegenerablePath>, ConfigError> {
@@ -1139,6 +1149,25 @@ mod tests {
             Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
         );
         assert!(cfg.workflow_domain_configured());
+    }
+    #[test]
+    fn review_owner_approval_defaults_off_and_is_independent_of_automatic_and_todos() {
+        let g = super::super::GLOBAL_SCHEMA_VERSION;
+        let p = super::super::PROJECT_SCHEMA_VERSION;
+        let default_cfg = config(
+            &format!("schema_version: {g}\n"),
+            Some(&format!("schema_version: {p}\nproject: demo\n")),
+        );
+        assert!(!default_cfg.review_owner_approval().unwrap());
+
+        let independent = config(
+            &format!("schema_version: {g}\n"),
+            Some(&format!(
+                "schema_version: {p}\nproject: demo\nmodules: {{todos: false}}\nreview: {{automatic: false, owner_approval: true}}\n"
+            )),
+        );
+        assert!(independent.review_owner_approval().unwrap());
+        assert!(!independent.review_automatic().unwrap());
     }
 
     #[test]

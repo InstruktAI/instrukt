@@ -1,5 +1,7 @@
-//! Review evidence commands: `instrukt review record|exempt|show|export|import`
-//! (`project/instrukt/spec/feature/work/github-apps`, Review evidence).
+//! Review evidence and co-review commands:
+//! `instrukt review record|exempt|show|export|import|read|reply|owner-approve`
+//! (`project/instrukt/spec/feature/work/github-apps`,
+//! `project/instrukt/spec/feature/work/review-conversation`).
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -9,7 +11,9 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::Configuration;
 use instrukt_core::git;
 use instrukt_core::ids::CommitSha;
-use instrukt_todos::work::review::{self, ReviewProject, Verdict};
+use instrukt_runner::review::RuntimePresence;
+use instrukt_runner::state::RunnerState;
+use instrukt_todos::work::review::{self, OwnerApproveMode, ReviewProject, Verdict};
 
 use crate::context::Ctx;
 
@@ -34,6 +38,68 @@ enum ReviewCommand {
     Export(ExportArgs),
     /// Take in an export written on another computer, or on this one.
     Import(ImportArgs),
+    /// Live-read admitted pull-request co-review input without writing state.
+    Read(ReadArgs),
+    /// Post the reviewer bot's reply to a pull-request co-review item or ask
+    /// an owner a question.
+    Reply(ReplyArgs),
+    /// Record an owner's verbal approval on their own pull request or carry
+    /// an owner approval to a later approved head.
+    OwnerApprove(OwnerApproveArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct ReadArgs {
+    /// The pull request number.
+    #[arg(long)]
+    pull: u64,
+    /// Specific comment or review key (`issue-comment:<id>`, `pr-review:<id>`,
+    /// or `pr-review-comment:<id>`); omit to read all pending co-review inputs.
+    #[arg(long, value_name = "COMMENT_KEY")]
+    comment: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+struct ReplyArgs {
+    /// The pull request number.
+    #[arg(long)]
+    pull: u64,
+    /// Target comment or review key (`issue-comment:<id>`, `pr-review:<id>`,
+    /// or `pr-review-comment:<id>`). Required unless `--ask-owner` is set.
+    #[arg(long, value_name = "COMMENT_KEY")]
+    comment: Option<String>,
+    /// Reply body posted as the reviewer bot.
+    #[arg(long, value_name = "TEXT")]
+    body: String,
+    /// Mark this reply as an owner question, engaging the pull request's owner gate.
+    #[arg(long)]
+    ask_owner: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct OwnerApproveArgs {
+    /// The pull request number.
+    #[arg(long)]
+    pull: u64,
+    /// The full 40-character head commit SHA being approved.
+    #[arg(long)]
+    head: String,
+    /// Verbal approval comment key on a pull request authored by the owner.
+    #[arg(
+        long,
+        value_name = "COMMENT_KEY",
+        conflicts_with = "carry_from",
+        required_unless_present = "carry_from"
+    )]
+    comment: Option<String>,
+    /// Prior head SHA whose recorded owner approval is carried to `--head`.
+    #[arg(
+        long,
+        value_name = "PRIOR_HEAD",
+        conflicts_with = "comment",
+        required_unless_present = "comment"
+    )]
+    carry_from: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -105,12 +171,15 @@ pub fn run(args: ReviewArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ReviewCommand::Show(args) => show(&args, ctx),
         ReviewCommand::Export(args) => export(&args, ctx),
         ReviewCommand::Import(args) => import(&args, ctx),
+        ReviewCommand::Read(args) => read(&args, ctx),
+        ReviewCommand::Reply(args) => reply(&args, ctx),
+        ReviewCommand::OwnerApprove(args) => owner_approve(&args, ctx),
     }
 }
 
 fn export(args: &ExportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let (project, _) = standing_project(ctx)?;
-    let exported = review::export(&ctx.home, &project.slug, &args.to, ctx.clock.now())?;
+    let exported = review::export(&ctx.home, &project, &args.to, ctx.clock.now())?;
     ctx.out.line(&format!(
         "exported {} verdicts, {} exemptions and {} derived approvals to {} ({}); they are handed off from this computer",
         exported.verdicts,
@@ -118,6 +187,186 @@ fn export(args: &ExportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         exported.derived,
         args.to.display(),
         exported.digest
+    ))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn read(args: &ReadArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let (project, _) = standing_project(ctx)?;
+    let clock = ctx.clock.clone();
+    let result = review::read_review_inputs(
+        &ctx.home,
+        &project,
+        &ctx.github,
+        args.pull,
+        args.comment.as_deref(),
+        &|| clock.now(),
+    )?;
+    ctx.out.line(&format!(
+        "pull #{} head {} base {} author {} (owner_gated={}, owner_approved={})",
+        result.pull_request,
+        result.head,
+        result.base,
+        result.pr_author,
+        result.owner_gated,
+        result.owner_approved_on_head
+    ))?;
+    if result.items.is_empty() {
+        ctx.out.line("no pending admitted co-review inputs")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    for item in &result.items {
+        let diff = match (&item.diff_path, item.diff_line) {
+            (Some(path), Some(line)) => format!(" diff={path}:{line}"),
+            (Some(path), None) => format!(" diff={path}"),
+            _ => String::new(),
+        };
+        let state = item
+            .review_state
+            .as_deref()
+            .map(|s| format!(" state={s}"))
+            .unwrap_or_default();
+        ctx.out.line(&format!(
+            "item {} ({}) thread={}{}{} author={} writers={} owners_only={} at={} url={}",
+            item.comment_key,
+            item.surface_kind,
+            item.thread_key,
+            diff,
+            state,
+            item.author_login,
+            item.writers.join(","),
+            item.owners_only,
+            item.created_at,
+            item.comment_url
+        ))?;
+        ctx.out.text(&indent(&item.stripped_body))?;
+        if item.omitted_context_count > 0 {
+            ctx.out.line(&format!(
+                "  context: ({} earlier comments omitted)",
+                item.omitted_context_count
+            ))?;
+        }
+        for entry in &item.context {
+            match entry {
+                review::ReadContextEntry::Comment {
+                    comment_key,
+                    author_login,
+                    created_at,
+                    body,
+                    ..
+                } => {
+                    ctx.out.line(&format!(
+                        "  context {comment_key} by {author_login} at {created_at}"
+                    ))?;
+                    ctx.out.text(&indent(body))?;
+                }
+                review::ReadContextEntry::Withheld {
+                    comment_key,
+                    author_login,
+                    ..
+                } => {
+                    ctx.out.line(&format!(
+                        "  context {comment_key} by {author_login}: [withheld by safety screening]"
+                    ))?;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn reply(args: &ReplyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let (project, _) = standing_project(ctx)?;
+    let (caller, recorded) = crate::authorization::caller_identity(ctx)?;
+    let caller_role = recorded.map(|(assignment, _)| assignment.role);
+    let env = crate::wiring::environment(ctx)?;
+    let runtimes = crate::runtimes::registry();
+    let state = RunnerState::new(&ctx.home);
+    let work = crate::wiring::work_instance(ctx)?;
+    let presence = RuntimePresence::new(
+        &ctx.home,
+        &env,
+        &runtimes,
+        &state,
+        Some(&work),
+        &project.slug,
+        ctx.clock.now(),
+    );
+    let clock = ctx.clock.clone();
+    let request = review::ReviewReplyRequest {
+        pull_request: args.pull,
+        comment: args.comment.clone(),
+        body: args.body.clone(),
+        ask_owner: args.ask_owner,
+        caller,
+        caller_role,
+    };
+    let outcome = review::reply_review(
+        &ctx.home,
+        &project,
+        &ctx.github,
+        &request,
+        &presence,
+        &|| clock.now(),
+    )?;
+    ctx.out.line(&format!(
+        "replied on pull #{}: {} ({}){}",
+        args.pull,
+        outcome.comment_url,
+        outcome.comment_key,
+        if outcome.owner_gate_recorded {
+            " [owner gate engaged]"
+        } else {
+            ""
+        }
+    ))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn owner_approve(args: &OwnerApproveArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let (project, _) = standing_project(ctx)?;
+    let (caller, recorded) = crate::authorization::caller_identity(ctx)?;
+    let caller_role = recorded.map(|(assignment, _)| assignment.role);
+    let env = crate::wiring::environment(ctx)?;
+    let runtimes = crate::runtimes::registry();
+    let state = RunnerState::new(&ctx.home);
+    let work = crate::wiring::work_instance(ctx)?;
+    let presence = RuntimePresence::new(
+        &ctx.home,
+        &env,
+        &runtimes,
+        &state,
+        Some(&work),
+        &project.slug,
+        ctx.clock.now(),
+    );
+    let mode = match (&args.comment, &args.carry_from) {
+        (Some(comment), None) => OwnerApproveMode::Comment(comment.clone()),
+        (None, Some(prior)) => OwnerApproveMode::CarryFrom(prior.clone()),
+        _ => bail!("specify exactly one of `--comment <key>` or `--carry-from <prior-head>`"),
+    };
+    let clock = ctx.clock.clone();
+    let request = review::OwnerApproveRequest {
+        pull_request: args.pull,
+        head: args.head.clone(),
+        mode,
+        caller,
+        caller_role,
+    };
+    let approval = review::record_owner_approval(
+        &ctx.home,
+        &project,
+        &ctx.github,
+        &request,
+        &presence,
+        &|| clock.now(),
+    )?;
+    ctx.out.line(&format!(
+        "recorded owner approval on pull #{} head {} ({}, source {})",
+        approval.pull_request,
+        approval.head_commit,
+        approval.source_kind.as_str(),
+        approval.source_ref
     ))?;
     Ok(ExitCode::SUCCESS)
 }
@@ -179,8 +428,21 @@ fn record(args: RecordArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         report,
         caller: caller(ctx, &config)?,
     };
+    let env = crate::wiring::environment(ctx)?;
+    let runtimes = crate::runtimes::registry();
+    let state = RunnerState::new(&ctx.home);
+    let work = crate::wiring::work_instance(ctx)?;
+    let presence = RuntimePresence::new(
+        &ctx.home,
+        &env,
+        &runtimes,
+        &state,
+        Some(&work),
+        &project.slug,
+        ctx.clock.now(),
+    );
     let clock = ctx.clock.clone();
-    let recorded = review::record(&ctx.home, &project, &request, &|| clock.now())?;
+    let recorded = review::record(&ctx.home, &project, &request, &presence, &|| clock.now())?;
     ctx.out.line(&format!(
         "recorded {} version {}: {} {} {}",
         recorded.head,

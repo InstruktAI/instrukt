@@ -309,6 +309,10 @@ struct StampArgs {
     /// The reviewed phase.
     #[arg(long, requires = "verdict")]
     phase: Option<PhaseArg>,
+    /// Explicit full commit SHA for a post-attempt `--phase build_review`
+    /// co-review verdict revision.
+    #[arg(long, value_name = "SHA", requires = "phase")]
+    commit: Option<CommitSha>,
     /// Approval of the current prd, with `--by` (or `--carry-from`).
     #[arg(long)]
     prd_approved: bool,
@@ -934,12 +938,17 @@ impl Session<'_> {
         }
         let request = stamp_request(&args)?;
         let events = crate::wiring::event_log(ctx)?;
-        let outcome = self.work.stamp(
+        let caller_role = crate::authorization::caller(ctx)?.map(|(assignment, _)| assignment.role);
+        let outcome = self.work.stamp_with(
             self.project,
             &args.slug,
             &request,
             &self.cwd,
             events.as_deref(),
+            &instrukt_todos::work::StampOptions {
+                caller_role: caller_role.as_ref(),
+                presence: None,
+            },
         )?;
         ctx.out.line(&format!(
             "stamped {}: {}",
@@ -1003,6 +1012,7 @@ fn github_comment_stamp_request(
 ) -> anyhow::Result<GitHubCommentStampRequest> {
     if args.verdict.is_some()
         || args.phase.is_some()
+        || args.commit.is_some()
         || args.irreversible.is_some()
         || args.intent_checked
         || args.kickback
@@ -1059,7 +1069,9 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
     let mut forms: Vec<StampRequest> = Vec::new();
     let reason = || args.reason.clone().unwrap_or_default();
     if let (Some(verdict), Some(phase)) = (args.verdict, args.phase) {
-        forms.push(verdict_request(verdict, phase)?);
+        forms.push(verdict_request(verdict, phase, args.commit.clone())?);
+    } else if args.commit.is_some() {
+        bail!("`--commit` goes only with `--verdict ... --phase build_review`");
     }
     for (set, gate) in [
         (args.prd_approved, ApprovalGate::Prd),
@@ -1187,18 +1199,27 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
     }
 }
 
-fn verdict_request(verdict: VerdictArg, phase: PhaseArg) -> anyhow::Result<StampRequest> {
-    let preparation = |phase| match verdict {
-        VerdictArg::Approve => Ok(StampRequest::PreparationVerdict {
-            phase,
-            verdict: ReviewVerdict::Approve,
-        }),
-        VerdictArg::NeedsWork => Ok(StampRequest::PreparationVerdict {
-            phase,
-            verdict: ReviewVerdict::NeedsWork,
-        }),
-        VerdictArg::ChangesRequested => {
-            bail!("a preparation review's verdict is approve or needs_work")
+fn verdict_request(
+    verdict: VerdictArg,
+    phase: PhaseArg,
+    commit: Option<CommitSha>,
+) -> anyhow::Result<StampRequest> {
+    let preparation = |phase| {
+        if commit.is_some() {
+            bail!("`--commit` goes only with `--phase build_review`");
+        }
+        match verdict {
+            VerdictArg::Approve => Ok(StampRequest::PreparationVerdict {
+                phase,
+                verdict: ReviewVerdict::Approve,
+            }),
+            VerdictArg::NeedsWork => Ok(StampRequest::PreparationVerdict {
+                phase,
+                verdict: ReviewVerdict::NeedsWork,
+            }),
+            VerdictArg::ChangesRequested => {
+                bail!("a preparation review's verdict is approve or needs_work")
+            }
         }
     };
     match phase {
@@ -1208,9 +1229,11 @@ fn verdict_request(verdict: VerdictArg, phase: PhaseArg) -> anyhow::Result<Stamp
         PhaseArg::BuildReview => match verdict {
             VerdictArg::Approve => Ok(StampRequest::BuildVerdict {
                 verdict: BuildVerdict::Approve,
+                commit,
             }),
             VerdictArg::ChangesRequested => Ok(StampRequest::BuildVerdict {
                 verdict: BuildVerdict::ChangesRequested,
+                commit,
             }),
             VerdictArg::NeedsWork => {
                 bail!("a build review's verdict is approve or changes_requested")

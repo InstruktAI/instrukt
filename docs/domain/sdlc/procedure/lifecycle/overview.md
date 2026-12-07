@@ -169,6 +169,8 @@ on anything else (a human clarification, external input, or a peer reply), keep
 the claim on your live session or place an explicit hold with a reason through
 `instrukt todo update` so the runner does not re-dispatch a fresh turn on every
 tick.
+
+When an active todo's pull request is owner-gated (through owner involvement, a reviewer question, or project `review.owner_approval: true`) and holds no owner approval on its candidate head once build review approves and verification admits handoff, `--finalize-ready` refuses until an owner approves that head (or the reviewer carries an owner approval to it). Release the claim with `instrukt todo update <slug> --unclaim` and stop without placing a manual `--hold`: workflow reports `waiting_for_human_approval: true`, which displays `Needs you`, suppresses premature re-dispatch, and resumes pickup automatically once owner approval arrives.
 While `<slug>/work` sits idle — its candidate handed to `integrate`, the todo
 parked or held, or its work gone back to preparation — the runner reclaims the
 build output there; remove none of it yourself
@@ -571,6 +573,9 @@ When invoking a peer role or exchanging messages across sessions (for example
   sdlc/procedure/lifecycle/work/build`, its brief naming the returned failure),
   obtain a fresh independent exact-SHA review approval and live verification
   disposition (Step 4b), push, and re-stamp `--finalize-ready`.
+
+- If pull-request co-review revises the build-review verdict to `changes_requested` after `--finalize-ready`, finalize readiness clears automatically (preserving `plan_review`) and the runner resumes this orchestrator with the converged `review-findings`. Route remediation through a `builder` round (`sdlc/procedure/lifecycle/fix-review-findings`), obtain fresh independent exact-SHA `build-reviewer` approval and live verification disposition (Step 4b), push, and re-stamp `--finalize-ready`.
+- If the independent reviewer relays an accepted owner product or intent decision from pull-request co-review, evaluate and record the intent direction in this orchestrator (updating preparation artifacts or routing to `intaker` / `planner` / `builder` as the scope change requires) — the reviewer never modifies todo intent directly.
 
 ## See also
 

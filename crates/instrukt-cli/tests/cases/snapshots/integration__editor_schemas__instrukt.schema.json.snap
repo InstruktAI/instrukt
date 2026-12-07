@@ -259,6 +259,9 @@ expression: "String::from_utf8(bytes).unwrap()"
       "properties": {
         "automatic": {
           "type": "boolean"
+        },
+        "owner_approval": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

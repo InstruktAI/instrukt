@@ -141,6 +141,11 @@ pub struct FetchedComment {
     pub created_at: String,
     pub updated_at: String,
     pub top_level_comment_id: Option<u64>,
+    pub diff_path: Option<String>,
+    pub diff_line: Option<u64>,
+    pub review_state: Option<String>,
+    pub in_reply_to_id: Option<u64>,
+    pub pull_request_review_id: Option<u64>,
 }
 
 const WRITERS_QUERY: &str = r#"
@@ -635,6 +640,19 @@ fn decode_fetched_comment(
         .or_else(|| value["submitted_at"].as_str())
         .unwrap_or(&created_at)
         .to_owned();
+    let diff_path = value["path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let diff_line = value["line"]
+        .as_u64()
+        .or_else(|| value["original_line"].as_u64());
+    let review_state = value["state"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let in_reply_to_id = value["in_reply_to_id"].as_u64();
+    let pull_request_review_id = value["pull_request_review_id"].as_u64();
     Ok(FetchedComment {
         key,
         target_number,
@@ -647,6 +665,11 @@ fn decode_fetched_comment(
         created_at,
         updated_at,
         top_level_comment_id,
+        diff_path,
+        diff_line,
+        review_state,
+        in_reply_to_id,
+        pull_request_review_id,
     })
 }
 

@@ -58,6 +58,13 @@ the new digest; the new stamp records `carried_from`, so the original approver
 stays attributed. Without that verdict the carry is refused, naming the missing
 verdict. An irreversibility sign-off is never carried.
 
+Pull-request owner approvals (direct native approving review, verbal approval
+on an owner's own pull request, or reviewer-carried approval to a later head)
+follow this same original-owner attribution and current-independent-approval
+carry discipline in `review_owner_approvals` via `instrukt review
+owner-approve` (`project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/work/github-apps`).
+
 ### Intent check
 
 `instrukt todo stamp <slug> --intent-checked [--conversation <runtime:id>]`

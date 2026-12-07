@@ -60,4 +60,5 @@ ci:
   - renovate/
 review:
   automatic: false
+  owner_approval: false
 project: hostile

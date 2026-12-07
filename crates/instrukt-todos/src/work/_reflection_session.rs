@@ -11,14 +11,14 @@
 //! further GitHub requests are sent on that tick (`github-apps`,
 //! "Installation credentials").
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-use instrukt_core::config::BoardRef;
+use instrukt_core::config::{BoardRef, Configuration, REVIEW_ROLE};
 use instrukt_core::git;
 use instrukt_core::github;
 use instrukt_runner::interfaces::{
-    ConfirmedMentionHandover, GitHubReach, MentionStandingMap, PendingGitHubMention, ProjectRef,
-    ReflectionReport,
+    ConfirmedCoreviewWake, ConfirmedMentionHandover, GitHubReach, InboundPull, MentionStandingMap,
+    PendingCoreviewWake, ProjectRef, ReflectionReport,
 };
 use jiff::Timestamp;
 
@@ -60,6 +60,13 @@ pub(super) struct ReflectionSession<'w> {
     /// Ordered waking-surface state held in memory until runner confirms or
     /// defers waking mention handovers into `runtime_inputs`.
     pub(super) pending_surface_watermarks: Vec<super::_github_mentions::PendingSurfaceState>,
+    /// Co-review waking-surface state held in memory until runner confirms or
+    /// defers PR co-review wakes.
+    pub(super) pending_coreview_surfaces: Vec<super::review::_coreview::PendingCoreviewSurface>,
+    /// Reflected todo PR numbers observed open on GitHub during this pass.
+    observed_open_todo_pulls: BTreeSet<u64>,
+    /// Reflected todo PR numbers observed closed or merged on GitHub during this pass.
+    observed_closed_todo_pulls: BTreeSet<u64>,
 }
 
 impl<'w> ReflectionSession<'w> {
@@ -82,6 +89,9 @@ impl<'w> ReflectionSession<'w> {
             board_setup_failure: None,
             defer_bidirectional_labels: HashSet::new(),
             pending_surface_watermarks: Vec::new(),
+            pending_coreview_surfaces: Vec::new(),
+            observed_open_todo_pulls: BTreeSet::new(),
+            observed_closed_todo_pulls: BTreeSet::new(),
         })
     }
 
@@ -109,7 +119,7 @@ impl<'w> ReflectionSession<'w> {
     pub(super) fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
-    ) -> Result<Vec<PendingGitHubMention>, WorkError> {
+    ) -> Result<InboundPull, WorkError> {
         self.session.reload()?;
         let live: Vec<usize> = (0..self.session.items.len())
             .filter(|&index| {
@@ -122,7 +132,7 @@ impl<'w> ReflectionSession<'w> {
             })
             .collect();
         if live.is_empty() {
-            return Ok(Vec::new());
+            return Ok(InboundPull::default());
         }
         let lock = match ReflectionLock::acquire(self.session.home()) {
             Ok(lock) => lock,
@@ -133,7 +143,7 @@ impl<'w> ReflectionSession<'w> {
                     error = %busy,
                     "another reflection holds the reflection lock; skipping inbound pull for this tick"
                 );
-                return Ok(Vec::new());
+                return Ok(InboundPull::default());
             }
             Err(error) => return Err(error),
         };
@@ -146,9 +156,13 @@ impl<'w> ReflectionSession<'w> {
         }
         let phase1 =
             super::_github_mentions::collect_and_handle_phase1(self, &lock, &live, standing)?;
+        let coreview = self.pull_coreview_inbound(&live);
         drop(lock);
         if phase1.is_empty() {
-            return Ok(Vec::new());
+            return Ok(InboundPull {
+                mentions: Vec::new(),
+                coreview,
+            });
         }
         let screened = super::_github_mentions::screen_waking_candidates(
             self.session.home(),
@@ -164,13 +178,197 @@ impl<'w> ReflectionSession<'w> {
                     error = %busy,
                     "another reflection holds the reflection lock after screening; deferring waking mentions to next tick"
                 );
-                return Ok(Vec::new());
+                return Ok(InboundPull {
+                    mentions: Vec::new(),
+                    coreview,
+                });
             }
             Err(error) => return Err(error),
         };
         let ready = super::_github_mentions::finalize_waking_mentions(self, &lock, screened)?;
         drop(lock);
-        Ok(ready)
+        Ok(InboundPull {
+            mentions: ready,
+            coreview,
+        })
+    }
+
+    fn pull_coreview_inbound(&mut self, live: &[usize]) -> Vec<PendingCoreviewWake> {
+        self.pending_coreview_surfaces.clear();
+        self.observed_open_todo_pulls.clear();
+        self.observed_closed_todo_pulls.clear();
+        let Some(Remote::Client { gh, down: None }) = &self.remote else {
+            return Vec::new();
+        };
+        let gh = gh.as_ref();
+        let mut pulls = Vec::new();
+        for &index in live {
+            let item = &self.session.items[index];
+            let Some(pull_number) = item.reflection.pull else {
+                continue;
+            };
+            let (head, base) =
+                match super::review::_coreview::fetch_open_pull_commits(gh, pull_number) {
+                    Ok(Some(commits)) => {
+                        self.observed_open_todo_pulls.insert(pull_number);
+                        commits
+                    }
+                    Ok(None) => {
+                        self.observed_closed_todo_pulls.insert(pull_number);
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "todo_coreview_pull_meta_failed",
+                            project = %self.session.project.slug,
+                            pull = pull_number,
+                            error = %error
+                        );
+                        continue;
+                    }
+                };
+            let target_reviewer = todo_target_reviewer(
+                self.session.home(),
+                &self.session.project.slug,
+                &item.record,
+                &head,
+            );
+            pulls.push(super::review::_coreview::ObservedPull {
+                pull_number,
+                head,
+                base,
+                todo_id: Some(item.record.id.as_str().to_owned()),
+                todo_slug: Some(item.record.slug.clone()),
+                target_reviewer,
+            });
+        }
+        if pulls.is_empty() {
+            return Vec::new();
+        }
+        let project_bot = match self.session.work.github.project_bot() {
+            Ok(bot) => bot,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "project_bot",
+                    error = %error
+                );
+                return Vec::new();
+            }
+        };
+        let reviewer_bot = match self
+            .session
+            .work
+            .github
+            .review_identities()
+            .map(|id| id.reviewer)
+        {
+            Ok(bot) => bot,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "reviewer_bot",
+                    error = %error
+                );
+                return Vec::new();
+            }
+        };
+        let reviewer_slug = match self.session.work.github.author_app_slug(Some(REVIEW_ROLE)) {
+            Ok(slug) => slug,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "reviewer_app_slug",
+                    error = %error
+                );
+                return Vec::new();
+            }
+        };
+        let configured_app_logins = match self.session.work.github.configured_app_logins() {
+            Ok(logins) => logins,
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_setup_unavailable",
+                    project = %self.session.project.slug,
+                    stage = "configured_app_logins",
+                    error = %error
+                );
+                return Vec::new();
+            }
+        };
+        let configured_approvers: Vec<String> =
+            match Configuration::load(self.session.home(), Some(&self.session.project.root)) {
+                Ok(cfg) => match cfg.github_approvers() {
+                    Ok(list) => list.into_iter().map(str::to_owned).collect(),
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "todo_coreview_config_unreadable",
+                            project = %self.session.project.slug,
+                            stage = "github_approvers",
+                            error = %error
+                        );
+                        return Vec::new();
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(
+                        event = "todo_coreview_config_unreadable",
+                        project = %self.session.project.slug,
+                        stage = "configuration_load",
+                        error = %error
+                    );
+                    return Vec::new();
+                }
+            };
+        let review_project = super::review::project(
+            self.session.project.slug.clone(),
+            &self.session.project.root,
+        );
+        match super::review::_coreview::observe_pull_coreview(
+            &super::review::_coreview::CoreviewObserveRequest {
+                home: self.session.home(),
+                project: &review_project,
+                gh,
+                project_bot: &project_bot,
+                reviewer_bot: &reviewer_bot,
+                reviewer_slug: &reviewer_slug,
+                configured_app_logins: &configured_app_logins,
+                configured_approvers: &configured_approvers,
+                pulls: &pulls,
+                now: self.session.now,
+            },
+        ) {
+            Ok(observation) => {
+                self.pending_coreview_surfaces = observation.pending_surfaces;
+                observation
+                    .wakes
+                    .into_iter()
+                    .map(|wake| PendingCoreviewWake {
+                        pull_request: wake.pull_request,
+                        head: wake.head,
+                        base: wake.base,
+                        todo_slug: wake.todo_slug,
+                        comment_key: wake.comment_key,
+                        surface_kind: wake.surface_kind,
+                        thread_key: wake.thread_key,
+                        diff_path: wake.diff_path,
+                        diff_line: wake.diff_line,
+                        target_reviewer: wake.target_reviewer,
+                    })
+                    .collect()
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_observation_failed",
+                    project = %self.session.project.slug,
+                    error = %error
+                );
+                Vec::new()
+            }
+        }
     }
 
     pub(super) fn confirm_mention_handovers(
@@ -180,11 +378,67 @@ impl<'w> ReflectionSession<'w> {
         super::_github_mentions::confirm_mention_handovers(self, confirmed)
     }
 
+    pub(super) fn confirm_coreview_handovers(
+        &mut self,
+        confirmed: &[ConfirmedCoreviewWake],
+    ) -> Result<(), WorkError> {
+        let pending = std::mem::take(&mut self.pending_coreview_surfaces);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let set: BTreeSet<(u64, instrukt_runner::events::CoreviewSurface, String)> = confirmed
+            .iter()
+            .map(|c| (c.pull_request, c.surface_kind, c.comment_key.clone()))
+            .collect();
+        super::review::_coreview::confirm_coreview_handovers(
+            self.session.home(),
+            &self.session.project.slug,
+            &pending,
+            &set,
+        )
+        .map_err(|error| WorkError::refused(error.to_string()))
+    }
+
     /// Reloads local items (picking up `pickup`'s writes), publishes work
     /// branches outside `reflection.lock`, then flushes pending reflection
     /// under `reflection.lock`, returning the pass report.
     pub(super) fn finish(mut self) -> Result<ReflectionReport, WorkError> {
         self.flush_pass()?;
+        // Todo-only projects (`review.automatic = false`) never run
+        // `review::publish`, so their reflection pass executes co-review
+        // pruning and aged commit-history retirement here strictly outside
+        // `reflection.lock`. Projects with `review.automatic = true` delegate
+        // full-repository co-review lifecycle maintenance to `review::publish`.
+        match self.session.config.review_automatic() {
+            Ok(false) => {
+                let review_project = super::review::project(
+                    self.session.project.slug.clone(),
+                    &self.session.project.root,
+                );
+                if let Err(error) = super::review::maintain_coreview_lifecycle(
+                    self.session.home(),
+                    &review_project,
+                    &self.observed_open_todo_pulls,
+                    &self.observed_closed_todo_pulls,
+                    self.session.now,
+                ) {
+                    tracing::warn!(
+                        event = "todo_coreview_lifecycle_failed",
+                        project = %self.session.project.slug,
+                        error = %error
+                    );
+                }
+            }
+            Ok(true) => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = "todo_coreview_config_unreadable",
+                    project = %self.session.project.slug,
+                    stage = "review_automatic",
+                    error = %error
+                );
+            }
+        }
         if let Some(cause) = &self.board_setup_failure {
             return Err(WorkError::refused(format!(
                 "cockpit setup pending: {cause}"
@@ -379,7 +633,7 @@ impl<'w> ReflectionSession<'w> {
                 Some((board, repaired))
                     if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
                 {
-                    let needs_you = Self::needs_you(&reflected.record, irreversible_sign_off);
+                    let needs_you = self.needs_you(&reflected, irreversible_sign_off);
                     (*repaired || _reflect::card_owed(&reflected, board, needs_you))
                         .then_some((board, needs_you))
                 }
@@ -458,11 +712,22 @@ impl<'w> ReflectionSession<'w> {
 
     /// Whether a todo's card shows `Needs you`. A todo shown as held already
     /// needs you: its record is not projected for approval.
-    fn needs_you(record: &super::_model::TodoRecord, irreversible_sign_off: bool) -> bool {
+    fn needs_you(&self, item: &super::_store::LocalItem, irreversible_sign_off: bool) -> bool {
+        let owner_gate = super::_ports::owner_gate_for_todo(
+            self.session.home(),
+            &self.session.project,
+            item.reflection.pull,
+        )
+        .ok()
+        .flatten();
         let Ok(needs) =
-            super::_ports::waits_on_person(super::_envelope::record_status(record), || {
+            super::_ports::waits_on_person(super::_envelope::record_status(&item.record), || {
                 Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
-                    &super::_ports::to_evidence(record.clone(), Vec::new()),
+                    &super::_ports::to_evidence_with_gate(
+                        item.record.clone(),
+                        Vec::new(),
+                        owner_gate,
+                    ),
                     irreversible_sign_off,
                 ))
             });
@@ -476,7 +741,7 @@ impl<'w> ReflectionSession<'w> {
         let mut wanted = Vec::new();
         for item in self.session.store.items()? {
             if item.reflection.issue.is_some() || item.reflection.pending {
-                let needs_you = Self::needs_you(&item.record, irreversible_sign_off);
+                let needs_you = self.needs_you(&item, irreversible_sign_off);
                 wanted.push((item, needs_you));
             }
         }
@@ -657,5 +922,49 @@ fn reason_of(err: &GitHubError) -> PendingReason {
         GitHubError::RateLimited { until } => PendingReason::RateLimited { until: *until },
         GitHubError::Unauthorized { .. } => PendingReason::Unauthorized,
         other => PendingReason::Failed(other.to_string()),
+    }
+}
+
+/// Resolves the target reviewer session for a reflected todo PR at `head`:
+/// latest `build_review` verdict session on `head`, else active `build-reviewer`
+/// binding session, else standing head verdict reviewer on `head`.
+fn todo_target_reviewer(
+    home: &instrukt_core::home::Home,
+    project: &instrukt_core::ids::ProjectSlug,
+    record: &super::_model::TodoRecord,
+    head: &instrukt_core::ids::CommitSha,
+) -> Option<instrukt_core::ids::SessionRef> {
+    if let Some(session) = record.stamps.iter().rev().find_map(|stamp| {
+        if let crate::evidence::StampFact::BuildVerdict { target, .. } = &stamp.fact
+            && target == head
+            && let crate::evidence::Actor::Session(session) = &stamp.actor
+        {
+            Some(session.clone())
+        } else {
+            None
+        }
+    }) {
+        return Some(session);
+    }
+    if let Some(session) = record.bindings.iter().rev().find_map(|binding| {
+        if binding.role.as_str() == "build-reviewer" && binding.attempt.released_at.is_none() {
+            binding.session.clone()
+        } else {
+            None
+        }
+    }) {
+        return Some(session);
+    }
+    match super::review::evidence(home, project, head) {
+        Ok(ev) => ev.current().map(|version| version.reviewer.clone()),
+        Err(error) => {
+            tracing::warn!(
+                event = "todo_coreview_reviewer_evidence_failed",
+                project = %project,
+                head = %head,
+                error = %error
+            );
+            None
+        }
     }
 }

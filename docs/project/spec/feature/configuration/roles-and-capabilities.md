@@ -86,14 +86,29 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 
 
-Review evidence belongs to the Evidence family: `instrukt review record` and
-`instrukt review exempt` are `stamp`, and `instrukt review show` is
-`artifact-read`, addressing the review evidence of the project the caller
-stands in. The grant reaches the command; what a caller may record is decided
-by the evidence's own admission invariants, which bind every caller alike
-(`project/instrukt/spec/feature/work/github-apps`). `instrukt review export` and `instrukt review import` move a
-computer's review evidence for a project and are `installation-write`,
-addressing this computer's installation
+Review evidence and pull-request co-review belong to the Evidence family:
+`instrukt review record`, `instrukt review exempt`, `instrukt review reply` and
+`instrukt review owner-approve` are `stamp`, and `instrukt review show` and
+`instrukt review read` are `artifact-read`, addressing the review evidence and
+pull-request co-review surface of the project the caller stands in. The shipped
+`review` bundle carries `stamp` at `own` (and `read` carries `artifact-read` at
+`any`), so `build-reviewer` and `commit-reviewer` reach these commands without
+a new action or bundle; what a caller may read, reply to or record is decided
+by work's own admission invariants, which bind every caller alike regardless of
+role class (`project/instrukt/spec/feature/work/github-apps`,
+`project/instrukt/spec/feature/work/review-conversation`) — restricting
+`instrukt review reply` and `instrukt review owner-approve` to independent
+reviewer sessions whose resolved role selects the configured reviewer App
+(refusing authoring, orchestrator and integrator roles). For a post-attempt
+co-review revision of a todo's build verdict (`instrukt todo stamp <slug>
+--verdict ... --phase build_review --commit <sha>` and its updated
+`review-findings` artifact), object admission admits both the todo's original
+`build-reviewer` (after its attempt released) and a woken `commit-reviewer`
+successor for that pull request within that project, subject to work's
+revision-order and independence invariants
+(`project/instrukt/spec/feature/work/stamps`). `instrukt review export` and
+`instrukt review import` move a computer's review evidence for a project and
+are `installation-write`, addressing this computer's installation
 (`project/instrukt/spec/feature/work/github-apps`).
 
 `instrukt repo commit --exempt` is `code-commit`: the exemption it records
