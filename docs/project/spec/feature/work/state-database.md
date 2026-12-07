@@ -44,17 +44,17 @@ meaning and the writes of the conversation tables.
   `project/instrukt/spec/feature/runner/pull-request-review`).
 
 <!-- planned:github-pr-coreview -->
-- **Pull-request co-review state lives inside it (schema migration 52):**
-  Work-owned `review_gates`, `review_owner_approvals`, `review_pull_heads`, and
-  `review_input_cursors` live in `state/instrukt.db` under `state/writer.lock`
-  in short WAL transactions (zero new SQLite files, zero new lock files, zero
-  local pre-effect outboxes; `project/instrukt/adr/0003-two-store-sqlite-ceiling`,
+- **Pull-request co-review state lives inside it:** Work-owned `review_gates`,
+  `review_owner_approvals`, `review_pull_heads`, and `review_input_cursors`
+  live in `state/instrukt.db` under `state/writer.lock` in short WAL
+  transactions (no satellite SQLite store, no extra lock file, and no local
+  pre-effect outbox; `project/instrukt/adr/0003-two-store-sqlite-ceiling`,
   `sdlc/policy/state-storage`). None carries a foreign key to `todos` or
-  `reflections` so todo and automatic pull-request co-review stay forge-agnostic
-  and decoupled from optional GitHub reflection. Conditional ETag validators
-  for co-review surface reads reuse Runner-owned `request_validators` under the
-  disjoint `coreview:` prefix (`coreview:<pull_request>:<surface_kind>`) via
-  `RequestValidators`.
+  `reflections`, keeping todo and automatic pull-request co-review
+  forge-agnostic and decoupled from optional GitHub reflection. Conditional
+  ETag validators for co-review surface reads reuse Runner-owned
+  `request_validators` under the disjoint `coreview:` prefix
+  (`coreview:<pull_request>:<surface_kind>`) via `RequestValidators`.
 <!-- /planned:github-pr-coreview -->
 
 
@@ -430,11 +430,10 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   rare crash-window duplicates per `sdlc/policy/state-storage`).
 
 <!-- planned:github-pr-coreview -->
-Pull-request co-review adds four forge-agnostic `work`-owned tables in
-`state/instrukt.db` via schema migration 52 (with zero foreign keys to `todos`
-or `reflections`, zero satellite databases, zero extra lock files, and zero
-local pre-effect outboxes; `sdlc/policy/state-storage`,
-`project/instrukt/adr/0003-two-store-sqlite-ceiling`):
+Pull-request co-review keeps four forge-agnostic `work`-owned tables in
+`state/instrukt.db` (with zero foreign keys to `todos` or `reflections`, no
+satellite database, no extra lock file, and no local pre-effect outbox;
+`sdlc/policy/state-storage`, `project/instrukt/adr/0003-two-store-sqlite-ceiling`):
 
 - **`review_gates`** — Nature: `Authoritative` (owner involvement and
   reviewer-asked owner questions that engage the pull-request owner gate under
@@ -460,15 +459,19 @@ local pre-effect outboxes; `sdlc/policy/state-storage`,
   `'comment_words'` | `'carried'`), `source_ref`, `source_url`, `writers` (JSON
   array), `decision_words`, `carried_from_head` (nullable), `carried_by_session`
   (nullable), `recorded_at`.
-- **`review_pull_heads`** — Nature: `External bookkeeping` (compact observed
-  mapping between pull requests and their head commits so `workflow`'s
-  integration-gate derivation identifies pull-request-originated commits
-  without network I/O); Owner: `work`; Loss cost: `a conditional cold re-read`
-  on the next runner tick; Scope: per home (`INSTRUKT_HOME`); Bound and
-  retirement: bounded by observed open pull-request heads per project, pruned
-  once commits reach the canonical branch. Key: `(project, pull_request,
-  head_commit)`. Columns: `todo_id` (nullable correlation id, no FK),
-  `observed_at`.
+- **`review_pull_heads`** — Nature: `Authoritative` (pull-request-to-head
+  association required for local owner-gate enforcement across historical,
+  force-pushed, or closed pull-request heads and serving-computer transfers, so
+  `workflow`'s integration-gate derivation resolves pull-request commit
+  ancestry without network I/O); Owner: `work`; Loss cost: losing historical or
+  force-pushed head associations would allow an owner-gated commit to bypass
+  the integration gate because GitHub's open-PR listing returns only open PRs'
+  current heads; Scope: per home (`INSTRUKT_HOME`), exported and imported with
+  review evidence for every head not yet contained in the canonical branch;
+  Bound and retirement: bounded by observed pull-request heads not yet on the
+  canonical branch per project, pruned once commits reach the canonical branch.
+  Key: `(project, pull_request, head_commit)`. Columns: `todo_id` (nullable
+  correlation id, no FK), `observed_at`.
 - **`review_input_cursors`** — Nature: `External bookkeeping` (per-pull-request
   monotonic surface watermarks for co-review observation across both todo and
   automatic pull requests, decoupled from `github_mention_cursors`'s `todos.id`

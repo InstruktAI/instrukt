@@ -105,9 +105,12 @@ pull-request co-review surface of the project the caller stands in. The shipped
 `review` bundle carries `stamp` at `own` (and `read` carries `artifact-read` at
 `any`), so `build-reviewer` and `commit-reviewer` reach these commands without
 a new action or bundle; what a caller may read, reply to or record is decided
-by work's own admission invariants, which bind every caller alike
-(`project/instrukt/spec/feature/work/github-apps`,
-`project/instrukt/spec/feature/work/review-conversation`). For a post-attempt
+by work's own admission invariants, which bind every caller alike regardless of
+role class (`project/instrukt/spec/feature/work/github-apps`,
+`project/instrukt/spec/feature/work/review-conversation`) — restricting
+`instrukt review reply` and `instrukt review owner-approve` to independent
+reviewer sessions whose resolved role selects the configured reviewer App
+(refusing authoring, orchestrator and integrator roles). For a post-attempt
 co-review revision of a todo's build verdict (`instrukt todo stamp <slug>
 --verdict ... --phase build_review --commit <sha>` and its updated
 `review-findings` artifact), object admission admits both the todo's original

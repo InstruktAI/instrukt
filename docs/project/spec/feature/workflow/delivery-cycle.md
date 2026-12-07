@@ -38,19 +38,25 @@ ledger. The ledger and write commands expose three integrity checks.
 ### Pull-request owner gate and post-handoff verdict revision
 
 - **Owner-gated finalize readiness:** `--finalize-ready` refuses when the
-  todo's pull request is already owner-gated (by owner involvement, reviewer
-  question, or project `review.owner_approval: true`) and holds no owner
-  approval (direct or carried) on that exact candidate commit
+  todo's pull request is already owner-gated — either by recorded owner
+  involvement / reviewer question (`review_gates`), or by project
+  `review.owner_approval: true` on a repository todo whose delivery uses a pull
+  request (evaluated locally against `review_owner_approvals` without waiting
+  for a runner tick to observe the pull request) — and holds no owner approval
+  (direct or carried) on that exact candidate commit
   (`project/instrukt/spec/feature/work/review-conversation`). A todo whose
   pull request becomes owner-gated *after* `--finalize-ready` is held at the
   integration gate (`project/instrukt/spec/feature/workflow/integration-gate`).
-- **Waiting for owner approval:** while an active todo has current
-  build-review approval and admitting verification disposition (or is held
-  awaiting owner approval on its owner-gated pull request), workflow reports
+- **Waiting for owner approval:** while an active todo's pull request is
+  owner-gated (by `review_gates` or project `review.owner_approval: true`) and
+  holds no owner approval on its candidate head — once build review approves
+  and verification admits handoff — workflow reports
   `waiting_for_human_approval: true`, which sets the `Needs you` board marker
   and avoids false input-wait stall alerts without using `approval_attention`;
-  once owner approval lands on that head, `waiting_for_human_approval` clears
-  and runner pickup resumes `todo-orchestrator` to run `--finalize-ready`.
+  non-owner-gated todos remain autonomous with `waiting_for_human_approval:
+  false`. Once owner approval lands on that head, `waiting_for_human_approval`
+  clears and runner pickup resumes `todo-orchestrator` to run
+  `--finalize-ready`.
 - **Return from integration on revised verdict:** a `build_review`
   `changes_requested` revision recorded after `--finalize-ready` clears
   recorded finalize readiness (flipping `finalize_handoff_pending` back to
