@@ -1,16 +1,15 @@
+use instrukt_core::event_type::DeliveryKind;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_runner::events::{EventEnvelope, EventHome, EventHomeOwner};
+use instrukt_runner::events::{
+    EmissionContext, EventCatalog, EventDeclaration, EventEnvelope, EventHome, EventHomeOwner,
+    EventRef, HomeKind, LifecycleState, ProducerEvent, ReferenceKind, StateDeclaration,
+    StateStanding,
+};
 
 // spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
 #[test]
 fn failure_and_recovery_for_one_thing_keep_the_subject_and_origin()
 -> Result<(), Box<dyn std::error::Error>> {
-    use instrukt_core::event_type::DeliveryKind;
-    use instrukt_runner::events::{
-        EmissionContext, EventCatalog, EventDeclaration, EventRef, HomeKind, LifecycleState,
-        ProducerEvent, ReferenceKind, StateDeclaration, StateStanding,
-    };
-
     let declaration = |state: LifecycleState| EventDeclaration {
         name: format!("instrukt.example.work.{}", state.as_str()),
         delivery_kind: DeliveryKind::State,
