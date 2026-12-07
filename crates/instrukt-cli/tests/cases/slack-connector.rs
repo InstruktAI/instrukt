@@ -700,14 +700,22 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
     c.finish_turn(&session, 1, "Could not hear that voice note.");
     wait("degraded voice reply posts", || c.slack.posts().len() == 2);
 
-    // Reinstall the Slack app with `files:read`: without restarting the runner,
-    // the background permission re-check detects the grant and clears the finding.
+    // Reinstall the Slack app with `files:read`, injecting one transient
+    // `auth.test` 503 first so the background re-check proves it survives
+    // transient errors, clears the finding on Ready, and keeps the single
+    // supervised Socket Mode connection alive without reconnecting.
+    let connections_before_recovery = c.slack.connections();
+    c.slack.fail_next_auth_test();
     c.slack.scopes(None);
+    wait("background re-check survives transient 503", || {
+        c.slack.failed_auth_test_calls() >= 1
+    });
     wait("background re-check clears files:read finding", || {
         connector_status(&c).is_some_and(|entry| {
             entry.state == ConnectionState::Connected && entry.failure.is_none()
         })
     });
+    assert_eq!(c.slack.connections(), connections_before_recovery);
 
     // A subsequent voice message is downloaded and transcribed normally.
     stub.push_ok_transcript("Audio works after reinstall.");

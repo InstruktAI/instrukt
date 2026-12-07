@@ -220,6 +220,10 @@ struct Workspace {
     file_downloads: usize,
     /// Number of `files.info` Web API calls received.
     files_info_calls: usize,
+    /// Remaining one-shot HTTP 503 failures to inject on `auth.test`.
+    fail_auth_test_remaining: usize,
+    /// Number of injected `auth.test` 503 failures served.
+    failed_auth_test_calls: usize,
 }
 
 const DEFAULT_SCOPES: &str = "app_mentions:read,chat:write,channels:history,channels:read,files:read,groups:history,groups:read,im:history,im:read,users:read,users:read.email";
@@ -609,6 +613,23 @@ impl FakeSlack {
                                     .unwrap(),
                             );
                         if method == "auth.test" {
+                            let inject_503 = {
+                                let mut w = workspace.lock().unwrap();
+                                if w.fail_auth_test_remaining > 0 {
+                                    w.fail_auth_test_remaining -= 1;
+                                    w.failed_auth_test_calls += 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if inject_503 {
+                                let _ = request.respond(
+                                    tiny_http::Response::from_string("service unavailable")
+                                        .with_status_code(503),
+                                );
+                                return;
+                            }
                             let workspace = workspace.lock().unwrap();
                             let scopes =
                                 workspace.scope_header.as_deref().unwrap_or(DEFAULT_SCOPES);
@@ -1135,6 +1156,14 @@ impl FakeSlack {
 
     pub fn scopes(&self, scopes: Option<&str>) {
         self.workspace.lock().unwrap().scope_header = scopes.map(str::to_owned);
+    }
+
+    pub fn fail_next_auth_test(&self) {
+        self.workspace.lock().unwrap().fail_auth_test_remaining += 1;
+    }
+
+    pub fn failed_auth_test_calls(&self) -> usize {
+        self.workspace.lock().unwrap().failed_auth_test_calls
     }
 
     pub fn file_url(&self, id: &str) -> String {
