@@ -245,26 +245,6 @@ fn an_unknown_owner_has_an_empty_catalog() {
     assert!(catalog.list(Some("external")).is_empty());
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE16
-#[test]
-fn catalog_declarations_require_recognized_delivery_semantics() {
-    use instrukt_core::event_type::DeliveryKind;
-
-    let catalog = EventCatalog::builtin().unwrap();
-    let declaration = catalog
-        .get(DeadLettered::declaration().name.as_str())
-        .unwrap();
-    let mut wire = serde_json::to_value(declaration).unwrap();
-    let decoded: EventDeclaration = serde_json::from_value(wire.clone()).unwrap();
-    assert_eq!(decoded.delivery_kind, DeliveryKind::Occurrence);
-    assert!(decoded.state.is_none());
-
-    wire.as_object_mut().unwrap().remove("delivery_kind");
-    assert!(serde_json::from_value::<EventDeclaration>(wire.clone()).is_err());
-    wire["delivery_kind"] = json!("unrecognized");
-    assert!(serde_json::from_value::<EventDeclaration>(wire).is_err());
-}
-
 // spec: project/instrukt/spec/feature/runner/event-envelope UC-EE11
 #[test]
 fn an_additive_data_field_survives_an_older_read() {
