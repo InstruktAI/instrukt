@@ -857,10 +857,8 @@ mod tests {
         revised.digest = ContentDigest::of("Numbering must restart only for ordered lists.");
         revised.sequence = 5;
         findings.versions.push(revised);
-        assert_eq!(
-            supporting_review(&record, PreparationReview::PrdReview, &prd),
-            Err("its findings have changed since the review")
-        );
+        let refusal = supporting_review(&record, PreparationReview::PrdReview, &prd).unwrap_err();
+        insta::assert_snapshot!(refusal, @"its findings have changed since the review");
     }
 
     #[test]
