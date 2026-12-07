@@ -39,9 +39,15 @@ transcription setting: with no `llm.transcription` declared, installation
 writes the global layer's entry naming the local service and marks it as its
 own, and that mark keeps the service installation's on every later install, a
 home restored from backup included. An `llm.transcription` the operator
-declared without that mark is theirs and is kept unchanged: installation places
-no local service for it and does not call it. The installation report names
-which of the two holds.
+declared without that mark is theirs and is kept unchanged. While it is in
+place, installation neither places, withdraws nor calls a local speech-to-text
+service, so a speech server the operator runs keeps running whatever its name.
+The installation report names which of the two holds. An operator hands the
+service to installation by removing their declaration: the next install writes
+installation's entry and keeps the service, reusing a matching model already on
+the computer. A speech server under a name that is not instrukt's own stays as
+it is (`project/instrukt/spec/feature/runner/module-installation`, Withdrawal
+and ownership).
 
 ### Service
 
@@ -76,9 +82,10 @@ which of the two holds.
 
 ### Withdrawal
 
-Without the demand, read completely, the next unfiltered `install` withdraws
-the owned unit. The model, the server program and the `llm.transcription`
-entry stay, so a connector declared again reuses them.
+When the last declared connector is gone, read completely, and installation's
+own entry is in place, the next unfiltered `install` withdraws the owned unit.
+The model, the server program and the `llm.transcription` entry stay, so a
+connector declared again reuses them.
 
 ## Use cases
 
@@ -113,7 +120,9 @@ Then the service is repaired and answers transcription requests again
 Given an operator's macOS computer holds a company home that declares a connector
 And the operator has declared their own speech-to-text service for the computer
 When the operator installs
-Then no local speech-to-text service is placed and the operator's declaration is unchanged
+Then no local speech-to-text service is placed or withdrawn, the operator's declaration is unchanged, and a speech server the operator runs keeps running
+When the operator removes their declaration and installs again
+Then installation keeps the local speech-to-text service and the computer's transcription setting names it, reusing a matching model already on the computer
 ```
 
 ## Known caveats
