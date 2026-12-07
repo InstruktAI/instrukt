@@ -145,7 +145,11 @@ impl Receiver {
             "webhook receiver readiness",
             Duration::from_secs(15),
             || {
-                if receiver.child.try_wait().unwrap().is_some() {
+                if let Some(status) = receiver.child.try_wait().unwrap() {
+                    assert!(
+                        !status.success(),
+                        "receiver exited successfully before listening"
+                    );
                     let mut error = String::new();
                     receiver
                         .child
@@ -224,6 +228,13 @@ impl Receiver {
         let mut headers = vec![(header, signature.as_str())];
         headers.extend_from_slice(extra);
         self.request("POST", route, body, &headers)
+    }
+
+    pub fn restart_refusal(&self, computer: &Computer) -> String {
+        match Self::spawn(computer, self.port) {
+            Ok(_) => panic!("receiver unexpectedly restarted"),
+            Err(error) => error,
+        }
     }
 
     pub fn exited(&mut self) -> bool {
