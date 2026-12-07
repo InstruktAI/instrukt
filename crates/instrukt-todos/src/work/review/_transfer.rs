@@ -68,12 +68,18 @@ pub(super) struct ExportedPullHead {
     pub observed_at: String,
 }
 
+fn default_version_number() -> u64 {
+    1
+}
+
 /// The current version of a head verdict, as it was recorded, with its
 /// moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExportedVerdict {
     pub head: String,
+    #[serde(default = "default_version_number")]
+    pub number: u64,
     pub verdict: String,
     pub name: String,
     pub report: String,
@@ -330,5 +336,51 @@ mod tests {
             read(&text.replace("\"demo\"", "\"other\"")).map(|(e, _)| e),
             Err(Unreadable::DigestMismatch)
         );
+    }
+
+    #[test]
+    fn exported_verdict_preserves_version_number_and_defaults_omitted_number_to_one() {
+        let verdict = ExportedVerdict {
+            head: "a".repeat(40),
+            number: 2,
+            verdict: "approve".into(),
+            name: ContentDigest::of("revised").to_string(),
+            report: "revised".into(),
+            reviewer: "t3:r".into(),
+            entered_by: None,
+            base: "b".repeat(40),
+            base_on_canonical: true,
+            request: Some(7),
+            unattributed: Vec::new(),
+            moment: "2026-11-24T12:00:00Z".into(),
+            recorded_at: "2026-11-24T12:00:00Z".into(),
+            recorded_on: "here".into(),
+        };
+        let export = Export {
+            project: "demo".into(),
+            computer: "c".into(),
+            written_at: "t".into(),
+            verdicts: vec![verdict],
+            exemptions: Vec::new(),
+            derived: Vec::new(),
+            gates: Vec::new(),
+            owner_approvals: Vec::new(),
+            pull_heads: Vec::new(),
+        };
+        let (text, _) = write(&export).unwrap();
+        let (round_tripped, _) = read(&text).unwrap();
+        assert_eq!(round_tripped.verdicts[0].number, 2);
+
+        // Legacy export JSON without `"number"` defaults to 1.
+        let mut legacy_json = serde_json::to_value(&export).unwrap();
+        legacy_json["verdicts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("number");
+        let legacy_body = serde_json::to_string_pretty(&legacy_json).unwrap();
+        let legacy_digest = ContentDigest::of(&legacy_body);
+        let legacy_text = format!("{MARK} {legacy_digest}\n{legacy_body}");
+        let (parsed_legacy, _) = read(&legacy_text).unwrap();
+        assert_eq!(parsed_legacy.verdicts[0].number, 1);
     }
 }
