@@ -203,6 +203,11 @@ fn an_agent_lists_what_its_task_concerns_and_reads_only_what_it_selects() {
         .success();
     insta::assert_snapshot!("filtered-index", stdout(&env, &listed));
 
+    // Retrieval serves the published contract, not the author’s working copy.
+    demo.write(
+        "docs/domain/acme/procedure/work.md",
+        "unpublished replacement\n",
+    );
     let read = env
         .run(demo.path(), ["docs", "get", "acme/procedure/work"])
         .success();
@@ -219,7 +224,6 @@ fn an_agent_lists_what_its_task_concerns_and_reads_only_what_it_selects() {
     insta::assert_snapshot!("policy-with-its-read", stdout(&env, &both));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
 fn an_agent_sees_its_own_project_and_reads_another_projects_local_documentation() {
     let env = TestEnv::new();
@@ -261,7 +265,6 @@ fn an_agent_sees_its_own_project_and_reads_another_projects_local_documentation(
     insta::assert_snapshot!("own-local-read", stdout(&env, &local));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
 fn an_agent_is_warned_when_main_is_ahead_of_what_was_published() {
     let env = TestEnv::new();
@@ -287,7 +290,6 @@ fn an_agent_is_warned_when_main_is_ahead_of_what_was_published() {
     insta::assert_snapshot!("get-behind-main", read);
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
 fn an_agent_asking_for_what_is_not_there_is_told_so() {
     let env = TestEnv::new();
@@ -875,7 +877,6 @@ fn linked_references_render_as_ids_in_a_closure_and_agent_instructions() {
     insta::assert_snapshot!("linked-root-agents", text(&env, agents.as_bytes()));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
 fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_edits() {
     let env = TestEnv::new();
