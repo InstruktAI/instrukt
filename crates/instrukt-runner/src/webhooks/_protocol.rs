@@ -130,3 +130,16 @@ fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
     }
     serde_json::from_str(&fields[0].1).map_err(|_| ())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{WebhookSource, decode};
+
+    #[test]
+    fn a_fixed_name_does_not_admit_a_nonobject_body() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource =
+            serde_yaml_ng::from_str("{secret: '${HOOK_KEY}', name: issue_alert}")?;
+        assert!(decode(&source, "erp", b"[]", None, None).is_err());
+        Ok(())
+    }
+}
