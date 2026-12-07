@@ -392,14 +392,23 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     // 7. Confidentiality & storage audit: transcripts, raw audio bytes, raw
     //    upstream error bodies, and API keys never appear in state DB metadata,
     //    `instrukt events status`, logs, or files under `INSTRUKT_HOME`.
-    let forbidden_transcripts = [
+    let forbidden_labels = [
+        "offline transcript",
+        "channel transcript",
+        "dm clip 1 transcript",
+        "dm clip 2 transcript",
+        "retried transcript",
+        "configured transcription credential",
+        "raw 503 response body",
+        "raw 422 response body",
+        "raw audio payload prefix",
+    ];
+    let forbidden_values = [
         "Please check the offline deployment logs.",
         "Deploy the hotfix to staging now.",
         "First voice note.",
         "Second voice note.",
         "Retry succeeded after outage.",
-    ];
-    let forbidden_secrets_and_bodies = [
         api_key,
         "RAW-STT-503-BODY-SECRET",
         "RAW-STT-422-BODY-SECRET",
@@ -407,13 +416,11 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     ];
 
     let status_json = c.status().to_string();
-    for secret in forbidden_transcripts
-        .iter()
-        .chain(forbidden_secrets_and_bodies.iter())
-    {
+    for (idx, marker) in forbidden_values.iter().enumerate() {
+        let label = forbidden_labels[idx];
         assert!(
-            !status_json.contains(secret),
-            "events status leaked `{secret}`: {status_json}"
+            !status_json.contains(marker),
+            "events status leaked forbidden {label}"
         );
     }
 
@@ -425,17 +432,15 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     })?;
     for row in conv_rows {
         let (title, failure) = row?;
-        for secret in forbidden_transcripts
-            .iter()
-            .chain(forbidden_secrets_and_bodies.iter())
-        {
+        for (idx, marker) in forbidden_values.iter().enumerate() {
+            let label = forbidden_labels[idx];
             assert!(
-                !title.contains(secret),
-                "display_title leaked `{secret}`: {title}"
+                !title.contains(marker),
+                "display_title leaked forbidden {label}"
             );
             assert!(
-                !failure.contains(secret),
-                "binding failure leaked `{secret}`: {failure}"
+                !failure.contains(marker),
+                "binding failure leaked forbidden {label}"
             );
         }
     }
@@ -444,13 +449,11 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     let turn_rows = turn_stmt.query_map([], |row| row.get::<_, String>(0))?;
     for row in turn_rows {
         let failure = row?;
-        for secret in forbidden_transcripts
-            .iter()
-            .chain(forbidden_secrets_and_bodies.iter())
-        {
+        for (idx, marker) in forbidden_values.iter().enumerate() {
+            let label = forbidden_labels[idx];
             assert!(
-                !failure.contains(secret),
-                "turn failure leaked `{secret}`: {failure}"
+                !failure.contains(marker),
+                "turn failure leaked forbidden {label}"
             );
         }
     }
@@ -460,13 +463,11 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     for path in log_files {
         let bytes = std::fs::read(&path)?;
         let text = String::from_utf8_lossy(&bytes);
-        for secret in forbidden_transcripts
-            .iter()
-            .chain(forbidden_secrets_and_bodies.iter())
-        {
+        for (idx, marker) in forbidden_values.iter().enumerate() {
+            let label = forbidden_labels[idx];
             assert!(
-                !text.contains(secret),
-                "log file {} leaked `{secret}`",
+                !text.contains(marker),
+                "log file {} leaked forbidden {label}",
                 path.display()
             );
         }
