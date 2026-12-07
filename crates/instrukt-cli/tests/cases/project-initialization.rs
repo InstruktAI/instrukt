@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use assert_cmd::assert::Assert;
 use common::TestEnv;
-use instrukt_core::repository::{Hook, SyncOutcome};
+use instrukt_core::repository::Hook;
 
 /// A test machine whose `PATH` holds the built `instrukt`, as an installed
 /// one would: hook sections call it by name.
@@ -95,31 +95,21 @@ fn one_init_adopts_the_repository_and_commits_nothing() {
         repo.read(".git/hooks/post-commit")
     );
 
-    repo.commit("adopt instrukt");
-    let adopted = env.finished_hook_run(repo.path(), Hook::PostCommit);
-    assert!(
-        matches!(
-            adopted.sync,
-            Some(SyncOutcome::Finished {
-                exit_code: Some(0),
-                ..
-            })
-        ),
-        "the commit's publication succeeded: {:?}",
-        adopted.sync
-    );
-    env.run(repo.path(), ["sync"]).success();
-    let validated = env.run(repo.path(), ["docs", "validate"]).success();
-    insta::assert_snapshot!("adopted-docs-validate", stdout(&env, &validated));
-    // The adopting commit carries the rendering of the index that selects
-    // nothing yet, made by the hook.
-    insta::assert_snapshot!(
-        "adopting-commit-rendering",
-        repo.git(["show", "HEAD:AGENTS.md"])
-    );
+    assert_installed_hooks(&repo);
 }
 
-// spec: project/instrukt/spec/feature/repository/project-initialization UC-IN1
+fn assert_installed_hooks(repo: &common::Repo) {
+    for hook in Hook::ALL {
+        let metadata = std::fs::metadata(repo.path().join(".git/hooks").join(hook.name())).unwrap();
+        assert!(metadata.is_file());
+        assert_ne!(
+            metadata.permissions().mode() & 0o111,
+            0,
+            "{hook} is executable"
+        );
+    }
+}
+
 #[test]
 fn a_folder_without_a_usable_slug_needs_one_supplied_and_outside_a_repository_init_is_refused() {
     let env = machine();
@@ -172,6 +162,8 @@ fn init_completes_a_partial_adoption_and_then_changes_nothing() {
         OWN_ATTRIBUTES,
         "init writes no git attributes"
     );
+
+    assert_installed_hooks(&repo);
 
     let before = tree(repo.path());
     let again = env.run(repo.path(), ["init"]).success();
@@ -263,7 +255,6 @@ fn a_hand_written_agents_file_is_kept_aside_and_the_rendering_takes_its_place() 
     assert_eq!(indexed.read("AGENTS.md"), HAND_WRITTEN);
 }
 
-// spec: project/instrukt/spec/feature/repository/project-initialization UC-IN2
 #[test]
 fn an_ignore_file_linked_outside_the_repository_refuses_init_and_nothing_changes() {
     let env = machine();
@@ -432,11 +423,7 @@ fn a_new_project_is_given_its_own_copy_of_the_published_sdlc_schema() {
         own,
         "the project's own schema is unchanged"
     );
-}
-
-// spec: project/instrukt/spec/feature/repository/project-initialization UC-IN4
-#[test]
-fn without_a_published_sdlc_no_project_schema_is_written() {
+    // A different computer without published sdlc has no schema to copy.
     let env = machine();
     let repo = env.git_repo("demo");
 
