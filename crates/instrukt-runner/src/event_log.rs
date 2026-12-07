@@ -136,6 +136,49 @@ impl EventLog for DbEventLog {
     }
 }
 
+/// Computes the effective occurrence ID for `event` against committed log
+/// history in `tx`.
+///
+/// For `runner.ci_completed`, if a `runner.candidate_held` event already exists
+/// for the same `(project, candidate)` (e.g., an owner gate engaged after an
+/// earlier green report), scoping the occurrence ID to that hold event's stable
+/// ID ensures releasing the hold emits a fresh `runner.ci_completed` once while
+/// remaining idempotent across subsequent ticks and cluster machines
+/// (`integration-gate`, "A revised or owner-gated head").
+fn effective_occurrence_id(tx: &Connection, event: &Event) -> Result<String, StateError> {
+    if let Event::CiCompleted {
+        project,
+        candidate,
+        result,
+    } = event
+    {
+        let path = state::db_path(tx);
+        let latest_hold_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM events
+                 WHERE project = ?1 AND name = ?2
+                   AND json_extract(payload, '$.candidate') = ?3
+                 ORDER BY seq DESC
+                 LIMIT 1",
+                params![project.as_str(), Event::CANDIDATE_HELD, candidate.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(state::sql(&path))?;
+        if let Some(hold_id) = latest_hold_id {
+            return Ok(crate::events::occurrence_id(&[
+                event.name(),
+                project.as_str(),
+                candidate.as_str(),
+                result.as_str(),
+                "after-hold",
+                &hold_id,
+            ]));
+        }
+    }
+    Ok(event.occurrence_id())
+}
+
 /// Appends `event` inside `tx`, unless an equal event is already logged.
 pub(crate) fn append(
     tx: &Connection,
@@ -144,7 +187,7 @@ pub(crate) fn append(
 ) -> Result<AppendOutcome, EventLogError> {
     let path = state::db_path(tx);
     let sql = state::sql(&path);
-    let key = event.occurrence_id();
+    let key = effective_occurrence_id(tx, event)?;
     let known: Option<u64> = tx
         .query_row(
             "SELECT seq FROM events WHERE idempotency_key = ?1",
@@ -162,7 +205,7 @@ pub(crate) fn append(
             row.get(0)
         })
         .map_err(&sql)?;
-    let envelope = event.envelope(context)?.encode()?;
+    let envelope = event.envelope_with_id(context, key.clone())?.encode()?;
     tx.execute(
         "INSERT INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state)
          VALUES (?1, ?5, ?2, ?3, ?4, ?7, ?5, ?6, 'local', 'pending')",

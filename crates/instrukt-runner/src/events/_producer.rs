@@ -72,6 +72,17 @@ impl Event {
     /// The project slug qualifies local repository commits; an upstream commit
     /// additionally carries its remote identity.
     pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        self.envelope_with_id(context, self.occurrence_id())
+    }
+
+    /// Like [`Event::envelope`], pinning the envelope's occurrence ID to `id`
+    /// when log state scopes an occurrence to a later cycle (for example,
+    /// `runner.ci_completed` re-emitted after an intervening `runner.candidate_held`).
+    pub(crate) fn envelope_with_id(
+        &self,
+        context: &EmissionContext,
+        id: String,
+    ) -> Result<EventEnvelope, EnvelopeError> {
         let subject = match self {
             Self::UpstreamChanged {
                 project,
@@ -182,8 +193,8 @@ impl Event {
                 .related
                 .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
         }
-        producer.id = Some(self.occurrence_id());
-        producer.emit(context, || self.occurrence_id())
+        producer.id = Some(id.clone());
+        producer.emit(context, || id)
     }
 }
 

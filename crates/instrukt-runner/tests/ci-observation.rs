@@ -5,7 +5,7 @@ use std::process::Command;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_runner::event_log::DbEventLog;
-use instrukt_runner::events::{AppendOutcome, Event};
+use instrukt_runner::events::{AppendOutcome, CiResult, Event, GateHoldCause, HeldGateFact};
 use instrukt_runner::sources::observe_main;
 use instrukt_runner::state::RunnerState;
 
@@ -92,4 +92,69 @@ fn a_repeated_main_failure_is_logged_once_but_a_new_head_is_new_evidence() {
     );
     assert_eq!(reopened.log(&failed).unwrap(), AppendOutcome::AlreadyLogged);
     assert_eq!(reopened.log(&next).unwrap(), AppendOutcome::Appended);
+}
+
+#[test]
+fn ci_completed_re_emits_once_after_each_intervening_candidate_hold() {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let state = RunnerState::new(&home);
+    let log = DbEventLog::new(state.clone(), "2026-12-07T12:00:00Z".parse().unwrap());
+    let project = ProjectSlug::parse("demo").unwrap();
+    let candidate = CommitSha::parse(&"a".repeat(40)).unwrap();
+
+    let green = Event::CiCompleted {
+        project: project.clone(),
+        candidate: candidate.clone(),
+        result: CiResult::Success,
+    };
+    let hold_pr2 = Event::CandidateHeld {
+        project: project.clone(),
+        candidate: candidate.clone(),
+        commits: Vec::new(),
+        gate_holds: vec![HeldGateFact {
+            commit: candidate.clone(),
+            cause: GateHoldCause::OwnerGate,
+            pull_request: Some(2),
+        }],
+    };
+    let hold_pr3 = Event::CandidateHeld {
+        project: project.clone(),
+        candidate: candidate.clone(),
+        commits: Vec::new(),
+        gate_holds: vec![HeldGateFact {
+            commit: candidate.clone(),
+            cause: GateHoldCause::OwnerGate,
+            pull_request: Some(3),
+        }],
+    };
+
+    assert_eq!(log.log(&green).unwrap(), AppendOutcome::Appended);
+    assert_eq!(log.log(&green).unwrap(), AppendOutcome::AlreadyLogged);
+
+    assert_eq!(log.log(&hold_pr2).unwrap(), AppendOutcome::Appended);
+    assert_eq!(log.log(&green).unwrap(), AppendOutcome::Appended);
+    assert_eq!(log.log(&green).unwrap(), AppendOutcome::AlreadyLogged);
+
+    assert_eq!(log.log(&hold_pr3).unwrap(), AppendOutcome::Appended);
+    assert_eq!(log.log(&green).unwrap(), AppendOutcome::Appended);
+    assert_eq!(log.log(&green).unwrap(), AppendOutcome::AlreadyLogged);
+
+    let ci_ids: Vec<String> = state
+        .read(|conn, _| {
+            let mut stmt = conn
+                .prepare("SELECT id FROM events WHERE name = ?1 ORDER BY seq ASC")
+                .unwrap();
+            let rows = stmt
+                .query_map([Event::CI_COMPLETED], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            Ok(rows)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(ci_ids.len(), 3);
+    let unique: std::collections::BTreeSet<&String> = ci_ids.iter().collect();
+    assert_eq!(unique.len(), 3);
 }
