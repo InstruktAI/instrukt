@@ -96,7 +96,7 @@ fn issue_body(tracked: &Tracked, number: u64) -> Result<String> {
         .context("expected issue body")
 }
 
-fn marked_needs_you(tracked: &Tracked, number: u64) -> Result<bool> {
+fn board_fields_text(tracked: &Tracked, number: u64) -> Result<String> {
     let issue = tracked
         .github
         .issue(REPOSITORY, number)
@@ -104,16 +104,27 @@ fn marked_needs_you(tracked: &Tracked, number: u64) -> Result<bool> {
     let node = issue["node_id"]
         .as_str()
         .context("expected issue node_id")?;
-    let item = tracked
+    let mut fields = tracked
         .github
         .project_items("acme", 1)
         .into_iter()
         .find(|(n, _)| n == node)
-        .context("expected board item for reflected issue")?;
-    Ok(item
-        .1
+        .context("expected board item for reflected issue")?
+        .1;
+    fields.sort();
+    Ok(fields
         .into_iter()
-        .any(|(field, value)| field == "Needs you" && value == "Yes"))
+        .map(|(k, v)| format!("{k} = {v}"))
+        .collect::<Vec<_>>()
+        .join(", "))
+}
+
+fn github_labels_and_board_text(tracked: &Tracked, number: u64) -> Result<String> {
+    Ok(format!(
+        "labels: {}\nboard: {}",
+        sorted_issue_labels_text(tracked, number)?,
+        board_fields_text(tracked, number)?
+    ))
 }
 
 fn setup_build_workspace(
@@ -243,17 +254,45 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
         ledger_before["ledger"]["irreversibility"]["irreversible"],
         true
     );
-    assert_eq!(
-        ledger_before["ledger"]["gates"]["irreversibility_sign_off"]["status"],
-        "pending"
+    insta::assert_snapshot!(
+        crate::fixtures::work::redact(&tracked.todo(["show", "drop-legacy"])),
+        @"
+    drop-legacy · change · active
+    identity: <id 1>
+    record status: active
+    created: <time> by Test Developer
+    revision: 5
+    intent:
+      Drop deprecated billing columns.
+    reflection: reflected to GitHub
+    issue: #1
+    claim: not held
+    hold: none
+    artifacts:
+      input (1 version)
+        <digest 1> by Test Developer at <time>
+      implementation-plan (1 version)
+        <digest 2> by Test Developer at <time>
+      plan-review-findings (1 version)
+        <digest 3> by Test Developer at <time>
+    stamps:
+      #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
+      #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 4>
+    irreversible: true (drops legacy billing table permanently; by Test Developer #5)
+    irreversibility sign-off: pending human approval (<digest 5>)
+    "
     );
 
     let issue_num = first_issue_number(&tracked)?;
-    assert!(issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
-    assert!(marked_needs_you(&tracked, issue_num)?);
     insta::assert_snapshot!(
-        crate::fixtures::work::redact(&issue_body(&tracked, issue_num)?),
+        format!(
+            "{}\n{}",
+            github_labels_and_board_text(&tracked, issue_num)?,
+            crate::fixtures::work::redact(&issue_body(&tracked, issue_num)?)
+        ),
         @"
+    labels: instrukt, kind:change, needs-sign-off, status:active
+    board: Needs you = Yes, Record status = active
     <!-- instrukt:todo:<id 1> -->
     **Kind:** change · **Status:** active
     **Awaiting approval:** irreversibility `1e3fa66ef86e`
@@ -286,19 +325,50 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     ]);
 
     let ledger_signed = show_json(&tracked, "drop-legacy")?;
-    assert_eq!(
-        ledger_signed["ledger"]["gates"]["irreversibility_sign_off"]["status"],
-        "approved"
-    );
-    assert_eq!(
-        ledger_signed["ledger"]["gates"]["irreversibility_sign_off"]["by"],
-        "human"
-    );
     let signed_digest =
-        ledger_signed["ledger"]["gates"]["irreversibility_sign_off"]["target_digest"]
-            .as_str()
-            .context("expected target_digest")?
-            .to_owned();
+        ledger_signed["ledger"]["gates"]["irreversibility_sign_off"]["target_digest"].clone();
+    insta::assert_snapshot!(
+        crate::fixtures::work::redact(&tracked.todo(["show", "drop-legacy"])),
+        @"
+    drop-legacy · change · active
+    identity: <id 1>
+    record status: active
+    created: <time> by Test Developer
+    revision: 10
+    intent:
+      Drop deprecated billing columns.
+    reflection: pending: not yet reflected
+    issue: #1
+    claim: held since <time> by session t3:lead
+    hold: none
+    sessions:
+      todo-orchestrator/1: t3:lead
+        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+        branch: drop-legacy/work; base: <commit 1>
+        worktree: [TMP]/native-drop-legacy
+      builder/1: t3:b1
+        key: instrukt:todo:demo/<id 1>:builder:1
+        branch: drop-legacy/work; base: <commit 1>
+        worktree: [TMP]/native-drop-legacy
+    artifacts:
+      input (1 version)
+        <digest 1> by Test Developer at <time>
+      implementation-plan (1 version)
+        <digest 2> by Test Developer at <time>
+      plan-review-findings (1 version)
+        <digest 3> by Test Developer at <time>
+    stamps:
+      #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
+      #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 4>
+      #6 <time> irreversibility approved by a human — <digest 5> — by session thread-host:thread-9, model unknown, eval <digest 4>
+    workspace:
+      branch: drop-legacy/work
+      worktree: [TMP]/native-drop-legacy (clean)
+      head: <commit 1>
+    irreversible: true (drops legacy billing table permanently; by Test Developer #5)
+    irreversibility sign-off: approved by human (<digest 5>)
+    "
+    );
 
     // Build starts, completes, reviews, verifies, and finalizes cleanly — build commits keep sign-off current.
     tracked
@@ -365,12 +435,72 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
 
     let ledger_stale = show_json(&tracked, "drop-legacy")?;
     assert_eq!(
-        ledger_stale["ledger"]["gates"]["irreversibility_sign_off"]["status"],
-        "pending"
-    );
-    assert_eq!(
         ledger_stale["ledger"]["gates"]["irreversibility_sign_off"]["target_digest"],
         signed_digest
+    );
+    insta::assert_snapshot!(
+        crate::fixtures::work::redact(&tracked.todo(["show", "drop-legacy"])),
+        @"
+    drop-legacy · change · active
+    identity: <id 1>
+    record status: active
+    created: <time> by Test Developer
+    revision: 23
+    intent:
+      Drop deprecated billing columns.
+    reflection: pending: not yet reflected
+    issue: #1
+    claim: held since <time> by session t3:lead
+    hold: none
+    sessions:
+      todo-orchestrator/1: t3:lead
+        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+        branch: drop-legacy/work; base: <commit 1>
+        worktree: [TMP]/native-drop-legacy
+      builder/1: t3:b1
+        key: instrukt:todo:demo/<id 1>:builder:1
+        branch: drop-legacy/work; base: <commit 1>
+        worktree: [TMP]/native-drop-legacy
+        completion: stamp #8; head: <commit 2>
+        released: <time>
+      build-reviewer/1: t3:r1
+        key: instrukt:todo:demo/<id 1>:build-reviewer:1
+        branch: drop-legacy/work; base: <commit 2>
+        worktree: [TMP]/native-drop-legacy
+        completion: stamp #10; head: <commit 2>
+        released: <time>
+    artifacts:
+      input (1 version)
+        <digest 1> by Test Developer at <time>
+      implementation-plan (3 versions)
+        <digest 2> by Test Developer at <time>
+        <digest 3> by Test Developer at <time>
+        <digest 2> by Test Developer at <time>
+      plan-review-findings (2 versions)
+        <digest 4> by Test Developer at <time>
+        <digest 5> by Test Developer at <time>
+      review-findings (1 version)
+        <digest 6> by Test Developer at <time>
+      verification-findings (1 version)
+        <digest 7> by Test Developer at <time>
+    stamps:
+      #4 <time> plan_review verdict approve — target <digest 2>, report <digest 4> — by session t3:plan-reviewer, model unknown, eval <digest 8>
+      #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 8>
+      #6 <time> irreversibility approved by a human — <digest 9> — by session thread-host:thread-9, model unknown, eval <digest 8>
+      #7 <time> build started — base <commit 1>, plan <digest 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
+      #8 <time> build complete — head <commit 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
+      #10 <time> build_review verdict approve — commit <commit 2>, report <digest 6> — by session t3:r1 as build-reviewer, model codex gpt-test, eval <digest 8>
+      #12 <time> verification tier_0_skip — commit <commit 2>, report <digest 7> — by session t3:lead as todo-orchestrator, model unknown, eval <digest 8>
+      #13 <time> finalize ready — commit <commit 2> — by session t3:lead as todo-orchestrator, model unknown, eval <digest 8>
+      #17 <time> plan_review verdict approve — target <digest 2>, report <digest 5> — by session t3:plan-reviewer-2, model unknown, eval <digest 8>
+    workspace:
+      branch: drop-legacy/work
+      worktree: [TMP]/native-drop-legacy (clean)
+      head: <commit 2>
+      remote: <commit 2> (in sync)
+    irreversible: true (drops legacy billing table permanently; by Test Developer #5)
+    irreversibility sign-off: pending human approval (<digest 9>)
+    "
     );
 
     // Carrying an earlier irreversibility sign-off is always refused.
@@ -447,15 +577,42 @@ fn irreversible_work_proceeds_autonomously_when_sign_off_setting_is_off() -> Res
 
     let ledger = show_json(&tracked, "send-notice")?;
     assert_eq!(ledger["ledger"]["irreversibility"]["irreversible"], true);
-    assert_eq!(
-        ledger["ledger"]["gates"]["irreversibility_sign_off"]["status"],
-        "not_required"
+    insta::assert_snapshot!(
+        crate::fixtures::work::redact(&tracked.todo(["show", "send-notice"])),
+        @"
+    send-notice · change · active
+    identity: <id 1>
+    record status: active
+    created: <time> by Test Developer
+    revision: 5
+    intent:
+      Drop deprecated billing columns.
+    reflection: pending: not yet reflected
+    claim: not held
+    hold: none
+    artifacts:
+      input (1 version)
+        <digest 1> by Test Developer at <time>
+      implementation-plan (1 version)
+        <digest 2> by Test Developer at <time>
+      plan-review-findings (1 version)
+        <digest 3> by Test Developer at <time>
+    stamps:
+      #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
+      #5 <time> irreversible: true — sends external webhook notifications — by Test Developer, eval <digest 4>
+    irreversible: true (sends external webhook notifications; by Test Developer #5)
+    "
     );
 
     tracked.tick();
     let issue_num = first_issue_number(&tracked)?;
-    assert!(!issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
-    assert!(!marked_needs_you(&tracked, issue_num)?);
+    insta::assert_snapshot!(
+        github_labels_and_board_text(&tracked, issue_num)?,
+        @"
+    labels: instrukt, kind:change, status:active
+    board: Record status = active
+    "
+    );
 
     let worktree = setup_build_workspace(&tracked, "send-notice", "lead", "b1")?;
     tracked
@@ -529,8 +686,13 @@ fn late_post_build_classification_blocks_handoff_until_human_sign_off() -> Resul
     // Reflection surfaces needs-sign-off and Needs you: Yes on GitHub.
     tracked.tick();
     let issue_num = first_issue_number(&tracked)?;
-    assert!(issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
-    assert!(marked_needs_you(&tracked, issue_num)?);
+    insta::assert_snapshot!(
+        github_labels_and_board_text(&tracked, issue_num)?,
+        @"
+    labels: instrukt, kind:change, needs-sign-off, status:active
+    board: Needs you = Yes, Record status = active
+    "
+    );
 
     // Human sign-off unblocks finalize-ready and clears needs-sign-off and Needs you.
     tracked.todo([
@@ -550,8 +712,13 @@ fn late_post_build_classification_blocks_handoff_until_human_sign_off() -> Resul
         .assert()
         .success();
     tracked.tick();
-    assert!(!issue_labels(&tracked, issue_num)?.contains(&"needs-sign-off".to_owned()));
-    assert!(!marked_needs_you(&tracked, issue_num)?);
+    insta::assert_snapshot!(
+        github_labels_and_board_text(&tracked, issue_num)?,
+        @"
+    labels: instrukt, kind:change, status:active
+    board: Record status = active
+    "
+    );
     Ok(())
 }
 
@@ -808,10 +975,13 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         .find(|issue| issue["title"].as_str() == Some(slug))
         .and_then(|issue| issue["number"].as_u64())
         .context("expected issue for unheld fast-track bug")?;
-    let labels_waiting = issue_labels(&tracked, issue_num)?;
-    assert!(labels_waiting.contains(&"needs-sign-off".to_owned()));
-    assert!(!labels_waiting.contains(&"on-hold".to_owned()));
-    assert!(marked_needs_you(&tracked, issue_num)?);
+    insta::assert_snapshot!(
+        github_labels_and_board_text(&tracked, issue_num)?,
+        @"
+    labels: instrukt, kind:bug, needs-sign-off, status:active
+    board: Needs you = Yes, Record status = active
+    "
+    );
 
     // Owner removes needs-sign-off on GitHub -> sign-off commits AND automatic build-entry hold
     // (`on-hold` + `work_gate_held`) is placed because `runner.autostart.work.bug` is false.
@@ -838,10 +1008,13 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         0,
         "automatic build-entry hold must keep bug held after sign-off"
     );
-    let labels_held = issue_labels(&tracked, issue_num)?;
-    assert!(!labels_held.contains(&"needs-sign-off".to_owned()));
-    assert!(labels_held.contains(&"on-hold".to_owned()));
-    assert!(marked_needs_you(&tracked, issue_num)?);
+    insta::assert_snapshot!(
+        github_labels_and_board_text(&tracked, issue_num)?,
+        @"
+    labels: instrukt, kind:bug, on-hold, status:active
+    board: Needs you = Yes, Record status = held
+    "
+    );
 
     let held_stamps: i64 = db.query_row(
         "SELECT count(*) FROM stamps WHERE fact = 'work_gate_held'",

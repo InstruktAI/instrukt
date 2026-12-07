@@ -599,15 +599,21 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     let issue_num = tracked.github.issues(FLAVOR_REPO)[0]["number"]
         .as_u64()
         .unwrap();
-    let labels = || -> Vec<String> {
-        tracked.github.issue(FLAVOR_REPO, issue_num).unwrap()["labels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|l| l["name"].as_str().map(str::to_owned))
-            .collect()
+    let sorted_labels = || -> String {
+        let mut names: Vec<String> =
+            tracked.github.issue(FLAVOR_REPO, issue_num).unwrap()["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|l| l["name"].as_str().map(str::to_owned))
+                .collect();
+        names.sort();
+        names.join(", ")
     };
-    assert!(labels().contains(&"needs-sign-off".to_owned()));
+    insta::assert_snapshot!(
+        sorted_labels(),
+        @"instrukt, kind:change, needs-sign-off, status:active"
+    );
 
     // Non-owner write collaborator removes needs-sign-off: ignored, no stamp, label restored on same tick.
     tracked
@@ -629,28 +635,30 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
 
     tracked.tick();
     assert_eq!(tracked.rt.started_count(), 0);
-    assert!(
-        labels().contains(&"needs-sign-off".to_owned()),
-        "non-owner removal must restore needs-sign-off on the same tick"
+    insta::assert_snapshot!(
+        sorted_labels(),
+        @"instrukt, kind:change, needs-sign-off, status:active"
     );
 
     let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db")).unwrap();
-    let bob_outcome: String = db
-        .query_row(
-            "SELECT outcome FROM github_label_actions WHERE issue_number = ?1 AND action_id = ?2",
-            [issue_num, bob_event_id],
+    let action_recorded = |action_id: u64| -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM github_label_actions WHERE issue_number = ?1 AND action_id = ?2",
+            [issue_num, action_id],
             |r| r.get(0),
         )
-        .unwrap();
-    assert_eq!(bob_outcome, "ignored");
-    let approval_count_after_bob: i64 = db
-        .query_row(
+        .unwrap()
+    };
+    let approval_count = || -> i64 {
+        db.query_row(
             "SELECT count(*) FROM stamps WHERE fact = 'approval'",
             [],
             |r| r.get(0),
         )
-        .unwrap();
-    assert_eq!(approval_count_after_bob, 0);
+        .unwrap()
+    };
+    assert_eq!(action_recorded(bob_event_id), 1);
+    assert_eq!(approval_count(), 0);
 
     // Project owner removes needs-sign-off: accepted, records GitHub-attributed irreversibility
     // sign-off with source_action, NULL source_comment_key, zero approval_attention rows, and dispatches!
@@ -677,39 +685,66 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
         1,
         "owner sign-off must release the wait and allow pickup on the same tick"
     );
-    assert!(!labels().contains(&"needs-sign-off".to_owned()));
+    insta::assert_snapshot!(sorted_labels(), @"instrukt, kind:change, status:active");
 
-    let alice_outcome: String = db
-        .query_row(
-            "SELECT outcome FROM github_label_actions WHERE issue_number = ?1 AND action_id = ?2",
-            [issue_num, alice_event_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(alice_outcome, "accepted");
+    assert_eq!(action_recorded(alice_event_id), 1);
+    assert_eq!(approval_count(), 1);
 
-    let (actor_json, evidence_json, comment_key): (String, String, Option<String>) = db
+    let (evidence_json, comment_key): (String, Option<String>) = db
         .query_row(
-            "SELECT actor, evidence, source_comment_key FROM stamps WHERE fact = 'approval' ORDER BY sequence DESC LIMIT 1",
+            "SELECT evidence, source_comment_key FROM stamps WHERE fact = 'approval' ORDER BY sequence DESC LIMIT 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    let actor: serde_json::Value = serde_json::from_str(&actor_json).unwrap();
     let payload: serde_json::Value = serde_json::from_str(&evidence_json).unwrap();
-    assert_eq!(actor["github"], "alice");
-    assert_eq!(payload["gate"], "irreversibility");
-    assert_eq!(payload["by"], "human");
     assert_eq!(payload["source_action"]["issue"], issue_num);
     assert_eq!(payload["source_action"]["action_id"], alice_event_id);
-    assert_eq!(payload["source_action"]["label"], "needs-sign-off");
-    assert_eq!(payload["source_action"]["event"], "unlabeled");
     assert!(comment_key.is_none());
 
     let attention_count: i64 = db
         .query_row("SELECT count(*) FROM approval_attention", [], |r| r.get(0))
         .unwrap();
     assert_eq!(attention_count, 0);
+
+    let shown = tracked
+        .todo(["show", "gh-ap5"])
+        .replace(&tracked.rt.native_id("s1"), "<orch-session>");
+    insta::assert_snapshot!(redact(&shown), @"
+    gh-ap5 · change · active
+    identity: <id 1>
+    record status: active
+    created: <time> by Test Developer
+    revision: 9
+    intent:
+      Drop legacy audit table.
+    reflection: reflected to GitHub
+    issue: #1
+    claim: held since <time> by session t3:<orch-session>
+    hold: none
+    sessions:
+      todo-orchestrator/1: t3:<orch-session>
+        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+        branch: gh-ap5/work; base: <commit 1>
+        worktree: [TMP]/t3-state/worktrees/<orch-session>
+    artifacts:
+      input (1 version)
+        <digest 1> by Test Developer at <time>
+      implementation-plan (1 version)
+        <digest 2> by Test Developer at <time>
+      plan-review-findings (1 version)
+        <digest 3> by Test Developer at <time>
+    stamps:
+      #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
+      #5 <time> irreversible: true — permanently drops audit table — by Test Developer, eval <digest 4>
+      #6 <time> irreversibility approved by a human — <digest 5>, action #1#1018 (needs-sign-off unlabeled) — by @alice, eval <digest 4>
+    workspace:
+      branch: gh-ap5/work
+      worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)
+      head: <commit 1>
+    irreversible: true (permanently drops audit table; by Test Developer #5)
+    irreversibility sign-off: approved by human (<digest 5>)
+    ");
 }
 
 #[test]
@@ -861,14 +896,44 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
         .unwrap();
     assert_eq!(attention_count, 0);
 
-    let ledger: serde_json::Value =
-        serde_json::from_str(&tracked.todo(["show", "gh-irr-mention", "--json"])).unwrap();
-    assert_eq!(
-        ledger["ledger"]["gates"]["irreversibility_sign_off"]["status"],
-        "approved"
-    );
-    assert_eq!(
-        ledger["ledger"]["gates"]["irreversibility_sign_off"]["by"],
-        "human"
-    );
+    let shown = tracked
+        .todo(["show", "gh-irr-mention"])
+        .replace(&native_s1, "<orch-session>")
+        .replace(&tracked.github.url(), "http://github.test");
+    insta::assert_snapshot!(redact(&shown), @"
+    gh-irr-mention · change · active
+    identity: <id 1>
+    record status: active
+    created: <time> by Test Developer
+    revision: 10
+    intent:
+      Migrate payment tokens.
+    reflection: pending: not yet reflected
+    issue: #1
+    claim: held since <time> by session t3:<orch-session>
+    hold: none
+    sessions:
+      todo-orchestrator/1: t3:<orch-session>
+        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+        branch: gh-irr-mention/work; base: <commit 1>
+        worktree: [TMP]/t3-state/worktrees/<orch-session>
+    artifacts:
+      input (1 version)
+        <digest 1> by Test Developer at <time>
+      implementation-plan (1 version)
+        <digest 2> by Test Developer at <time>
+      plan-review-findings (1 version)
+        <digest 3> by Test Developer at <time>
+    stamps:
+      #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
+      #5 <time> irreversible: true — in-place token re-keying cannot be reverted — by Test Developer, eval <digest 4>
+      #6 <time> changes requested on irreversibility: @instruktai-author Please add a backup export step before re-keying. — <digest 5>, source https://github.test/acme/demo/issues/1#issuecomment-1016, writers alice — by @alice (issue-comment:1016), eval <digest 4>
+      #7 <time> irreversibility approved by a human — <digest 5>, source https://github.test/acme/demo/issues/1#issuecomment-1018, writers alice — words: @instruktai-author Backup export verified externally — signed off to proceed. — by @alice (issue-comment:1018), eval <digest 4>
+    workspace:
+      branch: gh-irr-mention/work
+      worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)
+      head: <commit 1>
+    irreversible: true (in-place token re-keying cannot be reverted; by Test Developer #5)
+    irreversibility sign-off: approved by human (<digest 5>)
+    ");
 }
