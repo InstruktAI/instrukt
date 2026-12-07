@@ -26,6 +26,10 @@ pub const MENTIONS_PREFIX: &str = "mentions:";
 /// validators from CI polling validators in `request_validators`.
 pub const REVIEW_PREFIX: &str = "review:";
 
+/// Key prefix isolating pull-request co-review surface conditional validators
+/// from CI polling validators in `request_validators`.
+pub const COREVIEW_PREFIX: &str = "coreview:";
+
 /// One cached conditional HTTP response: its `ETag` validator and response body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedValidator {

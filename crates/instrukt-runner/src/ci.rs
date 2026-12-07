@@ -282,7 +282,8 @@ fn load_validators(state: &RunnerState, project: &ProjectSlug) -> Result<Validat
                 "SELECT request, etag, body FROM request_validators
                  WHERE project = ?1
                    AND substr(request, 1, length(?2)) != ?2
-                   AND substr(request, 1, length(?3)) != ?3",
+                   AND substr(request, 1, length(?3)) != ?3
+                   AND substr(request, 1, length(?4)) != ?4",
             )
             .map_err(&sql)?;
         let answers = statement
@@ -291,6 +292,7 @@ fn load_validators(state: &RunnerState, project: &ProjectSlug) -> Result<Validat
                     project.as_str(),
                     crate::validators::MENTIONS_PREFIX,
                     crate::validators::REVIEW_PREFIX,
+                    crate::validators::COREVIEW_PREFIX,
                 ],
                 |row| {
                     Ok((
@@ -1167,6 +1169,9 @@ mod tests {
             .put_etag(&project, "mentions:todo-1:issue_comments:7", "\"m-etag\"")
             .unwrap();
         mention_validators
+            .put_etag(&project, "coreview:42:pr_reviews", "\"cr-etag\"")
+            .unwrap();
+        mention_validators
             .save(
                 &project,
                 &BTreeMap::from([(
@@ -1204,6 +1209,10 @@ mod tests {
         assert!(
             !loaded.answers.contains_key("review:pulls:page:1"),
             "CI validator reads must ignore review validators under `review:`"
+        );
+        assert!(
+            !loaded.answers.contains_key("coreview:42:pr_reviews"),
+            "CI validator reads must ignore co-review validators under `coreview:`"
         );
     }
 }

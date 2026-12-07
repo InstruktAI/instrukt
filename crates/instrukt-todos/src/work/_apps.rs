@@ -314,15 +314,33 @@ fn permissions_list(operation: Operation) -> &'static [(&'static str, &'static s
             ("pull_requests", "write"),
             ("issues", "write"),
         ],
-        Operation::Review => &[("contents", "read"), ("pull_requests", "write")],
+        Operation::Review => &[
+            ("contents", "read"),
+            ("pull_requests", "write"),
+            ("issues", "write"),
+        ],
         Operation::Board => &[("organization_projects", "write")],
         Operation::Observe => &[
             ("checks", "read"),
             ("statuses", "read"),
             ("contents", "read"),
         ],
-        Operation::ReviewObserve => &[("pull_requests", "read")],
-        Operation::ReviewPublish => &[("pull_requests", "write"), ("statuses", "write")],
+        Operation::ReviewObserve => &[
+            ("pull_requests", "read"),
+            ("issues", "write"),
+            ("contents", "read"),
+        ],
+        Operation::ReviewPublish => &[
+            ("pull_requests", "write"),
+            ("issues", "write"),
+            ("statuses", "write"),
+        ],
+        Operation::ReviewReply => &[("pull_requests", "write"), ("issues", "write")],
+        Operation::ReviewRead => &[
+            ("pull_requests", "read"),
+            ("issues", "read"),
+            ("contents", "read"),
+        ],
         Operation::CompanyRepository => &[("administration", "write")],
         Operation::ProposalOpen => &[("pull_requests", "write"), ("contents", "read")],
     }
@@ -1042,5 +1060,47 @@ mod tests {
         assert_eq!(identity.selected(Some("prepare-orchestrator")).app_id, 1);
         assert_eq!(identity.selected(Some("work-orchestrator")).app_id, 1);
         assert_eq!(identity.selected(None).app_id, 1);
+    }
+
+    #[test]
+    fn review_operations_request_required_coreview_and_publication_permissions() {
+        let map = |op| permissions_map(op);
+        let observe = map(Operation::ReviewObserve);
+        assert_eq!(
+            observe.get("pull_requests").map(String::as_str),
+            Some("read")
+        );
+        assert_eq!(observe.get("issues").map(String::as_str), Some("write"));
+        assert_eq!(observe.get("contents").map(String::as_str), Some("read"));
+
+        let publish = map(Operation::ReviewPublish);
+        assert_eq!(
+            publish.get("pull_requests").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(publish.get("issues").map(String::as_str), Some("write"));
+        assert_eq!(publish.get("statuses").map(String::as_str), Some("write"));
+
+        let review = map(Operation::Review);
+        assert_eq!(review.get("contents").map(String::as_str), Some("read"));
+        assert_eq!(
+            review.get("pull_requests").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(review.get("issues").map(String::as_str), Some("write"));
+
+        let reply = map(Operation::ReviewReply);
+        assert_eq!(
+            reply.get("pull_requests").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(reply.get("issues").map(String::as_str), Some("write"));
+        assert_eq!(reply.len(), 2);
+
+        let read = map(Operation::ReviewRead);
+        assert_eq!(read.get("pull_requests").map(String::as_str), Some("read"));
+        assert_eq!(read.get("issues").map(String::as_str), Some("read"));
+        assert_eq!(read.get("contents").map(String::as_str), Some("read"));
+        assert_eq!(read.len(), 3);
     }
 }

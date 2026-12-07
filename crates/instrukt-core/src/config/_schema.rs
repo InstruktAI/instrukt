@@ -298,7 +298,10 @@ fn schema() -> Node {
         ),
         (
             "review",
-            map(vec![("automatic", Leaf(ProjectOnly, Shape::Bool))]),
+            map(vec![
+                ("automatic", Leaf(ProjectOnly, Shape::Bool)),
+                ("owner_approval", Leaf(ProjectOnly, Shape::Bool)),
+            ]),
         ),
         (
             "company_repository",
@@ -824,6 +827,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 Value::Sequence(vec![text(DEFAULT_DEPENDENCY_BRANCH_PREFIX)]),
             );
             insert_at(&mut root, &["review", "automatic"], Value::Bool(false));
+            insert_at(&mut root, &["review", "owner_approval"], Value::Bool(false));
         }
         // A company home's document is read alone, without defaults.
         LayerKind::Company => {}
@@ -1491,5 +1495,41 @@ runner: {{purge_finished_after: {window}}}
                 "ecma_pattern mismatch for {url:?}"
             );
         }
+    }
+
+    #[test]
+    fn review_owner_approval_is_project_only_boolean_in_validation_and_schema() {
+        let project_ok = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nreview:\n  owner_approval: true\n"
+        ));
+        assert!(check(&project_ok, LayerKind::Project).is_empty());
+        assert!(fits(
+            &editor_schema(),
+            &serde_json::to_value(&project_ok).unwrap()
+        ));
+
+        let project_bad = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nreview:\n  owner_approval: yes\n"
+        ));
+        assert_eq!(
+            judged(&check(&project_bad, LayerKind::Project)),
+            vec![("review.owner_approval", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &editor_schema(),
+            &serde_json::to_value(&project_bad).unwrap()
+        ));
+
+        let global_bad = yaml(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nreview:\n  owner_approval: true\n"
+        ));
+        assert_eq!(
+            judged(&check(&global_bad, LayerKind::Global)),
+            vec![("review.owner_approval", FindingKind::NotPermittedInLayer)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &serde_json::to_value(&global_bad).unwrap()
+        ));
     }
 }
