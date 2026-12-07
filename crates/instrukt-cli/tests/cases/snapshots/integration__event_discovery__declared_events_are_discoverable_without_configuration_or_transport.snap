@@ -23,7 +23,7 @@ runner.attention.input_waiting v1 — The session holding a todo's execution cla
   instrukt events schema runner.attention.input_waiting
 runner.attention.raised v1 — An agent raised a condition about active todos of the project it works in. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.raised
-runner.candidate_held v1 — The active integration candidate adds commits no review or exemption covers, and every session they name is answered: whose decisions it waits for. (subject: repository_ref, delivery: occurrence)
+runner.candidate_held v1 — The active integration candidate is held: either for uncovered commits whose named sessions are answered, or for commits held by a revised change request or unsatisfied pull-request owner gate. (subject: repository_ref, delivery: occurrence)
   instrukt events schema runner.candidate_held
 runner.ci_completed v1 — The integrate candidate CI completed, including a no-CI observation. (subject: commit, delivery: state)
   instrukt events schema runner.ci_completed
@@ -35,8 +35,12 @@ runner.proposal_approved v1 — An approved, admitted knowledge proposal of a co
   instrukt events schema runner.proposal_approved
 runner.review_decision_needed v1 — A held integration candidate has an uncovered commit whose authoring session can decide whether it owes review. (subject: commit, delivery: occurrence)
   instrukt events schema runner.review_decision_needed
+runner.review_input_received v1 — Admitted pull-request co-review input reached a pull request whose target reviewer session is held by the runtime. (subject: pull_request, delivery: occurrence)
+  instrukt events schema runner.review_input_received
 runner.review_needed v1 — A commit is owed an independent review: the current head of an eligible pull request, or an integration candidate. (subject: any reference, delivery: state)
   instrukt events schema runner.review_needed
+runner.review_successor_needed v1 — Admitted pull-request co-review input reached a reviewed pull request whose recording reviewer session is no longer held by the runtime. (subject: pull_request, delivery: occurrence)
+  instrukt events schema runner.review_successor_needed
 runner.upstream_changed v1 — A watched upstream ref changed. (subject: repository_ref, delivery: state)
   instrukt events schema runner.upstream_changed
 runner.worktree_submitted v1 — A clean, non-canonical ad-hoc linked worktree head was submitted for integration. (subject: repository_ref, delivery: state)

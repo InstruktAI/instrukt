@@ -230,6 +230,9 @@ impl<'w> ReflectionSession<'w> {
         if pulls.is_empty() {
             return Vec::new();
         }
+        let Ok(project_bot) = self.session.work.github.project_bot() else {
+            return Vec::new();
+        };
         let Ok(reviewer_bot) = self
             .session
             .work
@@ -259,6 +262,7 @@ impl<'w> ReflectionSession<'w> {
                 home: self.session.home(),
                 project: &self.session.project.slug,
                 gh,
+                project_bot: &project_bot,
                 reviewer_bot: &reviewer_bot,
                 reviewer_slug: &reviewer_slug,
                 configured_app_logins: &configured_app_logins,
