@@ -136,6 +136,21 @@ mod tests {
     use super::{SigningSecrets, WebhookProtocol, WebhookSource, decode, verify};
 
     #[test]
+    fn unrelated_digest_is_refused_during_key_rotation() {
+        let keys = SigningSecrets {
+            current: "current-test-key".into(),
+            previous: Some("previous-test-key".into()),
+        };
+        let unrelated_digest = hex::encode([0; 32]);
+        assert!(!verify(
+            b"{}",
+            Some(&unrelated_digest),
+            &keys,
+            WebhookProtocol::HmacSha256
+        ));
+    }
+
+    #[test]
     fn generic_verification_requires_a_decodable_digest() {
         let keys = SigningSecrets {
             current: "current-test-key".into(),
