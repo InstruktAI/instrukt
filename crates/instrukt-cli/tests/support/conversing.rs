@@ -799,3 +799,129 @@ pub struct Conversations {
     pub connectors: Vec<ConnectorStatus>,
     pub conversations: Vec<ConversationStatus>,
 }
+
+/// Applies `settings` to the global configuration layer through the
+/// configuration verbs.
+pub fn patch_global(env: &TestEnv, settings: &str) {
+    let here = env.path("");
+    let revision = env
+        .run(&here, ["config", "get", "--global", "--revision"])
+        .success();
+    let revision = String::from_utf8(revision.get_output().stdout.clone()).unwrap();
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            revision.trim(),
+            "--yaml",
+            settings,
+        ],
+    )
+    .success();
+}
+
+/// One captured HTTP request seen by [`TranscriptionStub`].
+#[derive(Debug, Clone)]
+pub struct TranscriptionRequest {
+    pub path: String,
+    pub authorization: Option<String>,
+    pub body: Vec<u8>,
+}
+
+struct StubReply {
+    status: u16,
+    content_type: &'static str,
+    body: Vec<u8>,
+}
+
+/// Programmable loopback OpenAI-compatible audio transcription endpoint for
+/// real-binary integration scenarios.
+pub struct TranscriptionStub {
+    base_url: String,
+    replies: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<StubReply>>>,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<TranscriptionRequest>>>,
+    server: std::sync::Arc<tiny_http::Server>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TranscriptionStub {
+    pub fn start() -> Self {
+        let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let base_url = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+        let replies = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_bg = std::sync::Arc::clone(&server);
+        let replies_bg = std::sync::Arc::clone(&replies);
+        let requests_bg = std::sync::Arc::clone(&requests);
+        let handle = std::thread::spawn(move || {
+            for mut req in server_bg.incoming_requests() {
+                let mut body = Vec::new();
+                let _ = req.as_reader().read_to_end(&mut body);
+                let authorization = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization"))
+                    .map(|h| h.value.as_str().to_owned());
+                requests_bg.lock().unwrap().push(TranscriptionRequest {
+                    path: req.url().to_owned(),
+                    authorization,
+                    body,
+                });
+                let reply = replies_bg.lock().unwrap().pop_front().unwrap_or(StubReply {
+                    status: 500,
+                    content_type: "text/plain",
+                    body: b"unexpected transcription request".to_vec(),
+                });
+                let response = tiny_http::Response::from_data(reply.body)
+                    .with_status_code(reply.status)
+                    .with_header(
+                        tiny_http::Header::from_bytes("Content-Type", reply.content_type).unwrap(),
+                    );
+                let _ = req.respond(response);
+            }
+        });
+        Self {
+            base_url,
+            replies,
+            requests,
+            server,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn push_ok_transcript(&self, text: &str) {
+        self.push_json(200, &serde_json::json!({"text": text}).to_string());
+    }
+
+    pub fn push_json(&self, status: u16, body: &str) {
+        self.replies.lock().unwrap().push_back(StubReply {
+            status,
+            content_type: "application/json",
+            body: body.as_bytes().to_vec(),
+        });
+    }
+
+    pub fn requests(&self) -> Vec<TranscriptionRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+}
+
+impl Drop for TranscriptionStub {
+    fn drop(&mut self) {
+        self.server.unblock();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
