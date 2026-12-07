@@ -95,9 +95,6 @@
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
     },
-    "project/instrukt/spec/feature/runner/work-dispatch": {
-      "UC-RD2": 2
-    },
     "project/instrukt/spec/feature/work/approvals": {
       "UC-AP3": 2
     },
