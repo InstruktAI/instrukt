@@ -883,7 +883,7 @@ outside author's work is not reviewed.
 | Author kind | Who decides review | The review | A revised head | Where the verdict reaches | The human gate |
 | --- | --- | --- | --- | --- | --- |
 | Todo (a session of ours in a todo's lifecycle) | The lifecycle: every delivery is build-reviewed, and each commit carries its author's choice from the commit (`project/instrukt/spec/feature/repository/attributed-commit`) | Build review of the finalized head (`project/instrukt/spec/feature/workflow/delivery-cycle`) | The lifecycle's fix and re-review loop (`sdlc/procedure/lifecycle/fix-review-findings`) | The todo's record, reflected on its pull request (`project/instrukt/spec/feature/work/github-record`); the finalized head's approval covers it in the candidate | The approval gates the workflow configures |
-| One-off worktree (a session of ours outside a todo) | Its author, per commit, when committing: it asks for a requested review of a head that contains the commit, or records the exemption with its basis | A standing `commit-reviewer` answering `runner.review_requested` (`project/instrukt/spec/feature/runner/requested-review`) | A re-review naming `--prior-report` or a dispute routes through `runner.review_requested` to the earlier verdict's continuing standing reviewer responsibility across branch changes (falling back to a fresh reviewer on re-review if archived or unavailable, and failing closed on dispute) | Work's head verdict in `state/instrukt.db` (`project/instrukt/spec/feature/work/github-apps`) and `runner.review_recorded` delivered via NATS to the session that asked (`project/instrukt/spec/feature/runner/requested-review`) | None of its own |
+| One-off worktree (a session of ours outside a todo) | Its author, per commit, when committing: it delegates an independent `commit-reviewer` child sub-thread for a head that contains the commit, or records the exemption with its basis (`general/procedure/repository-authoring`) | A natively delegated `commit-reviewer` child sub-thread with shared workspace isolation running `sdlc/procedure/lifecycle/work/review-commits` | The authoring session continues the same child reviewer with coordinates only (falling back to a fresh `commit-reviewer` child on re-review only if the prior child is unavailable) | Work's head verdict in `state/instrukt.db` (`project/instrukt/spec/feature/work/github-apps`) and native runtime completion delivery to the delegating session | None of its own |
 | Trusted pull request no session of ours authored | instrukt: the runner asks for every eligible head (`project/instrukt/spec/feature/runner/pull-request-review`) | A standing reviewer answering `runner.review_needed` | A new push is a new head, reviewed in its own right | The reviewer bot's pull-request review and commit status (`project/instrukt/spec/feature/work/github-apps`) | Branch protection requiring the review status, the repository owner's act |
 | Outside pull request | Nobody: it is not reviewed (`project/instrukt/spec/feature/runner/pull-request-review`, Which heads are reviewed) | None | None | None | None |
 | Integration gate (the candidate) | The record: each commit the candidate adds is covered by its evidence or goes back to its author to decide; instrukt decides only for commits no author of ours can decide (`project/instrukt/spec/feature/workflow/integration-gate`) | A review of the exact candidate, asked only when no uncovered commit has an author of ours who can decide | A changed candidate is a new commit, derived afresh | The derived approval, or the candidate's own verdict, as its review status (`project/instrukt/spec/feature/work/github-apps`) | Branch protection's required checks and review status |
@@ -978,11 +978,11 @@ the evidence that stands in `state/instrukt.db`, through `instrukt review
 export` and `instrukt review import`. A computer that serves without an import
 recognises, among the verdicts the reviewer bot published for a head, the one
 decided last from conditional GitHub reads and brings lagging destinations up
-to it. Observation rides the tick's existing conditional GitHub pass, requests
-and recorded verdicts travel through the runner's NATS JetStream event spine
-(`runner.review_needed`, `runner.review_requested`, `runner.review_recorded`,
-`runner.review_decision_needed`, `runner.candidate_held`), and the gate adds no
-separate store, webhook, queue or process.
+to it. Observation rides the tick's existing conditional GitHub pass, automatic
+review requests and held-candidate notices travel through the runner's NATS
+JetStream event spine (`runner.review_needed`, `runner.review_decision_needed`,
+`runner.candidate_held`), and the gate adds no separate store, webhook, queue or
+process.
 
 A held candidate adds no store or attempt table either: each uncovered commit's
 authoring session receives `runner.review_decision_needed` (deduplicated once
