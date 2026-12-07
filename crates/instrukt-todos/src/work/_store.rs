@@ -91,6 +91,9 @@ pub(crate) struct ReflectionState {
     pub publication_outstanding: Option<String>,
     /// Requests GitHub refused as invalid, at most one per reflected target.
     pub refusals: Vec<KeptRefusal>,
+    /// Whether the last accepted issue update reflected an active
+    /// irreversibility sign-off wait (`state-database`, `reflections.sign_off_reflected`).
+    pub sign_off_reflected: bool,
 }
 
 /// A request GitHub refused as invalid, kept for its reflected target
@@ -1300,7 +1303,8 @@ pub(crate) fn merge_reflection(
         publication_outstanding,
         refusals,
         pull_closed,
-        failure
+        failure,
+        sign_off_reflected
     );
     if !live.record.same_as(&loaded.record) {
         to.pending = true;
@@ -1560,6 +1564,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
                     match gate {
                         crate::evidence::ApprovalGate::Prd => "prd",
                         crate::evidence::ApprovalGate::Task => "task",
+                        crate::evidence::ApprovalGate::Irreversibility => "irreversibility",
                     }
                 }
                 _ => unreachable!(),
@@ -1632,9 +1637,9 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         "INSERT OR REPLACE INTO reflections (todo_id, issue_number, remote_revision, pending,
             failure, pull_number, issue_id, etag, pull_outstanding, reviews, pull_closed, board,
             board_item, board_status, board_failure, events_page, events_last,
-            published_head, publication_outstanding, refusals)
+            published_head, publication_outstanding, refusals, sign_off_reflected)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20)",
+            ?18, ?19, ?20, ?21)",
         params![
             id,
             f.issue.map(|i| i.number),
@@ -1656,6 +1661,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             f.published_head.as_ref().map(CommitSha::as_str),
             f.publication_outstanding,
             json_of(&f.refusals)?,
+            f.sign_off_reflected,
         ],
     )
     .map_err(&sql)?;
@@ -2160,7 +2166,7 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
             "SELECT issue_number, remote_revision, pending, failure, pull_number, issue_id, etag,
                 pull_outstanding, reviews, pull_closed, board, board_item, board_status,
                 board_failure, events_page, events_last, published_head,
-                publication_outstanding, refusals
+                publication_outstanding, refusals, sign_off_reflected
              FROM reflections WHERE todo_id = ?1",
             params![id],
             |row| {
@@ -2189,6 +2195,7 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
                         published_head: None,
                         publication_outstanding: row.get(17)?,
                         refusals: Vec::new(),
+                        sign_off_reflected: row.get(19)?,
                     },
                     row.get(8)?,
                     row.get(18)?,
@@ -2599,6 +2606,7 @@ mod tests {
                     "https://github.com/acme/demo/issues/9#issuecomment-777".into(),
                 ),
                 writers: Some(vec!["alice".into()]),
+                source_action: None,
             },
             at: Timestamp::from_second(1_800_000_000).unwrap(),
             actor: Actor::GitHub {
@@ -2736,5 +2744,45 @@ mod tests {
             0,
             "Store::delete_if must prune mentions:<todo_id>:% rows in request_validators"
         );
+    }
+
+    #[test]
+    fn merge_reflection_preserves_sign_off_reflected_updates() {
+        let base = LocalItem {
+            record: TodoRecord {
+                schema: super::super::_model::SCHEMA,
+                id: TodoId::parse(&"33".repeat(16)).unwrap(),
+                project: ProjectSlug::parse("demo").unwrap(),
+                slug: TodoSlug::parse("v51-item").unwrap(),
+                prior_slugs: Vec::new(),
+                kind: TodoKind::Feature,
+                status: TodoStatus::Active,
+                created: jiff::Timestamp::UNIX_EPOCH,
+                created_by: Actor::Person { name: "dev".into() },
+                human_involved: None,
+                revision: 1,
+                sequence: 1,
+                artifacts: Vec::new(),
+                stamps: Vec::new(),
+                claim: None,
+                bindings: Vec::new(),
+                hold: None,
+                hold_history: Vec::new(),
+                label_actions: Vec::new(),
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: CatchUp::Skip,
+                agent: None,
+                branch: None,
+                delivery: None,
+                removal: None,
+            },
+            reflection: ReflectionState::default(),
+        };
+        let mut reflected = base.clone();
+        reflected.reflection.sign_off_reflected = true;
+        let merged = merge_reflection(&base, &base, &reflected);
+        assert!(merged.reflection.sign_off_reflected);
     }
 }

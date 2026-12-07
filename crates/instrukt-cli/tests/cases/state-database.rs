@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 51);
+    assert_eq!(current, 52);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,13 +359,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 through v49, v50, and v51: a pre-v49
+    // Golden forward migration from v48 through v49, v50, v51, and v52: a pre-v49
     // reader refuses with `instrukt install`, and the upgrade boundary runs the
-    // full chain through schema v51 (also dropping retired conversation tables).
+    // full chain through schema v52 (also dropping retired conversation tables).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS conversation_turns;
+        "ALTER TABLE reflections DROP COLUMN sign_off_reflected;
+         DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
          CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
@@ -403,7 +404,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        51
+        52
     );
     assert_eq!(
         db.query_row(
@@ -511,7 +512,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS conversation_turns;
+        "ALTER TABLE reflections DROP COLUMN sign_off_reflected;
+         DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
          CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
@@ -563,7 +565,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        51
+        52
     );
     for retired in [
         "conversation_messages",
@@ -967,4 +969,118 @@ fn observe_lock(file: &std::path::Path) -> String {
     };
     fcntl(&database, FcntlArg::F_GETLK(&mut lock)).unwrap();
     format!("{} {}", lock.l_type, lock.l_pid)
+}
+
+#[test]
+fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_reflected() {
+    let project = support::Project::new();
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    let db_path = home.state_db_file();
+    if db_path.exists() {
+        std::fs::remove_file(&db_path).unwrap();
+    }
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch(include_str!(
+        "../../../instrukt-core/src/state_db/schema-v45.sql"
+    ))
+    .unwrap();
+    conn.execute_batch(
+        "DROP TABLE company_issuers;
+         DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+         DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+         CREATE TABLE worktree_submissions (
+             project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+             branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+             PRIMARY KEY (project, worktree)
+         );
+         ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
+         DROP INDEX IF EXISTS stamps_decision_source;
+         ALTER TABLE stamps DROP COLUMN source_comment;
+         CREATE UNIQUE INDEX stamps_decision_source_key
+            ON stamps (todo_id, source_comment_key)
+          WHERE source_comment_key IS NOT NULL;
+         DROP TABLE inbound_commands;
+         ALTER TABLE reflections DROP COLUMN comments_since;
+         ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
+         CREATE TABLE github_mention_cursors (
+             todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
+             scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
+             last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+             PRIMARY KEY (todo_id, scope_key)
+         );
+         DROP TABLE review_asks;
+         ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
+         DROP TABLE conversation_messages;
+         DROP TABLE conversation_context_receipts;
+         DROP TABLE conversation_answers;
+         DROP TABLE conversation_refusals;
+         DROP TABLE conversation_missed_identities;
+         DROP TABLE connector_read_back_seed;
+         DROP TABLE conversation_relay;
+         INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+         VALUES ('33333333333333333333333333333333', 'demo', 'v51-item', 'feature', 'active',
+                 '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
+         INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment_key)
+         VALUES ('33333333333333333333333333333333', 1, 'approval', '2026-12-01T00:01:00Z',
+                 '{\"github\":\"alice\"}', 'outside_session',
+                 '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:bbb\",\"carried_from\":null,\"decision_words\":\"approved\",\"source_comment_url\":\"https://github.com/acme/demo/issues/4#issuecomment-1\",\"writers\":[\"alice\"]}',
+                 'issue-comment:1');
+         INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed)
+         VALUES ('33333333333333333333333333333333', 4, 400, 0, 0);
+         PRAGMA user_version = 51;",
+    )
+    .unwrap();
+    drop(conn);
+
+    // Unmigrated v51 database is refused until `instrukt install` migrates it to v52.
+    project.todo(["show", "v51-item"]).failure();
+    project.env.upgrade().success();
+
+    // After upgrade, real binary loads the strict Approval record cleanly.
+    insta::assert_snapshot!(project.ok(["show", "v51-item"]), @"
+    v51-item · feature · active
+    identity: 33333333333333333333333333333333
+    record status: active
+    created: 2026-12-01T00:00:00Z by dev
+    revision: 1
+    reflection: reflected to GitHub
+    issue: #4
+    claim: not held
+    hold: none
+    artifacts:
+      none
+    stamps:
+      #1 2026-12-01T00:01:00Z prd approved by a human — sha256:bbb, source https://github.com/acme/demo/issues/4#issuecomment-1, writers alice — words: approved — by @alice (issue-comment:1)
+    ");
+
+    let db = Connection::open(&db_path).unwrap();
+    let version: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+        .unwrap();
+    assert_eq!(version, 52);
+    let evidence_json: String = db
+        .query_row(
+            "SELECT evidence FROM stamps WHERE todo_id = '33333333333333333333333333333333' AND sequence = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let evidence: serde_json::Value = serde_json::from_str(&evidence_json).unwrap();
+    assert!(
+        evidence
+            .as_object()
+            .unwrap()
+            .get("source_action")
+            .is_some_and(serde_json::Value::is_null),
+        "v52 migration must backfill explicit null source_action on existing approval stamps"
+    );
+    let sign_off_reflected: i64 = db
+        .query_row(
+            "SELECT sign_off_reflected FROM reflections WHERE todo_id = '33333333333333333333333333333333'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sign_off_reflected, 0);
 }

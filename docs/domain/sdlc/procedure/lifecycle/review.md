@@ -250,6 +250,8 @@ that downstream live verification has not run yet.
   unverified user-facing requirement observed by no party other than its author
   is a finding.
 
+**Irreversibility verification (repository todos).** Verify that any one-way-door crossing in the reviewed artifact or diff matches the todo's recorded irreversibility classification (`general/principle/intelligence-boundaries`) and carries adequate mitigation and rollback/recovery safeguards (`general/policy/leadership`). When a review uncovers an unclassified one-way door — including after build has started — or refutes an existing classification, record or revise the irreversibility classification and evidence directly through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) without editing source or preparation artifacts; classifying a todo irreversible after build starts engages the opt-in sign-off gate before hand-off (`general/principle/trust-and-guardrails`).
+
 ### 3. Preserve reviewer separation
 
 Reviewers evaluate; they do not author fixes. A reviewer does not edit source,

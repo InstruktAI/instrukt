@@ -29,9 +29,11 @@ record distinguishes reflection still pending from reflection GitHub
 confirmed; local success does not claim remote completion. Nothing read from
 GitHub replaces the record or any part of it. What instrukt takes from GitHub
 are the comments people address to the todo's orchestrator (Comments addressed
-to instrukt) and the `on-hold` label (GitHub hold label and output labels); a
-decision the orchestrator records from an addressed comment, and a hold, are
-each applied to the record as their own change.
+to instrukt), the `on-hold` hold label, and project-owner removal of the
+`needs-sign-off` sign-off label (GitHub hold label and output labels); a
+decision the orchestrator records from an addressed comment, a hold, and an
+owner's `needs-sign-off` removal are each applied to the record as their own
+change.
 
 GitHub is required, rather than a selectable surface: it is where the people
 working on a todo find it, discuss it and decide on it.
@@ -44,8 +46,9 @@ fetches, and no command has a `--refresh` flag.
 On each runner tick, each computer reads, with per-surface conditional requests,
 the reflected issues — and, where a reflected pull request exists, the reflected
 pull requests — of the todos and structural holders in its record that are
-neither delivered nor withdrawn, so that `on-hold` label changes and comments
-addressing the todo's orchestrator reach the todo whether or not it is claimed.
+neither delivered nor withdrawn, so that `on-hold` and `needs-sign-off` label
+changes and comments addressing the todo's orchestrator reach the todo whether
+or not it is claimed.
 
 Conditional observation targets each observable GitHub surface directly so edits
 to existing comments or review bodies are never hidden behind a parent
@@ -246,12 +249,16 @@ sorting on existing views; developers can change it in GitHub's view settings.
 The owned single-select `Needs you` field has exactly one option: `Yes`, red,
 with description `Waiting on a person; instrukt will not move it.` An item has
 this option when its record status is held, or a current approval gate waits
-for a human. A PRD reaches that
+for a human (including an irreversibility sign-off wait once preparation is
+ready for build or after post-build-start classification). A PRD reaches that
 moment only after its current independent review approves its current target
 and report; drafting, revision and review work remain unmarked. Evidence or
 review invalidation returns the work to agents and clears the marker unless
 another person wait remains. Satisfying the gate or releasing the hold clears
-the marker when no other human wait remains. The marker
+the marker when no other human wait remains. When the effective
+`workflow.irreversible_sign_off` setting changes for a classified todo so its
+`Needs you` state changes, reflection flushes both the board card and the
+issue's body and labels together on the next tick. The marker
 is output, never an inbound command or a workflow fact.
 
 The board is a display of the records: instrukt does not read back or write
@@ -553,12 +560,54 @@ and leaves the record unchanged for that action; while any inbound label action
 remains unverified or unread, reflection withholds restoring `on-hold` so an
 unverified collaborator edit is not overwritten before verification retries.
 
+`needs-sign-off` is the dedicated owner-only bidirectional sign-off label,
+independent of `on-hold`. Reflection applies `needs-sign-off` on the todo's
+issue (alongside `Needs you: Yes` on the board and the current preparation
+digest prefix in the issue body) whenever the todo is actively waiting on human
+irreversibility sign-off (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`),
+and removes `needs-sign-off` once the wait ends (sign-off recorded,
+classification cleared, `workflow.irreversible_sign_off` disabled, or
+preparation invalidated back to agents). Removing `needs-sign-off` on GitHub is
+admitted as a comment-less `Human action on GitHub` irreversibility sign-off
+only when every condition holds:
+
+- the acting GitHub login is a non-bot project owner (repository admin or listed
+  in `github.approvers`, with repository write access) verified through the
+  shared owner check;
+- the action is not authored by instrukt's own configured GitHub App bots
+  (matched by verified bot identity);
+- the todo is currently waiting on human irreversibility sign-off; and
+- every current preparation artifact version on the todo has been reflected to
+  GitHub (`remote` present), proving the owner acted on reflected preparation
+  evidence rather than unreflected local edits.
+
+An admitted removal commits the `approval` stamp (`gate: irreversibility`,
+binding the current preparation digest, `Actor::GitHub { login }`, `source_action`
+retaining the issue number, GitHub action identity, label and event,
+`source_comment_key: NULL`, no words, and no `approval_attention` row) together
+with its `accepted` entry in `github_label_actions` in one transaction under
+`state/writer.lock`. When `runner.autostart.work` is disabled for the todo's
+kind and the signed-off todo is ready for build (not yet in active build or
+previously build-entry released), the same transaction places the automatic
+build-entry hold (`on-hold` + `work_gate_held`, keeping `Needs you: Yes` set
+while removing `needs-sign-off`); otherwise the same tick's pickup proceeds
+immediately. A removal
+by a non-owner collaborator, a bot, or while the todo is not waiting on
+reflected preparation records an `ignored` entry in `github_label_actions`,
+records no sign-off, and triggers immediate restoration of `needs-sign-off`
+during the same pass's flush while the todo still waits. Manually adding
+`needs-sign-off` on GitHub records no workflow fact and reflection restores the
+expected output labels. While any inbound `on-hold` or `needs-sign-off` action
+remains unverified or unread due to a transient failure, reflection defers
+overwriting both bidirectional labels and holds `events_page`, `events_last`,
+and `reflections.etag` for retry.
+
 Every other label instrukt writes is output only. Reflection restores those
-labels (and unauthorized `on-hold` edits once verified) from record status and
-never reads a collaborator's edit to those labels as work state. Labels outside
-instrukt's output set remain collaborator-owned. Board lanes and `Record status`
-reflection retain the existing contract; moving a card changes no work fact.
-Hold semantics belong to
+labels (and unauthorized `on-hold` or `needs-sign-off` edits once verified)
+from record state and never reads a collaborator's edit to those labels as work
+state. Labels outside instrukt's output set remain collaborator-owned. Board
+lanes and `Record status` reflection retain the existing contract; moving a
+card changes no work fact. Hold semantics belong to
 `project/instrukt/spec/feature/work/dependencies-and-holds`.
 
 Reflection retains unfinished work across retries. Rate limiting defers

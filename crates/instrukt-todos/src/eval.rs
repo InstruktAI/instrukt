@@ -852,6 +852,7 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             },
             "f1",
             None,

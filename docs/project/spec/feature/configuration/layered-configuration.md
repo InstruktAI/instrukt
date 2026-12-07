@@ -311,6 +311,20 @@ layer or company home never decides or overrides a machine's release channel
   advertisement
   (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`).
 
+### Irreversible work sign-off
+
+`workflow.irreversible_sign_off` is a boolean permitted in both the global and
+project layers (`Rule::Both`, `Shape::Bool`). Its machine-global default is
+`false` (off). The project layer omits it by default so a project inherits the
+machine default unless it explicitly overrides the setting in `instrukt.yaml`.
+When effectively `true`, active non-task todos classified as irreversible must
+receive a current human irreversibility sign-off before entering build or
+finalization (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`).
+Configuration exposes the effective boolean through
+`Configuration::workflow_irreversible_sign_off`. Older global and project
+documents without this key convert forward losslessly without modifying
+unrelated settings, and the generated editor schema declares the key.
+
 ### Layer rules
 
 | Key | Layer | Meaning owned by |
@@ -347,6 +361,7 @@ layer or company home never decides or overrides a machine's release channel
 | `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
+| `workflow.irreversible_sign_off` (boolean; global default `false`; project overrides) | both; the project overrides | workflow (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`) |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
@@ -830,6 +845,7 @@ And the configuration is unchanged
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
 | `blueprint.engine` | shipped adapter name (either layer) or command string (global layer only; in the project layer a finding, ignored like project-layer `runner.runtime`) | the shipped adapter |
+| `workflow.irreversible_sign_off` | boolean (`true` or `false`) | global: `false`; project: absent (inherits global; explicit project value overrides global). |
 | `schema_version` | schema version number written by init | current schema version; the first is `1`. |
 
 ### UC-CL5: Configure external state in its owning source

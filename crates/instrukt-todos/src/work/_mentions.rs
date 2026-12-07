@@ -372,10 +372,9 @@ pub fn classify_writers(
     }
     let owners_only = writers.iter().all(|w| {
         let lower = w.login.to_ascii_lowercase();
-        roles.get(&lower).is_some_and(|r| r.permission.is_admin())
-            || configured_approvers
-                .iter()
-                .any(|approver| approver.eq_ignore_ascii_case(&w.login))
+        roles.get(&lower).is_some_and(|r| {
+            super::_github_surfaces::is_project_owner(r, &w.login, configured_approvers)
+        })
     });
     WriterClass::TrustedCollaborator { owners_only }
 }

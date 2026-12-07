@@ -180,6 +180,16 @@ pub mod artifact_names {
     pub const VERIFICATION_FINDINGS: &str = "verification-findings";
 }
 
+/// The ordered set of intent and preparation artifacts whose latest versions
+/// define a todo's current preparation (`stamps`, "Preparation digest").
+pub const PREPARATION_ARTIFACTS: [&str; 5] = [
+    artifact_names::INPUT,
+    artifact_names::PRD,
+    artifact_names::DIAGNOSIS,
+    artifact_names::ARCHITECTURE,
+    artifact_names::IMPLEMENTATION_PLAN,
+];
+
 /// A content digest of one artifact version. Its text form is work's to
 /// define; the provider compares digests for equality and renders them as
 /// fact values.
@@ -398,12 +408,24 @@ pub enum BuildVerdict {
     ChangesRequested,
 }
 
-/// What an approval authorizes (`--prd-approved`, `--task-approved`).
+/// What an approval authorizes (`--prd-approved`, `--task-approved`,
+/// `--irreversible-sign-off`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalGate {
     Prd,
     Task,
+    Irreversibility,
+}
+
+/// The GitHub label action that recorded a comment-less one-click sign-off
+/// (`project/instrukt/spec/feature/work/approvals`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubActionSource {
+    pub issue: u64,
+    pub action_id: u64,
+    pub label: String,
+    pub event: String,
 }
 
 /// Who approved: a human (`--by human`). `Peer` is read from approvals
@@ -495,7 +517,8 @@ pub enum StampFact {
         target: CommitSha,
         report: ContentDigest,
     },
-    /// `--prd-approved` / `--task-approved --by human` or `--github-comment`.
+    /// `--prd-approved` / `--task-approved` / `--irreversible-sign-off`
+    /// (`--by human`, `--github-comment`, or owner removal of `needs-sign-off`).
     /// A carried approval retains its earlier source in the envelope and names
     /// the target it was carried from.
     Approval {
@@ -512,6 +535,8 @@ pub enum StampFact {
         source_comment_url: Option<String>,
         /// Full writer set (author + editors) verified on the GitHub comment.
         writers: Option<Vec<String>>,
+        /// GitHub label action identity for a comment-less one-click sign-off.
+        source_action: Option<GitHubActionSource>,
     },
     /// `--intent-checked [--conversation <runtime:id>]`: the `input` version
     /// checked, with an explicitly observed originating conversation when given.
@@ -622,6 +647,75 @@ pub enum StampFact {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<ContentDigest>,
     },
+    /// `--irreversible <true|false> --reason <text>`: per-todo irreversibility
+    /// classification recorded by preparation or review lanes (`stamps`,
+    /// "Stamp forms").
+    Irreversibility { irreversible: bool, reason: String },
+    /// Internal stamp recorded idempotently when `--build-started` refuses a
+    /// plan-less fast-tracked todo for missing irreversibility sign-off,
+    /// marking it as waiting for human sign-off on `target` (`stamps`,
+    /// "Automatic build-entry gate stamps").
+    IrreversibilityWait { target: ContentDigest },
+}
+
+/// Canonical digest over the latest version of every present preparation
+/// artifact in fixed order [`PREPARATION_ARTIFACTS`]; `None` when zero
+/// preparation artifacts exist (`stamps`, "Preparation digest").
+pub fn preparation_digest(artifacts: &[ArtifactHistory]) -> Option<ContentDigest> {
+    let mut joined = String::new();
+    for name in PREPARATION_ARTIFACTS {
+        if let Some(version) = artifacts
+            .iter()
+            .find(|artifact| artifact.name.as_str() == name)
+            .and_then(|artifact| artifact.versions.last())
+        {
+            joined.push_str(name);
+            joined.push('=');
+            joined.push_str(version.digest.as_str());
+            joined.push('\n');
+        }
+    }
+    (!joined.is_empty()).then(|| ContentDigest::of(&joined))
+}
+
+/// Maximum record sequence across the latest versions of
+/// [`PREPARATION_ARTIFACTS`], or `0` when none exist.
+pub fn latest_preparation_artifact_seq(artifacts: &[ArtifactHistory]) -> u64 {
+    artifacts
+        .iter()
+        .filter(|artifact| PREPARATION_ARTIFACTS.contains(&artifact.name.as_str()))
+        .filter_map(|artifact| artifact.versions.last().map(|version| version.sequence))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The latest recorded irreversibility classification stamp, if any.
+pub fn latest_irreversibility(stamps: &[StampRecord]) -> Option<(&StampRecord, bool, &str)> {
+    stamps.iter().rev().find_map(|stamp| match &stamp.fact {
+        StampFact::Irreversibility {
+            irreversible,
+            reason,
+        } => Some((stamp, *irreversible, reason.as_str())),
+        _ => None,
+    })
+}
+
+/// Whether a current `IrreversibilityWait` stamp binds the todo's current
+/// preparation digest and strictly follows its latest preparation artifact
+/// version.
+pub fn current_irreversibility_wait(stamps: &[StampRecord], artifacts: &[ArtifactHistory]) -> bool {
+    let Some(prep_digest) = preparation_digest(artifacts) else {
+        return false;
+    };
+    let latest_prep_seq = latest_preparation_artifact_seq(artifacts);
+    stamps
+        .iter()
+        .rev()
+        .find_map(|stamp| match &stamp.fact {
+            StampFact::IrreversibilityWait { target } => Some((stamp.sequence, target)),
+            _ => None,
+        })
+        .is_some_and(|(seq, target)| *target == prep_digest && seq > latest_prep_seq)
 }
 
 /// Latest stamp sequence invalidating `plan_review` (and any standing build
@@ -675,21 +769,7 @@ pub fn in_active_build(stamps: &[StampRecord], artifacts: &[ArtifactHistory]) ->
     else {
         return false;
     };
-    let latest_prep_artifact = artifacts
-        .iter()
-        .filter(|artifact| {
-            matches!(
-                artifact.name.as_str(),
-                artifact_names::INPUT
-                    | artifact_names::PRD
-                    | artifact_names::DIAGNOSIS
-                    | artifact_names::ARCHITECTURE
-                    | artifact_names::IMPLEMENTATION_PLAN
-            )
-        })
-        .filter_map(|artifact| artifact.versions.last().map(|v| v.sequence))
-        .max()
-        .unwrap_or(0);
+    let latest_prep_artifact = latest_preparation_artifact_seq(artifacts);
     let latest_prep_stamp = stamps
         .iter()
         .filter(|stamp| {
@@ -957,6 +1037,143 @@ mod tests {
         };
         let released = StampFact::WorkGateReleased { plan: None };
         for fact in [held, released] {
+            let wire = serde_json::to_value(&fact).unwrap();
+            assert_eq!(serde_json::from_value::<StampFact>(wire).unwrap(), fact);
+        }
+    }
+
+    #[test]
+    fn preparation_digest_is_order_independent_and_ignores_build_lane_artifacts() {
+        assert_eq!(preparation_digest(&[]), None);
+        let input = test_artifact(artifact_names::INPUT, "intent v1", 1);
+        let prd = test_artifact(artifact_names::PRD, "prd v1", 2);
+        let arch = test_artifact(artifact_names::ARCHITECTURE, "arch v1", 3);
+        let plan = test_artifact(artifact_names::IMPLEMENTATION_PLAN, "plan v1", 4);
+
+        let forward = preparation_digest(&[input.clone(), prd.clone(), arch.clone(), plan.clone()])
+            .expect("digest");
+        let reversed =
+            preparation_digest(&[plan.clone(), arch.clone(), prd.clone(), input.clone()])
+                .expect("digest");
+        assert_eq!(forward, reversed);
+
+        // Build-lane artifacts leave preparation_digest unchanged.
+        let with_build_artifacts = preparation_digest(&[
+            input.clone(),
+            prd.clone(),
+            arch.clone(),
+            plan.clone(),
+            test_artifact(artifact_names::REVIEW_FINDINGS, "findings", 5),
+            test_artifact(artifact_names::VERIFICATION_FINDINGS, "verify", 6),
+            test_artifact(artifact_names::DEFERRALS, "defer", 7),
+            test_artifact(artifact_names::LOG, "log entry", 8),
+        ])
+        .expect("digest");
+        assert_eq!(with_build_artifacts, forward);
+
+        // Changing any preparation artifact changes preparation_digest.
+        let revised_plan = test_artifact(artifact_names::IMPLEMENTATION_PLAN, "plan v2", 9);
+        let after_change = preparation_digest(&[input, prd, arch, revised_plan]).expect("digest");
+        assert_ne!(after_change, forward);
+    }
+
+    #[test]
+    fn current_irreversibility_wait_invalidates_even_when_content_reverts_to_v1() {
+        let mut input = test_artifact(artifact_names::INPUT, "intent v1", 1);
+        let prep_v1 = preparation_digest(std::slice::from_ref(&input)).unwrap();
+        let stamps = vec![test_stamp(
+            StampFact::IrreversibilityWait {
+                target: prep_v1.clone(),
+            },
+            2,
+        )];
+        assert!(current_irreversibility_wait(
+            &stamps,
+            std::slice::from_ref(&input)
+        ));
+
+        // Revise to v2 (sequence 3): digest no longer matches.
+        input.versions.push(ArtifactVersion {
+            digest: ContentDigest::of("intent v2"),
+            writer: Actor::Person { name: "dev".into() },
+            created: Timestamp::from_second(1_800_000_003).unwrap(),
+            derived_from: Vec::new(),
+            sequence: 3,
+            grounding: Grounding::default(),
+        });
+        assert!(!current_irreversibility_wait(
+            &stamps,
+            std::slice::from_ref(&input)
+        ));
+
+        // Revert content back to v1 (sequence 4): digest matches again, but sequence guard still invalidates wait.
+        input.versions.push(ArtifactVersion {
+            digest: ContentDigest::of("intent v1"),
+            writer: Actor::Person { name: "dev".into() },
+            created: Timestamp::from_second(1_800_000_004).unwrap(),
+            derived_from: Vec::new(),
+            sequence: 4,
+            grounding: Grounding::default(),
+        });
+        assert_eq!(
+            preparation_digest(std::slice::from_ref(&input)).as_ref(),
+            Some(&prep_v1)
+        );
+        assert!(!current_irreversibility_wait(&stamps, &[input]));
+    }
+
+    #[test]
+    fn approval_and_irreversibility_facts_round_trip_with_explicit_source_action() {
+        let local_approval = StampFact::Approval {
+            gate: ApprovalGate::Irreversibility,
+            by: ApprovedBy::Human,
+            target: ContentDigest::of("prep"),
+            carried_from: None,
+            reasoning: None,
+            decision_words: None,
+            source_comment_url: None,
+            writers: None,
+            source_action: None,
+        };
+        let local_wire = serde_json::to_value(&local_approval).unwrap();
+        assert!(
+            local_wire
+                .as_object()
+                .unwrap()
+                .contains_key("source_action")
+        );
+        assert!(local_wire["source_action"].is_null());
+        assert_eq!(
+            serde_json::from_value::<StampFact>(local_wire).unwrap(),
+            local_approval
+        );
+
+        let with_action = StampFact::Approval {
+            gate: ApprovalGate::Irreversibility,
+            by: ApprovedBy::Human,
+            target: ContentDigest::of("prep"),
+            carried_from: None,
+            reasoning: None,
+            decision_words: None,
+            source_comment_url: None,
+            writers: None,
+            source_action: Some(GitHubActionSource {
+                issue: 42,
+                action_id: 9001,
+                label: "needs-sign-off".into(),
+                event: "unlabeled".into(),
+            }),
+        };
+        for fact in [
+            with_action,
+            StampFact::Irreversibility {
+                irreversible: true,
+                reason: "drops legacy column".into(),
+            },
+            StampFact::IrreversibilityWait {
+                target: ContentDigest::of("prep"),
+            },
+        ] {
             let wire = serde_json::to_value(&fact).unwrap();
             assert_eq!(serde_json::from_value::<StampFact>(wire).unwrap(), fact);
         }
