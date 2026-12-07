@@ -11,7 +11,9 @@ assessed (`project/instrukt/spec/feature/runner/outside-contributions`). They
 adopt it or decline it. Adoption makes the outside proposal the project's own
 work: a todo whose intent is the pull request and whose work carries the
 contributor's commits. From there the ordinary lifecycle takes it, with
-independent review, live verification, the owner gate and the integrator. The
+independent review, live verification and the integrator. Its pull request is
+owner-gated under the owner gate's own rules
+(`project/instrukt/spec/feature/work/review-conversation`, Owner gate). The
 project's agents address findings in the todo's own work, without access to
 the contributor's fork. No other path merges an outside pull request as it is.
 
@@ -21,9 +23,9 @@ the contributor's fork. No other path merges an outside pull request as it is.
 
 | Decision | Outcome |
 | --- | --- |
-| Adopt | A todo is created for the contribution. The contributor is told on their pull request where the work continues, and the pull request is closed. |
-| Decline | The contributor is told the owner's decision on their pull request, and the pull request is closed. No todo is created. |
-| None yet | The pull request waits. Nothing is created and nothing is closed. |
+| Adopt | A todo is created for the contribution. The contributor is told on their pull request where the work continues. |
+| Decline | The contributor is told the owner's decision on their pull request. No todo is created. |
+| None yet | The pull request waits. Nothing is created. |
 
 Only the project's owners decide, as
 `project/instrukt/spec/feature/work/github-record` (Comments addressed to
@@ -55,7 +57,6 @@ Given an outside contributor's pull request has been assessed and put to the pro
 When an owner adopts its current head
 Then a todo exists whose intent is the pull request and whose work carries the contributor's commits with the contributor as author
 And the contributor is told on their pull request where the work continues
-And the pull request is closed
 But when someone who is not an owner adopts it
 Then no todo is created and the pull request is unchanged
 But when the contributor has pushed a newer head that has not been assessed and decided
@@ -68,7 +69,6 @@ Then the owner's decision on the earlier head creates no todo
 Given an outside contributor's pull request has been assessed and put to the project's owners
 When an owner declines it
 Then the contributor is told the owner's decision on their pull request
-And the pull request is closed
 And no todo is created
 ```
 

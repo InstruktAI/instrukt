@@ -8,9 +8,10 @@ delivered_by: [outside-pr-intake]
 
 A project that opts in answers pull requests from outside its trusted
 authors, rather than leaving them unanswered. Each outside head moves through
-three stages. Model-free checks hold it to the project's stated bar. Screening
-and a tool-less assessment read its text. An owner then receives the
-assessment and decides whether the project adopts it
+the stages below. Model-free checks hold it to the mechanical part of the
+project's stated bar. Screening and a tool-less assessment read its text and
+judge the rest of the bar. The project's owners then receive the assessment
+and decide whether the project adopts it
 (`project/instrukt/spec/feature/work/contribution-adoption`).
 
 Outside text and code are untrusted. Until an owner adopts a contribution,
@@ -30,11 +31,15 @@ request before adoption.
 An outside pull request is an open pull request on the opted-in project's
 repository whose head branch lives in a fork, or whose author is outside the
 project's trusted authors as
-`project/instrukt/spec/feature/runner/pull-request-review` defines them. Two
+`project/instrukt/spec/feature/runner/pull-request-review` defines them. Three
 kinds keep their own paths and are not outside pull requests here:
 
 - a pull request an automated dependency-update bot opens
   (`project/instrukt/spec/feature/workflow/integration-gate`);
+- a pull request the bot of one of the project's configured GitHub Apps opens,
+  the reviewer identity's own bot included
+  (`project/instrukt/spec/feature/runner/pull-request-review`, Which heads are
+  reviewed);
 - a pull request a todo's work lifecycle owns
   (`project/instrukt/spec/feature/work/github-record`).
 
@@ -47,31 +52,42 @@ carries over to it.
 The project states what an outside pull request must contain. A contributor
 and their agent find the statement where GitHub shows it: the contributing
 guide, the pull-request template and the instructions a contributor's agent
-reads. The bar check holds every outside head to that statement.
+reads. Each requirement is one of two kinds:
+
+- **Mechanical:** code decides it without judging what text means, such as
+  size, restricted paths, hidden characters, or whether a required template
+  heading is present and non-empty. The bar check holds every outside head to
+  these.
+- **Judged:** it asks what the text means, such as whether the stated problem
+  is real or the described verification adequate. The tool-less assessment
+  judges these; code never does
+  (`general/principle/intelligence-boundaries`).
 
 ### Stages of a head
 
 | Stage | Reads the head's text | Outcome |
 | --- | --- | --- |
-| Model-free checks | Code only | Pass, or a failing required check naming each unmet requirement. |
+| Model-free checks | Code only, deciding mechanical requirements | Pass, or a failing required check naming each unmet requirement. |
 | Screening | Untrusted-text screening | `safe` or `unsafe` (`project/instrukt/spec/feature/screening/untrusted-text-screening`). |
-| Assessment | One capability-free call, for a head screened `safe` | A summary, a safety assessment, and a recommendation to adopt or decline. |
+| Assessment | One capability-free call, for a head screened `safe` | A summary, a safety assessment, a judgment of the bar's judged requirements, and a recommendation to adopt or decline. |
 | Put to an owner | Nothing further | The project's owners are addressed on the pull request with the outcome. |
 
 The model-free checks cover four things: the head's size and kind of
 content, changes to workflow or agent-instruction files, hidden characters
-(invisible or direction-changing characters), and the rest of the
-contribution bar. A head that fails is told what is missing through the
+(invisible or direction-changing characters), and the bar's other mechanical
+requirements. A head that fails is told what is missing through the
 check, and no model reads it. A head that passes goes to screening.
 
 A head screening judges `unsafe` gets no assessment. It reaches the owners
 marked as flagged, with no model-written summary of its text. Every head that
 passes the checks reaches the owners, whatever screening judges.
 
-While the screening endpoint is unavailable, a head waits at screening and
-nothing reaches the owners for it unscreened
+While the screening endpoint is unavailable, a head waits at screening or
+assessment, and nothing reaches the owners for it unscreened
 (`project/instrukt/spec/feature/screening/capability-free-calls`, its
-`waiting` outcome).
+`waiting` outcome). An assessment call that ends `refused` leaves the head
+unassessed. It reaches the owners marked as not assessed, with no
+model-written text.
 
 ### The check's integrity
 
@@ -95,10 +111,10 @@ own code, never by model-written text.
 
 ```gherkin
 Given a project has opted in to outside contributions and states its contribution bar
-When an outside contributor opens a ready pull request that does not meet the bar
+When an outside contributor opens a ready pull request that does not meet the bar's mechanical requirements
 Then the pull request carries a failing required check naming each unmet requirement
 And no model reads the pull request's text
-When the contributor pushes a head that meets the bar
+When the contributor pushes a head that meets them
 Then the new head is checked afresh and the check passes
 ```
 
@@ -107,7 +123,7 @@ Then the new head is checked afresh and the check passes
 ```gherkin
 Given a project has opted in to outside contributions
 When an outside contributor's ready pull request passes the model-free checks
-Then the project's owners are addressed on the pull request with a summary, a safety assessment and a recommendation to adopt or decline, marked as a model's judgment of outside text
+Then the project's owners are addressed on the pull request with a summary, a safety assessment, a judgment of the bar's judged requirements and a recommendation to adopt or decline, marked as a model's judgment of outside text
 And no tool-capable agent has read the pull request's text
 When the contributor pushes a new head
 Then the new head is checked, screened and assessed in its own right before it reaches the owners
