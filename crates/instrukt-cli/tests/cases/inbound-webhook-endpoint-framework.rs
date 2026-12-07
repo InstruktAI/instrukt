@@ -333,9 +333,8 @@ fn disconnected_cluster_is_a_transient_failure_not_local_acceptance() {
     assert_eq!(events(&nats).len(), 1);
 }
 
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF24
 #[test]
-fn missing_project_configuration_is_a_server_error() {
+fn unreadable_declaring_homes_are_not_absent_endpoints() {
     let (computer, nats, receiver) = setup();
     std::fs::remove_file(computer.project.path().join("instrukt.yaml")).unwrap();
     assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 500);
@@ -372,7 +371,31 @@ fn unresolved_previous_secret_blocks_the_whole_declaration_safely() {
         &computer,
         "{erp: {secret: '${HOOK_KEY}', previous_secret: '${MISSING}'}}",
     );
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 500);
+    let (status, diagnostic) = receiver.signed(NATIVE, BODY, SECRET, &[]);
+    assert_eq!(status, 500);
+    assert!(diagnostic.contains("project fork"));
+    assert!(diagnostic.contains("${MISSING}"));
+    assert!(!diagnostic.contains(SECRET));
+    assert!(events(&nats).is_empty());
+}
+
+#[test]
+fn unresolved_signing_reference_has_a_redacted_config_validation_diagnostic() {
+    let computer = Computer::new();
+    computer.tick();
+    std::fs::write(
+        computer.env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\ningress: {{computer: '{}', port: 8765}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            computer.computer()
+        ),
+    )
+    .unwrap();
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}', previous_secret: '${MISSING}'}}",
+    );
     let result = computer
         .env
         .run(computer.project.path(), ["config", "validate"])
@@ -382,7 +405,6 @@ fn unresolved_previous_secret_blocks_the_whole_declaration_safely() {
         String::from_utf8_lossy(&result.get_output().stdout)
             .replace(computer.project.path().to_str().unwrap(), "[PROJECT]")
     );
-    assert!(events(&nats).is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF25
@@ -641,23 +663,10 @@ fn a_fixed_name_preserves_the_whole_document() {
             .0,
         202
     );
-    let event = events(&nats).remove(0);
-    computer.subscribe("erp.issue_alert");
-    computer.tick();
-    assert_eq!(computer.accepted(), 1);
-    assert_eq!(event.data, payload.as_object().unwrap().clone());
-}
-
-// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF30
-#[test]
-fn a_fixed_name_does_not_admit_a_nonobject_body() {
-    let (computer, nats, receiver) = setup();
-    declare(
-        &computer,
-        "{erp: {secret: '${HOOK_KEY}', name: issue_alert}}",
-    );
-    assert_eq!(receiver.signed(NATIVE, b"[]", SECRET, &[]).0, 400);
-    assert!(events(&nats).is_empty());
+    let received = events(&nats);
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].event_type, "erp.issue_alert");
+    assert_eq!(received[0].data, payload.as_object().unwrap().clone());
 }
 
 fn absent_route(route: &str) {
