@@ -62,9 +62,6 @@
     "project/instrukt/spec/feature/runner/single-ingress-webhook-termination": {
       "UC-SIT-4": 2
     },
-    "project/instrukt/spec/feature/runner/work-dispatch": {
-      "UC-RD2": 2
-    },
     "project/instrukt/spec/feature/work/github-record": {
       "UC-GR1": 4,
       "UC-GR6": 2
