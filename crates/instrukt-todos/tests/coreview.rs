@@ -6,22 +6,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use instrukt_core::config::Env;
+use instrukt_core::config::{CONFIG_FILE_NAME, Env, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
 use instrukt_core::fsx;
 use instrukt_core::git;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
+use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef, TodoSlug};
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use instrukt_runner::events::{CoreviewSurface, GateHoldCause, HeldGateFact};
-use instrukt_runner::interfaces::{AutomaticReview, OpenWorkSessions, ProjectRef};
+use instrukt_runner::interfaces::{
+    AutomaticReview, OpenWorkSessions, ProjectRef, Reflection, TodoKind,
+};
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
 use instrukt_runner::validators::{COREVIEW_PREFIX, RequestValidators};
 use instrukt_runtime::RuntimeRegistry;
 use instrukt_todos::work::review::{
     self, ExemptRequest, RecordRequest, ReviewError, ReviewWork, Verdict,
 };
-use instrukt_todos::work::{GitHubAccess, Work};
+use instrukt_todos::work::{CreateRequest, GitHubAccess, Work};
 use instrukt_todos::workflow::{GateHoldEvidence, OwnerGatedPull, gate_holds};
 use jiff::Timestamp;
 
@@ -107,6 +109,13 @@ fn at(text: &str) -> TestResult<Timestamp> {
 
 fn sha(c: char) -> TestResult<CommitSha> {
     Ok(CommitSha::parse(&c.to_string().repeat(40))?)
+}
+
+fn pr_validator_keys(pr: u64) -> BTreeSet<String> {
+    CoreviewSurface::ALL
+        .into_iter()
+        .map(|surface| format!("{COREVIEW_PREFIX}{pr}:{surface}"))
+        .collect()
 }
 
 fn seed_coreview_rows(
@@ -724,5 +733,160 @@ fn unreached_head_retirement_preserves_owner_gate_when_pr_has_newer_live_head() 
         gate_after_merge, 0,
         "once H1 reaches canonical main and no unmerged heads remain, PR #15's gate retires"
     );
+    Ok(())
+}
+
+#[test]
+fn todo_only_reflection_pass_prunes_and_retires_coreview_state_with_automatic_review_off()
+-> TestResult {
+    static T3_DECL: instrukt_core::config::RuntimeDeclaration =
+        instrukt_core::config::RuntimeDeclaration {
+            name: "t3",
+            purges_threads: false,
+            worktree_create: true,
+            worktree_attach: true,
+            cold_text_source: true,
+            link: false,
+            notify: false,
+            unattended_agent_selection: false,
+            native_capabilities: instrukt_core::config::NativeCapabilities {
+                shared_delegation: true,
+                worktree_attach: true,
+                agent_selection: true,
+            },
+            shipped_yaml: "",
+            legacy_history_normalizer: None,
+        };
+    static DECLS: [&instrukt_core::config::RuntimeDeclaration; 1] = [&T3_DECL];
+    instrukt_core::config::install_runtime_declarations(&DECLS);
+
+    let fixture = setup_repo()?;
+    let old = at("2026-10-01T00:00:00Z")?;
+    let now = at("2026-12-06T12:00:00Z")?;
+
+    // Branch `other` holds active open PR #20 (aged approval on still-reached head);
+    // branch `side` holds PR #15 (will merge into `main`);
+    // branch `dropped` holds PR #30 (will be deleted and aged past retention).
+    git::run(&fixture.root, ["checkout", "-qb", "other"])?;
+    let active_head = make_commit(&fixture.root, "other.txt", "other")?;
+    git::run(&fixture.root, ["checkout", "-q", "main"])?;
+    git::run(&fixture.root, ["checkout", "-qb", "dropped"])?;
+    let dropped_head = make_commit(&fixture.root, "dropped.txt", "dropped")?;
+    git::run(&fixture.root, ["checkout", "-q", "main"])?;
+
+    // Configure a todo-only project (`modules.todos: true`, `review.automatic: false`)
+    // where `review::publish` never runs and the runner drives only `Reflection`.
+    fsx::write(
+        fixture.home.root().join(CONFIG_FILE_NAME),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: test-screener\n    api_key: null\n"
+        ),
+    )?;
+    fsx::write(
+        fixture.root.join(CONFIG_FILE_NAME),
+        format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: true\ngithub:\n  repository: acme/demo\nreview:\n  automatic: false\n"
+        ),
+    )?;
+
+    let work = Work::new(
+        fixture.home.clone(),
+        Env::from_pairs(std::iter::empty::<(&str, &str)>()),
+        Arc::new(move || now),
+        RuntimeRegistry::new(),
+    );
+    let project_ref = ProjectRef {
+        slug: fixture.slug.clone(),
+        root: fixture.root.clone(),
+    };
+
+    // Create an active todo linked to PR #20 so `active_todo_pulls` tracks it.
+    let created = work.create(
+        &project_ref,
+        CreateRequest {
+            slug: TodoSlug::parse("active-pr-20")?,
+            content: "Active todo linked to PR #20".into(),
+            kind: TodoKind::Feature,
+            icebox: false,
+            after: Vec::new(),
+            group: None,
+            schedule: None,
+            catch_up: None,
+            agent: None,
+            human_involved: None,
+            hold: None,
+        },
+    )?;
+    let mut db = StateDb::open(&fixture.home)?;
+    db.write::<_, SeedError>(|tx| {
+        tx.execute(
+            "UPDATE reflections SET pull_number = 20 WHERE todo_id = ?1",
+            params![created.value.id.as_str()],
+        )?;
+        Ok(())
+    })?;
+    drop(db);
+
+    seed_coreview_rows(&fixture.home, &fixture.slug, 15, &fixture.side, now, true)?;
+    seed_coreview_rows(&fixture.home, &fixture.slug, 20, &active_head, old, true)?;
+    seed_coreview_rows(&fixture.home, &fixture.slug, 30, &dropped_head, old, true)?;
+
+    let validators = RequestValidators::for_home(&fixture.home);
+    let mut entries = BTreeMap::new();
+    for pr in [15u64, 20, 30] {
+        for key in pr_validator_keys(pr) {
+            entries.insert(
+                key,
+                Some(instrukt_runner::validators::CachedValidator {
+                    etag: format!("\"etag-{pr}\""),
+                    body: "[]".into(),
+                }),
+            );
+        }
+    }
+    validators.save(&fixture.slug, &entries)?;
+
+    // Merge PR #15 into canonical `main` and delete abandoned branch `dropped` (PR #30).
+    merge_to_canonical(&fixture.root, &fixture.side)?;
+    git::run(&fixture.root, ["branch", "-qD", "dropped"])?;
+
+    // Exercise the real todo-only production route (`Reflection::begin_pass` ->
+    // `sync_reflection`) with NO direct helper or `review::exempt` call.
+    let pass = work.begin_pass(&project_ref)?;
+    let _report = pass.sync_reflection()?;
+
+    let count_in = |table: &str, pr: u64| -> TestResult<i64> {
+        let read = StateRead::open(&fixture.home)?.ok_or("missing state db")?;
+        Ok(read.conn().query_row(
+            &format!("SELECT COUNT(*) FROM {table} WHERE project = ?1 AND pull_request = ?2"),
+            params![fixture.slug.as_str(), pr],
+            |r| r.get(0),
+        )?)
+    };
+
+    // Merged PR #15 is pruned across pull heads, gates, cursors, and validators.
+    assert_eq!(count_in("review_pull_heads", 15)?, 0);
+    assert_eq!(count_in("review_gates", 15)?, 0);
+    assert_eq!(count_in("review_input_cursors", 15)?, 0);
+
+    // Abandoned aged unreached PR #30 is pruned (cursors/validators) AND retired
+    // (pull heads, gates, owner approvals) on the todo-only reflection pass.
+    assert_eq!(count_in("review_pull_heads", 30)?, 0);
+    assert_eq!(count_in("review_gates", 30)?, 0);
+    assert_eq!(count_in("review_owner_approvals", 30)?, 0);
+    assert_eq!(count_in("review_input_cursors", 30)?, 0);
+
+    // Active unmerged PR #20 keeps its head, gate, approval (even though aged,
+    // its branch is still reached), cursor, and exact validator keys.
+    assert_eq!(count_in("review_pull_heads", 20)?, 1);
+    assert_eq!(count_in("review_gates", 20)?, 1);
+    assert_eq!(count_in("review_owner_approvals", 20)?, 1);
+    assert_eq!(count_in("review_input_cursors", 20)?, 1);
+
+    let remaining_keys: BTreeSet<String> = validators
+        .load_prefix(&fixture.slug, COREVIEW_PREFIX)?
+        .into_keys()
+        .collect();
+    assert_eq!(remaining_keys, pr_validator_keys(20));
     Ok(())
 }
