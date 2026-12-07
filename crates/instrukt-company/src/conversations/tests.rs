@@ -1061,3 +1061,250 @@ fn stored_states_read_back_as_their_variants() {
         assert_eq!(AttemptStatus::parse(status.as_str()), Some(status));
     }
 }
+
+#[tokio::test]
+async fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pending() {
+    use std::sync::Arc;
+
+    use super::_delivery::retry_delay;
+    use super::_handler::{ConversationHandler, HandlerArgs};
+    use super::_intake::InboundConversationMessage;
+    use super::_store::load_turn;
+    use crate::connector_host::Connectors;
+    use instrukt_connector::{Connector, ConnectorError, Declaration, Incoming};
+    use instrukt_core::config::{
+        Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, GLOBAL_SCHEMA_VERSION,
+        NativeCapabilities, RuntimeDeclaration, install_connector_declarations,
+        install_runtime_declarations,
+    };
+    use instrukt_runner::consumers::{KeyedDelivery, KeyedHandler, KeyedOutcome};
+    use instrukt_runner::runtime::{RuntimeFactory, RuntimeRegistry};
+    use tokio::sync::watch;
+
+    static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
+        name: "t3",
+        purges_threads: true,
+        worktree_create: true,
+        worktree_attach: true,
+        cold_text_source: true,
+        link: false,
+        notify: false,
+        unattended_agent_selection: true,
+        native_capabilities: NativeCapabilities {
+            shared_delegation: true,
+            worktree_attach: true,
+            agent_selection: true,
+        },
+        shipped_yaml: "",
+        legacy_history_normalizer: None,
+    };
+    static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
+    static SLACK_DECLARATION: Declaration = Declaration {
+        key: "slack",
+        message_chars: 12_000,
+        fields: &[],
+        setup: "",
+        manifest: None,
+    };
+    static CONNECTOR_DECLARATIONS: [&Declaration; 1] = [&SLACK_DECLARATION];
+
+    struct StubRuntimeFactory {
+        adapter: Arc<dyn RuntimeAdapter>,
+    }
+
+    impl RuntimeFactory for StubRuntimeFactory {
+        fn runtime_name(&self) -> &'static str {
+            "t3"
+        }
+
+        fn create(&self, _env: &Env) -> Arc<dyn RuntimeAdapter> {
+            Arc::clone(&self.adapter)
+        }
+    }
+
+    struct ReadyConnectors {
+        clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    }
+
+    impl Connectors for ReadyConnectors {
+        fn open(
+            &self,
+            _admitted: &Admitted,
+            _company: &ProjectSlug,
+            _key: &str,
+        ) -> Result<Box<dyn Connector>, ConnectorError> {
+            Err(ConnectorError::new("unused in reattached retry test"))
+        }
+
+        fn now(&self) -> Timestamp {
+            (self.clock)()
+        }
+    }
+
+    install_runtime_declarations(&RUNTIMES);
+    install_connector_declarations(&CONNECTOR_DECLARATIONS);
+
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let company_dir = home.company_dir(&acme);
+    instrukt_core::fsx::create_dir_all(home.state_dir()).unwrap();
+    instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
+    instrukt_core::fsx::write(
+        home.global_config(),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n"
+        ),
+    )
+    .unwrap();
+    instrukt_core::fsx::write(
+        company_dir.join(COMPANY_DOCUMENT),
+        format!(
+            "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n"
+        ),
+    )
+    .unwrap();
+    instrukt_core::fsx::write(
+        home.index_file(),
+        serde_yaml_ng::to_string(&declared(false)).unwrap(),
+    )
+    .unwrap();
+
+    let candidate = Admitted::load(&home).unwrap();
+    assert!(
+        candidate.complete,
+        "admitted generation must be complete: {:?}",
+        candidate.findings
+    );
+    assert!(
+        candidate
+            .generation
+            .company(&acme)
+            .is_some_and(|c| c.connectors.iter().any(|e| e.key == "slack")),
+        "admitted company must retain its slack connector"
+    );
+    let current = Current::new(candidate.generation);
+
+    let session: SessionRef = "t3:s-retry-anchor".parse().unwrap();
+    let t0: Timestamp = "2030-01-01T10:08:00Z".parse().unwrap();
+    let state = RunnerState::new(&home);
+    let mut db = StateDb::open(&home).unwrap();
+    let semantic_key = super::key(&acme, "slack", "D26");
+    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+        tx.execute(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,request,session,role,session_scope,turns_pruned)
+             VALUES ('acme','slack','D26',?1,NULL,?2,'company-agent','conversation',0)",
+            [semantic_key.as_str(), &session.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    let key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "D26",
+        message: "m1",
+    };
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: key.clone(),
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: true,
+            dispatch_command_id: Some("cmd-1"),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref: None,
+            now: t0,
+        },
+    )
+    .unwrap();
+
+    let mut thread = stub_thread(&session, SessionState::InputReady);
+    thread.recent_turns.push(ObservedTurn {
+        run_id: RunId::parse("run-1").unwrap(),
+        input_id: Some(InputId::parse("cmd-1").unwrap()),
+        state: TurnState::Failed {
+            started_at: Some(t0),
+            completed_at: t0,
+        },
+    });
+    let adapter: Arc<dyn RuntimeAdapter> = Arc::new(StubAdapter::with_thread(thread));
+    let runtimes = Arc::new(RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory { adapter })));
+
+    // Reactive clock: returns t0 while retry_count == 0 and jumps +10 min the
+    // instant mark_retry_pending commits retry_count > 0, simulating an observer
+    // advancing INSTRUKT_NOW immediately upon observing the SQLite increment.
+    let clock_home = home.clone();
+    let clock_acme = acme.clone();
+    let clock: Arc<dyn Fn() -> Timestamp + Send + Sync> = Arc::new(move || {
+        let st = RunnerState::new(&clock_home);
+        let k = TurnKey {
+            company: &clock_acme,
+            connector: "slack",
+            conversation: "D26",
+            message: "m1",
+        };
+        let committed_retry = load_turn(&st, &k)
+            .ok()
+            .flatten()
+            .is_some_and(|turn| turn.retry_count > 0);
+        if committed_retry {
+            t0 + SignedDuration::from_mins(10)
+        } else {
+            t0
+        }
+    });
+
+    let handler = ConversationHandler::new(HandlerArgs {
+        home: home.clone(),
+        current,
+        connectors: Arc::new(ReadyConnectors {
+            clock: Arc::clone(&clock),
+        }),
+        ephemeral: Arc::new(EphemeralTracker::new()),
+        env: Env::default(),
+        runtimes,
+        clock,
+    });
+
+    let wire = InboundConversationMessage {
+        company: "acme".to_owned(),
+        incoming: Incoming {
+            connector: "slack".to_owned(),
+            conversation: "D26".to_owned(),
+            message: "m1".to_owned(),
+            sender: "U1".to_owned(),
+            written_at: t0,
+            text: "Generate the quarterly rollup.".to_owned(),
+            is_direct: true,
+            thread: None,
+        },
+    };
+    let delivery = KeyedDelivery {
+        payload: serde_json::to_vec(&wire).unwrap(),
+        sequence: 1,
+        delivered: 3,
+        published: t0,
+    };
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let outcome = handler.handle(delivery, shutdown_rx).await;
+    assert_eq!(
+        outcome,
+        KeyedOutcome::RetryAfter {
+            delay: retry_delay(0),
+            scheduled_at: t0,
+        }
+    );
+
+    let stored = load_turn(&state, &key).unwrap().unwrap();
+    assert_eq!(stored.attempt_status, AttemptStatus::RetryPending);
+    assert_eq!(stored.retry_count, 1);
+    assert_eq!(stored.updated_at, t0);
+}
