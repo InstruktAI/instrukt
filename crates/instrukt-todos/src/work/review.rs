@@ -31,7 +31,7 @@ pub use _coreview::{
 };
 pub use _coreview_store::{
     GateCause, OwnerApprovalRecord, OwnerApprovalSourceKind, PullHeadRecord, ReviewGateRecord,
-    head_lacks_owner_approval,
+    head_lacks_owner_approval, prune_coreview_state,
 };
 pub use _moment::Moment;
 #[cfg(test)]
@@ -1115,6 +1115,8 @@ fn publish(
     keep_commits.extend(derived.iter().map(|approval| approval.candidate.clone()));
     let keep_pulls: BTreeSet<u64> = eligible.iter().map(|(number, _)| *number).collect();
     publication.prune_validators(&keep_commits, &keep_pulls);
+    let review_project = self::project(project_ref.slug.clone(), &project_ref.root);
+    prune_coreview_state(home, &review_project, &keep_pulls)?;
     Ok(recognised_commits)
 }
 

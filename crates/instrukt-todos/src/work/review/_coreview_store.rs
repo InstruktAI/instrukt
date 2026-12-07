@@ -522,6 +522,226 @@ pub(crate) fn todo_id_for_pull(
     .transpose()
 }
 
+/// Pull request numbers linked to non-terminal todos (`status NOT IN
+/// ('delivered', 'removed')`) for `project`.
+pub(crate) fn active_todo_pulls(
+    conn: &Connection,
+    project: &ProjectSlug,
+) -> Result<BTreeSet<u64>, ReviewError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.pull_number FROM reflections r
+         JOIN todos t ON t.id = r.todo_id
+         WHERE t.project = ?1 AND r.pull_number IS NOT NULL
+           AND t.status NOT IN ('delivered', 'removed')",
+    )?;
+    let rows = stmt
+        .query_map(params![project.as_str()], |row| row.get::<_, u64>(0))?
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Retires co-review commit history aged past retention (`state-database`,
+/// `review_gates`, `review_owner_approvals`, `review_pull_heads`).
+pub(super) fn retire_commit_history(
+    tx: &Transaction<'_>,
+    cutoff: Timestamp,
+    aged: &super::_store::Aged,
+) -> Result<(), ReviewError> {
+    let cutoff = cutoff.to_string();
+    for (project, commit) in &aged.contained {
+        tx.execute(
+            "DELETE FROM review_pull_heads WHERE project = ?1 AND head_commit = ?2",
+            params![project.as_str(), commit.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM review_gates
+             WHERE project = ?1 AND head_commit = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM review_pull_heads h
+                   WHERE h.project = review_gates.project
+                     AND h.pull_request = review_gates.pull_request
+               )",
+            params![project.as_str(), commit.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM review_owner_approvals WHERE project = ?1 AND head_commit = ?2",
+            params![project.as_str(), commit.as_str()],
+        )?;
+    }
+    for (project, commit) in &aged.unreached {
+        tx.execute(
+            "DELETE FROM review_owner_approvals WHERE project = ?1 AND head_commit = ?2",
+            params![project.as_str(), commit.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM review_gates WHERE project = ?1 AND head_commit = ?2 AND involved_at < ?3",
+            params![project.as_str(), commit.as_str(), cutoff],
+        )?;
+    }
+    Ok(())
+}
+
+/// Prunes pull-request heads contained in the canonical branch, retires gates
+/// whose heads have all reached the canonical branch, and prunes input cursors
+/// for closed or merged pull requests (`state-database`).
+pub(crate) fn prune_contained_and_closed(
+    tx: &Transaction<'_>,
+    project: &ProjectSlug,
+    contained_heads: &[CommitSha],
+    keep_pulls: &BTreeSet<u64>,
+) -> Result<(), ReviewError> {
+    for head in contained_heads {
+        tx.execute(
+            "DELETE FROM review_pull_heads WHERE project = ?1 AND head_commit = ?2",
+            params![project.as_str(), head.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM review_gates
+             WHERE project = ?1 AND head_commit = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM review_pull_heads h
+                   WHERE h.project = review_gates.project
+                     AND h.pull_request = review_gates.pull_request
+               )",
+            params![project.as_str(), head.as_str()],
+        )?;
+    }
+    let cursor_pulls: Vec<u64> = {
+        let mut stmt = tx
+            .prepare("SELECT DISTINCT pull_request FROM review_input_cursors WHERE project = ?1")?;
+        stmt.query_map(params![project.as_str()], |row| row.get::<_, u64>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for pr in cursor_pulls {
+        if !keep_pulls.contains(&pr) {
+            tx.execute(
+                "DELETE FROM review_input_cursors WHERE project = ?1 AND pull_request = ?2",
+                params![project.as_str(), pr],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Prunes co-review pull-head associations and owner gates whose commits have
+/// reached the canonical branch, plus `review_input_cursors` and `coreview:*`
+/// validators for closed or merged pull requests (`state-database`).
+///
+/// Runs all Git ancestry queries outside `state/writer.lock`, then commits
+/// table prunes in one short WAL transaction.
+pub fn prune_coreview_state(
+    home: &Home,
+    project: &super::ReviewProject,
+    open_pulls: &BTreeSet<u64>,
+) -> Result<(), ReviewError> {
+    let Some(conn) = _store::reader(home)? else {
+        return Ok(());
+    };
+    let pull_heads = load_pull_heads(&conn, &project.slug)?;
+    let gates = load_gates(&conn, &project.slug)?;
+    let active_todo_pulls = active_todo_pulls(&conn, &project.slug)?;
+    drop(conn);
+
+    let mut unique_heads: BTreeSet<CommitSha> =
+        pull_heads.iter().map(|h| h.head_commit.clone()).collect();
+    unique_heads.extend(gates.iter().map(|g| g.head_commit.clone()));
+
+    let mut contained_set: BTreeSet<CommitSha> = BTreeSet::new();
+    if !unique_heads.is_empty() {
+        match project.canonical() {
+            Ok(canonical) => {
+                for head in &unique_heads {
+                    match project.holds(head) {
+                        Ok(true) => match project.contains(head.as_str(), &canonical) {
+                            Ok(true) => {
+                                contained_set.insert(head.clone());
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    event = "coreview_prune_ancestry_failed",
+                                    project = %project.slug,
+                                    head = %head,
+                                    error = %error
+                                );
+                            }
+                        },
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                event = "coreview_prune_ancestry_failed",
+                                project = %project.slug,
+                                head = %head,
+                                error = %error
+                            );
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "coreview_prune_canonical_unavailable",
+                    project = %project.slug,
+                    error = %error
+                );
+            }
+        }
+    }
+
+    let mut keep_pulls: BTreeSet<u64> = BTreeSet::new();
+    for pr in open_pulls.iter().copied().chain(active_todo_pulls) {
+        let pr_heads: Vec<&CommitSha> = pull_heads
+            .iter()
+            .filter(|h| h.pull_request == pr)
+            .map(|h| &h.head_commit)
+            .collect();
+        let all_contained =
+            !pr_heads.is_empty() && pr_heads.iter().all(|h| contained_set.contains(*h));
+        if !all_contained {
+            keep_pulls.insert(pr);
+        }
+    }
+
+    let contained_heads: Vec<CommitSha> = contained_set.into_iter().collect();
+    let mut db = _store::open(home)?;
+    db.write(|tx| prune_contained_and_closed(tx, &project.slug, &contained_heads, &keep_pulls))?;
+    drop(db);
+
+    let keep_validator_keys: BTreeSet<String> = keep_pulls
+        .iter()
+        .flat_map(|&pr| {
+            instrukt_runner::events::CoreviewSurface::ALL
+                .into_iter()
+                .map(move |surface| super::_coreview::coreview_validator_key(pr, surface))
+        })
+        .collect();
+    let validators = instrukt_runner::validators::RequestValidators::for_home(home);
+    match validators.load_prefix(&project.slug, instrukt_runner::validators::COREVIEW_PREFIX) {
+        Ok(loaded) if loaded.keys().any(|k| !keep_validator_keys.contains(k)) => {
+            if let Err(error) = validators.prune_prefix(
+                &project.slug,
+                instrukt_runner::validators::COREVIEW_PREFIX,
+                &keep_validator_keys,
+            ) {
+                tracing::warn!(
+                    event = "coreview_validator_prune_failed",
+                    project = %project.slug,
+                    error = %error
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                event = "coreview_validator_prune_failed",
+                project = %project.slug,
+                error = %error
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
