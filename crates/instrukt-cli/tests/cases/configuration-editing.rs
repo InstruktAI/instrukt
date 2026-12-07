@@ -312,6 +312,7 @@ oauth_config:
       - chat:write
       - channels:history
       - channels:read
+      - files:read
       - groups:history
       - groups:read
       - im:history

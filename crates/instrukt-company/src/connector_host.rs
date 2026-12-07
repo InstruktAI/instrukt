@@ -18,7 +18,8 @@ use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::{JoinHandle, block_in_place};
 
 use instrukt_connector::{
-    Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind, SecretResolver,
+    Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind, PermissionCheck,
+    SecretResolver,
 };
 use instrukt_core::config::{Admitted, AdmittedSecrets, Current, Env};
 use instrukt_core::home::Home;
@@ -244,6 +245,55 @@ struct Hosted {
     stop: watch::Sender<bool>,
 }
 
+#[derive(Debug, Default)]
+struct ConnectorStatusState {
+    status: Option<ConnectionState>,
+    runtime_failure: Option<String>,
+    permission_finding: Option<String>,
+}
+
+impl ConnectorStatusState {
+    fn record_state(&mut self, status: ConnectionState, failure: Option<&str>) -> Option<String> {
+        self.status = Some(status);
+        self.runtime_failure = failure.map(str::to_owned);
+        if status == ConnectionState::Stopped {
+            self.permission_finding = None;
+        }
+        combine_failures(
+            self.runtime_failure.as_deref(),
+            self.permission_finding.as_deref(),
+        )
+    }
+
+    fn record_permission_finding(
+        &mut self,
+        finding: Option<String>,
+    ) -> Option<(ConnectionState, Option<String>)> {
+        self.permission_finding = finding;
+        self.status.map(|status| {
+            let effective = combine_failures(
+                self.runtime_failure.as_deref(),
+                self.permission_finding.as_deref(),
+            );
+            (status, effective)
+        })
+    }
+}
+
+fn combine_failures(runtime: Option<&str>, permission: Option<&str>) -> Option<String> {
+    match (runtime, permission) {
+        (Some(runtime), Some(permission)) => Some(format!("{runtime}; {permission}")),
+        (Some(runtime), None) => Some(runtime.to_owned()),
+        (None, Some(permission)) => Some(permission.to_owned()),
+        (None, None) => None,
+    }
+}
+
+pub(super) enum AdmittedPermission {
+    Ready,
+    Degraded(Option<Wait>),
+}
+
 struct Connection {
     home: Home,
     current: Current,
@@ -253,6 +303,7 @@ struct Connection {
     env: Env,
     company: ProjectSlug,
     key: String,
+    status_state: std::sync::Mutex<ConnectorStatusState>,
 }
 
 impl Connection {
@@ -262,7 +313,39 @@ impl Connection {
     }
 
     fn state(&self, status: ConnectionState, failure: Option<&str>) {
-        block_in_place(|| state(&self.home, &self.company, &self.key, status, failure));
+        let effective = self
+            .status_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_state(status, failure);
+        block_in_place(|| {
+            state(
+                &self.home,
+                &self.company,
+                &self.key,
+                status,
+                effective.as_deref(),
+            )
+        });
+    }
+
+    pub(super) fn set_permission_finding(&self, finding: Option<String>) {
+        let update = self
+            .status_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_permission_finding(finding);
+        if let Some((status, effective)) = update {
+            block_in_place(|| {
+                state(
+                    &self.home,
+                    &self.company,
+                    &self.key,
+                    status,
+                    effective.as_deref(),
+                )
+            });
+        }
     }
 }
 
@@ -323,6 +406,7 @@ impl Connections {
             env: self.env.clone(),
             company: company.clone(),
             key: key.clone(),
+            status_state: Default::default(),
         });
         let (stop, mut shutdown) = watch::channel(false);
         let (exit, exited) = oneshot::channel();
@@ -336,21 +420,20 @@ impl Connections {
             let _notice = notice;
             let admitted = tokio::select! {
                 biased;
-                () = stopped(&mut shutdown) => false,
-                () = admit_connector(&connection) => true,
+                () = stopped(&mut shutdown) => None,
+                permission = admit_connector(&connection) => Some(permission),
             };
-            if admitted {
-                let stopping = shutdown.borrow();
-                if !*stopping {
+            if let Some(permission) = admitted {
+                let stopping = *shutdown.borrow();
+                if !stopping {
                     connection.connectors.set_ready(
                         &connection.company,
                         &connection.key,
                         Some(admitted_identity),
                     );
                 }
-            }
-            if admitted {
-                let result = _workers::supervise(Arc::clone(&connection), shutdown).await;
+                let result =
+                    _workers::supervise(Arc::clone(&connection), permission, shutdown).await;
                 connection
                     .connectors
                     .set_ready(&connection.company, &connection.key, None);
@@ -427,14 +510,21 @@ impl Connections {
     }
 }
 
-async fn admit_connector(connection: &Connection) {
+async fn admit_connector(connection: &Connection) -> AdmittedPermission {
     loop {
         let result = match connection.open() {
             Ok(connector) => connector.check_permissions().await,
             Err(error) => Err(error),
         };
         let error = match result {
-            Ok(()) => return,
+            Ok(PermissionCheck::Ready) => {
+                connection.set_permission_finding(None);
+                return AdmittedPermission::Ready;
+            }
+            Ok(PermissionCheck::Degraded { finding, wait }) => {
+                connection.set_permission_finding(Some(finding));
+                return AdmittedPermission::Degraded(wait);
+            }
             Err(error) => error,
         };
         connection.state(ConnectionState::Failed, Some(&error.to_string()));
@@ -604,5 +694,35 @@ mod tests {
         let declared = declared_values(&entry);
         assert_eq!(declared.text("app_token"), Some("${A}"));
         assert_eq!(declared.count("context_messages"), Some(5));
+    }
+
+    #[test]
+    fn status_state_preserves_permission_finding_until_cleared_or_stopped() {
+        let mut status = ConnectorStatusState::default();
+        assert_eq!(
+            status.record_permission_finding(Some("degraded".into())),
+            None
+        );
+        assert!(
+            status
+                .record_state(ConnectionState::Connecting, None)
+                .is_some()
+        );
+        assert!(
+            status
+                .record_state(ConnectionState::Connected, None)
+                .is_some()
+        );
+        assert_eq!(
+            status.record_permission_finding(None),
+            Some((ConnectionState::Connected, None))
+        );
+        assert!(
+            status
+                .record_permission_finding(Some("degraded".into()))
+                .is_some_and(|(s, f)| s == ConnectionState::Connected && f.is_some())
+        );
+        assert_eq!(status.record_state(ConnectionState::Stopped, None), None);
+        assert_eq!(status.record_state(ConnectionState::Connecting, None), None);
     }
 }

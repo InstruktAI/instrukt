@@ -1,12 +1,14 @@
 //! Wire payload for inbound company conversation messages, deterministic
 //! JetStream message identity, connector demand discovery, and display titles.
-use instrukt_connector::{ConversationDisplay, Incoming};
+use instrukt_connector::{Attachment, ConversationDisplay, Incoming};
 use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::_attachments::is_audio_media_type;
+use super::_envelopes::control_field;
 use super::{ConversationError, LOG_TARGET};
 
 /// Wire message published by thin protocol connectors onto `INSTRUKT_CONVERSATIONS`.
@@ -34,20 +36,45 @@ pub(super) fn conversation_title(
     company: &str,
     display: Option<&ConversationDisplay>,
     text: &str,
+    attachments: &[Attachment],
 ) -> String {
     match display {
         Some(ConversationDisplay::Direct(name)) => {
             format!("{company} · DM with {name}")
         }
         Some(ConversationDisplay::Channel(channel)) => {
-            let words = text.split_whitespace().collect::<Vec<_>>();
-            let preview = words.iter().take(8).copied().collect::<Vec<_>>().join(" ");
-            let shortened = words.len() > 8 || preview.chars().count() > 80;
-            let preview = preview.chars().take(80).collect::<String>();
-            format!(
-                "{company} · #{channel} · \"{preview}{}\"",
-                if shortened { "…" } else { "" }
-            )
+            if !text.trim().is_empty() {
+                let words = text.split_whitespace().collect::<Vec<_>>();
+                let preview = words.iter().take(8).copied().collect::<Vec<_>>().join(" ");
+                let shortened = words.len() > 8 || preview.chars().count() > 80;
+                let preview = preview.chars().take(80).collect::<String>();
+                format!(
+                    "{company} · #{channel} · \"{preview}{}\"",
+                    if shortened { "…" } else { "" }
+                )
+            } else if !attachments.is_empty() {
+                let fallback = if attachments
+                    .iter()
+                    .any(|attachment| is_audio_media_type(&attachment.media_type))
+                {
+                    "voice message".to_owned()
+                } else {
+                    let clean = control_field(&attachments[0].name);
+                    if clean.is_empty() {
+                        "attachment".to_owned()
+                    } else {
+                        clean
+                    }
+                };
+                let shortened = fallback.chars().count() > 80;
+                let preview = fallback.chars().take(80).collect::<String>();
+                format!(
+                    "{company} · #{channel} · \"{preview}{}\"",
+                    if shortened { "…" } else { "" }
+                )
+            } else {
+                format!("{company} · #{channel} · \"\"")
+            }
         }
         None => format!("{company} · Slack thread"),
     }
@@ -87,4 +114,48 @@ pub fn admitted_demand(admitted: &Admitted) -> Vec<(ProjectSlug, String)> {
                 .map(|declared| (company.name.clone(), declared.key.clone()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use instrukt_connector::{Attachment, ConversationDisplay};
+
+    use super::conversation_title;
+
+    fn attachment(name: &str, media_type: &str) -> Attachment {
+        Attachment {
+            id: "F1".into(),
+            name: name.into(),
+            media_type: media_type.into(),
+            size: None,
+            locator: None,
+        }
+    }
+
+    #[test]
+    fn channel_titles_render_typed_voice_file_and_empty_fallbacks() {
+        let display = ConversationDisplay::Channel("ops".into());
+        let cases = [
+            conversation_title(
+                "acme",
+                Some(&display),
+                "Please review the Q4 numbers",
+                &[attachment("voice.m4a", "audio/mp4")],
+            ),
+            conversation_title(
+                "acme",
+                Some(&display),
+                "   ",
+                &[attachment("clip.ogg", "audio/ogg; codecs=opus")],
+            ),
+            conversation_title(
+                "acme",
+                Some(&display),
+                "",
+                &[attachment("invoice\n2026.pdf", "application/pdf")],
+            ),
+            conversation_title("acme", Some(&display), "", &[]),
+        ];
+        insta::assert_snapshot!("channel-conversation-titles", cases.join("\n"));
+    }
 }

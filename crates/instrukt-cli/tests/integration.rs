@@ -92,6 +92,8 @@ mod living_workspaces;
 mod logging;
 #[path = "cases/mcp-access.rs"]
 mod mcp_access;
+#[path = "cases/message-attachments.rs"]
+mod message_attachments;
 #[path = "cases/module-installation.rs"]
 mod module_installation;
 #[path = "cases/owned-files.rs"]

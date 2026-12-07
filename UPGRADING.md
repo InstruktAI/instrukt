@@ -1,6 +1,36 @@
 # Upgrading instrukt
 
 ## 0.1.0
+### Voice-message transcription (`llm.transcription`) and Slack `files:read` scope
+
+Company conversations now transcribe voice messages automatically through an
+optional OpenAI-compatible audio transcription endpoint (`llm.transcription`)
+and surface non-audio message attachments to the agent by filename and media
+type.
+
+1. **Reinstall existing Slack apps to grant `files:read`.** The Slack app
+   manifest printed by `instrukt config schema --company <name> connectors.slack`
+   now includes the `files:read` bot scope so `instrukt` can download voice
+   message audio from Slack. Existing Slack connectors stay connected and keep
+   serving typed messages without interruption while `files:read` is missing;
+   `instrukt events status` surfaces the missing-scope finding and voice
+   messages are delivered as untranscribable until the app is reinstalled in
+   Slack with the updated manifest, after which the connector detects the grant
+   in the background and clears the finding automatically.
+2. **Optionally configure global `llm.transcription`.** To transcribe incoming
+   voice messages, add `llm.transcription` beside `llm.screening` in the global
+   layer (`~/.instrukt/instrukt.yaml`) using `instrukt config patch --global`
+   with `url` (`https://...` or loopback `http://...` with no embedded
+   credentials, query, or fragment), `model`, optional `${NAME}` `api_key`
+   stored via `instrukt secrets set <NAME>` (omitted for local servers that need
+   no key), and optional `timeout` (see `instrukt config schema --global
+   llm.transcription`). When `instrukt` runs inside an isolated company guest
+   while the speech server runs on the host machine, expose the endpoint over
+   `https` so the guest can reach it (loopback `http` applies only when the
+   speech server shares `instrukt`'s own loopback interface). Cloud endpoints
+   receive raw spoken audio; operators with strict voice-privacy requirements
+   should configure a local self-hosted OpenAI-compatible speech endpoint.
+
 ### Committed `company.yaml`, connector handles (schema v8), and computed Company Capabilities
 
 `company.yaml` is now committed repository configuration in each private company

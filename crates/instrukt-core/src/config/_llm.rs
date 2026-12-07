@@ -24,15 +24,22 @@ pub const LLM_KEY: &str = "llm";
 /// The purpose key under `llm` for capability-free calls and `instrukt is-safe`.
 pub const LLM_SCREENING_KEY: &str = "screening";
 
+/// The purpose key under `llm` for company voice-message speech-to-text.
+pub const LLM_TRANSCRIPTION_KEY: &str = "transcription";
+
 /// Default per-request HTTP timeout (seconds) when `llm.screening.timeout` is omitted.
 pub const DEFAULT_LLM_TIMEOUT_SECS: u64 = 45;
 
-/// Minimum allowed `llm.screening.timeout` (seconds).
+/// Default per-request HTTP timeout (seconds) when `llm.transcription.timeout` is omitted.
+pub const DEFAULT_TRANSCRIPTION_TIMEOUT_SECS: u64 = 120;
+
+/// Minimum allowed `llm.<purpose>.timeout` (seconds).
 pub const MIN_LLM_TIMEOUT_SECS: u64 = 1;
 
-/// Maximum allowed `llm.screening.timeout` (seconds).
+/// Maximum allowed `llm.<purpose>.timeout` (seconds).
 pub const MAX_LLM_TIMEOUT_SECS: u64 = 600;
 
+const KNOWN_PURPOSES: [&str; 2] = [LLM_SCREENING_KEY, LLM_TRANSCRIPTION_KEY];
 const REQUIRED_FIELDS: [&str; 2] = ["url", "model"];
 const OPTIONAL_FIELDS: [&str; 2] = ["api_key", "timeout"];
 const REDACTED_SECRET_PLACEHOLDER: &str = "<protected-file reference>";
@@ -58,54 +65,104 @@ impl fmt::Debug for LlmEndpointConfig {
     }
 }
 
-/// Three-state admission result for the machine's global `llm.screening`
+/// Three-state admission result for a machine's global `llm.<purpose>`
 /// declaration.
 #[derive(Debug, Clone)]
 pub enum LlmAdmission {
-    /// Global layer has no `llm.screening` declaration (or global layer does not exist).
+    /// Global layer has no `llm.<purpose>` declaration (or global layer does not exist).
     Unconfigured,
-    /// Global `llm.screening` declaration validated and resolved its optional API key.
+    /// Global `llm.<purpose>` declaration validated and resolved its optional API key.
     Admitted(Box<LlmEndpointConfig>),
-    /// Global `llm` / `llm.screening` declaration is present but invalid or missing its secret.
+    /// Global `llm` / `llm.<purpose>` declaration is present but invalid or missing its secret.
     Withheld(Vec<Finding>),
 }
 
-/// Whether `finding` withholds screening admission while leaving the rest of
-/// the global layer admitted.
+/// Whether `finding` belongs to `llm` or any `llm.*` purpose so it withholds
+/// only its own LLM capability while leaving the rest of the global layer admitted.
 pub fn withholds_llm(finding: &Finding) -> bool {
     finding.key == LLM_KEY || finding.key.starts_with("llm.")
+}
+
+fn withholds_llm_purpose(finding: &Finding, purpose_key: &str) -> bool {
+    let prefix = join(LLM_KEY, purpose_key);
+    finding.key == LLM_KEY
+        || finding.key == prefix
+        || finding
+            .key
+            .strip_prefix(&prefix)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Whether `finding` withholds `llm.screening` admission (and therefore `modules.todos`).
+pub fn withholds_llm_screening(finding: &Finding) -> bool {
+    withholds_llm_purpose(finding, LLM_SCREENING_KEY)
+}
+
+/// Whether `finding` withholds `llm.transcription` admission.
+pub fn withholds_llm_transcription(finding: &Finding) -> bool {
+    withholds_llm_purpose(finding, LLM_TRANSCRIPTION_KEY)
 }
 
 /// Inspects the global layer's `llm.screening` declaration directly without
 /// loading `agents.yaml` or project layers.
 pub fn inspect_global_screening(home: &Home) -> Result<LlmAdmission, ConfigError> {
+    inspect_global_purpose(home, LLM_SCREENING_KEY, DEFAULT_LLM_TIMEOUT_SECS)
+}
+
+/// Inspects the global layer's `llm.transcription` declaration directly without
+/// loading `agents.yaml` or project layers.
+pub fn inspect_global_transcription(home: &Home) -> Result<LlmAdmission, ConfigError> {
+    inspect_global_purpose(
+        home,
+        LLM_TRANSCRIPTION_KEY,
+        DEFAULT_TRANSCRIPTION_TIMEOUT_SECS,
+    )
+}
+
+fn inspect_global_purpose(
+    home: &Home,
+    purpose_key: &str,
+    default_timeout_secs: u64,
+) -> Result<LlmAdmission, ConfigError> {
     let path = home.global_config();
     let Some(doc) = read(&path)? else {
         return Ok(LlmAdmission::Unconfigured);
     };
     let global = inspected(&Layer::Global, &path, doc.value)?;
+    admit_purpose_from_layer(home, &path, &global, purpose_key, default_timeout_secs)
+}
+
+/// Resolves one `llm.<purpose>` admission from an already-read global layer
+/// document using `<selected INSTRUKT_HOME>/secrets.env`.
+pub(super) fn admit_purpose_from_layer(
+    home: &Home,
+    document: &std::path::Path,
+    global: &Value,
+    purpose_key: &str,
+    default_timeout_secs: u64,
+) -> Result<LlmAdmission, ConfigError> {
     let Some(raw) = global.get(LLM_KEY).filter(|value| !value.is_null()) else {
         return Ok(LlmAdmission::Unconfigured);
     };
     let mut key_findings = Vec::new();
-    check(raw, LLM_KEY, &mut key_findings);
-    let screening_raw = raw
+    check_purpose(raw, LLM_KEY, purpose_key, &mut key_findings);
+    let purpose_raw = raw
         .as_mapping()
-        .and_then(|map| map.get(LLM_SCREENING_KEY))
+        .and_then(|map| map.get(purpose_key))
         .filter(|value| !value.is_null());
-    if key_findings.is_empty() && screening_raw.is_none() {
+    if key_findings.is_empty() && purpose_raw.is_none() {
         return Ok(LlmAdmission::Unconfigured);
     }
-    let secrets =
-        needs_secret_snapshot(raw).then(|| SecretSnapshot::read(home, &SecretSource::Machine));
+    let secrets = needs_purpose_secret(raw, purpose_key)
+        .then(|| SecretSnapshot::read(home, &SecretSource::Machine));
     if let Some(secrets) = &secrets {
-        check_secrets(raw, secrets, &mut key_findings);
+        check_purpose_secrets(raw, purpose_key, secrets, &mut key_findings);
     }
     if !key_findings.is_empty() {
         let findings = key_findings
             .into_iter()
             .map(|finding| Finding {
-                document: path.clone(),
+                document: document.to_path_buf(),
                 key: finding.key,
                 kind: finding.kind,
                 message: finding.message,
@@ -113,10 +170,15 @@ pub fn inspect_global_screening(home: &Home) -> Result<LlmAdmission, ConfigError
             .collect();
         return Ok(LlmAdmission::Withheld(findings));
     }
-    let Some(endpoint_raw) = screening_raw else {
+    let Some(endpoint_raw) = purpose_raw else {
         return Ok(LlmAdmission::Unconfigured);
     };
-    let config = parse_endpoint(endpoint_raw, secrets.as_ref())?;
+    let config = parse_endpoint_for(
+        endpoint_raw,
+        purpose_key,
+        default_timeout_secs,
+        secrets.as_ref(),
+    )?;
     Ok(LlmAdmission::Admitted(Box::new(config)))
 }
 
@@ -126,22 +188,45 @@ pub(super) fn from_effective(
     home: &Home,
     value: &Value,
 ) -> Result<Option<LlmEndpointConfig>, ConfigError> {
+    from_effective_purpose(home, value, LLM_SCREENING_KEY, DEFAULT_LLM_TIMEOUT_SECS)
+}
+
+/// Resolves `llm.transcription` from an effective configuration's value using
+/// `<selected INSTRUKT_HOME>/secrets.env`.
+pub(super) fn from_effective_transcription(
+    home: &Home,
+    value: &Value,
+) -> Result<Option<LlmEndpointConfig>, ConfigError> {
+    from_effective_purpose(
+        home,
+        value,
+        LLM_TRANSCRIPTION_KEY,
+        DEFAULT_TRANSCRIPTION_TIMEOUT_SECS,
+    )
+}
+
+fn from_effective_purpose(
+    home: &Home,
+    value: &Value,
+    purpose_key: &str,
+    default_timeout_secs: u64,
+) -> Result<Option<LlmEndpointConfig>, ConfigError> {
     let Some(raw) = value.get(LLM_KEY).filter(|v| !v.is_null()) else {
         return Ok(None);
     };
     let mut findings = Vec::new();
-    check(raw, LLM_KEY, &mut findings);
-    let screening_raw = raw
+    check_purpose(raw, LLM_KEY, purpose_key, &mut findings);
+    let purpose_raw = raw
         .as_mapping()
-        .and_then(|map| map.get(LLM_SCREENING_KEY))
+        .and_then(|map| map.get(purpose_key))
         .filter(|v| !v.is_null());
-    if findings.is_empty() && screening_raw.is_none() {
+    if findings.is_empty() && purpose_raw.is_none() {
         return Ok(None);
     }
-    let secrets =
-        needs_secret_snapshot(raw).then(|| SecretSnapshot::read(home, &SecretSource::Machine));
+    let secrets = needs_purpose_secret(raw, purpose_key)
+        .then(|| SecretSnapshot::read(home, &SecretSource::Machine));
     if let Some(secrets) = &secrets {
-        check_secrets(raw, secrets, &mut findings);
+        check_purpose_secrets(raw, purpose_key, secrets, &mut findings);
     }
     if let Some(first) = findings.into_iter().next() {
         return Err(ConfigError::InvalidValue {
@@ -149,10 +234,16 @@ pub(super) fn from_effective(
             message: first.message,
         });
     }
-    let Some(endpoint_raw) = screening_raw else {
+    let Some(endpoint_raw) = purpose_raw else {
         return Ok(None);
     };
-    parse_endpoint(endpoint_raw, secrets.as_ref()).map(Some)
+    parse_endpoint_for(
+        endpoint_raw,
+        purpose_key,
+        default_timeout_secs,
+        secrets.as_ref(),
+    )
+    .map(Some)
 }
 
 /// Redacts non-reference literal `api_key` values and embedded URL credentials,
@@ -220,7 +311,7 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     for (key, entry_value) in map {
         let purpose = key_text(key);
         let child = join(path, &purpose);
-        if purpose != LLM_SCREENING_KEY {
+        if !KNOWN_PURPOSES.contains(&purpose.as_str()) {
             out.push(KeyFinding::new(
                 &child,
                 FindingKind::UnknownKey,
@@ -228,7 +319,23 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
             ));
             continue;
         }
-        check_endpoint(entry_value, &child, out);
+        if !entry_value.is_null() {
+            check_endpoint(entry_value, &child, out);
+        }
+    }
+}
+
+fn check_purpose(value: &Value, path: &str, purpose_key: &str, out: &mut Vec<KeyFinding>) {
+    let Some(map) = value.as_mapping() else {
+        out.push(KeyFinding::new(
+            path,
+            FindingKind::InvalidValue,
+            "expected a mapping",
+        ));
+        return;
+    };
+    if let Some(entry_value) = map.get(purpose_key).filter(|v| !v.is_null()) {
+        check_endpoint(entry_value, &join(path, purpose_key), out);
     }
 }
 
@@ -313,13 +420,19 @@ fn check_endpoint(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     }
 }
 
-pub(super) fn needs_secret_snapshot(raw: &Value) -> bool {
+fn needs_purpose_secret(raw: &Value, purpose_key: &str) -> bool {
     raw.as_mapping()
-        .and_then(|map| map.get(LLM_SCREENING_KEY))
+        .and_then(|map| map.get(purpose_key))
         .and_then(Value::as_mapping)
         .and_then(|ep| ep.get("api_key"))
         .and_then(Value::as_str)
         .is_some_and(|s| reference(s).is_some())
+}
+
+pub(super) fn needs_secret_snapshot(raw: &Value) -> bool {
+    KNOWN_PURPOSES
+        .iter()
+        .any(|purpose| needs_purpose_secret(raw, purpose))
 }
 
 /// Checks whether `global` provides a valid `llm.screening` configuration
@@ -338,7 +451,7 @@ pub(super) fn todos_screening_finding(home: &Home, global: Option<&Value>) -> Op
         ));
     };
     let mut findings = Vec::new();
-    check(raw, LLM_KEY, &mut findings);
+    check_purpose(raw, LLM_KEY, LLM_SCREENING_KEY, &mut findings);
     let screening_raw = raw
         .as_mapping()
         .and_then(|map| map.get(LLM_SCREENING_KEY))
@@ -350,9 +463,9 @@ pub(super) fn todos_screening_finding(home: &Home, global: Option<&Value>) -> Op
             "todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)",
         ));
     }
-    if needs_secret_snapshot(raw) {
+    if needs_purpose_secret(raw, LLM_SCREENING_KEY) {
         let secrets = SecretSnapshot::read(home, &SecretSource::Machine);
-        check_secrets(raw, &secrets, &mut findings);
+        check_purpose_secrets(raw, LLM_SCREENING_KEY, &secrets, &mut findings);
     }
     if !findings.is_empty() {
         let detail = findings
@@ -446,12 +559,15 @@ pub(super) fn published_project_layers(
     Ok(layers)
 }
 
-/// Checks at call entry that an optional `llm.screening.api_key` `${NAME}`
-/// reference resolves to a non-blank value in `<selected INSTRUKT_HOME>/secrets.env`.
-pub(super) fn check_secrets(value: &Value, secrets: &SecretSnapshot, out: &mut Vec<KeyFinding>) {
+fn check_purpose_secrets(
+    value: &Value,
+    purpose_key: &str,
+    secrets: &SecretSnapshot,
+    out: &mut Vec<KeyFinding>,
+) {
     let Some(ref_text) = value
         .as_mapping()
-        .and_then(|map| map.get(LLM_SCREENING_KEY))
+        .and_then(|map| map.get(purpose_key))
         .and_then(Value::as_mapping)
         .and_then(|ep| ep.get("api_key"))
         .and_then(Value::as_str)
@@ -463,14 +579,23 @@ pub(super) fn check_secrets(value: &Value, secrets: &SecretSnapshot, out: &mut V
     };
     if let Err(error) = secrets.resolve(ref_text) {
         out.push(KeyFinding::new(
-            &join(&join(LLM_KEY, LLM_SCREENING_KEY), "api_key"),
+            &join(&join(LLM_KEY, purpose_key), "api_key"),
             FindingKind::Missing,
             format!("{error}; store it with `instrukt secrets set {var_name}`"),
         ));
     }
 }
 
-/// JSON Schema describing `llm` and `llm.screening` in the global layer.
+/// Checks at call entry that any optional `llm.<purpose>.api_key` `${NAME}`
+/// reference resolves to a non-blank value in `<selected INSTRUKT_HOME>/secrets.env`.
+pub(super) fn check_secrets(value: &Value, secrets: &SecretSnapshot, out: &mut Vec<KeyFinding>) {
+    for purpose in KNOWN_PURPOSES {
+        check_purpose_secrets(value, purpose, secrets, out);
+    }
+}
+
+/// JSON Schema describing `llm`, `llm.screening`, and `llm.transcription` in
+/// the global layer.
 pub(super) fn json_schema() -> serde_json::Value {
     let non_blank = non_blank_pattern();
     json!({
@@ -506,16 +631,47 @@ pub(super) fn json_schema() -> serde_json::Value {
                         "description": "Per-request HTTP timeout in whole seconds."
                     }
                 }
+            },
+            "transcription": {
+                "type": "object",
+                "description": "OpenAI-compatible audio transcription endpoint (`POST {url}/audio/transcriptions`) used for company voice messages. Voice audio leaves the computer when a cloud endpoint is configured; a local server keeps audio on the computer.",
+                "required": REQUIRED_FIELDS,
+                "additionalProperties": false,
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "format": "uri",
+                        "description": "Base URL of an OpenAI-compatible audio transcription service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment. Inside an isolated company guest, loopback is the guest's own, so a host-box speech server is reachable only over `https://`."
+                    },
+                    "model": {
+                        "type": "string",
+                        "pattern": non_blank,
+                        "description": "Non-empty speech-to-text model identifier served by the endpoint."
+                    },
+                    "api_key": secret_reference(
+                        "Optional API key for the transcription endpoint (omit for local servers that need no key)",
+                        LayerKind::Global,
+                    ),
+                    "timeout": {
+                        "type": "integer",
+                        "minimum": MIN_LLM_TIMEOUT_SECS,
+                        "maximum": MAX_LLM_TIMEOUT_SECS,
+                        "default": DEFAULT_TRANSCRIPTION_TIMEOUT_SECS,
+                        "description": "Per-request HTTP timeout in whole seconds."
+                    }
+                }
             }
         }
     })
 }
 
-fn parse_endpoint(
+fn parse_endpoint_for(
     raw: &Value,
+    purpose_key: &str,
+    default_timeout_secs: u64,
     secrets: Option<&SecretSnapshot>,
 ) -> Result<LlmEndpointConfig, ConfigError> {
-    let base = join(LLM_KEY, LLM_SCREENING_KEY);
+    let base = join(LLM_KEY, purpose_key);
     let map = raw.as_mapping().ok_or_else(|| ConfigError::InvalidValue {
         key: base.clone(),
         message: "expected a mapping".into(),
@@ -558,7 +714,7 @@ fn parse_endpoint(
                     "expected an integer timeout from {MIN_LLM_TIMEOUT_SECS} to {MAX_LLM_TIMEOUT_SECS} seconds"
                 ),
             })?,
-        None => DEFAULT_LLM_TIMEOUT_SECS,
+        None => default_timeout_secs,
     };
     Ok(LlmEndpointConfig {
         url,
@@ -773,5 +929,61 @@ mod tests {
             doc["llm"]["screening"]["api_key"].as_str(),
             Some("${SCREENING_KEY}")
         );
+    }
+
+    #[test]
+    fn check_accepts_transcription_https_and_loopback_http() {
+        for url in ["https://stt.example.com/v1", "http://127.0.0.1:8000/v1"] {
+            let doc: Value = serde_yaml_ng::from_str(&format!(
+                "transcription:\n  url: '{url}'\n  model: whisper-large-v3\n  timeout: {DEFAULT_TRANSCRIPTION_TIMEOUT_SECS}\n"
+            ))
+            .unwrap();
+            let mut findings = Vec::new();
+            check(&doc, LLM_KEY, &mut findings);
+            assert!(findings.is_empty(), "url={url} findings={findings:?}");
+        }
+    }
+
+    #[test]
+    fn check_rejects_transcription_non_loopback_http_and_out_of_range_timeout() {
+        let doc: Value = serde_yaml_ng::from_str(
+            "transcription:\n  url: 'http://192.168.1.10:8000/v1'\n  model: whisper\n  timeout: 601\n",
+        )
+        .unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(findings.iter().any(|f| f.key == "llm.transcription.url"));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == "llm.transcription.timeout")
+        );
+    }
+
+    #[test]
+    fn redact_covers_transcription_api_key_and_url_credentials() {
+        let mut doc: Value = serde_yaml_ng::from_str(
+            "llm:\n  transcription:\n    url: https://user:stt-pass@stt.example.com/v1?k=secret#frag\n    model: whisper\n    api_key: literal-stt-secret\n",
+        )
+        .unwrap();
+        redact(&mut doc);
+        assert_eq!(
+            doc["llm"]["transcription"]["url"].as_str(),
+            Some("https://stt.example.com/v1")
+        );
+        assert_eq!(
+            doc["llm"]["transcription"]["api_key"].as_str(),
+            Some(REDACTED_SECRET_PLACEHOLDER)
+        );
+    }
+
+    #[test]
+    fn todos_screening_finding_ignores_invalid_transcription() {
+        let home = Home::at_user_home(std::path::PathBuf::from("/nonexistent/instrukt-pure-test"));
+        let global: Value = serde_yaml_ng::from_str(
+            "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain\n  transcription:\n    url: http://remote.example.com/v1\n    model: whisper\n",
+        )
+        .unwrap();
+        assert!(todos_screening_finding(&home, Some(&global)).is_none());
     }
 }

@@ -2,9 +2,10 @@
 //! natively async on the shared Tokio runtime with every call judged by `Gate`.
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hyper_rustls::HttpsConnectorBuilder;
-use instrukt_connector::{AnswerReceipt, DirectMessageReceipt};
+use instrukt_connector::{AnswerReceipt, DirectMessageReceipt, PermissionCheck};
 use instrukt_outside::http::{ClientConfig, build_client};
 use instrukt_outside::{Attempted, Settings, Tried};
 use serde::Deserialize;
@@ -19,11 +20,16 @@ use slack_morphism::{
     SlackMessageContent, SlackMessageMetadata, SlackTs,
 };
 
-use crate::_outside::{admission_answer, admission_transport, sdk_answer, token_key};
+use crate::_outside::{
+    ScopeCheckError, admission_answer, admission_transport, sdk_answer, token_key,
+};
 use crate::{
     Me, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError, WEB_API_TIMEOUT, split_conversation,
     ts_time,
 };
+
+/// Maximum per-request HTTP timeout for downloading a private Slack file.
+const FILE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) type Client = SlackClient<SlackClientHyperHttpsConnector>;
 type Session<'a> = SlackClientSession<'a, SlackClientHyperHttpsConnector>;
@@ -74,6 +80,12 @@ impl SlackApi {
             ..ClientConfig::default()
         })
         .map_err(|error| api_error("admission client setup", error))?;
+        let download_client = build_client(&ClientConfig {
+            request_timeout: FILE_DOWNLOAD_TIMEOUT,
+            follow_redirects: false,
+            ..ClientConfig::default()
+        })
+        .map_err(|error| api_error("download client setup", error))?;
 
         Ok(Self {
             company: company.to_owned(),
@@ -83,6 +95,7 @@ impl SlackApi {
             bot_token: SlackApiToken::new(bot_token.into()),
             client: Arc::new(SlackClient::new(sdk_connector)),
             admission_client,
+            download_client,
         })
     }
 
@@ -174,28 +187,66 @@ impl SlackApi {
         Ok(url)
     }
 
-    pub(crate) async fn check_scopes(&self, required: &[String]) -> Result<(), SlackError> {
+    pub(crate) async fn check_scopes(
+        &self,
+        required: &[String],
+    ) -> Result<PermissionCheck, SlackError> {
         const METHOD: &str = "auth.test";
-        self.attempt(false, METHOD, async {
-            let response = self
-                .admission_client
-                .post(format!("{}/{METHOD}", self.endpoint.api))
-                .bearer_auth(&self.bot_token.token_value.0)
-                .send()
-                .await;
-            let received_at = self.endpoint.gate.now();
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => return admission_transport(None, received_at, &error),
-            };
-            let status = response.status().as_u16();
-            let headers = response.headers().clone();
-            match response.text().await {
-                Ok(body) => admission_answer(status, &headers, received_at, &body, required),
-                Err(error) => admission_transport(Some((status, &headers)), received_at, &error),
+        // Isolate scope-check waits from `identity()`'s `auth.test` key so a
+        // standing missing `files:read` wait never blocks bot-identity lookups
+        // during `listen`, `admit`, or `read_back`. Token-wide `Extent::Scope`
+        // failures (`invalid_auth`, `503`) remain shared on the bot token.
+        let gate = &self.endpoint.gate;
+        let key = token_key(&self.company, &self.connector, false).item("scope_check");
+        let attempted = gate
+            .attempt_async(&key, &Settings::default(), || async {
+                let response = self
+                    .admission_client
+                    .post(format!("{}/{METHOD}", self.endpoint.api))
+                    .bearer_auth(&self.bot_token.token_value.0)
+                    .send()
+                    .await;
+                let received_at = self.endpoint.gate.now();
+                let response = match response {
+                    Ok(response) => response,
+                    Err(error) => return admission_transport(None, received_at, &error),
+                };
+                let status = response.status().as_u16();
+                let headers = response.headers().clone();
+                match response.text().await {
+                    Ok(body) => admission_answer(status, &headers, received_at, &body, required),
+                    Err(error) => {
+                        admission_transport(Some((status, &headers)), received_at, &error)
+                    }
+                }
+            })
+            .await;
+        match attempted {
+            Attempted::Done(()) => Ok(PermissionCheck::Ready),
+            Attempted::Wait {
+                wait,
+                error: Some(ScopeCheckError::Degraded(finding)),
+            } => Ok(PermissionCheck::Degraded {
+                finding,
+                wait: Some(wait),
+            }),
+            Attempted::Wait { wait, error } => Err(SlackError::Unavailable {
+                method: METHOD.into(),
+                cause: error.map(|err| match err {
+                    ScopeCheckError::Failed(SlackError::Api { cause, .. }) => cause,
+                    ScopeCheckError::Failed(other) => other.to_string(),
+                    ScopeCheckError::Degraded(finding) => finding,
+                }),
+                wait,
+            }),
+            Attempted::Defect(ScopeCheckError::Failed(error)) => Err(error),
+            Attempted::Defect(ScopeCheckError::Degraded(finding)) => {
+                Ok(PermissionCheck::Degraded {
+                    finding,
+                    wait: None,
+                })
             }
-        })
-        .await
+        }
     }
 
     pub(crate) async fn identity(&self) -> Result<Me, SlackError> {
