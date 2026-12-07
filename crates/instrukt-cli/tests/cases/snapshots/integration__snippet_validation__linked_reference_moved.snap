@@ -1,6 +1,8 @@
 ---
 source: crates/instrukt-cli/tests/cases/snippet-validation.rs
-assertion_line: 727
 expression: run.out
 ---
+docs/domain/acme/policy/rules.md: reference-form-invalid: Care
+docs/domain/acme/policy/rules.md: reference-link-target-invalid: [acme/principle/care](../../../../../outside.md)
 docs/domain/acme/policy/rules.md: reference-link-target-invalid: [acme/principle/care](../principle/old-care.md)
+docs/domain/acme/policy/rules.md: reference-link-target-invalid: [general/principle/elsewhere](../principle/care.md)
