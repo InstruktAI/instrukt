@@ -1,5 +1,5 @@
 ---
-source_sha256: a57fc28ce58d093ce1c6a6ec7255c7b39ed8b405f8c73f0df2821728d41b0b3d
+source_sha256: 0f50c0c8ae66708ad1a9e10f2d21917c4c9eb0b2478423331396fcf114561ad3
 model: gemini-4-neon
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
@@ -67,6 +67,7 @@ model: gemini-4-neon
 - standard -> PRD then Architecture then Plan.
 - large/epic -> BA decides breakdown per `sdlc/policy/definition-of-ready`, orient PO in plain register before action (`general/policy/leadership`); container then child/part via `instrukt todo create <child> "<content>" --kind <k> --approved --group <container>`; own prepare/work each; `work_split` stamps reference child slugs.
 - MUST skip stamp `reason` field explain phase not needed.
+- MUST for repository todos only (NEVER `kind: task`) judge in prose whether this specific todo crosses a one-way door `git revert` cannot undo (lossy/destructive data or schema change, breaking published/external contract, security/trust-boundary shift, unrecallable external side effect; `general/principle/intelligence-boundaries`); NEVER use pre-declared project area lists or code heuristics; crossing -> record irreversible classification and reason with `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`) + state crossing, mitigation factors and rollback/recovery posture in `prd` **Risks, deferrals, and open decisions** (`general/policy/leadership`).
 ### 5. Write the PRD artifact
 - MUST when coherent write `instrukt todo artifacts write {slug} prd <content>` per shaping structure at earned depth, inspectable horizon/consequential scope reasons, assumptions, observable outcomes without concrete proof selection.
 - MUST after every write stamp `instrukt todo stamp {slug} --role-complete` and stop for `todo-orchestrator` factual ledger; new digest requires new independent review before human approval except literal owner correction per `sdlc/policy/preparation-artifact-quality#owner-directed-literal-prd-corrections`.

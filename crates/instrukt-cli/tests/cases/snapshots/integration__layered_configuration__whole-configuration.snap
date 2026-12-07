@@ -26,6 +26,9 @@ runner:
       task: true
   purge_finished_after: 'off'
   runtime: t3
+workflow:
+  irreversible_sign_off: false
+  domain: sdlc
 runtimes:
   t3:
     prepare_workspace: 'Call t3_worktree_status for this conversation. Inspect repository identity, current Git branch, head and cleanliness at its reported worktreePath (or projectWorkspaceRoot when unattached). Reuse a suitable attached isolated checkout; preserve unfinished work and any in-flight candidate before changing its branch. For an unattached conversation, call t3_worktree_handoff with branch, baseRef, startFromOrigin, runSetupScript and continuationPrompt. Independent work uses the freshly fetched canonical remote/branch with startFromOrigin true; required local commits use their local base with startFromOrigin false. Without a remote, use the local canonical base. Set runSetupScript according to the task''s preparation needs. Include the task, exact base/candidate, preserved work and next steps in continuationPrompt. Call handoff last in the turn: it ends the live session and resumes this same conversation in the new checkout. On continuation and later resume, confirm t3_worktree_status and Git repository/branch/head before workspace-bound operations. Handoff requires an unattached thread and creates a new branch/worktree; existing worktree attachment is a separate native launch capability, not a handoff option. Preserve an unsuitable existing attachment and report the precise unresolved placement prerequisite. Shell cwd or a shell-created worktree alone does not change native attachment. This operation authorizes no new top-level thread.'
@@ -45,15 +48,13 @@ runtimes:
     discover_environments: Use the connection's native linked-environment discovery. Match participating computers to observed environment ids and registered project paths, keeping instrukt machine IDs distinct. Report missing mappings and access.
     connect_environment: Use native environment linking with the named computer as its hint and follow the connection's authentication flow. Report any unresolved operator prerequisite.
     dispatch_remote: Use the connection's native task operation explicitly targeting the identified linked environment and registered project. Supply the local configuration brief, skill package location/text and report destination; preserve local permission limits. Follow its completion instructions and compare returned verification across computers, retaining partial success.
-schema_version: 8
+schema_version: 9
 agents: {}
 llm:
   screening:
     url: http://127.0.0.1:1/v1
     model: test-screener
 board: false
-workflow:
-  domain: sdlc
 ci:
   dependency_branch_prefixes:
   - renovate/

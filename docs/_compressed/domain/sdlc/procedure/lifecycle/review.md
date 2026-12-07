@@ -1,6 +1,6 @@
 ---
-source_sha256: 1c968cc7056da87293518434f91ebffd37dce5c6d3bbd15ef1c7a07f9d85edb4
-model: gpt-6.2-sol
+source_sha256: d1c6c6be2ca7a604e5b713af87963475219a9e58540e90420600a2bf7452c251
+model: gemini-4-neon
 ---
 - invoking procedure = exact target resolution, contextual scope contract, result destination; shared review = lanes, evidence, citation, severity, verdict arithmetic, separation.
 - preconditions = exact target resolved, applicable intent/contract named, complete changed-file surface available.
@@ -46,6 +46,7 @@ model: gpt-6.2-sol
 - MUST leave real surface live behavior (stack/container/browser/mobile simulator/live daemon/black-box flows) to downstream `verifier` exact committed candidate HEAD (`sdlc/procedure/lifecycle/work/verify`, `sdlc/policy/live-verification`); full test suite to `integrate` / CI (`sdlc/procedure/lifecycle/integrate`); DoD (`sdlc/policy/definition-of-done`) test passage/live behavior delivery outcomes; covered routes no finding solely because downstream live verification not run yet.
 - MUST lifecycle builds with downstream `verifier` (`sdlc/procedure/lifecycle/work/review-build`, excluding `HOTFIX_DEFERRED`) confirm every required user-facing outcome from source/contracts/test bindings, inspect recorded builder build-smoke notes if present; real-surface live proof downstream.
 - MUST no downstream `verifier` (ad-hoc commits outside todo `sdlc/procedure/lifecycle/work/review-commits`, emergency `HOTFIX_DEFERRED` via `sdlc/policy/live-verification`) record observed user-facing behavior and confirming evidence; browser changes follow applicable project browser smoke when environment allows, or independent CI browser verification/separate `verifier` pass if present; record observation; user-facing requirement verified by author alone or unverified = finding.
+- MUST for repository todos verify any one-way-door crossing matches recorded irreversibility classification (`general/principle/intelligence-boundaries`) and carries adequate mitigation and rollback/recovery safeguards (`general/policy/leadership`); uncovered unclassified crossing (incl. post-build-start) or refuted classification -> record/revise irreversibility classification and evidence directly via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`) without editing source/preparation artifacts; post-build-start classification engages opt-in sign-off gate before hand-off (`general/principle/trust-and-guardrails`).
 ## 3. Preserve separation
 - NEVER reviewer author fixes, edit source/tests/docs/config/generated/preparation artifacts; only writes = invoking procedure explicitly named result surfaces.
 - MUST missing coverage reported not patched; wrong prepared intent/plan -> invoking correction path, never edit prepared artifact.

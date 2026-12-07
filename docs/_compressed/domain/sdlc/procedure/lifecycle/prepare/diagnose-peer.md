@@ -1,6 +1,6 @@
 ---
-source_sha256: b682b1f80aa5ae393e60a2e28dc4e9fa5252e017efdc0e0d352d8f823c5f2355
-model: gpt-6.2-astra
+source_sha256: 220d0e33d6143682692817f5fe7e10407a491e0a1a0cc56d30e68d887facc468
+model: gemini-4-neon
 ---
 - entry = `todo-orchestrator` | `diagnosis-driver` dispatched recorded `diagnoser` for `bug` needing root cause; `instrukt todo artifacts read {slug} input` holds symptom and discovery context. Dispatcher retains execution claim; peer independently owns investigation and every `diagnosis` revision.
 ### 1. Locate organic evidence
@@ -26,6 +26,7 @@ model: gpt-6.2-astra
 - Mechanism = failing instance + producing code shape confirmable/refutable by reading one site; if prescribed by governing design/decision record, name contract id and whether design's `Failure modes` records failure.
 - Family census = at most two searches: introducing commit diff if named, one codebase search for mechanism shape. Record searches and every site as `matching` | `not matching` | `undecided`; NEVER investigate family-site reachability, likelihood or impact -- match is a lead (`sdlc/concept/defect-evidence`).
 - Attack record = initially empty | pending.
+- MUST when diagnosed mechanism or its remediation crosses a one-way door `git revert` cannot undo record irreversible boundary and recovery constraints inside Observations and Root cause (no fix prescription, no stamp) so driver classifies and planning carries mitigation/rollback (`general/principle/intelligence-boundaries`, `general/policy/leadership`).
 ### 5. Wait and revise
 - MUST idle after writing until prepare driver accepts | challenges; on gap/challenge gather missing evidence, revise yourself, record challenged transition, evidence and resulting movement in Attack record.
 - NEVER triage, dispatch children, interrogate own artifact, prescribe fix/verification, change production code/tests, create worktree/commit, stamp diagnosis/verdict, transition todo, drive preparation or call `instrukt todo work`.
