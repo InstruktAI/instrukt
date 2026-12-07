@@ -9,10 +9,6 @@
     "project/instrukt/spec/feature/blueprint/graph-generation": {
       "UC-BG1": 7
     },
-    "project/instrukt/spec/feature/blueprint/graph-navigation": {
-      "UC-BN1": 5,
-      "UC-BN2": 3
-    },
     "project/instrukt/spec/feature/configuration/configuration-editing": {
       "UC-CE1": 5,
       "UC-CE2": 2

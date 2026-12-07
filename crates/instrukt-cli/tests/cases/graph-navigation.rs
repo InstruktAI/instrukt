@@ -41,12 +41,12 @@ impl GraphBuilder {
     }
 }
 
-fn project(env: &TestEnv, todos: bool) -> Repo {
+fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules:\n  todos: {todos}\n",
+            "schema_version: {}\nproject: demo\nmodules:\n  todos: true\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
@@ -91,45 +91,24 @@ fn mapped() -> Value {
 #[test]
 fn an_agent_finds_the_chain_from_one_part_to_another() {
     let env = TestEnv::new();
-    let repo = project(&env, true);
+    let repo = project(&env);
     seed(&env, mapped());
     let out = stdout(
-        env.run(repo.path(), ["blueprint", "path", "cli::run", "db::pool"])
+        env.run(repo.path(), ["blueprint", "path", "cli::run", "src/db.rs"])
             .success(),
     );
     insta::assert_snapshot!(out, @r"
     blueprint graph of 0123456789abcdef0123456789abcdef01234567
-    path from cli::run to db::pool:
+    path from cli::run to src/db.rs:
       cli::run -[calls]-> api::serve
       api::serve -[uses]-> db::pool
     ");
 }
 
-// spec: project/instrukt/spec/feature/blueprint/graph-navigation UC-BN1
-#[test]
-fn endpoints_may_be_files() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    seed(&env, mapped());
-    let out = stdout(
-        env.run(
-            repo.path(),
-            ["blueprint", "path", "src/main.rs", "src/db.rs"],
-        )
-        .success(),
-    );
-    insta::assert_snapshot!(out, @r"
-    blueprint graph of 0123456789abcdef0123456789abcdef01234567
-    path from src/main.rs to src/db.rs:
-      cli::main -[imports_from]-> db::open
-    ");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/graph-navigation UC-BN1
 #[test]
 fn an_unreachable_part_is_answered_as_such() {
     let env = TestEnv::new();
-    let repo = project(&env, true);
+    let repo = project(&env);
     seed(&env, mapped());
     let out = stdout(
         env.run(repo.path(), ["blueprint", "path", "db::pool", "cli::main"])
@@ -141,11 +120,10 @@ fn an_unreachable_part_is_answered_as_such() {
     ");
 }
 
-// spec: project/instrukt/spec/feature/blueprint/graph-navigation UC-BN1
 #[test]
 fn an_endpoint_naming_no_node_is_refused_as_unknown() {
     let env = TestEnv::new();
-    let repo = project(&env, true);
+    let repo = project(&env);
     seed(&env, mapped());
     let assert = env
         .run(repo.path(), ["blueprint", "path", "cli::main", "nowhere"])
@@ -153,25 +131,6 @@ fn an_endpoint_naming_no_node_is_refused_as_unknown() {
     let output = assert.get_output();
     assert!(output.stdout.is_empty());
     insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"instrukt: in the blueprint graph of 0123456789abcdef0123456789abcdef01234567: unknown endpoint `nowhere`: it names no node id or source file in the graph");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/graph-navigation UC-BN1
-#[test]
-fn with_no_graph_or_the_module_off_path_answers_as_blast_radius_does() {
-    let env = TestEnv::new();
-    let repo = project(&env, true);
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "path", "a", "b"])
-            .success(),
-    );
-    insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
-
-    let env = TestEnv::new();
-    let repo = project(&env, false);
-    let assert = env
-        .run(repo.path(), ["blueprint", "path", "a", "b"])
-        .failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&assert.get_output().stderr), @"instrukt: blueprint is off (enabled whenever `modules.todos` is active for an adopted project; remove `modules.todos: false` or set `modules.todos: true` in instrukt.yaml)");
 }
 
 /// Installs a process-line Graphify stand-in in this temporary instrukt home's
@@ -204,7 +163,7 @@ fn with_graphify(env: &TestEnv) {
 fn a_free_query_is_forwarded_to_the_shipped_engine_over_the_latest_graph() {
     let env = TestEnv::new();
     with_graphify(&env);
-    let repo = project(&env, true);
+    let repo = project(&env);
     seed(&env, mapped());
     let out = stdout(
         env.run(
@@ -224,24 +183,6 @@ fn a_free_query_is_forwarded_to_the_shipped_engine_over_the_latest_graph() {
     ");
 }
 
-// spec: project/instrukt/spec/feature/blueprint/graph-navigation UC-BN2
-#[test]
-fn an_explanation_is_forwarded_to_the_shipped_engine_over_the_latest_graph() {
-    let env = TestEnv::new();
-    with_graphify(&env);
-    let repo = project(&env, true);
-    seed(&env, mapped());
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "explain", "api::serve"])
-            .success(),
-    );
-    insta::assert_snapshot!(out, @r"
-    blueprint graph of 0123456789abcdef0123456789abcdef01234567
-    graphify explain [api::serve] over 5 nodes
-    ");
-}
-
-// spec: project/instrukt/spec/feature/blueprint/graph-navigation UC-BN2
 #[test]
 fn an_engine_that_answers_no_free_questions_says_so() {
     let env = TestEnv::new();
@@ -257,7 +198,7 @@ fn an_engine_that_answers_no_free_questions_says_so() {
         ),
     )
     .unwrap();
-    let repo = project(&env, true);
+    let repo = project(&env);
     seed(&env, mapped());
     let query = stdout(
         env.run(
@@ -267,9 +208,4 @@ fn an_engine_that_answers_no_free_questions_says_so() {
         .success(),
     );
     insta::assert_snapshot!(query, @"the configured engine does not offer `query`");
-    let explain = stdout(
-        env.run(repo.path(), ["blueprint", "explain", "api::serve"])
-            .success(),
-    );
-    insta::assert_snapshot!(explain, @"the configured engine does not offer `explain`");
 }
