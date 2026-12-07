@@ -31,11 +31,9 @@
       "UC-MI8": 4
     },
     "project/instrukt/spec/feature/runner/procedure-event-delivery": {
-      "UC-PED10": 2,
       "UC-PED3": 3,
       "UC-PED6": 2,
-      "UC-PED8": 2,
-      "UC-PED9": 2
+      "UC-PED8": 2
     },
     "project/instrukt/spec/feature/runner/procedure-standing-agent": {
       "UC-PSA1": 2
