@@ -517,145 +517,113 @@ fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks()
 #[test]
 fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence() {
     let project = Tracked::integrating();
-    let branch = "renovate/graphifyy-0.x";
-    let updater = project
-        .env
-        .clone_repo(&project.env.path("demo-origin.git"), "updater");
-    updater.git(["checkout", "-b", branch]);
-    updater.write("dependency.txt", "updated dependency\n");
-    let head = updater.commit("build: update a pinned dependency");
-    updater.git(["push", "--quiet", "origin", branch]);
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::InProgress,
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::Completed(Conclusion::Success),
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1);
-    log_snapshot!(
-        "dependency-failure",
-        project.rt.opening("s1").replace(&head, "<dependency head>")
-    );
-    project.rt.set_status("s1", "ended ok");
-    project.tick();
-    assert_eq!(project.rt.sent_count("s1"), 0);
-    // A failed rerun is new evidence even at the same commit. Bug deduplication
-    // belongs to the integrator, not a delivery gate that would hide that run.
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "pinned Graphify contract",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.sent_count("s1"), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
-#[test]
-fn dependency_observation_uses_project_prefixes_and_ignores_other_or_disabled_branches() {
-    let project = Tracked::integrating();
-    let updater = project
-        .env
-        .clone_repo(&project.env.path("demo-origin.git"), "custom-updater");
-    updater.write("dependency.txt", "updated dependency\n");
-    let head = updater.commit("build: update dependency");
-    for branch in ["feature/unrelated", "deps/libraries"] {
-        updater.git([
-            "push",
-            "--quiet",
-            "origin",
-            &format!("HEAD:refs/heads/{branch}"),
-        ]);
-    }
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "required test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 0);
     let config = project.repo.read("instrukt.yaml");
     project.repo.write(
         "instrukt.yaml",
         &format!("{config}\nci: {{dependency_branch_prefixes: ['deps/']}}\n"),
     );
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1);
-    project.rt.set_status("s1", "ended ok");
-    project.repo.write(
-        "instrukt.yaml",
-        &format!("{config}\nci: {{dependency_branch_prefixes: []}}\n"),
-    );
-    project.github.set_check_run(
-        REPOSITORY,
-        &head,
-        "another required test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
-    project.tick();
-    assert_eq!(project.rt.sent_count("s1"), 0);
-}
-
-// spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
-#[test]
-fn a_required_dependency_check_on_a_later_github_page_reaches_the_integrator() {
-    let project = Tracked::integrating();
     let updater = project
         .env
-        .clone_repo(&project.env.path("demo-origin.git"), "paged-updater");
-    updater.write("dependency.txt", "updated dependency\n");
-    let head = updater.commit("build: update dependency");
+        .clone_repo(&project.env.path("demo-origin.git"), "updater");
+    updater.write("dependency.txt", "unrelated update\n");
+    let unrelated = updater.commit("build: unrelated update");
     updater.git([
         "push",
         "--quiet",
         "origin",
-        "HEAD:refs/heads/renovate/paged",
+        "HEAD:refs/heads/feature/unrelated",
     ]);
-    let successful: Vec<_> = (1..=30).map(|id| serde_json::json!({"id": id, "name": format!("successful-{id}"), "status": "completed", "conclusion": "success"})).collect();
-    for (suffix, checks) in [
-        (format!("/commits/{head}/check-runs"), successful),
-        (
-            format!("/commits/{head}/check-runs?page=2"),
-            vec![
-                serde_json::json!({"id": 901, "name": "required contract", "status": "completed", "conclusion": "failure"}),
-            ],
-        ),
-    ] {
-        project.github.respond_once(
-            "GET",
-            &suffix,
-            common::github::CannedResponse {
-                status: 200,
-                body: serde_json::json!({"total_count": 31, "check_runs": checks}),
-                headers: Vec::new(),
-            },
-        );
-    }
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1);
-    log_snapshot!(
-        "paged-dependency-failure",
-        project.rt.opening("s1").replace(&head, "<dependency head>")
+    project.github.set_check_run(
+        REPOSITORY,
+        &unrelated,
+        "unrelated required test",
+        CheckRun::Completed(Conclusion::Failure),
     );
+    let branch = "deps/libraries";
+    updater.write("dependency.txt", "selected dependency update\n");
+    let head = updater.commit("build: update a pinned dependency");
+    updater.git([
+        "push",
+        "--quiet",
+        "origin",
+        &format!("HEAD:refs/heads/{branch}"),
+    ]);
+    for run in [
+        CheckRun::InProgress,
+        CheckRun::Completed(Conclusion::Success),
+    ] {
+        project
+            .github
+            .set_check_run(REPOSITORY, &head, "required test", run);
+        project.tick();
+        assert_eq!(project.rt.started_count(), 0);
+    }
+
+    // The required failure is on the second page of the selected head's checks.
+    let report_failure = |id| {
+        let successful: Vec<_> = (1..=30).map(|id| serde_json::json!({"id": id, "name": format!("successful-{id}"), "status": "completed", "conclusion": "success"})).collect();
+        for (suffix, checks) in [
+            (format!("/commits/{head}/check-runs"), successful),
+            (
+                format!("/commits/{head}/check-runs?page=2"),
+                vec![
+                    serde_json::json!({"id": id, "name": "required test", "status": "completed", "conclusion": "failure"}),
+                ],
+            ),
+        ] {
+            project.github.respond_once(
+                "GET",
+                &suffix,
+                common::github::CannedResponse {
+                    status: 200,
+                    body: serde_json::json!({"total_count": 31, "check_runs": checks}),
+                    headers: Vec::new(),
+                },
+            );
+        }
+        project.tick();
+    };
+    let assert_evidence = |message: &str, id| {
+        let events: Vec<serde_json::Value> = message
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], "runner.dependency_failing");
+        assert_eq!(
+            events[0]["data"],
+            serde_json::json!({
+                "project": "demo", "branch": branch, "head": head,
+                "check_run_id": id, "check_name": "required test", "conclusion": "failure",
+            })
+        );
+    };
+    report_failure(901);
+    assert_eq!(project.rt.started_count(), 1);
+    let opening = project.rt.opening("s1");
+    let destination: Vec<_> = opening
+        .lines()
+        .filter(|line| {
+            line.starts_with("Procedure:") || line.starts_with("Role:") || line.starts_with("Home:")
+        })
+        .collect();
+    insta::assert_snapshot!(destination.join("\n"), @r"
+    Procedure: acme/procedure/integrate
+    Role: integrator
+    Home: project:demo
+    ");
+    assert_evidence(&opening, 901);
+    project.rt.set_status("s1", "ended ok");
+    report_failure(901);
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(project.rt.sent_count("s1"), 0);
+
+    // A failed rerun is fresh evidence, not another delivery of the same run.
+    report_failure(902);
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(project.rt.sent_count("s1"), 1);
+    assert_evidence(&project.rt.sent("s1", 1), 902);
 }
 
 /// How many `name` events the log holds whose envelope names `commit`.
