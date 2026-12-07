@@ -42,6 +42,8 @@ pub fn layer_json_schema(layer: LayerKind) -> serde_json::Value {
     match layer {
         LayerKind::Global => {
             schema["properties"]["modules"]["properties"]["history"]["default"] = json!(true);
+            schema["properties"]["workflow"]["properties"]["irreversible_sign_off"]["default"] =
+                json!(false);
         }
         LayerKind::Project => {
             schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);
