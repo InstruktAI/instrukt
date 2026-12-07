@@ -3,6 +3,6 @@ source: crates/instrukt-cli/tests/cases/editor-schemas.rs
 expression: "repo.read(\"instrukt.yaml\")"
 ---
 # yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json
-schema_version: 8
+schema_version: 9
 project: demo
 board: false

@@ -2,5 +2,5 @@
 source: crates/instrukt-cli/tests/cases/configuration-editing.rs
 expression: written
 ---
-schema_version: 13
+schema_version: 14
 ticks: 'off'
