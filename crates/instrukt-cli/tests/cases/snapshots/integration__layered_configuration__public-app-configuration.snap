@@ -1,5 +1,5 @@
 ---
-source: crates/instrukt-cli/tests/cases/github-apps.rs
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
 expression: public
 ---
 {
