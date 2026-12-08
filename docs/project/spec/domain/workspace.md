@@ -34,6 +34,7 @@ decides nothing about selective extraction
 
 ## Ownership boundary
 
+<!-- planned-change:restore-company-analysis -->
 - **Owns** — scope resolution, envelope types and persistence, registration,
   scoped discovery, archive transitions, removal, restoration, expiry and
   serialization of its mutations.
@@ -52,6 +53,31 @@ decides nothing about selective extraction
   decisions and storage; `crates/instrukt-cli/src/commands/workspace.rs`
   translates arguments and renders outcomes. Capability policy remains in
   configuration's existing catalog/admission seam.
+<!-- change:restore-company-analysis -->
+- **Owns** — scope resolution, envelope types and persistence, registration,
+  scoped discovery, archive transitions, removal, restoration, expiry,
+  serialization of its mutations, the workspace host of the source record
+  (`general/spec/source-records`) and the one-way conversion of older
+  envelopes to the current version.
+- **Does not own** — admission (configuration,
+  `project/instrukt/spec/feature/configuration/roles-and-capabilities`),
+  document editing/extraction (general doctrine), home backup (runner,
+  `project/instrukt/spec/feature/runner/home-backup`), evaluation reports or
+  task-execution directories (work, `project/instrukt/spec/domain/work`),
+  or clones (plain git under `general/procedure/git-repo-ingestion`).
+- **Published contracts** — its CLI and typed core operations; its storage-root
+  and mutation-lock locations for runner's backup and live-home restore; the
+  pending-conversion inspection and conversion of older envelopes, live and
+  retained, that the upgrade boundary invokes after its pre-migration backup
+  (`project/instrukt/spec/feature/runner/module-installation`).
+- **Allowed dependencies** — configuration's project identity and admitted
+  caller/scope facts; shared core home, identifiers, filesystem and git-root
+  primitives. No optional module supplies workspace domain behavior.
+- **Implementation roots** — `crates/instrukt-core/src/workspace/` owns core
+  decisions and storage; `crates/instrukt-cli/src/commands/workspace.rs`
+  translates arguments and renders outcomes. Capability policy remains in
+  configuration's existing catalog/admission seam.
+<!-- /planned-change:restore-company-analysis -->
 
 ## Canonical fields
 
@@ -65,6 +91,7 @@ through every transition. Expiry retires retained removals, never live roots.
 
 ### Typed envelope
 
+<!-- planned-change:restore-company-analysis -->
 Core uses a closed status type, validated workspace slug, normalized tag and
 repository-reference types, positive revision counter and parsed timestamps.
 Breadcrumbs use the shared canonical snippet-identity type, checked
@@ -72,6 +99,17 @@ syntactically without publication lookup. Construction and deserialization
 enforce the same invariants; raw persistence structs do not become trusted
 aggregates merely by deriving deserialization
 (`sdlc/policy/security-awareness`, `sdlc/policy/code-quality-practices`).
+<!-- change:restore-company-analysis -->
+Core uses a closed status type, validated workspace slug, normalized tag and
+repository-reference types, positive revision counter and parsed timestamps.
+Source-record entries use a closed entry-kind type, a typed `sha256:` content
+identity, a confined workspace-relative note path, a full commit revision, and
+the shared canonical snippet-identity type for what an entry produced, checked
+syntactically without publication lookup. Construction and deserialization
+enforce the same invariants; raw persistence structs do not become trusted
+aggregates merely by deriving deserialization
+(`sdlc/policy/security-awareness`, `sdlc/policy/code-quality-practices`).
+<!-- /planned-change:restore-company-analysis -->
 
 The behavioral field contract is
 `project/instrukt/spec/feature/workspace/living-workspaces`. The YAML envelope
@@ -88,6 +126,47 @@ kebab-case, then sorts and deduplicates. Repository references are validated
 path-safe host/owner/repository triples without schemes, empty/dot segments,
 whitespace or controls; writes sort and deduplicate them. The shared identifier
 grammar supplies slug and breadcrumb validation, not a second local parser.
+
+<!-- planned:restore-company-analysis -->
+### Source record
+
+The envelope carries the workspace host of `general/spec/source-records` as
+its `sources` field at envelope `schema_version: 2`, beside the declarative
+fields in the same atomic metadata document; there is no second record file,
+index or database (`sdlc/policy/state-storage`). Each entry is one of two
+closed kinds:
+
+- **Extraction** — the workspace-relative note extracted from, its content
+  identity when recorded, when, and the snippet identities produced. An
+  extraction carried forward from a version 1 envelope holds the snippets of
+  its former breadcrumb list with note, identity and time unknown.
+- **Repository read** — the repository reference, the full commit revision
+  read, when, and the snippet identities produced, possibly none.
+
+Recording is a mutation like any other: it takes the workspace lock, re-reads
+the aggregate, appends the entry and increments `revisions`. The command
+computes a note's content identity from the confined file itself at recording
+time; callers never supply a digest. An entry whose identity and kind already
+appear adds only what it newly produced. Entries are never edited or dropped
+by a later recording, and removing a note changes no entry.
+
+Reading the record takes no lock and writes nothing. For each extraction whose
+note is known, the read computes the note's current content identity and
+reports it unchanged, changed since extraction, or removed; a carried-forward
+entry reports unknown. Repository freshness is never computed here; the
+revision stays a plain git question against the clone cache
+(`general/procedure/git-repo-ingestion`).
+
+The envelope bound is 256 KiB. A recording that would exceed it is refused
+with a diagnostic naming the bound and changes nothing.
+
+A version 1 envelope is read only at the upgrade boundary, converted in memory,
+and rewritten once as version 2 under the workspace lock with its `promoted`
+list carried forward as one unknown-source extraction entry; retained removals
+convert the same way so restoration never meets an older envelope. Every other
+command refuses a version 1 envelope and names `instrukt install`
+(`sdlc/policy/backward-compatibility-hygiene`).
+<!-- /planned:restore-company-analysis -->
 
 ### Persistence and confinement
 
@@ -166,12 +245,21 @@ success (`sdlc/principle/design-fundamentals`).
 
 ### State classification
 
+<!-- planned-change:restore-company-analysis -->
 | State | Nature, owner and loss cost | Medium, isolation, scope and lifecycle |
 | --- | --- | --- |
 | Envelope | Authoritative workspace-owned declarative metadata and lifecycle facts; loss loses recorded intent and breadcrumbs | One bounded atomic state file per workspace address; command writers take turns under the workspace lock; per-home with separate project/global addresses; archived state remains current |
 | Authored contents | Authoritative working material owned by its authors; loss loses work not reconstructible from git | Ordinary files under the envelope; native editing, no CLI prose transaction; retained with the aggregate until explicit removal and expiry; home backup supplies recovery |
 | Retained removals and interrupted slots | Authoritative recovery state owned by workspace; loss can lose removed work | Confined sibling directories and bounded atomic removal records under the workspace lock; mutation-only retirement; invalid/interrupted state is preserved |
 | Mutation lock | Transient workspace coordination; an unheld file carries no intent | Per-home advisory file, also acquired for live-home restore exclusion; independent of database/publication/runner/backup write-isolation units; the OS releases a dead process's hold |
+<!-- change:restore-company-analysis -->
+| State | Nature, owner and loss cost | Medium, isolation, scope and lifecycle |
+| --- | --- | --- |
+| Envelope | Authoritative workspace-owned declarative metadata, lifecycle facts and source record; loss loses recorded intent and the account of what was extracted or read and what it produced | One bounded atomic state file per workspace address; command writers take turns under the workspace lock; per-home with separate project/global addresses; archived state remains current |
+| Authored contents | Authoritative working material owned by its authors; loss loses work not reconstructible from git | Ordinary files under the envelope; native editing, no CLI prose transaction; retained with the aggregate until explicit removal and expiry; home backup supplies recovery |
+| Retained removals and interrupted slots | Authoritative recovery state owned by workspace; loss can lose removed work | Confined sibling directories and bounded atomic removal records under the workspace lock; mutation-only retirement; invalid/interrupted state is preserved |
+| Mutation lock | Transient workspace coordination; an unheld file carries no intent | Per-home advisory file, also acquired for live-home restore exclusion; independent of database/publication/runner/backup write-isolation units; the OS releases a dead process's hold |
+<!-- /planned-change:restore-company-analysis -->
 
 Enumeration and tag counts are transient computations rebuilt from the selected
 scope. Native edits neither acquire the CLI lock nor change metadata revisions.
@@ -204,11 +292,23 @@ Configuration supplies project identity and admitted caller/scope facts.
 Runner consumes the storage-root and mutation-lock contracts for backup and
 live-home restore. Workspace defines neither archive nor restore policy.
 
+<!-- planned-change:restore-company-analysis -->
 Work is a customer of workspace's typed listing: its `workspaces` lens reads
 each living workspace's recorded extractions and storage location through the
 published `list` and `show` operations, never `.meta.yaml`
 (`project/instrukt/spec/feature/work/eval-query`). Workspace publishes those
 facts read-only and decides nothing about what the lens reports.
+<!-- change:restore-company-analysis -->
+Work is a customer of workspace's typed listing: its `workspaces` lens reads
+each living workspace's extraction entries and storage location through the
+published `list` and `show` operations, never `.meta.yaml`
+(`project/instrukt/spec/feature/work/eval-query`). Workspace publishes those
+facts read-only and decides nothing about what the lens reports.
+
+Runner's upgrade boundary is a customer of the envelope conversion: after its
+pre-migration backup it asks workspace which envelopes are behind and has
+workspace convert them; it decides nothing about their shape.
+<!-- /planned-change:restore-company-analysis -->
 
 ## Known caveats
 

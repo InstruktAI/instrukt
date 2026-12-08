@@ -28,6 +28,7 @@ changes this map in the same delivery.
 
 ### Homes
 
+<!-- planned-change:restore-company-analysis -->
 | Concern | Home | Specified in |
 |---|---|---|
 | Learning a fact from an outside system | The runner's sources. State that can be asked for is read each round with conditional requests. A signed webhook arrives through the ingress receiver. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework` |
@@ -46,6 +47,27 @@ changes this map in the same delivery.
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
+<!-- change:restore-company-analysis -->
+| Concern | Home | Specified in |
+|---|---|---|
+| Learning a fact from an outside system | The runner's sources. State that can be asked for is read each round with conditional requests. A signed webhook arrives through the ingress receiver. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework` |
+| Showing instrukt's own state on an outside system | The owning context's reflection, decided from its own record: it writes where the record differs from what it last wrote there, or where a source's read shows that someone else changed it. It reads back only to confirm a write it just made or to settle one whose outcome it does not know. | `project/instrukt/spec/feature/work/github-record` |
+| Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
+| Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published by the recording command at once and again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
+| Saying which procedure reacts to which event | The procedure's frontmatter. | `project/instrukt/spec/feature/runner/procedure-subscription-routing` |
+| Starting a session, and replacing one that is gone | The runner's keyed start and rollover. | `project/instrukt/spec/feature/runner/session-continuity` |
+| Handing an event to a session | The runner's input log. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+| Starting a todo's orchestrator and bringing it back | The runner's pickup, read from the work record each round; an admitted GitHub mention on an active, unheld todo waiting at a human approval gate wakes or rolls over its bound orchestrator through the same keyed pickup path and hands the mention over through the runner's input log. | `project/instrukt/spec/feature/runner/work-dispatch`, `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+| Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
+| Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
+| Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
+| Keeping durable state | Three-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions), optional `state/history.db` for searchable history indexing, and `state/activity.db` for evaluation evidence; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Keeping evaluation evidence: what agents and people did, read later and reacted to by no one | Work's activity store `state/activity.db`, appended by the acting process at the CLI boundary, by session attribution at the runner's start, and by runtime-activity capture in runner maintenance. Not the event log, which is for facts others react to. | `project/instrukt/design/architecture/evaluation-evidence`, `project/instrukt/spec/domain/work` |
+| Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
+| Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
+| Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
+| Remembering which material was already taken in, extracted or read, and what it produced | One content-identity source record per host: `sources/<identity>.yaml` files committed in a company's knowledge repository beside the knowledge they produced, and the source record in a living workspace's envelope written by `instrukt workspace`. Raw material is never stored by instrukt. | `general/spec/source-records`, `project/instrukt/spec/domain/company`, `project/instrukt/spec/domain/workspace` |
+<!-- /planned-change:restore-company-analysis -->
 
 ### No home yet
 

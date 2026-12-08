@@ -101,6 +101,7 @@ Customer / Supplier rows name the supplier first and the customer second.
 The labels follow `sdlc/spec/domain-spec`; direction describes contract use,
 not permission for an upstream module to depend on its consumer.
 
+<!-- planned-change:restore-company-analysis -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
@@ -145,6 +146,52 @@ not permission for an upstream module to depend on its consumer.
 | repository → publication | Customer / Supplier | Hook-section state read by `instrukt status` |
 | publication → distribution | Published language | `instrukt status`, the state the cockpit skill reads |
 | configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
+<!-- change:restore-company-analysis -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → docs | Customer / Supplier | Read-time configuration interpolation through the CLI |
+| configuration → publication | Customer / Supplier | Project slug, runtime choice and configuration migration operation |
+| configuration → repository | Customer / Supplier | Project slug, runtime choice, project-only `modules.todos` switch, role/App references and non-bot author settings |
+| blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
+| configuration → blueprint | Customer / Supplier | Project-only `modules.todos` enablement (implicit blueprint activation) and `blueprint.engine` selection |
+| configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
+| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors, plus admitted global `llm.transcription` settings (withheld alone when invalid so screening, `modules.todos`, and company conversations run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`) |
+| company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
+| runtime → configuration | Published language | Each compiled runtime's declaration (`RuntimeDeclaration` values, capability flags, shipped instruction catalog, and static legacy-history normalizer hook) and environment-only caller-identity lookup, installed once at CLI startup (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/domain/configuration`) |
+| runtime → publication | Customer / Supplier | Optional configured agent runtimes and their instruction homes reported by the selected runtime's adapter for global agent files; core-declared interface wired by the CLI |
+| runtime → runner | Customer / Supplier | Universal live adapter spine (`start`/`start_or_wake` primitives, `send`, `read_state`, `caller_identity`, `execution_root`, `list`), structured active/recent turn observations with zero live runtime-database reads, and declared optional progressive capabilities (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
+| runtime → company | Customer / Supplier | Live `read_state` with structured active/recent turn correlation and neutral opening-input data for fail-closed active-speaker resolution and live turn tracking, idempotent start and send primitives carrying turn files, and the selected runtime's declared turn-file limits |
+| runtime → work | Customer / Supplier | Runtime session references stored on todos and review evidence without translating native runtime mechanics |
+| runtime → workflow | Customer / Supplier | Runtime capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/feature/runtime/adapter`) |
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
+| company → runner | Customer / Supplier | Thin connector hosting (publishing raw addressed provider messages to `INSTRUKT_CONVERSATIONS` and running watermark-based reconnect scans), keyed conversation message handler supplied to runner's shared consumer runtime in `instrukt run`, conversation assignment lookup, upgrade-boundary watermark seeding, and a connector's direct message to one person for MCP sign-in — declared by runner, implemented by company and wired by the CLI |
+| work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the minimal restart-surviving conversation tables (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) |
+| work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
+| work GitHub boundary → runner, repository | Customer / Supplier | Installation credential and verified bot-actor interfaces, composed by CLI wiring without reversing crate dependencies |
+| docs → publication | Customer / Supplier | Snippet identity, validation, `index.yaml` and `schema.yaml` model, and reference model |
+| publication → docs | Customer / Supplier | Published corpus/index/commit for ordinary retrieval; explicit immutable release-base values only for CI skill-target validation |
+| publication → work | Customer / Supplier | Eval fingerprint recorded per published commit, copied into stamps |
+| publication → repository | Customer / Supplier | Sync and committed-entrypoint rendering invoked by repository hook sections |
+| blueprint → repository | Customer / Supplier | Graph generation invoked by hooks for a push or pull advancing main; CLI wires the core-declared interface |
+| docs → specs | Customer / Supplier | Feature-spec use-case inventory and pending markers |
+| specs → blueprint | Customer / Supplier | Use-case inventory and test bindings joined to the graph for traces (trace is blueprint's) |
+| configuration → specs | Customer / Supplier | Project slug identifying the repository inventory |
+| workflow → docs | Customer / Supplier | Declared flavor roles validated through a core interface when todos is enabled |
+| work → docs | Customer / Supplier | Existence of todo slugs named by pending docs, only with todos enabled |
+| work → repository | Customer / Supplier | Todo existence through a core-declared interface wired by the CLI when todos is enabled |
+| work → workflow | Customer / Supplier | Artifacts, stamps and facts from which state is derived |
+| workflow → runner | Customer / Supplier; Published language | Computed state, transitions and finalize-ready event used for dispatch |
+| work → runner | Customer / Supplier | Work reads and command-contract writes: claims and reflection flushes, last-fired stamps, automatic holds, expired-record purge and per-role session bindings |
+| runner → work | Customer / Supplier | Event-log append used when the finalize-ready stamp records `workflow.finalized` |
+| docs → runner | Customer / Supplier | Procedures and their event subscriptions |
+| publication → workflow | Customer / Supplier | Published flavor manifest (`workflow.yaml`: orchestrator, requires, roles) from the selected domain's `docs/domain/<x>/workflow/` |
+| publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
+| repository → workflow | Customer / Supplier | Candidate integration branch and exact-commit main advancement |
+| runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` and `runner.dependency_failing` supply their respective failed-check evidence |
+| repository → publication | Customer / Supplier | Hook-section state read by `instrukt status` |
+| publication → distribution | Published language | `instrukt status`, the state the cockpit skill reads |
+| configuration, repository, runner → distribution | Published language | `instrukt config`, `instrukt init` and `instrukt install`, the commands the cockpit runs |
+<!-- /planned-change:restore-company-analysis -->
 
 Two-channel release distribution adds one crossing from the CLI composition root
 (`project/instrukt/spec/domain/distribution`):
@@ -208,6 +255,7 @@ query and the fleet membership record (`project/instrukt/spec/domain/runner`);
 work owns what a computer answers, which computers a report covers and how
 their answers pool.
 
+<!-- planned-change:restore-company-analysis -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | runner → work | Customer / Supplier | The fleet query, carrying the evaluation report's request to the computers it covers and returning each answer or why there is none, and the fleet membership record, read by the report on the asking computer |
@@ -221,6 +269,21 @@ their answers pool.
 | configuration → work | Customer / Supplier | Admission of `eval query` and `eval report`, keeping a company-assigned caller to its own company's evidence |
 | company → runner | Customer / Supplier | The home's scope, operator or a company's, through the interface history's fleet search already reads; in a company environment the runner neither answers evaluation requests nor keeps the computer on the fleet membership record |
 | company → work | Customer / Supplier | The same home scope, supplied by the CLI to the evaluation report and lenses; in a company environment they ask no other computer |
+<!-- change:restore-company-analysis -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| runner → work | Customer / Supplier | The fleet query, carrying the evaluation report's request to the computers it covers and returning each answer or why there is none, and the fleet membership record, read by the report on the asking computer |
+| work → runner | Customer / Supplier | This computer's answer to an evaluation request, through the evaluation-answer interface the runner declares, work implements and the CLI wires; the runner's responder returns it unread |
+| publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
+| runner → work | Customer / Supplier | Session attribution at the runner's start or wake of a session for a role, and the maintenance pass asking work to capture runtime activity, through interfaces the runner declares, work implements and the CLI wires |
+| work → runner | Customer / Supplier | The behavioral-extraction completion answer thread retention reads for the exact execution revisions of a loss set |
+| runtime → work | Customer / Supplier | Optional non-live behavioral activity: compact acts per session with the checkout it belongs to and the execution revision examined (`project/instrukt/spec/feature/runtime/adapter`) |
+| workspace → work | Customer / Supplier | Each living workspace's extraction entries and storage location through workspace's typed listing, read by the `workspaces` lens |
+| publication → work | Customer / Supplier | The snippets currently published, read by the `docs` lens |
+| configuration → work | Customer / Supplier | Admission of `eval query` and `eval report`, keeping a company-assigned caller to its own company's evidence |
+| company → runner | Customer / Supplier | The home's scope, operator or a company's, through the interface history's fleet search already reads; in a company environment the runner neither answers evaluation requests nor keeps the computer on the fleet membership record |
+| company → work | Customer / Supplier | The same home scope, supplied by the CLI to the evaluation report and lenses; in a company environment they ask no other computer |
+<!-- /planned-change:restore-company-analysis -->
 
 Automatic review publication and held-candidate author asks
 (`project/instrukt/spec/feature/runner/pull-request-review`) add these
@@ -297,10 +360,17 @@ Home backup adds these crossings; its contract is
 Living workspaces add these crossings; their contract is
 `project/instrukt/spec/feature/workspace/living-workspaces`.
 
+<!-- planned-change:restore-company-analysis -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
 | workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`) |
+<!-- change:restore-company-analysis -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
+| workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion, and the pending-conversion inspection and conversion of older envelopes for the upgrade boundary (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`, `project/instrukt/spec/feature/runner/module-installation`) |
+<!-- /planned-change:restore-company-analysis -->
 
 Per-position compression scope, domain-baseline unit rendering, and the offline
 runtime entrypoint budget check add these crossings; their contracts are
