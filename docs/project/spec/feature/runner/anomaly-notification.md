@@ -72,9 +72,9 @@ post through `Connector::answer`. For session-referenced alerts, the runner
 resolves an optional deep link via `RuntimeAdapter::thread_link` on a best-effort
 basis. Shell-command delivery keeps its reference-and-deep-link operand contract
 and never passes free-text summaries into a shell. Connector delivery sends a
-concise bounded message carrying only the reference, optional sanitized one-line
-summary (for standing-agent alerts), and optional deep link — never secrets or
-raw untrusted payloads (`sdlc/policy/security-awareness`).
+concise bounded message carrying only the reference, standing role and home and
+sanitized one-line summary (for standing-agent alerts), and optional deep link —
+never secrets or raw untrusted payloads (`sdlc/policy/security-awareness`).
 <!-- /planned-change:operator-alerting-via-slack-and-standing-wait -->
 
 The adapter's optional `notify` capability
