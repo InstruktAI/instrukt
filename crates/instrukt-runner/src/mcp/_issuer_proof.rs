@@ -8,8 +8,8 @@ use jsonwebtoken::jwk::JwkSet;
 use super::_discover::SignedReturnOffer;
 use super::_http;
 use super::_id_token::{
-    self, CAUSE_JWKS_UNADMITTED, CAUSE_MISSING_ID_TOKEN, CAUSE_NONCE_MISMATCH,
-    SignedReturnExpectation, VerifiedIdToken, parse_supported_asymmetric_alg,
+    self, CAUSE_MISSING_ID_TOKEN, CAUSE_NONCE_MISMATCH, SignedReturnExpectation, VerifiedIdToken,
+    parse_supported_asymmetric_alg,
 };
 use super::_sign_in_store::{SignInResponseMode, SignInReturnEntry};
 
@@ -47,48 +47,92 @@ impl IssuerProofKind {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IssuerProofDetail {
+    NamedReturn,
+    Accepted,
+    SignedReturn {
+        key_set: String,
+        id_token_algorithms: Vec<String>,
+    },
+}
+
 /// Immutable issuer-proof contract pinned on `mcp_sign_ins` at sign-in start.
+///
+/// The kind-to-fields coupling is enforced structurally: only `SignedReturn`
+/// carries a non-empty admitted `key_set` and non-empty supported
+/// `id_token_algorithms`; `NamedReturn` and `Accepted` cannot carry them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IssuerProofPin {
-    pub kind: IssuerProofKind,
-    pub issuer: String,
-    pub key_set: Option<String>,
-    pub id_token_algorithms: Vec<String>,
+    issuer: String,
+    proof: IssuerProofDetail,
 }
 
 impl IssuerProofPin {
     pub(crate) fn named_return(issuer: impl Into<String>) -> Self {
         Self {
-            kind: IssuerProofKind::NamedReturn,
             issuer: issuer.into(),
-            key_set: None,
-            id_token_algorithms: Vec::new(),
+            proof: IssuerProofDetail::NamedReturn,
         }
     }
 
     pub(crate) fn accepted(issuer: impl Into<String>) -> Self {
         Self {
-            kind: IssuerProofKind::Accepted,
             issuer: issuer.into(),
-            key_set: None,
-            id_token_algorithms: Vec::new(),
+            proof: IssuerProofDetail::Accepted,
         }
     }
 
     pub(crate) fn signed_return(issuer: impl Into<String>, offer: SignedReturnOffer) -> Self {
         let (key_set, id_token_algorithms) = offer.into_parts();
         Self {
-            kind: IssuerProofKind::SignedReturn,
             issuer: issuer.into(),
-            key_set: Some(key_set),
-            id_token_algorithms,
+            proof: IssuerProofDetail::SignedReturn {
+                key_set,
+                id_token_algorithms,
+            },
+        }
+    }
+
+    pub(crate) fn kind(&self) -> IssuerProofKind {
+        match self.proof {
+            IssuerProofDetail::NamedReturn => IssuerProofKind::NamedReturn,
+            IssuerProofDetail::Accepted => IssuerProofKind::Accepted,
+            IssuerProofDetail::SignedReturn { .. } => IssuerProofKind::SignedReturn,
+        }
+    }
+
+    pub(crate) fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    pub(crate) fn key_set(&self) -> Option<&str> {
+        match &self.proof {
+            IssuerProofDetail::SignedReturn { key_set, .. } => Some(key_set.as_str()),
+            IssuerProofDetail::NamedReturn | IssuerProofDetail::Accepted => None,
+        }
+    }
+
+    fn signed_return_params(&self) -> Option<(&str, &[String])> {
+        match &self.proof {
+            IssuerProofDetail::SignedReturn {
+                key_set,
+                id_token_algorithms,
+            } => Some((key_set.as_str(), id_token_algorithms.as_slice())),
+            IssuerProofDetail::NamedReturn | IssuerProofDetail::Accepted => None,
         }
     }
 
     /// Encodes `id_token_algorithms` for the SQLite `mcp_sign_ins` column
     /// (`NULL` for non-signed-return profiles; space-separated names otherwise).
     pub(crate) fn algorithms_column(&self) -> Option<String> {
-        (!self.id_token_algorithms.is_empty()).then(|| self.id_token_algorithms.join(" "))
+        match &self.proof {
+            IssuerProofDetail::SignedReturn {
+                id_token_algorithms,
+                ..
+            } => Some(id_token_algorithms.join(" ")),
+            IssuerProofDetail::NamedReturn | IssuerProofDetail::Accepted => None,
+        }
     }
 
     /// Reconstructs and fail-closed-validates a persisted pin from `mcp_sign_ins`.
@@ -133,13 +177,14 @@ impl IssuerProofPin {
                     );
                 }
                 Ok(Self {
-                    kind,
                     issuer,
-                    key_set: Some(key_set),
-                    id_token_algorithms,
+                    proof: IssuerProofDetail::SignedReturn {
+                        key_set,
+                        id_token_algorithms,
+                    },
                 })
             }
-            IssuerProofKind::NamedReturn | IssuerProofKind::Accepted => {
+            IssuerProofKind::NamedReturn => {
                 if key_set.is_some() || algorithms_raw.is_some() {
                     return Err(
                         "non-signed-return sign-in unexpectedly carries signed-return pin fields"
@@ -147,10 +192,20 @@ impl IssuerProofPin {
                     );
                 }
                 Ok(Self {
-                    kind,
                     issuer,
-                    key_set: None,
-                    id_token_algorithms: Vec::new(),
+                    proof: IssuerProofDetail::NamedReturn,
+                })
+            }
+            IssuerProofKind::Accepted => {
+                if key_set.is_some() || algorithms_raw.is_some() {
+                    return Err(
+                        "non-signed-return sign-in unexpectedly carries signed-return pin fields"
+                            .into(),
+                    );
+                }
+                Ok(Self {
+                    issuer,
+                    proof: IssuerProofDetail::Accepted,
                 })
             }
         }
@@ -335,9 +390,9 @@ impl PendingSignIn {
                 row.link,
                 row.created_at.to_string(),
                 row.expires_at.to_string(),
-                row.pin.kind.as_str(),
-                row.pin.issuer,
-                row.pin.key_set,
+                row.pin.kind().as_str(),
+                row.pin.issuer(),
+                row.pin.key_set(),
                 row.pin.algorithms_column(),
             ],
         )
@@ -452,17 +507,17 @@ impl PendingSignIn {
         if entry.return_id != self.return_id || self.return_id != registration_return_id {
             return Err("return_id did not match the sign-in's registration".into());
         }
-        if entry.response_mode != self.pin.kind.expected_response_mode() {
+        if entry.response_mode != self.pin.kind().expected_response_mode() {
             return Err("sign-in return used an unexpected response mode".into());
         }
         if let Some(ref err_code) = entry.error {
             return Ok(ClaimedReturnAction::Declined(err_code.clone()));
         }
-        match (self.pin.kind, entry.iss.as_deref()) {
+        match (self.pin.kind(), entry.iss.as_deref()) {
             (IssuerProofKind::NamedReturn, None) => {
                 return Err("authorization server response missing required issuer".into());
             }
-            (_, Some(received_iss)) if received_iss != self.pin.issuer => {
+            (_, Some(received_iss)) if received_iss != self.pin.issuer() => {
                 return Err("authorization server issuer mismatch".into());
             }
             _ => {}
@@ -484,23 +539,18 @@ impl PendingSignIn {
         code: &str,
         id_token: Option<&str>,
     ) -> Result<Option<(VerifiedIdToken, JwkSet)>, String> {
-        if self.pin.kind != IssuerProofKind::SignedReturn {
+        let Some((key_set, allowed_algorithms)) = self.pin.signed_return_params() else {
             return Ok(None);
-        }
+        };
         let id_token = id_token.ok_or_else(|| CAUSE_MISSING_ID_TOKEN.to_owned())?;
-        let key_set = self
-            .pin
-            .key_set
-            .as_deref()
-            .ok_or_else(|| CAUSE_JWKS_UNADMITTED.to_owned())?;
         let expected_nonce = self
             .nonce
             .as_deref()
             .ok_or_else(|| CAUSE_NONCE_MISMATCH.to_owned())?;
         let expect = SignedReturnExpectation {
-            issuer: &self.pin.issuer,
+            issuer: self.pin.issuer(),
             client_id,
-            allowed_algorithms: &self.pin.id_token_algorithms,
+            allowed_algorithms,
             expected_nonce,
             code,
             sign_in_started_at: self.created_at.as_second(),
@@ -522,14 +572,17 @@ impl PendingSignIn {
         front_id: &VerifiedIdToken,
         jwks: &JwkSet,
     ) -> Result<Option<VerifiedIdToken>, String> {
+        let Some((_, allowed_algorithms)) = self.pin.signed_return_params() else {
+            return Ok(None);
+        };
         let Some(tok) = token_id_raw else {
             return Ok(None);
         };
         let token_id = _id_token::verify_token_endpoint_with_jwks(
             tok,
-            &self.pin.issuer,
+            self.pin.issuer(),
             client_id,
-            Some(&self.pin.id_token_algorithms),
+            Some(allowed_algorithms),
             self.nonce.as_deref(),
             jwks,
         )
@@ -643,7 +696,7 @@ mod tests {
         );
 
         let pin = finalize_pin("crm", "https://id.example", plan.clone(), Some(true)).unwrap();
-        assert_eq!(pin.kind, IssuerProofKind::SignedReturn);
+        assert_eq!(pin.kind(), IssuerProofKind::SignedReturn);
         assert_eq!(pin.algorithms_column().as_deref(), Some("RS256 ES256"));
 
         let err = finalize_pin("crm", "https://id.example", plan, Some(false)).unwrap_err();
@@ -665,9 +718,9 @@ mod tests {
     fn pin_from_row_round_trips_and_rejects_corrupted_rows() {
         let pin = IssuerProofPin::signed_return("https://id.example", sample_offer());
         let restored = IssuerProofPin::from_row(
-            pin.kind.as_str(),
-            pin.issuer.clone(),
-            pin.key_set.clone(),
+            pin.kind().as_str(),
+            pin.issuer().to_owned(),
+            pin.key_set().map(str::to_owned),
             pin.algorithms_column(),
         )
         .unwrap();

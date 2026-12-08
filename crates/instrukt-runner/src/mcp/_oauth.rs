@@ -793,7 +793,7 @@ pub(crate) fn resolve_sign_in_login(
     })?;
 
     // 7. Build PKCE S256 authorization URL via `rmcp` and persist pending sign-in + waiter.
-    let is_signed_return = pin.kind == IssuerProofKind::SignedReturn;
+    let is_signed_return = pin.kind() == IssuerProofKind::SignedReturn;
     let mut scopes = if !sign_in_cfg.scopes.is_empty() {
         sign_in_cfg.scopes.clone()
     } else {
@@ -1343,8 +1343,8 @@ fn exchange_code_via_rmcp(
     let stored_state: StoredAuthorizationState = serde_json::from_value(json!({
         "pkce_verifier": code_verifier,
         "csrf_token": csrf_key,
-        "expected_issuer": pin.issuer,
-        "require_issuer": pin.kind == IssuerProofKind::NamedReturn,
+        "expected_issuer": pin.issuer(),
+        "require_issuer": pin.kind() == IssuerProofKind::NamedReturn,
         "created_at": u64::try_from(Timestamp::now().as_second()).unwrap_or(0),
         "requested_scopes": [],
     }))
