@@ -51,6 +51,7 @@ pub struct ConversationHandler {
     env: Env,
     runtimes: Arc<RuntimeRegistry>,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    session_attribution: Option<Arc<dyn instrukt_runner::interfaces::SessionAttribution>>,
 }
 
 pub(super) struct HandlerArgs {
@@ -62,6 +63,7 @@ pub(super) struct HandlerArgs {
     pub env: Env,
     pub runtimes: Arc<RuntimeRegistry>,
     pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    pub session_attribution: Option<Arc<dyn instrukt_runner::interfaces::SessionAttribution>>,
 }
 
 impl ConversationHandler {
@@ -75,6 +77,7 @@ impl ConversationHandler {
             env: args.env,
             runtimes: args.runtimes,
             clock: args.clock,
+            session_attribution: args.session_attribution,
         }
     }
 
@@ -456,6 +459,7 @@ impl ConversationHandler {
                 sender.clone(),
                 self.now(),
             );
+            let attribution = self.session_attribution.clone();
             let step = tokio::task::spawn_blocking(move || {
                 dispatch_once_blocking(&DeliveryContext {
                     home: &home,
@@ -466,6 +470,7 @@ impl ConversationHandler {
                     sender: &sender_clone,
                     framed: &framed,
                     now,
+                    session_attribution: attribution.as_deref(),
                 })
             })
             .await;
@@ -516,11 +521,23 @@ impl ConversationHandler {
         adapter: Arc<dyn RuntimeAdapter>,
         binding: Conversation,
     ) {
-        let (home, now) = (self.home.clone(), self.now());
+        let (home, now, attribution) = (
+            self.home.clone(),
+            self.now(),
+            self.session_attribution.clone(),
+        );
         let _ = tokio::task::spawn_blocking(move || {
             let st = RunnerState::new(&home);
             if let Ok(_guard) = lock(&home, &binding) {
-                let _ = execute_succeed(&home, &admitted, adapter.as_ref(), &st, &binding, now);
+                let _ = execute_succeed(
+                    &home,
+                    &admitted,
+                    adapter.as_ref(),
+                    &st,
+                    &binding,
+                    now,
+                    attribution.as_deref(),
+                );
             }
         })
         .await;

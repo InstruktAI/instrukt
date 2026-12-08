@@ -238,7 +238,9 @@ pub fn tick(
     // Evaluate local home backup staleness under the runner lock independently
     // of event-platform or wake failures.
     crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, now);
-    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)? else {
+    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)?
+        .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+    else {
         tracing::info!(event = "tick_runner_busy");
         return Ok(TickOutcome::Busy);
     };
@@ -539,7 +541,9 @@ pub fn run(
         });
         // A dispatch lock held past its wait skips this wake; the relay,
         // connections, readers and history go on in their own threads.
-        match crate::keyed::RuntimeInvocation::acquire(cx.home, RUN_LOCK_WAIT) {
+        match crate::keyed::RuntimeInvocation::acquire(cx.home, RUN_LOCK_WAIT)
+            .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+        {
             Ok(invocation) => {
                 if std::mem::take(&mut skipped) {
                     crate::state::skipped_wake(cx.home, None);
@@ -651,7 +655,10 @@ pub fn run(
                 // waits for its minute.
                 // A held dispatch lock leaves it to the round: the loop never
                 // waits on it here.
-                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home) {
+                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home)
+                    .map(|opt| {
+                        opt.map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+                    }) {
                     Ok(Some(invocation)) => {
                         if let Err(error) = deliver(cx, &state, clock(), &invocation) {
                             tracing::error!(event = "runner_delivery_failed", %error);

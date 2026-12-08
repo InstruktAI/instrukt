@@ -1223,6 +1223,72 @@ pub trait TodoWorkspaceOwnership: Send + Sync {
     ) -> Result<bool, WorkInterfaceError>;
 }
 
+/// Scope recorded on a runner session attribution entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttributionScope {
+    Project(instrukt_core::ids::ProjectSlug),
+    Company(instrukt_core::ids::ProjectSlug),
+    Platform,
+}
+
+/// Role, model, scope, and doctrine window attributed to a runner-started or
+/// rolled-over session (`project/instrukt/spec/feature/work/governed-activity`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionAttributionRecord {
+    pub session: SessionRef,
+    pub attributed_at: jiff::Timestamp,
+    pub role: instrukt_core::ids::RoleName,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub model_version: Option<String>,
+    pub scope: AttributionScope,
+    pub eval_fingerprint: Option<String>,
+}
+
+/// Runner → work seam for recording session attribution outside runner DB
+/// transactions. Implementations fail open with a diagnostic log and never
+/// delay or fail session startup.
+pub trait SessionAttribution: Send + Sync {
+    fn record(&self, record: &SessionAttributionRecord);
+}
+
+/// Convenience helper invoking `attribution` when wired, reading the current
+/// eval fingerprint once from `home` without runtime I/O.
+pub fn record_session_attribution(
+    attribution: Option<&dyn SessionAttribution>,
+    home: &instrukt_core::home::Home,
+    session: SessionRef,
+    role: instrukt_core::ids::RoleName,
+    selection: Option<&instrukt_core::config::AgentSelection>,
+    scope: AttributionScope,
+    attributed_at: jiff::Timestamp,
+) {
+    let Some(attribution) = attribution else {
+        return;
+    };
+    let eval_fingerprint = instrukt_core::publication::EvalFingerprint::current(home)
+        .ok()
+        .flatten()
+        .map(|fp| fp.fingerprint);
+    let (provider, model) = match selection {
+        Some(sel) => (
+            Some(sel.instance.as_str().to_owned()),
+            Some(sel.model.clone()),
+        ),
+        None => (None, None),
+    };
+    attribution.record(&SessionAttributionRecord {
+        session,
+        attributed_at,
+        role,
+        provider,
+        model,
+        model_version: None,
+        scope,
+        eval_fingerprint,
+    });
+}
+
 /// What the CLI wired into the runner for this invocation. The
 /// implementations serve any project; the runner itself decides per
 /// project whether `modules.todos` is on (`work-dispatch`, "Execution
@@ -1233,6 +1299,8 @@ pub trait TodoWorkspaceOwnership: Send + Sync {
 pub struct RunnerWiring {
     /// Independent behavioral extraction; this build installs no collector.
     pub behavioral_extraction: BehavioralExtractionPort,
+    /// Work's session-attribution sink for runner-started/woken/rolled-over sessions.
+    pub session_attribution: Option<Arc<dyn SessionAttribution>>,
     /// Compiled runtime adapters registered at the CLI composition root.
     pub runtimes: crate::runtime::RuntimeRegistry,
     pub github_credentials: Option<Arc<dyn GitHubCredentials>>,
@@ -1273,6 +1341,7 @@ pub struct ConversationConsumerContext {
     pub env: instrukt_core::config::Env,
     pub runtimes: crate::runtime::RuntimeRegistry,
     pub clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+    pub session_attribution: Option<Arc<dyn SessionAttribution>>,
 }
 
 /// The environment whose cold dialogue a company owner can classify.
