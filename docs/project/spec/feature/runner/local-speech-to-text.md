@@ -1,5 +1,5 @@
 ---
-description: On a macOS computer serving company conversations, installation provides, checks and repairs a local speech-to-text service and points the computer's transcription setting at it; Linux computers and company guests use a declared remote endpoint.
+description: On a macOS computer whose operator chose the local speech-to-text service for company voice messages, installation provides, checks and repairs it and points the computer's transcription setting at it; without a recorded choice, installation reports the unmet need.
 delivered_by: [local-transcription-server]
 ---
 # Local Speech-to-Text — Spec
@@ -8,46 +8,57 @@ delivered_by: [local-transcription-server]
 
 A company member's voice message is transcribed by the computer-wide
 speech-to-text service the global configuration names
-(`project/instrukt/spec/feature/company/message-attachments`). On a macOS
-computer that serves company conversations, `instrukt install` provides that
-service itself: a free, local speech-to-text server and its model, kept
-running, checked and repaired the way installation keeps the local NATS
+(`project/instrukt/spec/feature/company/message-attachments`). A company
+home's declared connector relies on that service, so its operator is asked,
+during setup, which service transcribes for the computer, and the answer is
+recorded in configuration
+(`project/instrukt/spec/feature/configuration/layered-configuration`, LLM
+endpoint configuration). On macOS one answer is the local service this spec
+describes: a free speech-to-text server and its model that `instrukt install`
+provides, keeps running, checks and repairs the way it keeps the local NATS
 server (`project/instrukt/spec/feature/runner/module-installation`), so voice
 messages are transcribed on the computer without a paid cloud endpoint and
-without leaving it. Linux computers, company guests included, get no local
-service: their operator declares a remote OpenAI-compatible endpoint.
+without leaving it. The other answer, and the only one on Linux and in company
+guests, is an endpoint the operator brings.
 
 ## Canonical fields
 
 ### Demand
 
-A macOS computer holding a company home that declares a connector demands the
-local speech-to-text service, unless the operator has declared their own
-`llm.transcription` (Ownership, below). Transcribing company voice messages is
-the service's only use, so a computer without a declared connector places none.
-On Linux there is no demand: a company guest's loopback is the guest's own, and
-a Linux host has no service installation keeps, so `llm.transcription` there
-names a remote endpoint the operator declares
-(`project/instrukt/spec/feature/configuration/layered-configuration`). An
-unfiltered `install` or `install --check`, or one filtered to
-`--module conversations`, converges or checks it.
+A macOS computer holding a company home that declares a connector, whose
+operator recorded the local service as their choice, demands the local
+speech-to-text service. Transcribing company voice messages is its only use, so
+a computer without a declared connector places none. Linux computers, company
+guests included, never demand it: a guest's loopback is the guest's own, and
+configuration admits the local choice on macOS only. An unfiltered `install` or
+`install --check`, or one filtered to `--module conversations`, converges or
+checks it.
+
+### Unmet speech-to-text need
+
+While a company home's declared connector relies on speech-to-text and no
+choice is recorded, configuration reports the unmet need
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+Installation and `install --check` report it among the findings that withhold a
+responsibility on this computer, place no speech-to-text service of their own
+accord, and claim no overall success; `install --check` exits nonzero. Nothing
+is placed until the operator has chosen.
 
 ### Ownership
 
-The service is installation's own when installation chose the computer's
-transcription setting: with no `llm.transcription` declared, installation
-writes the global layer's entry naming the local service and marks it as its
-own, and that mark keeps the service installation's on every later install, a
-home restored from backup included. An `llm.transcription` the operator
-declared without that mark is theirs and is kept unchanged. While it is in
-place, installation neither places, withdraws nor calls a local speech-to-text
-service, so a speech server the operator runs keeps running whatever its name.
-The installation report names which of the two holds. An operator hands the
-service to installation by removing their declaration: the next install writes
-installation's entry and keeps the service, reusing a matching model already on
-the computer. A speech server under a name that is not instrukt's own stays as
-it is (`project/instrukt/spec/feature/runner/module-installation`, Withdrawal
-and ownership).
+With the local choice recorded, the service and the computer's transcription
+setting naming it are installation's: installation writes the entry for the
+service it keeps, and the choice keeps them installation's on every later
+install, a home restored from backup included. An endpoint the operator brings
+is theirs and is kept unchanged. While it is in place, installation neither
+places, withdraws nor calls a local speech-to-text service, so a speech server
+the operator runs keeps running whatever its name. The installation report
+names which of the two holds. An operator hands an existing setup to
+installation by changing their recorded choice to the local service: the next
+install keeps the service, reusing a matching model already on the computer. A
+speech server under a name that is not instrukt's own stays as it is
+(`project/instrukt/spec/feature/runner/module-installation`, Withdrawal and
+ownership).
 
 ### Service
 
@@ -82,21 +93,22 @@ and ownership).
 
 ### Withdrawal
 
-When the last declared connector is gone, read completely, and no operator
-declaration of `llm.transcription` is in place, the next unfiltered `install`
-withdraws the owned unit. The model, the server program and installation's
-`llm.transcription` entry stay, so a connector declared again reuses them.
-While an operator declaration is in place the owned unit keeps running, even
-after the last connector goes; once the declaration is removed, the next
-install keeps the service again or withdraws it, as the connectors decide.
+When the last declared connector is gone, read completely, and no endpoint the
+operator brings is in place, the next unfiltered `install` withdraws the owned
+unit. The model, the server program and installation's `llm.transcription`
+entry stay, so a connector declared again reuses them. While an endpoint the
+operator brings is in place the owned unit keeps running, even after the last
+connector goes; once the operator chooses the local service again, or removes
+their endpoint, the next install keeps the service or withdraws it, as the
+connectors decide.
 
 ## Use cases
 
-### UC-LS1: Have voice messages transcribed on the computer without configuring a service
+### UC-LS1: Have voice messages transcribed on the computer by the local service the operator chose
 
 ```gherkin
 Given an operator's macOS computer holds a company home that declares a connector
-And no speech-to-text service is declared on the computer
+And the operator chose the local speech-to-text service for the computer
 When the operator installs
 Then a local speech-to-text service runs on the computer, answers transcription requests on its loopback address only, and the computer's transcription setting names it
 And after the computer restarts the service is running again without anyone starting it
@@ -117,21 +129,30 @@ When the operator installs
 Then the service is repaired and answers transcription requests again
 ```
 
-### UC-LS3: Keep the speech-to-text service the operator chose
+### UC-LS3: Keep the speech-to-text service the operator brings
 
 ```gherkin
 Given an operator's macOS computer holds a company home that declares a connector
-And the operator has declared their own speech-to-text service for the computer
+And the operator chose to bring their own speech-to-text service for the computer
 When the operator installs
 Then no local speech-to-text service is placed or withdrawn, the operator's declaration is unchanged, and a speech server the operator runs keeps running
-When the operator removes their declaration and installs again
+When the operator changes their choice to the local service and installs again
 Then installation keeps the local speech-to-text service and the computer's transcription setting names it, reusing a matching model already on the computer
+```
+
+### UC-LS4: Learn at installation that voice messages still need a speech-to-text choice
+
+```gherkin
+Given an operator's computer holds a company home that declares a connector
+And no speech-to-text choice is recorded for the computer
+When the operator installs or checks the installation
+Then the report names the unmet speech-to-text need and the companies relying on it, places no speech-to-text service, and claims no success
 ```
 
 ## Known caveats
 
 - On Linux computers and in company guests a voice message goes to the remote
-  endpoint the operator declares and leaves the computer
+  endpoint the operator brings and leaves the computer
   (`project/instrukt/spec/feature/company/message-attachments`).
 - Transcription speed was verified on Apple Silicon only.
 
