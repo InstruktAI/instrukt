@@ -29,11 +29,22 @@ meaning and the writes of the conversation tables.
   below. Nothing else is stored in it.
 - **Protection:** the database and the files SQLite keeps beside it are
   readable and writable by their owner only.
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 - **Stays outside it:** the blueprint graph store (one complete graph per
   revision, as files under `~/.instrukt/state/blueprint/`), the history store
   (`state/history.db`), publication state, the global index, eval
   fingerprints, hook outcomes and the machine id. Their owners' contracts
   place them.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+- **Stays outside it:** the blueprint graph store (one complete graph per
+  revision, as files under `~/.instrukt/state/blueprint/`), the history store
+  (`state/history.db`), work's activity store (`state/activity.db`,
+  `project/instrukt/spec/domain/work`, Activity store), publication state, the
+  global index, eval fingerprints, hook outcomes and the machine id. Their
+  owners' contracts place them. Recording a governed action, including a
+  documentation read's, never opens this database for writing or takes its
+  writer lock.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 - **Review evidence lives inside it:** head verdicts (`review_settlements`,
   `review_versions`), exemptions (`review_exemptions`), and derived approvals
   (`review_derived_approvals`) are Work-owned tables in `state/instrukt.db`
