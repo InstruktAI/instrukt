@@ -840,7 +840,7 @@ runtime supporting two delivery modes
   (`procedure-activation`, `review-delivery`, `change-notices`), which
   `instrukt tick` also drains in bounded pending-then-new passes when
   `instrukt run` is absent (`change-notices` is drained from the cluster
-  stream before sources run on a tick so webhook notices steer that wake).
+  stream before sources run on a tick).
 <!-- /planned-change:github-events-replace-minute-polling -->
 - **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
   `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
@@ -1763,14 +1763,15 @@ A subject the runner's own Git observation turns into a GitHub read is found
 new when Git shows it at a head other than the one its read heads record
 names. Those subjects are the integrate candidate, remote canonical main's
 head, each selected dependency-update branch, and each company
-knowledge-proposal branch. The record is written once the subject's read, or
-for a proposal its opening, has finished. A bounded tick therefore reads
-nothing again that an earlier tick already read.
+knowledge-proposal branch. The record is written once the subject's read — or,
+for a company knowledge proposal, its opening or an unmet readiness check —
+has finished. A bounded tick therefore reads nothing again that an earlier
+tick already read.
 
 | Aspect | Declaration |
 | --- | --- |
 | Notices | Transient: held in the runner process until the round that reads their subjects, and acknowledged to the stream once noted. A bounded tick reads the stream before its sources, so its notices are read in the same tick. A notice whose read the tick could not finish is caught by the next sweep. |
-| Read heads | External bookkeeping: per project and Git-observed subject, the head the runner last finished reading GitHub for (or, for a knowledge proposal, opening), kept in `state/instrukt.db` and written in one short transaction after that read, off the network. Owner: the runner. Loss costs one conditional read per subject, and for a proposal one lookup before opening. Scope: one home. Bound: one row per subject Git observation currently finds; a row is removed when observation no longer finds its subject (candidate promoted or replaced, branch deleted, proposal merged or closed). |
+| Read heads | External bookkeeping: per project and Git-observed subject, the head the runner last finished reading GitHub for (or, for a knowledge proposal, opening or checking readiness as unmet), kept in `state/instrukt.db` and written in one short transaction after that read, off the network. Owner: the runner. Loss costs one conditional read per subject, and for a proposal one lookup or readiness check. Scope: one home. Bound: one row per subject Git observation currently finds; a row is removed when observation no longer finds its subject (candidate promoted or replaced, branch deleted, proposal merged or closed). |
 | Last sweep | External bookkeeping: the moment of this computer's last completed sweep, kept beside the last wake-up in `state/instrukt.db`, so a sweep runs once the cadence has passed since it, whichever invocation runs it. Loss costs one sweep. Scope: one home. |
 | Cadence | `runner.sweep`, global only (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 
@@ -2130,7 +2131,7 @@ crossings:
 | configuration → runner | Customer / Supplier | Admitted global-only `runner.sweep` (a duration of at least one minute, default `30m`), read through Configuration's typed read (`project/instrukt/spec/domain/configuration`) |
 | runner → work | Customer / Supplier | Reflection's inbound pass opened for a sweep or with the issue and pull-request numbers GitHub change notices named since the last round, work mapping them to its todos (`project/instrukt/spec/feature/runner/event-activation`) |
 | runner → work, company, screening | Customer / Supplier | The runner's published outside-call count contract, through which every process hands the counts of its call meter to the runner's record at the end of each pass and when a one-shot command ends (`project/instrukt/design/architecture/outside-gate`, Counting calls) |
-| runner → publication | Customer / Supplier | Local-only, lock-free outside-call count standing query (per service and scope, the calls of the last hour and day charged and uncharged apart, the callers that spent most and any allowance nearing its end, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
+| runner → publication | Customer / Supplier | Local-only, lock-free outside-call count standing query (per service and scope, the calls of the last hour and day charged and uncharged apart, every caller that spent a service's allowance, most spent first, and any allowance nearing its end, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 <!-- /planned:github-events-replace-minute-polling -->
 
 Carrying a company's knowledge proposals adds these crossings:

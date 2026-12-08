@@ -764,16 +764,19 @@ I/O inside transactions):
   `(project, candidate)`).
 <!-- planned:github-events-replace-minute-polling -->
 - **`review_publications`** — external bookkeeping of what this computer last
-  wrote of a verdict at each GitHub destination (`project`, `commit_id`,
-  `destination_kind` in `status` or `pull_review`, `pull_request` — `0` for
-  commit status, pull-request number for pull review, `verdict`, `name` digest,
-  `moment`, `status_state`, `status_description`, `review_url`, `written_at`;
-  primary key `(project, commit_id, destination_kind, pull_request)`, added in
-  schema migration 54). Written only after GitHub accepts a publication write
-  (never a pre-effect mirror, `sdlc/policy/state-storage`), read to decide owed
-  writes without reading GitHub first
-  (`project/instrukt/spec/feature/work/github-apps`, Verdict publication), and
-  retired once its commit or pull request leaves active eligibility.
+  wrote of a verdict or gate-hold commit status at each GitHub destination
+  (`project`, `commit_id`, `destination_kind` in `status` or `pull_review`,
+  `pull_request` — `0` for commit status, pull-request number for pull review,
+  `verdict`, `name` digest or gate-hold cause, `moment`, `status_state`,
+  `status_description`, `review_url`, `written_at`; primary key
+  `(project, commit_id, destination_kind, pull_request)`, added in schema
+  migration 54). Written only after GitHub accepts or confirms a destination
+  (never a pre-effect mirror, `sdlc/policy/state-storage`), deleted for that
+  destination on a transient write failure whose outcome is unknown so the next
+  round reads conditionally before writing, read to decide owed writes without
+  reading GitHub first (`project/instrukt/spec/feature/work/github-apps`,
+  Verdict publication), and retired once its commit or pull request leaves
+  active eligibility.
 <!-- /planned:github-events-replace-minute-polling -->
 
 ### Runner tables
@@ -1046,6 +1049,7 @@ transaction, only when the generation is unchanged. A removal raises the
 generation, deletes the login and cancels the sign-ins that are open or being
 exchanged in one transaction.
 
+<!-- planned-change:github-events-replace-minute-polling -->
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
 reuses for CI polling and review observation/recognition reads, or `''` for
@@ -1061,6 +1065,24 @@ prefix checks. Mention validator entries are pruned transactionally with todo
 delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
 target-number changes; co-review and review validator entries are pruned by
 prefix as active pull requests and heads change.
+<!-- change:github-events-replace-minute-polling -->
+**`request_validators`** — runner-owned conditional-request validators. Key:
+`(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
+reuses for CI polling and review observation/recognition reads — and that
+review recognition also reuses on idle rounds between sweeps without issuing a
+GitHub request — or `''` for ETag-only GitHub-mention and co-review surface
+reads). GitHub-mention surface validators use the `mentions:` key prefix
+(`MENTIONS_PREFIX`, `mentions:<todo_id>:<surface_kind>:<target_number>`),
+co-review surface validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
+`coreview:<pull_request>:<surface_kind>`), and review observation/recognition
+validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
+exclusively through runner's unified `RequestValidators` contract, while CI
+polling excludes `mentions:`, `coreview:`, and `review:` prefixes via literal
+prefix checks. Mention validator entries are pruned transactionally with todo
+delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
+target-number changes; co-review and review validator entries are pruned by
+prefix as active pull requests and heads change.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 **`poll_deferrals`** — per project, the earliest time the next poll of a
 source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:
@@ -1214,24 +1236,24 @@ Marks for ended windows past the seven-day retention horizon are pruned during
 count hand-over.
 
 **`read_heads`** — runner-owned external bookkeeping of the Git head last read
-on GitHub (or, for a company knowledge proposal, opened) per project and
-Git-observed subject (`project/instrukt/spec/domain/runner`, Change notices and
-the sweep; added in schema migration 54). Key: `(project, subject_kind,
-subject_key)`.
+on GitHub (or, for a company knowledge proposal, opened or checked as unmet)
+per project and Git-observed subject (`project/instrukt/spec/domain/runner`,
+Change notices and the sweep; added in schema migration 54). Key:
+`(project, subject_kind, subject_key)`.
 
 | Column | Meaning |
 | --- | --- |
 | `project` | Project slug. |
 | `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, or `proposal`. |
 | `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. |
-| `head` | Full 40-character commit SHA whose GitHub read (or proposal opening) last finished. |
-| `observed_at` | RFC 3339 UTC timestamp when that read or opening finished. |
+| `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
 
 Rows are written in one short transaction under `state/writer.lock` after the
-GitHub read (or proposal opening) finishes, never spanning network I/O. One row
-exists per subject Git observation currently finds; rows for subjects Git
-observation no longer finds (candidate promoted or replaced, dependency branch
-deleted, proposal merged or closed) are removed.
+GitHub read (or proposal opening or unmet readiness check) finishes, never
+spanning network I/O. One row exists per subject Git observation currently
+finds; rows for subjects Git observation no longer finds (candidate promoted or
+replaced, dependency branch deleted, proposal merged or closed) are removed.
 <!-- /planned:github-events-replace-minute-polling -->
 
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
