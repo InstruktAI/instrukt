@@ -94,7 +94,8 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
     (`project/instrukt/spec/domain/distribution`), on that commit, only while
     the commit is still the head of `main`: a commit that a newer push has
     superseded runs no macOS job, and its newer successor carries the
-    suite. No schedule runs it. A failure that shows only on macOS is
+    suite; a commit superseded while its suite runs still refreshes `edge`
+    when it passes. No schedule runs it. A failure that shows only on macOS is
     detected by that job: a red run on a `main` commit ends that commit's
     `edge` refresh before any build and is a failed `edge-release` run, and
     a red run on a tagged revision blocks that release's publication.
@@ -212,9 +213,10 @@ full macOS suite once for each head of `main` that passed the Linux checks,
 inside its `edge` refresh, and on every tagged release keeps cross-platform
 verification: a failure that shows only on macOS is found at the commit that
 carries it, before that commit becomes the `edge` build, and never reaches a
-release. Running it only while the commit is the head of `main` spends hosted
-macOS time once for a burst of merges rather than once for each, and keeps
-`edge` from stalling until a nightly run.
+release. Starting it only while the commit is the head of `main` spends hosted
+macOS time once for a burst of merges rather than once for each, and building
+a commit that passed it even after newer pushes keeps `edge` moving through a
+sustained burst and from stalling until a nightly run.
 Running, of those checks, only the ones a pull request's files reach spares a
 change to documents no test reads the workspace test suite and every
 check its files do not reach. A document a test reads is that test's input:
