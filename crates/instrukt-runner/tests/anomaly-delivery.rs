@@ -4,7 +4,9 @@
 use instrukt_core::config::{Configuration, Env, GLOBAL_SCHEMA_VERSION};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
+use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
 use instrukt_runner::anomaly::{DeliveryOutcome, OperatorAlert, deliver};
+use instrukt_runner::standing::BindingHome;
 use jiff::Timestamp;
 
 #[test]
@@ -35,11 +37,11 @@ fn shell_command_delivery_passes_only_reference_and_link_never_summary()
     fsx::atomic_write(&home.global_config(), yaml.as_bytes())?;
     let cfg = Configuration::load_global(&home)?;
     let now: Timestamp = "2030-01-06T09:00:00Z".parse()?;
-    let alert = OperatorAlert {
-        reference: "t3:s1".into(),
-        summary: Some("$(touch pwned) summary never passed to shell".into()),
-        role: Some("sdlc-coordinator".into()),
-        home: Some("project:demo".into()),
+    let alert = OperatorAlert::StandingWait {
+        session: SessionRef::parse("t3:s1")?,
+        role: RoleName::parse("sdlc-coordinator")?,
+        home: BindingHome::Project(ProjectSlug::parse("demo")?),
+        summary: "$(touch pwned) summary never passed to shell".into(),
         deep_link: Some("https://example.test/threads/s1".into()),
     };
     assert_eq!(
