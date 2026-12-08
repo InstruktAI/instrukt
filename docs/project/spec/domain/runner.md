@@ -431,6 +431,7 @@ review's: met, unmet with a finding, or GitHub cannot be asked
   readiness, and report an unmet answer or one GitHub cannot give as a finding
   with its repair door
   (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- planned-change:github-events-replace-minute-polling -->
 - **On each pass.** The review observation of a company home asks it once.
   - **Met:** pull requests are opened as above.
   - **Unmet:** only the opening of proposal pull requests is withheld, with a
@@ -438,6 +439,20 @@ review's: met, unmet with a finding, or GitHub cannot be asked
   - **GitHub cannot be asked:** only the opening is withheld for that pass,
     the source's cause is recorded and a warning is logged, as for automatic
     review's readiness; the next tick asks again.
+<!-- change:github-events-replace-minute-polling -->
+- **On a proposal pass.** The review observation of a company home asks it once
+  when at least one admitted proposal branch is checked (an unrecorded head in
+  `read_heads`, a pull-request notice, an owed proposal pass, or a sweep) and
+  skips it on rounds where no proposal branch is checked.
+  - **Met:** pull requests are opened as above.
+  - **Unmet:** only the opening of proposal pull requests is withheld, with a
+    warning naming the finding and its door, and the checked proposal heads are
+    recorded in `read_heads` until the next sweep or a new head.
+  - **GitHub cannot be asked:** only the opening is withheld for that pass,
+    the source's cause is recorded and a warning is logged, as for automatic
+    review's readiness; the proposal pass stays owed and the next round asks
+    again.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 Automatic review of the home's other pull requests, the handoff of heads
 already approved and CI observation never wait on this credential. An opening

@@ -83,13 +83,18 @@ pub enum WindowRefusal {
     Policy,
 }
 
+/// Shared prose description of the whole-unit duration grammar (`^[1-9][0-9]*[smhdw]$`).
+pub(super) const WHOLE_UNIT_SPAN_GRAMMAR: &str =
+    "a whole number from 1 followed by s, m, h, d or w";
+
+/// Shared refusal text when a parsed duration exceeds representable range.
+pub(super) const UNREPRESENTABLE_SPAN_REASON: &str = "expected a span instrukt can represent";
+
 impl WindowRefusal {
     pub(super) fn reason(self) -> String {
         match self {
-            Self::Grammar => {
-                "expected `off` or a whole number from 1 followed by s, m, h, d or w".into()
-            }
-            Self::Unrepresentable => "expected a span instrukt can represent".into(),
+            Self::Grammar => format!("expected `off` or {WHOLE_UNIT_SPAN_GRAMMAR}"),
+            Self::Unrepresentable => UNREPRESENTABLE_SPAN_REASON.into(),
             Self::Policy => format!(
                 "destructive retention requires the shared {days}-day policy; explicitly set {days}d or off",
                 days = POLICY.days

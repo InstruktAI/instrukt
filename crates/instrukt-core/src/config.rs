@@ -131,7 +131,7 @@ pub use _schema::{
     SHIPPED_BLUEPRINT_ENGINES, describe_schema, editor_schema, layer_json_schema,
 };
 pub use _skill_values::SkillValues;
-pub use _sweep::{DEFAULT_SWEEP, DEFAULT_SWEEP_TEXT, MIN_SWEEP, RUNNER_SWEEP_KEY, SweepRefusal};
+pub use _sweep::{DEFAULT_SWEEP, MIN_SWEEP, RUNNER_SWEEP_KEY, SweepRefusal, default_sweep_text};
 pub use _thread_retention::withholds_thread_retention;
 pub use _validate::{
     connector_nats_finding, connector_procedure_finding, connector_role_procedure_finding,

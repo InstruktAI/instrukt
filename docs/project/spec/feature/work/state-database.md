@@ -772,11 +772,12 @@ I/O inside transactions):
   `(project, commit_id, destination_kind, pull_request)`, added in schema
   migration 54). Written only after GitHub accepts or confirms a destination
   (never a pre-effect mirror, `sdlc/policy/state-storage`), deleted for that
-  destination on a transient write failure whose outcome is unknown so the next
-  round reads conditionally before writing, read to decide owed writes without
+  destination when a write failure leaves the outcome unknown (and preserved on
+  known-refused or pre-wire failures), read to decide owed writes without
   reading GitHub first (`project/instrukt/spec/feature/work/github-apps`,
-  Verdict publication), and retired once its commit or pull request leaves
-  active eligibility.
+  Verdict publication — an absent row triggers a conditional read before
+  writing), and retired once its commit or pull request leaves active
+  eligibility.
 <!-- /planned:github-events-replace-minute-polling -->
 
 ### Runner tables
@@ -1069,9 +1070,9 @@ prefix as active pull requests and heads change.
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
 reuses for CI polling and review observation/recognition reads — and that
-review recognition also reuses on idle rounds between sweeps without issuing a
-GitHub request — or `''` for ETag-only GitHub-mention and co-review surface
-reads). GitHub-mention surface validators use the `mentions:` key prefix
+review recognition reuses on any non-sweep round for eligible heads that no
+GitHub change names, without issuing a GitHub request — or `''` for ETag-only
+GitHub-mention and co-review surface reads). GitHub-mention surface validators use the `mentions:` key prefix
 (`MENTIONS_PREFIX`, `mentions:<todo_id>:<surface_kind>:<target_number>`),
 co-review surface validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
 `coreview:<pull_request>:<surface_kind>`), and review observation/recognition
