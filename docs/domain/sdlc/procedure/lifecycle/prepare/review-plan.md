@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Plan review phase. Validate implementation-plan against PRD, optional architecture, feature-spec scenarios, policies, DoD gates, and review lane expectations.'
-visibility: 'public'
+visibility: internal
 role: plan-reviewer
 parameters:
   - name: slug

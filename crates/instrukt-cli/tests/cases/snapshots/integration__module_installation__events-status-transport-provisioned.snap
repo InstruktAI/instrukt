@@ -37,6 +37,17 @@ expression: "redact_machine(&status[\"transport\"])"
     "lag": 0
   },
   {
+    "consumer": "operator-alert",
+    "scope": "local",
+    "reachable": true,
+    "stream": "INSTRUKT_LOCAL",
+    "reader": "operator-alert-<MACHINE_ID>",
+    "dead_letters": 0,
+    "position": 0,
+    "pending": 0,
+    "lag": 0
+  },
+  {
     "consumer": "change-notices",
     "scope": "cluster",
     "reachable": true,

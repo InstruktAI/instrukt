@@ -50,7 +50,7 @@ fn snippet(taxonomy: &str, extra: &str, body: &str) -> String {
 
 /// The machine's runtime mapping: one agent CLI, `claude`, that dispatch
 /// defaults may name.
-const MACHINE: &str = "schema_version: 15\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\n";
 
 /// A repository declaring project `demo` that publishes the `acme` domain,
 /// on a machine whose runtime mapping can start `claude`.
@@ -79,7 +79,7 @@ fn valid_tree(repo: &Repo) {
     );
     repo.write(
         "docs/domain/acme/principle/care.md",
-        &snippet("principle", "", ""),
+        &snippet("principle", "visibility: public\n", ""),
     )
     .write(
         "docs/domain/acme/policy/rules.md",
@@ -979,4 +979,111 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     for sidecar in &sidecars {
         assert!(!sidecar.exists(), "{}", sidecar.display());
     }
+}
+
+// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV9
+#[test]
+fn visibility_levels_and_required_read_closure_are_enforced() {
+    let env = TestEnv::new();
+    let repo = project(&env);
+    let with_reads = |taxonomy: &str, extra: &str, reads: &str| {
+        let title = format!(
+            "# Sample — {}{}\n",
+            taxonomy[..1].to_uppercase(),
+            &taxonomy[1..]
+        );
+        snippet(taxonomy, extra, "")
+            .replace(&title, &format!("{title}\n## Required reads\n\n{reads}"))
+    };
+    repo.write(
+        "docs/domain/acme/index.yaml",
+        "description: The acme way.\nskill: false\nlisted:\n  - acme/principle/loc-base\n  - acme/policy/loc-ok\n  - acme/policy/int-ok\n  - acme/policy/pub-ok\n",
+    )
+    .write(
+        "docs/domain/acme/principle/pub-base.md",
+        &snippet("principle", "visibility: public\n", ""),
+    )
+    .write(
+        "docs/domain/acme/principle/int-omitted.md",
+        &snippet("principle", "", ""),
+    )
+    .write(
+        "docs/domain/acme/principle/int-explicit.md",
+        &snippet("principle", "visibility: internal\n", ""),
+    )
+    .write(
+        "docs/domain/acme/principle/loc-base.md",
+        &snippet("principle", "visibility: local\n", ""),
+    )
+    .write(
+        "docs/domain/acme/policy/loc-ok.md",
+        &with_reads(
+            "policy",
+            "visibility: local\n",
+            "- acme/principle/int-omitted\n- acme/principle/pub-base\n",
+        ),
+    )
+    .write(
+        "docs/domain/acme/policy/int-ok.md",
+        &with_reads(
+            "policy",
+            "visibility: internal\n",
+            "- acme/principle/int-explicit\n- acme/principle/pub-base\n",
+        ),
+    )
+    .write(
+        "docs/domain/acme/policy/pub-ok.md",
+        &with_reads("policy", "visibility: public\n", "- acme/principle/pub-base\n"),
+    );
+
+    let clean = validate(&env, &repo, &[]);
+    assert!(clean.success, "{}{}", clean.out, clean.err);
+    assert!(clean.out.is_empty(), "{}", clean.out);
+
+    // Narrower-visibility required reads (direct and via bare-domain expansion)
+    // and an unrecognized visibility value all fail validation.
+    repo.write(
+        "docs/domain/narrow/index.yaml",
+        "description: Narrow domain.\nskill: false\nexpanded: [narrow/principle/only-local]\n",
+    )
+    .write(
+        "docs/domain/narrow/principle/only-local.md",
+        &snippet("principle", "visibility: local\n", ""),
+    )
+    .write(
+        "docs/domain/acme/policy/pub-bad.md",
+        &with_reads(
+            "policy",
+            "visibility: public\n",
+            "- acme/principle/int-omitted\n- acme/principle/loc-base\n",
+        ),
+    )
+    .write(
+        "docs/domain/acme/policy/int-bad.md",
+        &with_reads(
+            "policy",
+            "visibility: internal\n",
+            "- acme/principle/loc-base\n",
+        ),
+    )
+    .write(
+        "docs/project/spec/int-domain-bad.md",
+        &with_reads("spec", "", "- narrow\n"),
+    )
+    .write(
+        "docs/project/spec/pub-domain-bad.md",
+        &with_reads("spec", "visibility: public\n", "- narrow\n"),
+    )
+    .write(
+        "docs/domain/acme/concept/bad-vis.md",
+        &snippet("concept", "visibility: restricted\n", ""),
+    )
+    .write(
+        "docs/project/index.yaml",
+        "listed:\n  - project/demo/spec/int-domain-bad\n  - project/demo/spec/pub-domain-bad\n",
+    );
+
+    let failed = validate(&env, &repo, &[]);
+    assert!(!failed.success, "{}", failed.err);
+    insta::assert_snapshot!("visibility_gating_and_closure_findings", failed.out);
 }

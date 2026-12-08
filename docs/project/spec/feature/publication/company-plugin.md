@@ -22,27 +22,30 @@ complete optional asset inventory and authored metadata home are defined by
 `project/instrukt/spec/domain/publication`.
 
 `docs/domain/company-base/` in instrukt is the canonical authored home of
-shared company instructions. Its ordinary domain index selects four initial
-snippets by their path-derived identities; no overview convention or floating
-project spec selects another body.
+shared company instructions. Its ordinary domain index selects five snippets by
+their path-derived identities; no overview convention or floating project spec
+selects another body.
 
 | Snippet id | Type | Loading |
 | --- | --- | --- |
+| `company-base/principle/knowledge-as-source-of-truth` | principle | `expanded` |
 | `company-base/procedure/read-knowledge` | procedure | `expanded` |
 | `company-base/procedure/route-work` | procedure | `expanded` |
-| `company-base/procedure/maintain-knowledge` | procedure | `listed`, on demand |
+| `company-base/procedure/maintain-knowledge` | procedure | `activation_trigger`, on demand |
 | `company-base/spec/authoring-format` | spec | Required read of maintain-knowledge, no separate index entry |
 
 Within that company skill, the index marks only the expanded closures as
 baseline knowledge. The
 maintenance procedure's activation cue names adding, correcting or retiring
-company knowledge. Its listed line makes that work discoverable; carrying it
-and its authoring-format
-prerequisite does not expand them into the baseline. The read-knowledge and
-route-work procedures do not require the maintenance manual.
+company knowledge. Carrying it and its authoring-format
+prerequisite makes that work discoverable on demand without expanding them into
+the baseline. The knowledge-as-source-of-truth principle and the read-knowledge
+and route-work procedures do not require the maintenance manual.
 
-The four base snippets are the single owners of their company-side procedures
-and authoring format (`company-base/procedure/read-knowledge`,
+The five base snippets are the single owners of their company-side principle,
+procedures, and authoring format
+(`company-base/principle/knowledge-as-source-of-truth`,
+`company-base/procedure/read-knowledge`,
 `company-base/procedure/route-work`,
 `company-base/procedure/maintain-knowledge`, and
 `company-base/spec/authoring-format`); this publication spec contracts only
@@ -54,6 +57,11 @@ company-base and company-project skill body with no required read of general
 or another outside collection, and keeps platform lineage
 (`general/spec/snippet-authoring-schema`,
 `general/procedure/doc-snippet-authoring`) out of the published instructions.
+
+Company snippets marked `visibility: local` are excluded from the published
+company skill (`SKILL.md` and `references/`) by docs' standalone admission
+verdict (`project/instrukt/spec/feature/docs/snippet-validation`), while
+remaining admissible in the company home's committed `AGENTS.md`.
 
 Ordinary source admission follows `project/instrukt/spec/domain/publication`;
 the base is absent from normal publication and normal baselines. The base
@@ -258,6 +266,17 @@ But when only an excluded setting in the committed company configuration changes
 Then no file is changed and the plugin version stays as it was
 But when the company configuration is absent, invalid, or a symbolic link
 Then rendering reports the finding and leaves the existing skill and catalog unchanged
+```
+
+### UC-CP6: A company skill excludes local snippets and ships the company knowledge source-of-truth principle
+
+```gherkin
+Given a company repository selects `visibility: local`, `visibility: internal`, and `visibility: public` documents in `docs/project/index.yaml` alongside a triggered `visibility: local` procedure
+When the operator has the company's plugin rendered
+Then `SKILL.md` expands `company-base/principle/knowledge-as-source-of-truth` alongside the other expanded company-base procedures
+And the published company skill carries only the `internal` and `public` company documents in `SKILL.md` and `references/`, omitting every `visibility: local` document and its reference file
+When an `internal` or `public` company document requires or cites a `visibility: local` document in `See Also`
+Then rendering reports the visibility-closure or reference finding and leaves the existing skill and catalog unchanged
 ```
 ## Known caveats
 

@@ -1,6 +1,6 @@
 ---
 description: 'Operational definition of a functional test: the boundary it enters, the only mocks it may use, the tells of a unit test in disguise, and why this distinction is enforced at review rather than by automation.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Functional Test Boundary — Concept

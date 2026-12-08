@@ -1,6 +1,6 @@
 ---
 description: "instrukt owns no toolchain: procedures run the checks the project documents, and required CI checks guard integration."
-visibility: 'public'
+visibility: internal
 ---
 
 # Project Toolchain Integration — Design

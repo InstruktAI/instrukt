@@ -78,17 +78,19 @@ pub fn list(
 pub fn run(
     home: &Home,
     env: &Env,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
     meter: &instrukt_outside::CallMeter,
     now: Timestamp,
 ) -> Result<BackupRunReport, BackupError> {
     let cfg = admitted_backup_config(home)?;
     let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.run");
-    run_with_storage(home, env, &cfg, &storage, now)
+    run_with_storage(home, env, company, &cfg, &storage, now)
 }
 
 fn run_with_storage(
     home: &Home,
     env: &Env,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
     cfg: &BackupConfig,
     storage: &S3Storage,
     now: Timestamp,
@@ -130,7 +132,7 @@ fn run_with_storage(
                 );
                 if let Some(ref config) = global_cfg {
                     let reference = format!("backup:failed:{mid}");
-                    crate::anomaly::notify(config, env, &reference, None);
+                    crate::anomaly::notify(home, config, env, company, &reference, None, now);
                 }
                 return Err(BackupError::Failed(redacted));
             }
@@ -174,7 +176,7 @@ fn run_with_storage(
             );
             if let Some(ref config) = global_cfg {
                 let reference = format!("backup:failed:{mid}");
-                crate::anomaly::notify(config, env, &reference, None);
+                crate::anomaly::notify(home, config, env, company, &reference, None, now);
             }
 
             if let Some(bookkeeping_err) = state_err {
@@ -402,7 +404,7 @@ mod tests {
 
         let meter = instrukt_outside::CallMeter::new();
         assert!(matches!(
-            run(&home, &Env::default(), &meter, now),
+            run(&home, &Env::default(), None, &meter, now),
             Err(BackupError::Unconfigured)
         ));
         assert!(matches!(
@@ -568,7 +570,7 @@ mod tests {
         // preserves no prior success, sets first_attempt_at, scrubs secrets, notifies.
         st.lock().unwrap().fail_put_staging = true;
         let t1: Timestamp = "2030-01-06T03:00:00Z".parse().unwrap();
-        let err1 = run_with_storage(&home, &Env::default(), &cfg, &storage, t1).unwrap_err();
+        let err1 = run_with_storage(&home, &Env::default(), None, &cfg, &storage, t1).unwrap_err();
         assert!(!err1.to_string().contains("AKIA_SECRET_LEAK"));
         {
             let guard = st.lock().unwrap();
@@ -606,7 +608,7 @@ mod tests {
             guard.delete_requests.clear();
         }
         let t1b: Timestamp = "2030-01-06T12:00:00Z".parse().unwrap();
-        assert!(run_with_storage(&home, &Env::default(), &cfg, &storage, t1b).is_err());
+        assert!(run_with_storage(&home, &Env::default(), None, &cfg, &storage, t1b).is_err());
         {
             let guard = st.lock().unwrap();
             assert!(
@@ -639,7 +641,7 @@ mod tests {
             guard.fail_delete_staging = true;
         }
         let t2: Timestamp = "2030-01-07T03:00:00Z".parse().unwrap();
-        assert!(run_with_storage(&home, &Env::default(), &cfg, &storage, t2).is_err());
+        assert!(run_with_storage(&home, &Env::default(), None, &cfg, &storage, t2).is_err());
         let state2 = _state::read_state(&home.backup_state_file())
             .unwrap()
             .unwrap();

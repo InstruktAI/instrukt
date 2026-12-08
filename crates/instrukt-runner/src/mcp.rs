@@ -9,6 +9,8 @@
 mod _client;
 mod _discover;
 mod _http;
+mod _id_token;
+mod _issuer_proof;
 mod _logins;
 mod _oauth;
 mod _obo;
@@ -34,7 +36,9 @@ pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
     server_registration_hint,
 };
-pub use _sign_in_store::{SignInReturnEntry, SignInStore, SignInStoreError, StoreOutcome};
+pub use _sign_in_store::{
+    SignInResponseMode, SignInReturnEntry, SignInStore, SignInStoreError, StoreOutcome,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {

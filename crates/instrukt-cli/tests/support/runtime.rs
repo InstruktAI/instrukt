@@ -141,7 +141,7 @@ fn write_global_layer(
         .first()
         .map(|rt| {
             format!(
-                "  notify: >-\n    printf '%s\\n' >> '{}'\n",
+                "  notify: >-\n    sh -c 'printf \"%s\\n\" \"$1\" >> \"$0\"' '{}'\n",
                 rt.state_dir().join("notifications").display()
             )
         })

@@ -1,6 +1,6 @@
 ---
 description: Runner session orchestration — keyed native bindings, automatic succession, placement verification, runner quota marking and fallback, execution observation, approval attention, todo worktree lifecycle, and operational sessions listing.
-visibility: public
+visibility: internal
 ---
 # Session Continuity — Spec
 

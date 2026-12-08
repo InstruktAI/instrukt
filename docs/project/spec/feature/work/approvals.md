@@ -1,6 +1,6 @@
 ---
 description: Evidence-bound human approval and intent checks bound to a version and observed conversation.
-visibility: public
+visibility: internal
 ---
 # Approvals — Spec
 

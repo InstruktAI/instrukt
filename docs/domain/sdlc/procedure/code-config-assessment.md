@@ -1,7 +1,7 @@
 ---
 eval: true
 description: Bring a project's toolchain, quality configuration, and instrukt declarations into a working, self-contained contract.
-visibility: 'public'
+visibility: internal
 role: config-assessor
 ---
 

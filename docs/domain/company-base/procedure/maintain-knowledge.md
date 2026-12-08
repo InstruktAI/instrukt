@@ -46,6 +46,15 @@ the conversation with the person in plain business language.
      automation generates them from the sources. Never write operational
      settings, login credentials, secrets, or local state into knowledge
      documents.
+
+   - Classify each added or changed document's `visibility` (`local`,
+     `internal` default, or `public`) using the rules in
+     `company-base/spec/authoring-format` and the company's documented public
+     line. Authors set `visibility` directly and independent review confirms
+     it — raising a document to `public` requires no separate human sign-off
+     once the company's public line is established, while establishing that
+     public line or making the first outward commitment to a channel involves
+     the company owner.
 3. Open the pull request and see checks and review through.
    - Commit the source change on the branch and open a pull request explaining
      the company-knowledge outcome and its factual basis.

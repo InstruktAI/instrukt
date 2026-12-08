@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::_finding::FindingCode;
-use super::_frontmatter::{Frontmatter, parse_mapping};
+use super::_frontmatter::{Frontmatter, Visibility, parse_mapping};
 use super::_identity::{
     BaselineOwner, Classification, DocDomain, Placement, Scope, Taxonomy, Unplaced,
     companion_shape, place,
@@ -128,6 +128,23 @@ impl Version {
 
     pub(super) fn frontmatter_valid(&self) -> bool {
         self.frontmatter_valid
+    }
+
+    /// The declared visibility of this version when its frontmatter is a valid
+    /// mapping and any authored `visibility` field parses as a valid
+    /// [`Visibility`]. Returns `None` when frontmatter or `visibility` is
+    /// malformed so visibility closure and standalone admission do not pile
+    /// onto a frontmatter finding.
+    pub(super) fn declared_visibility(&self) -> Option<Visibility> {
+        if !self.frontmatter_valid {
+            return None;
+        }
+        if let Some(raw_vis) = self.frontmatter.raw.get("visibility")
+            && raw_vis.as_str().and_then(Visibility::parse).is_none()
+        {
+            return None;
+        }
+        Some(self.frontmatter.visibility)
     }
 
     /// `body()` with its planned blocks resolved for `lens`.

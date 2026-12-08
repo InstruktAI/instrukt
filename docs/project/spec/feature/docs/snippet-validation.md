@@ -46,10 +46,10 @@ classification or legacy validation exemption.
 | Family | A finding when |
 | --- | --- |
 | Identity | the path yields no identity (outside `docs/system/`, `docs/domain/<x>/` and `docs/project/`; an unknown taxonomy directory; a file directly under `docs/domain/`; a project snippet in a repository whose `instrukt.yaml` declares no `project`); a domain folder carries a reserved name (`system`, `project`); classification fields are authored in frontmatter |
-| Frontmatter | `description` is missing; `visibility` is not `public` or `internal`; a procedure-only field sits on another type; `subscriptions` and `activation_trigger` both appear; `parameters` appears without an explicit or subscription-default role or is malformed; obsolete `dispatch` appears; an `adr` lacks `date` or `number`; `eval` is not a boolean |
+| Frontmatter | `description` is missing; `visibility` is not `local`, `internal`, or `public`; a procedure-only field sits on another type; `subscriptions` and `activation_trigger` both appear; `parameters` appears without an explicit or subscription-default role or is malformed; obsolete `dispatch` appears; an `adr` lacks `date` or `number`; `eval` is not a boolean |
 | Procedures | a non-subscribed workflow or project procedure has a `role` absent from its `workflow/workflow.yaml` role list; two procedures declare the same `role`; an entry procedure requires a procedure of its own group folder that carries no root frontmatter |
 | Structure | the H1 is missing, not first, or does not end with `— <Type>`; a required H2 section of the effective schema is missing; an H2 outside it appears; `See Also` is not last (`project/instrukt/spec/feature/docs/snippet-schema`) |
-| References | `## Required reads` not at H2; a Required reads entry that is not one snippet id, a same-repository link whose text is one snippet id, or one bare domain name; an id that resolves to no snippet; a bare name that is neither `system` nor a domain of the validated repository or published on the computer, or names a domain without `index.yaml`; a See Also entry starting with an id that resolves to no snippet; a reference link in Required reads or See Also whose text is not one snippet id, whose target is missing, outside the working tree or not that id's file, or whose id belongs to another repository; a snippet referenced by path (`@…`, or a path to a snippet file) outside code and these reference links; a Required reads entry, an id or a bare domain name, or a See Also entry, opening with an id or carrying a linked id, that names a position its snippet may not reference: from `system` anything but `system`, from `general` anything but `general` or `system`, from another domain another domain (other than `general`) or a project, from a project another project (`general/policy/referencing-doc-snippets`); the finding names the reference and the positions its snippet may reference |
+| References | `## Required reads` not at H2; a Required reads entry that is not one snippet id, a same-repository link whose text is one snippet id, or one bare domain name; an id that resolves to no snippet; a bare name that is neither `system` nor a domain of the validated repository or published on the computer, or names a domain without `index.yaml`; a See Also entry starting with an id that resolves to no snippet; a reference link in Required reads or See Also whose text is not one snippet id, whose target is missing, outside the working tree or not that id's file, or whose id belongs to another repository; a snippet referenced by path (`@…`, or a path to a snippet file) outside code and these reference links; a Required reads entry, an id or a bare domain name, or a See Also entry, opening with an id or carrying a linked id, that names a position its snippet may not reference: from `system` anything but `system`, from `general` anything but `general` or `system`, from another domain another domain (other than `general`) or a project, from a project another project (`general/policy/referencing-doc-snippets`); the finding names the reference and the positions its snippet may reference; a Required reads entry (direct snippet id or bare-domain read expanding through that domain's `expanded` closure) whose target has a narrower `visibility` than the referring snippet (`local` < `internal` < `public`, `general/spec/snippet-authoring-schema`), reported as `reference-visibility-invalid` naming the source visibility, target reference, and target visibility |
 | Required-reads hygiene | a required read already implied by the closure of another required read of the same snippet; the finding names the read that implies it |
 | Position index | as `project/instrukt/spec/feature/docs/position-index` lists |
 | Schema | a `schema.yaml` finding as `project/instrukt/spec/feature/docs/snippet-schema` lists |
@@ -125,6 +125,13 @@ and, only for company composition, the base assets identified by the rendering
 release. It never resolves missing knowledge from an ambient published home,
 moving checkout or reference-discovered body. Publication owns skill file
 locations and path handling (`project/instrukt/spec/domain/publication`).
+
+Standalone skill admission excludes `visibility: local` documents by
+construction across `expanded`, `listed`, and `activation_trigger` selection
+without rejecting an `index.yaml` that selects them for computer targets. Any
+`internal` or `public` document whose `Required reads` reach a `local` document
+fails visibility closure (`reference-visibility-invalid`), and any `See Also`
+entry naming an excluded `local` document fails standalone reference admission.
 
 For every carried document, configured-value directives are checked against
 configuration's shipped generic skill values
@@ -265,6 +272,19 @@ Then validation succeeds without taking the writer lock or modifying the state d
 ```
 
 ### UC-SV8: A developer learns where a reference points away from the generic (retired)
+
+### UC-SV9: A developer learns when snippet visibility values or required-read visibility closures break the contract
+
+```gherkin
+Given a repository holds snippets declaring `visibility: local`, `visibility: internal` (or omitted), and `visibility: public`
+When a `local` snippet requires an `internal` or `public` snippet, an `internal` snippet requires an `internal` or `public` snippet, and a `public` snippet requires a `public` snippet
+Then validation accepts all three visibility levels and passes
+When a `public` snippet requires an `internal` or `local` snippet, or an `internal` snippet requires a `local` snippet (directly or through a bare-domain required read)
+Then validation reports `reference-visibility-invalid` naming the referring file, its visibility, the target reference, and the target's narrower visibility
+And fails non-zero
+When a snippet declares an unrecognized `visibility` value
+Then validation reports `frontmatter-visibility-invalid` naming the file and value and fails non-zero
+```
 
 ## Known caveats
 

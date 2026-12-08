@@ -1608,6 +1608,21 @@ pub trait CompanyPorts: Send + Sync {
     ) -> Result<usize, CompanyError> {
         Ok(0)
     }
+    /// Deliver an operator alert directly through the referenced company home's
+    /// declared connector (`anomaly-notification`). Executes outside any SQLite
+    /// lock.
+    fn send_operator_alert(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _env: &instrukt_core::config::Env,
+        _target: &instrukt_core::config::ConnectorNotify,
+        _text: &str,
+        _now: jiff::Timestamp,
+    ) -> Result<(), CompanyError> {
+        Err(CompanyError(
+            "company connector alert delivery is unavailable".into(),
+        ))
+    }
 }
 
 /// How a company head entered proposal admission (`project/instrukt/spec/domain/company`).

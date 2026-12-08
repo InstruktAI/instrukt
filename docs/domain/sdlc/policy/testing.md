@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Choose tests by the failure they protect, the component that owns it and the smallest real boundary that exposes it. Acceptance bindings measure coverage of independently authored scenarios.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Testing — Policy

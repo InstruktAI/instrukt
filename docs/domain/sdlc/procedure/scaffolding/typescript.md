@@ -1,6 +1,6 @@
 ---
 description: 'Base TypeScript project guidance: generator-first scaffolding, quality requirements, and the rulings on package managers and lint tooling.'
-visibility: 'public'
+visibility: internal
 ---
 
 # TypeScript Scaffolding — Procedure

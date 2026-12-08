@@ -1,6 +1,6 @@
 ---
 description: Module-aware runner execution and automatic or manual todo dispatch without a separate consumer daemon.
-visibility: public
+visibility: internal
 ---
 # Work Dispatch — Spec
 

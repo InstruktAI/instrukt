@@ -64,8 +64,14 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             // `instrukt_runner::backup::run` validates global backup admission
             // before acquiring `state/backup.lock` or writing any files.
             let writing_home = ctx.home.opened(instrukt_core::home::Opening::Write);
-            let report =
-                instrukt_runner::backup::run(&writing_home, &env, &ctx.meter, ctx.clock.now())?;
+            let company = crate::wiring::company(&ctx.meter);
+            let report = instrukt_runner::backup::run(
+                &writing_home,
+                &env,
+                Some(company.as_ref()),
+                &ctx.meter,
+                ctx.clock.now(),
+            )?;
             ctx.out.line(&format!(
                 "published {} ({} bytes; pruned: {}, orphans deleted: {}, uploads aborted: {})",
                 report.generation,

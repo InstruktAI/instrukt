@@ -152,7 +152,13 @@ fn try_record_handover(
 /// Checks for active unnotified nearing-end allowance marks on runner wake,
 /// notifies through `runner.notify` once per `(service, scope, resource, reset_at)`
 /// window, and stamps `notified_at` so the same window is never notified twice.
-pub fn notify_nearing_allowances(home: &Home, config: &Configuration, env: &Env, now: Timestamp) {
+pub fn notify_nearing_allowances(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
+    now: Timestamp,
+) {
     let pending = match load_unnotified_allowances(home, now) {
         Ok(pending) => pending,
         Err(error) => {
@@ -170,7 +176,7 @@ pub fn notify_nearing_allowances(home: &Home, config: &Configuration, env: &Env,
 
     for item in &pending {
         let reference = format_anomaly_reference(item);
-        crate::anomaly::notify(config, env, &reference, None);
+        crate::anomaly::notify(home, config, env, company, &reference, None, now);
     }
 
     if let Err(error) = mark_allowances_notified(home, &pending, now) {

@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Worktree-only authoring (integrator-only `main` when `modules.todos` is `true`), `instrukt repo commit` (Commitizen + provenance), `instrukt repo submit` (ad-hoc handoff), commit-first autonomy, and review routing.'
-visibility: public
+visibility: internal
 ---
 
 # Commits — Policy

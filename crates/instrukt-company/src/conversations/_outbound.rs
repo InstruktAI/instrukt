@@ -131,34 +131,39 @@ impl SecretResolver for CompanySecretResolver<'_> {
     }
 }
 
-fn open_connector_for_binding(
+/// The connector kinds this build registers, and the meter the outside calls
+/// of a connector opened from them are counted on.
+#[derive(Clone, Copy)]
+pub(super) struct ConnectorKinds<'a> {
+    pub(super) builders: &'a [BuildKind],
+    pub(super) meter: &'a instrukt_outside::CallMeter,
+}
+
+/// Open a company home's declared connector outside any SQLite lock, reusing
+/// that company's `company.yaml` connector declaration and `secrets.env`; its
+/// outside calls are counted under `meter_caller`.
+pub(super) fn open_company_connector(
     home: &Home,
-    binding: &ConversationBinding,
-    builders: &[BuildKind],
+    company: &ProjectSlug,
+    connector_name: &str,
+    kinds: ConnectorKinds<'_>,
     env_lookup: &dyn Fn(&str) -> Option<String>,
-    meter: &instrukt_outside::CallMeter,
     meter_caller: &str,
-    now: Timestamp,
+    gate: Gate,
 ) -> Result<Box<dyn Connector>, ConversationError> {
-    let cfg = Configuration::load_company(home, &binding.company)?;
+    let cfg = Configuration::load_company(home, company)?;
     let declared = cfg
         .connectors()?
         .into_iter()
-        .find(|declared| declared.key == binding.connector)
+        .find(|declared| declared.key == connector_name)
         .ok_or_else(|| {
             ConversationError::Refused(format!(
-                "connector `{}` is no longer declared for company `{}`",
-                binding.connector, binding.company
+                "connector `{connector_name}` is not declared for company `{company}`"
             ))
         })?;
-    let gate = Gate::new(
-        Arc::new(move || now),
-        Arc::new(std::time::Instant::now),
-        Report::to(|_| {}),
-    );
     let mut matching_kind = None;
-    for build in builders {
-        let kind = build(env_lookup, gate.clone(), meter.clone(), meter_caller)?;
+    for build in kinds.builders {
+        let kind = build(env_lookup, gate.clone(), kinds.meter.clone(), meter_caller)?;
         if kind.declaration().key == declared.kind {
             matching_kind = Some(kind);
             break;
@@ -172,15 +177,40 @@ fn open_connector_for_binding(
     })?;
     let secrets = CompanySecretResolver {
         home,
-        company: binding.company.clone(),
+        company: company.clone(),
     };
     let connector = kind.open(
-        binding.company.as_str(),
-        &binding.connector,
+        company.as_str(),
+        connector_name,
         &declared_values(&declared.entry),
         &secrets,
     )?;
     Ok(connector)
+}
+
+fn open_connector_for_binding(
+    home: &Home,
+    binding: &ConversationBinding,
+    builders: &[BuildKind],
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
+    meter_caller: &str,
+    now: Timestamp,
+) -> Result<Box<dyn Connector>, ConversationError> {
+    let gate = Gate::new(
+        Arc::new(move || now),
+        Arc::new(std::time::Instant::now),
+        Report::to(|_| {}),
+    );
+    open_company_connector(
+        home,
+        &binding.company,
+        &binding.connector,
+        ConnectorKinds { builders, meter },
+        env_lookup,
+        meter_caller,
+        gate,
+    )
 }
 
 fn open_bound_connector(

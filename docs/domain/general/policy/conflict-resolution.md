@@ -1,6 +1,6 @@
 ---
 description: 'Resolving conflicts between docs, instructions, and code.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Conflict Resolution Rules — Policy

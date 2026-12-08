@@ -2,7 +2,7 @@
 eval: true
 activation_trigger: Use when asked to orchestrate a todo, drive instrukt todo work for a slug, or learn how the prose-routed lifecycle works.
 description: 'Unified prose-routed todo orchestrator playbook. Inspect factual ledger, route composable primitives by scope and blast radius, enforce three hard integrity invariants, and hand verified candidates to integrate.'
-visibility: public
+visibility: internal
 role: todo-orchestrator
 parameters:
   - name: slug

@@ -186,7 +186,7 @@ fn nearing_allowance_notifies_once_per_window_and_notifies_again_in_next_window(
     );
 
     // First wake notifies once.
-    notify_nearing_allowances(&home, &config, &env, t1);
+    notify_nearing_allowances(&home, &config, &env, None, t1);
     let lines: Vec<String> = std::fs::read_to_string(&log_file)?
         .lines()
         .map(str::to_owned)
@@ -216,7 +216,7 @@ fn nearing_allowance_notifies_once_per_window_and_notifies_again_in_next_window(
         },
         t2,
     );
-    notify_nearing_allowances(&home, &config, &env, t2);
+    notify_nearing_allowances(&home, &config, &env, None, t2);
     let after_same_window: Vec<String> = std::fs::read_to_string(&log_file)?
         .lines()
         .map(str::to_owned)
@@ -246,7 +246,7 @@ fn nearing_allowance_notifies_once_per_window_and_notifies_again_in_next_window(
         },
         t3,
     );
-    notify_nearing_allowances(&home, &config, &env, t3);
+    notify_nearing_allowances(&home, &config, &env, None, t3);
     let after_next_window: Vec<String> = std::fs::read_to_string(&log_file)?
         .lines()
         .map(str::to_owned)

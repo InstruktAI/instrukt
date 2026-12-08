@@ -1,6 +1,6 @@
 ---
 description: Connect or manage the MCP services a company works with — usable both by the platform operator during onboarding and by a verified company administrator in a direct message; discover remote endpoints via the Official MCP Registry and vendor docs, probe OAuth capabilities live, inherit host-level shared OAuth clients where supported, verify local ingress reachability, prove each declaration, and record the services in company knowledge.
-visibility: public
+visibility: internal
 ---
 
 # Company Service Connection — Procedure
@@ -92,9 +92,11 @@ gitignored, owner-only `secrets.env` on this computer.
          verified OAuth client in one line with no vendor app registration.
        - If no host client matches that `issuer`: as the platform operator,
          register the host client once in global `mcp_clients.<name>` (setting
-         required `issuer` to the `issuer` that `discover` reports, `id`, and
-         optional `secret` referencing `~/.instrukt/secrets.env`), materialize
-         and read its single shared
+         required `issuer` to the `issuer` that `discover` reports, `id`,
+         optional `secret` referencing `~/.instrukt/secrets.env`, and
+         `signed_return: true` when `iss_parameter_supported` is `false`,
+         `signed_return_offered` is `true`, and the client is registered at the
+         vendor for `code id_token`), materialize and read its single shared
          return address via `instrukt mcp clients`, register that return
          address at the vendor (applying any vendor-specific client settings in
          the service's guide under
@@ -104,8 +106,13 @@ gitignored, owner-only `secrets.env` on this computer.
          admin cleanly that the platform operator must register a host OAuth
          client for that authorization server once before it can be attached.
    - Note any additional requirement reported by `discover`:
-     - Missing `iss_parameter_supported` requires explicit acceptance of
-       `sign_in.accept_return_without_issuer: true`.
+     - Missing `iss_parameter_supported` with `signed_return_offered: true`:
+       a dynamically registered client asks for the signed return automatically;
+       a declared client (`mcp_clients.<name>` or `sign_in.client`, platform
+       operator only) uses the signed return when registered for
+       `code id_token` at the provider and declared with `signed_return: true`.
+     - Missing both `iss_parameter_supported` and a usable signed return
+       requires explicit acceptance of `sign_in.accept_return_without_issuer: true`.
      - `openid_provider: false` requires `sign_in.identity`, which is
        **platform operator only** — in a company-admin DM, stop before patching
        and tell the admin cleanly that the platform operator must connect this

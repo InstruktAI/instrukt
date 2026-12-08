@@ -52,6 +52,66 @@ enum EventsCommand {
         #[arg(long)]
         obligation: String,
     },
+    /// Alert the operator from a bound standing session when human attention
+    /// or action is needed. Deduplicates by `(session, episode)`.
+    Alert {
+        /// Stable deduplication key for this attention episode (1-128 printable non-whitespace ASCII characters).
+        #[arg(long)]
+        episode: String,
+        /// Concise one-line summary for the operator (1-240 characters, no control characters).
+        #[arg(long)]
+        summary: String,
+    },
+}
+
+struct StandingAlertCaller {
+    session: instrukt_core::ids::SessionRef,
+    role: instrukt_core::ids::RoleName,
+    procedure: String,
+    home: instrukt_runner::standing::BindingHome,
+}
+
+fn standing_alert_caller(
+    session: Option<instrukt_core::ids::SessionRef>,
+    assignment: Option<&instrukt_core::capabilities::Assignment>,
+) -> Result<StandingAlertCaller, &'static str> {
+    let Some(session) = session else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; this caller has no active runtime session",
+        );
+    };
+    let Some(assignment) = assignment else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; this session has no recorded standing assignment",
+        );
+    };
+    if assignment.todo.is_some() {
+        return Err(
+            "todo sessions cannot run `instrukt events alert`; escalate through `instrukt events raise` or return to your dispatcher",
+        );
+    }
+    let Some(procedure) = &assignment.procedure else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; company conversations reply through `instrukt company reply` instead of alerting the operator directly",
+        );
+    };
+    let home = if assignment.platform {
+        instrukt_runner::standing::BindingHome::Platform
+    } else if let Some(project) = &assignment.project {
+        instrukt_runner::standing::BindingHome::Project(project.clone())
+    } else if let Some(company) = &assignment.company {
+        instrukt_runner::standing::BindingHome::Company(company.clone())
+    } else {
+        return Err(
+            "this standing session's assignment records no execution home; recover its standing key before alerting the operator",
+        );
+    };
+    Ok(StandingAlertCaller {
+        session,
+        role: assignment.role.clone(),
+        procedure: procedure.to_string(),
+        home,
+    })
 }
 
 /// The project a raise belongs to: a recorded assignment's project, never
@@ -263,6 +323,37 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
             ctx.out.line(&format!("raised {identity}"))?;
         }
+        EventsCommand::Alert { episode, summary } => {
+            let (session, recorded) = crate::authorization::caller_identity(ctx)?;
+            let caller = standing_alert_caller(session, recorded.as_ref().map(|(a, _)| a))
+                .map_err(|door| anyhow::anyhow!(door))?;
+            let env = crate::wiring::environment(ctx)?;
+            let runtimes = crate::runtimes::registry();
+            let now = ctx.clock.now();
+            let (event_id, outcome) = instrukt_runner::standing::alert(
+                &ctx.home,
+                &env,
+                &runtimes,
+                instrukt_runner::standing::StandingAlertRequest {
+                    session: caller.session,
+                    role: caller.role,
+                    procedure: caller.procedure,
+                    home: caller.home,
+                    episode: &episode,
+                    summary: &summary,
+                },
+                now,
+            )?;
+            match outcome {
+                instrukt_runner::events::AppendOutcome::Appended => {
+                    instrukt_runner::transport::announce(&ctx.home, now);
+                    ctx.out.line(&format!("alerted {event_id}"))?;
+                }
+                instrukt_runner::events::AppendOutcome::AlreadyLogged => {
+                    ctx.out.line(&format!("already alerted {event_id}"))?;
+                }
+            }
+        }
         EventsCommand::Schema { r#type } => {
             let declaration = catalog.get(&r#type).ok_or_else(|| anyhow::anyhow!("unknown event type `{type}`; use `instrukt events list` to discover declared types"))?;
             ctx.out.line(&serde_json::to_string_pretty(declaration)?)?;
@@ -320,5 +411,75 @@ mod tests {
     #[test]
     fn a_session_without_an_assignment_outside_any_project_is_refused() {
         assert!(raise_project(None, None).is_err());
+    }
+
+    fn standing_session() -> instrukt_core::ids::SessionRef {
+        instrukt_core::ids::SessionRef::parse("t3:s1").unwrap()
+    }
+
+    fn standing_procedure() -> instrukt_core::ids::SnippetId {
+        instrukt_core::ids::SnippetId::parse("project/instrukt/procedure/host-upgrade").unwrap()
+    }
+
+    #[test]
+    fn alert_caller_admits_platform_standing_session() {
+        let mut assignment = assigned(None);
+        assignment.platform = true;
+        assignment.procedure = Some(standing_procedure());
+        let caller =
+            super::standing_alert_caller(Some(standing_session()), Some(&assignment)).unwrap();
+        assert_eq!(
+            caller.home,
+            instrukt_runner::standing::BindingHome::Platform
+        );
+    }
+
+    #[test]
+    fn alert_caller_admits_project_standing_session() {
+        let mut assignment = assigned(Some("demo"));
+        assignment.procedure = Some(standing_procedure());
+        let caller =
+            super::standing_alert_caller(Some(standing_session()), Some(&assignment)).unwrap();
+        assert_eq!(
+            caller.home,
+            instrukt_runner::standing::BindingHome::Project(slug("demo"))
+        );
+    }
+
+    #[test]
+    fn alert_caller_admits_company_standing_session() {
+        let mut assignment = assigned(None);
+        assignment.company = Some(slug("acme"));
+        assignment.procedure = Some(standing_procedure());
+        let caller =
+            super::standing_alert_caller(Some(standing_session()), Some(&assignment)).unwrap();
+        assert_eq!(
+            caller.home,
+            instrukt_runner::standing::BindingHome::Company(slug("acme"))
+        );
+    }
+
+    #[test]
+    fn alert_caller_refuses_todo_session() {
+        let mut assignment = assigned(Some("demo"));
+        assignment.todo = Some("a".repeat(32));
+        assert!(super::standing_alert_caller(Some(standing_session()), Some(&assignment)).is_err());
+    }
+
+    #[test]
+    fn alert_caller_refuses_company_conversation_without_procedure() {
+        let mut assignment = assigned(None);
+        assignment.company = Some(slug("acme"));
+        assert!(super::standing_alert_caller(Some(standing_session()), Some(&assignment)).is_err());
+    }
+
+    #[test]
+    fn alert_caller_refuses_session_without_assignment() {
+        assert!(super::standing_alert_caller(Some(standing_session()), None).is_err());
+    }
+
+    #[test]
+    fn alert_caller_refuses_caller_without_session() {
+        assert!(super::standing_alert_caller(None, None).is_err());
     }
 }

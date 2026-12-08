@@ -2251,6 +2251,8 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN};
     let mut c = Company::new("");
     let manager = ServiceManager::new(&mut c.env);
+    #[cfg(target_os = "macos")]
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
     let macos = cfg!(target_os = "macos");
     if !macos {
         // The user's systemd manager starts at boot without a login.
@@ -2597,7 +2599,11 @@ impl ServiceManager {
     }
     /// The service's live process id, if it has one.
     fn pid(&self) -> Option<u64> {
-        self.request(&["inspect", self.unit.as_str()])["pid"].as_u64()
+        self.pid_of(self.unit.as_str())
+    }
+    /// Any registered unit's live process id, if it has one.
+    fn pid_of(&self, unit: &str) -> Option<u64> {
+        self.request(&["inspect", unit])["pid"].as_u64()
     }
     /// What the home held each time the manager started the service's
     /// process: its state database's and global layer's schema versions.
@@ -2619,12 +2625,16 @@ impl ServiceManager {
     }
     /// The service stays registered with no process.
     fn hold(&self) {
+        self.hold_unit(self.unit.as_str());
+    }
+    /// Any registered unit stays loaded with no process.
+    fn hold_unit(&self, unit: &str) {
         let operation = if cfg!(target_os = "macos") {
             "hold"
         } else {
             "stop"
         };
-        self.request(&[operation, self.unit.as_str()]);
+        self.request(&[operation, unit]);
     }
     /// The service is started.
     fn start(&self) {
@@ -2646,10 +2656,14 @@ impl ServiceManager {
     }
     /// Whether the manager still has the service registered.
     fn registered(&self) -> bool {
+        self.registered_unit(self.unit.as_str())
+    }
+    /// Whether the manager still has `unit` registered.
+    fn registered_unit(&self, unit: &str) -> bool {
         if cfg!(target_os = "macos") {
-            self.request(&["list", self.unit.as_str()])["ok"] == true
+            self.request(&["list", unit])["ok"] == true
         } else {
-            self.request(&["inspect", self.unit.as_str()])["enabled"] == true
+            self.request(&["inspect", unit])["enabled"] == true
         }
     }
     /// The user's linger state, on Linux.
@@ -2677,6 +2691,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     use instrukt_core::state_db::rusqlite::Connection;
     let mut c = Company::new("");
     let manager = ServiceManager::new(&mut c.env);
+    #[cfg(target_os = "macos")]
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
     if cfg!(target_os = "linux") {
         manager.linger(true);
     }
@@ -2803,8 +2819,17 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     std::fs::write(&proposals_lock, b"").unwrap();
     let global = c.env.instrukt_home().join("instrukt.yaml");
     let nats_decl = c.nats.as_ref().unwrap().declaration(&c.env, None);
+    let llm_decl = if cfg!(target_os = "macos") {
+        let existing: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+        let mut wrapper = serde_yaml_ng::Mapping::new();
+        wrapper.insert("llm".into(), existing["llm"].clone());
+        serde_yaml_ng::to_string(&serde_yaml_ng::Value::Mapping(wrapper)).unwrap()
+    } else {
+        String::new()
+    };
     let older_global = format!(
-        "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {{history: true}}\n{nats_decl}"
+        "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {{history: true}}\n{nats_decl}{llm_decl}"
     );
     std::fs::write(&global, &older_global).unwrap();
     let state_version = |path: &std::path::Path| -> u32 {
@@ -2832,8 +2857,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 15; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 54; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 16; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 55; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
   "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -2892,7 +2917,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 15; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 16; migrate it with `instrukt install`");
         }
     }
     assert!(
@@ -2947,12 +2972,12 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 15; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 54",
+      "migrated the state database ([DB]) from schema version 45 to 55",
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
@@ -3341,6 +3366,8 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &installed).unwrap();
     let manager = ServiceManager::new(&mut c.env);
+    #[cfg(target_os = "macos")]
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
     let instrukt = |c: &Company, args: &[&str]| {
         c.env
             .command(&installed, c.env.home())
@@ -3576,8 +3603,13 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     // prerequisite is reported and installation claims no success.
     let bare = Company::new("");
     let unmet = bare.env.run(bare.env.home(), ["install"]).failure();
+    let snapshot_name = if cfg!(target_os = "macos") {
+        "runner-service-without-a-service-manager-macos"
+    } else {
+        "runner-service-without-a-service-manager"
+    };
     insta::assert_snapshot!(
-        "runner-service-without-a-service-manager",
+        snapshot_name,
         masked(
             &bare.env,
             &String::from_utf8_lossy(&unmet.get_output().stdout)
@@ -4124,4 +4156,768 @@ fn upgrade_boundary_includes_activity_store_via_module_stores() {
     assert_eq!(ok["findings"], serde_json::json!([]), "{ok}");
     let installed = json(&env, &["install", "--json"]);
     assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
+}
+
+#[cfg(target_os = "macos")]
+struct TranscriptionStandIn {
+    server: std::sync::Arc<tiny_http::Server>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 0 = valid pinned bytes, 1 = corrupt checksum, 2 = oversize stream.
+    mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    runtime_bin: std::path::PathBuf,
+    staged_dir: std::path::PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl TranscriptionStandIn {
+    const MODEL_BYTES: &'static [u8] = b"synthetic-ggml-large-v3-turbo-q5_0-model-bytes";
+    const MODEL_FILE: &'static str = "ggml-large-v3-turbo-q5_0.bin";
+
+    fn attach(env: &mut TestEnv) -> Self {
+        Self::start(env, true, true)
+    }
+
+    fn without_programs(env: &mut TestEnv) -> Self {
+        Self::start(env, false, false)
+    }
+
+    fn start(env: &mut TestEnv, place_programs: bool, place_brew: bool) -> Self {
+        use sha2::{Digest as _, Sha256};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+        let python = env
+            .command(std::path::Path::new("/usr/bin/which"), env.home())
+            .arg("python3")
+            .output()
+            .unwrap();
+        let python = String::from_utf8(python.stdout).unwrap().trim().to_owned();
+
+        let runtime_bin = env.path("runtime-bin");
+        std::fs::create_dir_all(&runtime_bin).unwrap();
+        let staged_dir = env.path("stt-tools");
+        std::fs::create_dir_all(&staged_dir).unwrap();
+
+        let whisper_script = format!(
+            "#!{python}\n{}",
+            r#"import email.parser, email.policy, http.server, json, os, shutil, socketserver, subprocess, sys, tempfile
+
+args = sys.argv[1:]
+host = None
+port = None
+model = None
+lang = None
+convert = False
+inference_path = None
+i = 0
+while i < len(args):
+    if args[i] == '--host':
+        host = args[i + 1]; i += 2
+    elif args[i] == '--port':
+        port = int(args[i + 1]); i += 2
+    elif args[i] == '-m':
+        model = args[i + 1]; i += 2
+    elif args[i] == '-l':
+        lang = args[i + 1]; i += 2
+    elif args[i] == '--convert':
+        convert = True; i += 1
+    elif args[i] == '--inference-path':
+        inference_path = args[i + 1]; i += 2
+    else:
+        sys.stderr.write(f'unexpected arg: {args[i]}\n'); sys.exit(2)
+
+if host != '127.0.0.1' or port is None or not model or not os.path.isfile(model):
+    sys.stderr.write('invalid host/port/model\n'); sys.exit(2)
+if lang != 'auto' or not convert or inference_path != '/v1/audio/transcriptions':
+    sys.stderr.write('invalid server flags\n'); sys.exit(2)
+if os.path.realpath(os.getcwd()) != os.path.realpath(os.path.join(os.path.dirname(model), 'work')):
+    sys.stderr.write(f'unexpected working directory: {os.getcwd()}\n'); sys.exit(2)
+if shutil.which('ffmpeg') is None:
+    sys.stderr.write('ffmpeg not on PATH\n'); sys.exit(2)
+
+class ReusableServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *a):
+        pass
+    def do_POST(self):
+        if self.path != inference_path:
+            self.send_response(404); self.end_headers(); return
+        if self.headers.get('Authorization'):
+            self.send_response(400); self.end_headers()
+            self.wfile.write(b'unexpected authorization header'); return
+        length = int(self.headers.get('Content-Length', '0'))
+        body = self.rfile.read(length)
+        ctype = self.headers.get('Content-Type', '')
+        raw = b'Content-Type: ' + ctype.encode('latin-1') + b'\r\nMIME-Version: 1.0\r\n\r\n' + body
+        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw)
+        audio = None
+        response_format = None
+        for part in msg.iter_parts():
+            name = part.get_param('name', header='content-disposition')
+            if name == 'file':
+                audio = part.get_payload(decode=True)
+            elif name == 'response_format':
+                response_format = part.get_content().strip()
+        if audio is None or response_format != 'json':
+            self.send_response(400); self.end_headers()
+            self.wfile.write(b'missing file or response_format=json'); return
+        fd_in, src = tempfile.mkstemp(prefix='stt-in-', dir='.')
+        dst = src + '.wav'
+        try:
+            with os.fdopen(fd_in, 'wb') as f:
+                f.write(audio)
+            proc = subprocess.run(['ffmpeg', '-i', src, dst], capture_output=True, text=True)
+            if proc.returncode != 0:
+                self.send_response(500); self.end_headers()
+                self.wfile.write((proc.stderr or 'ffmpeg failed').encode('utf-8'))
+                return
+        finally:
+            for p in (src, dst):
+                try:
+                    os.unlink(p)
+                except FileNotFoundError:
+                    pass
+        if audio.startswith(b'RIFF'):
+            text = ''
+        elif b'ENGLISH-VOICE' in audio:
+            text = 'Hello from the English voice note.'
+        elif b'PORTUGUESE-VOICE' in audio:
+            text = 'Ola da mensagem de voz em portugues.'
+        else:
+            text = 'transcribed'
+        payload = json.dumps({'text': text}).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+ReusableServer((host, port), Handler).serve_forever()
+"#
+        );
+        let ffmpeg_script = "#!/bin/sh\nset -eu\n# Accept `-i <src> <dst>` and copy input to output.\ncp \"$2\" \"$3\"\n";
+
+        let write_exec = |path: &std::path::Path, content: &str| {
+            std::fs::write(path, content).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write_exec(&staged_dir.join("whisper-server"), &whisper_script);
+        write_exec(&staged_dir.join("ffmpeg"), ffmpeg_script);
+
+        if place_programs {
+            write_exec(&runtime_bin.join("whisper-server"), &whisper_script);
+            write_exec(&runtime_bin.join("ffmpeg"), ffmpeg_script);
+        }
+
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let addr = server.server_addr().to_ip().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mode = Arc::new(AtomicU8::new(0));
+
+        let srv = Arc::clone(&server);
+        let stop_flag = Arc::clone(&stop);
+        let mode_flag = Arc::clone(&mode);
+        let thread = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match srv.recv() {
+                    Ok(request) => {
+                        let data = match mode_flag.load(Ordering::Relaxed) {
+                            1 => {
+                                let mut bad = Self::MODEL_BYTES.to_vec();
+                                bad[0] ^= 0xff;
+                                bad
+                            }
+                            2 => vec![b'x'; Self::MODEL_BYTES.len() + 8],
+                            _ => Self::MODEL_BYTES.to_vec(),
+                        };
+                        let _ = request.respond(tiny_http::Response::from_data(data));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let sha = hex::encode(Sha256::digest(Self::MODEL_BYTES));
+        env.set_env(
+            "INSTRUKT_TRANSCRIPTION_MODEL_URL",
+            &format!("http://{addr}/{}", Self::MODEL_FILE),
+        );
+        env.set_env("INSTRUKT_TRANSCRIPTION_MODEL_SHA256", &sha);
+        env.set_env(
+            "INSTRUKT_TRANSCRIPTION_MODEL_SIZE",
+            &Self::MODEL_BYTES.len().to_string(),
+        );
+
+        let stand_in = Self {
+            server,
+            stop,
+            mode,
+            thread: Some(thread),
+            runtime_bin,
+            staged_dir,
+        };
+        if place_brew {
+            stand_in.install_brew();
+        }
+        stand_in
+    }
+
+    fn install_brew(&self) {
+        let brew = format!(
+            "#!/bin/sh\nset -eu\nif [ \"$1\" != \"install\" ]; then exit 2; fi\ncp '{}/whisper-server' '{}/whisper-server'\ncp '{}/ffmpeg' '{}/ffmpeg'\nchmod 755 '{}/whisper-server' '{}/ffmpeg'\n",
+            self.staged_dir.display(),
+            self.runtime_bin.display(),
+            self.staged_dir.display(),
+            self.runtime_bin.display(),
+            self.runtime_bin.display(),
+            self.runtime_bin.display(),
+        );
+        let path = self.runtime_bin.join("brew");
+        std::fs::write(&path, brew).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn set_corrupt_model(&self, corrupt: bool) {
+        self.mode
+            .store(u8::from(corrupt), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn set_oversize_model(&self) {
+        self.mode.store(2, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn unit_name(env: &TestEnv) -> String {
+        env.service_name("ai.instrukt.transcription.plist")
+            .trim_end_matches(".plist")
+            .to_owned()
+    }
+
+    fn plist_path(env: &TestEnv) -> std::path::PathBuf {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.transcription.plist"))
+    }
+
+    fn model_path(env: &TestEnv) -> std::path::PathBuf {
+        env.instrukt_home()
+            .join("cache/transcription")
+            .join(Self::MODEL_FILE)
+    }
+
+    fn work_dir(env: &TestEnv) -> std::path::PathBuf {
+        env.instrukt_home().join("cache/transcription/work")
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for TranscriptionStandIn {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.server.unblock();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn try_transcribe_on_loopback(
+    base_url: &url::Url,
+    payload: &[u8],
+) -> Result<serde_json::Value, String> {
+    let url = format!(
+        "{}/audio/transcriptions",
+        base_url.as_str().trim_end_matches('/')
+    );
+    instrukt_outside::runtime::block_on(async {
+        let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
+            follow_redirects: false,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        let part = reqwest::multipart::Part::bytes(payload.to_vec())
+            .file_name("sample.m4a")
+            .mime_str("audio/mp4")
+            .map_err(|e| e.to_string())?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("model", "whisper-large-v3-turbo")
+            .text("response_format", "json");
+        let resp = client
+            .post(&url)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if resp.status() != reqwest::StatusCode::OK {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "macos")]
+fn transcribe_on_loopback(base_url: &url::Url, payload: &[u8]) -> serde_json::Value {
+    try_transcribe_on_loopback(base_url, payload).unwrap()
+}
+
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI20
+#[cfg(target_os = "macos")]
+#[test]
+fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
+    use crate::fixtures::conversing::{Company, wait};
+    use instrukt_core::config::{LlmAdmission, inspect_global_transcription};
+    use instrukt_core::home::Home;
+    use instrukt_runner::installation::{Disposition, ResourceKind};
+
+    let mut c = Company::new("");
+    let manager = ServiceManager::new(&mut c.env);
+    let stt = TranscriptionStandIn::without_programs(&mut c.env);
+    let stt_unit = TranscriptionStandIn::unit_name(&c.env);
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let work_dir = TranscriptionStandIn::work_dir(&c.env);
+    let plist_path = TranscriptionStandIn::plist_path(&c.env);
+    let home = c.env.home().to_path_buf();
+    let instrukt_home = Home::at_user_home(c.env.home().to_path_buf());
+
+    // 1. Missing program and Homebrew: installation reports the prerequisite and claims no success.
+    let no_prog = c.env.run(&home, ["install", "--json"]).failure();
+    let no_prog_report: serde_json::Value =
+        serde_json::from_slice(&no_prog.get_output().stdout).unwrap();
+    assert!(
+        no_prog_report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| {
+                serde_json::from_value::<ResourceKind>(r["name"].clone()).ok()
+                    == Some(ResourceKind::Transcription)
+                    && serde_json::from_value::<Disposition>(r["disposition"].clone()).ok()
+                        == Some(Disposition::Unmet)
+            })
+    );
+    assert!(!no_prog_report["findings"].as_array().unwrap().is_empty());
+
+    // 2. With Homebrew present but bad model checksum: installation places programs,
+    //    refuses the mismatched model, leaves the model file absent, and claims no success.
+    stt.install_brew();
+    stt.set_corrupt_model(true);
+    let bad_model = c.env.run(&home, ["install", "--json"]).failure();
+    let bad_model_report: serde_json::Value =
+        serde_json::from_slice(&bad_model.get_output().stdout).unwrap();
+    assert!(!bad_model_report["findings"].as_array().unwrap().is_empty());
+    assert!(!model_path.exists());
+
+    // 3. Valid model source: installation places model, 0700 work dir, owned unit
+    //    with WorkingDirectory (verified by whisper-server cwd check), writes
+    //    llm.transcription, and the server answers on loopback.
+    stt.set_corrupt_model(false);
+    c.env.run(&home, ["install"]).success();
+    assert!(model_path.is_file());
+    assert_eq!(
+        std::fs::read(&model_path).unwrap(),
+        TranscriptionStandIn::MODEL_BYTES
+    );
+    assert!(work_dir.is_dir());
+    assert_eq!(
+        std::fs::metadata(&work_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(plist_path.is_file());
+    let LlmAdmission::Admitted(endpoint) = inspect_global_transcription(&instrukt_home).unwrap()
+    else {
+        panic!("expected admitted llm.transcription after install");
+    };
+    assert_eq!(
+        endpoint.url.host(),
+        Some(url::Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
+    );
+    assert!(!endpoint.model.is_empty());
+    assert!(endpoint.api_key.is_none());
+    let answer = transcribe_on_loopback(&endpoint.url, b"ENGLISH-VOICE");
+    assert!(answer["text"].as_str().is_some_and(|t| !t.is_empty()));
+    c.env.run(&home, ["install", "--check"]).success();
+
+    // 4. Computer restart: server is running again without anyone starting it and answers.
+    let pid_before_reboot = manager.pid_of(&stt_unit).unwrap();
+    manager.reboot();
+    let mut after_reboot = None;
+    wait("speech-to-text server answers after reboot", || {
+        if !manager
+            .pid_of(&stt_unit)
+            .is_some_and(|pid| pid != pid_before_reboot)
+        {
+            return false;
+        }
+        if let Ok(answer) = try_transcribe_on_loopback(&endpoint.url, b"PORTUGUESE-VOICE") {
+            after_reboot = Some(answer);
+            true
+        } else {
+            false
+        }
+    });
+    assert!(
+        after_reboot.unwrap()["text"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty())
+    );
+    c.env.run(&home, ["install", "--check"]).success();
+
+    // 5. Server stopped: install --check reports unmet without starting it; install repairs it.
+    manager.hold_unit(&stt_unit);
+    assert!(manager.pid_of(&stt_unit).is_none());
+    c.env.run(&home, ["install", "--check"]).failure();
+    assert!(manager.pid_of(&stt_unit).is_none());
+    c.env.run(&home, ["install"]).success();
+    assert!(manager.pid_of(&stt_unit).is_some());
+    let after_repair = transcribe_on_loopback(&endpoint.url, b"ENGLISH-VOICE");
+    assert!(after_repair["text"].as_str().is_some_and(|t| !t.is_empty()));
+    c.env.run(&home, ["install", "--check"]).success();
+
+    // 6. Model missing: install --check reports unmet without downloading it; install repairs it.
+    std::fs::remove_file(&model_path).unwrap();
+    c.env.run(&home, ["install", "--check"]).failure();
+    assert!(!model_path.exists());
+    c.env.run(&home, ["install"]).success();
+    assert!(model_path.is_file());
+    c.env.run(&home, ["install", "--check"]).success();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_converges_config_and_withdraws_on_demand_loss() {
+    use crate::fixtures::conversing::{Company, patch_global};
+    use instrukt_core::config::{LlmAdmission, inspect_global_transcription};
+    use instrukt_core::home::Home;
+
+    let mut c = Company::new("");
+    let manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let stt_unit = TranscriptionStandIn::unit_name(&c.env);
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let plist_path = TranscriptionStandIn::plist_path(&c.env);
+    let home = c.env.home().to_path_buf();
+    let instrukt_home = Home::at_user_home(c.env.home().to_path_buf());
+
+    c.env.run(&home, ["install"]).success();
+    let LlmAdmission::Admitted(initial) = inspect_global_transcription(&instrukt_home).unwrap()
+    else {
+        panic!("expected admitted llm.transcription");
+    };
+    let pid_before_drift = manager.pid_of(&stt_unit).unwrap();
+
+    // Drift llm.transcription by setting api_key, changing model, and setting operator timeout.
+    let here = c.env.path("");
+    c.env
+        .instrukt(&here)
+        .args(["secrets", "set", "STT_DRIFT_KEY"])
+        .write_stdin("drift-secret")
+        .assert()
+        .success();
+    patch_global(
+        &c.env,
+        &format!(
+            "llm: {{transcription: {{url: '{}', model: 'wrong-model', api_key: '${{STT_DRIFT_KEY}}', timeout: 90}}}}",
+            initial.url
+        ),
+    );
+    let before_check =
+        std::fs::read_to_string(c.env.instrukt_home().join("instrukt.yaml")).unwrap();
+    c.env.run(&home, ["install", "--check"]).failure();
+    assert_eq!(
+        std::fs::read_to_string(c.env.instrukt_home().join("instrukt.yaml")).unwrap(),
+        before_check
+    );
+
+    // Writing install repairs llm.transcription (clears api_key, restores model,
+    // preserves timeout: 90) without restarting the healthy server.
+    c.env.run(&home, ["install"]).success();
+    assert_eq!(manager.pid_of(&stt_unit), Some(pid_before_drift));
+    let LlmAdmission::Admitted(repaired) = inspect_global_transcription(&instrukt_home).unwrap()
+    else {
+        panic!("expected admitted llm.transcription after repair");
+    };
+    assert_eq!(repaired.url, initial.url);
+    assert_eq!(repaired.model, initial.model);
+    assert!(repaired.api_key.is_none());
+    assert_eq!(repaired.timeout, std::time::Duration::from_secs(90));
+
+    // Remove the company's connector: --module conversations never withdraws the unit;
+    // unfiltered install withdraws only the owned plist, leaving config, model, and programs.
+    let company_yaml = c.env.instrukt_home().join("companies/acme/company.yaml");
+    let mut settings: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&company_yaml).unwrap()).unwrap();
+    settings.as_mapping_mut().unwrap().remove("connectors");
+    std::fs::write(&company_yaml, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
+
+    c.env
+        .run(&home, ["install", "--module", "conversations"])
+        .success();
+    assert!(plist_path.is_file());
+    assert!(manager.registered_unit(&stt_unit));
+
+    c.env.run(&home, ["install"]).success();
+    assert!(!plist_path.exists());
+    assert!(!manager.registered_unit(&stt_unit));
+    assert!(model_path.is_file());
+    assert!(c.env.path("runtime-bin/whisper-server").is_file());
+    assert!(c.env.path("runtime-bin/ffmpeg").is_file());
+    let LlmAdmission::Admitted(kept) = inspect_global_transcription(&instrukt_home).unwrap() else {
+        panic!("withdrawal must leave llm.transcription intact");
+    };
+    assert_eq!(kept.url, initial.url);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
+    use crate::fixtures::conversing::{Company, wait};
+    use serde_json::json;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let home = c.env.home().to_path_buf();
+
+    c.env.run(&home, ["install"]).success();
+    wait("runner service connects to Slack", || {
+        c.slack.connections() == 1
+    });
+
+    c.slack
+        .host_file("F_EN", "audio/mp4", b"ENGLISH-VOICE-PAYLOAD".to_vec());
+    c.slack
+        .host_file("F_PT", "audio/mp4", b"PORTUGUESE-VOICE-PAYLOAD".to_vec());
+
+    let before = c.sessions();
+    let en_url = c.slack.file_url("F_EN");
+    c.slack.direct_with_files(
+        "D1",
+        "USTEVEN",
+        "",
+        None,
+        json!([{
+            "id": "F_EN",
+            "name": "english_note.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 21,
+            "url_private_download": en_url,
+        }]),
+    );
+    let session = c.wait_for_new_session(&before);
+    let en_input = c.input(&session, 0);
+    c.finish_turn(&session, 0, "Got the English note.");
+    wait("English voice reply posts", || c.slack.posts().len() == 1);
+
+    let pt_url = c.slack.file_url("F_PT");
+    c.slack.direct_with_files(
+        "D1",
+        "USTEVEN",
+        "",
+        None,
+        json!([{
+            "id": "F_PT",
+            "name": "portuguese_note.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 24,
+            "url_private_download": pt_url,
+        }]),
+    );
+    wait("Portuguese voice note arrives", || {
+        c.runtime.message_count(&session) >= 2
+    });
+    let pt_input = c.input(&session, 1);
+    c.finish_turn(&session, 1, "Recebi a nota em portugues.");
+    wait("Portuguese voice reply posts", || {
+        c.slack.posts().len() == 2
+    });
+
+    insta::assert_snapshot!(
+        "macos-local-speech-to-text-company-voice-messages",
+        format!("{en_input}\n---\n{pt_input}")
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_refuses_oversize_model_stream() {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let home = c.env.home().to_path_buf();
+
+    stt.set_oversize_model();
+    c.env.run(&home, ["install"]).failure();
+    assert!(!model_path.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_cleans_stale_models_preserving_work_dir() {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let work_dir = TranscriptionStandIn::work_dir(&c.env);
+    let stale = model_path.parent().unwrap().join("ggml-old-model.bin");
+    let home = c.env.home().to_path_buf();
+
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(&stale, b"stale-model").unwrap();
+    c.env.run(&home, ["install"]).success();
+    assert!(model_path.is_file());
+    assert!(!stale.exists());
+    assert!(work_dir.is_dir());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_refuses_foreign_home_plist() {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let plist_path = TranscriptionStandIn::plist_path(&c.env);
+    let unit = TranscriptionStandIn::unit_name(&c.env);
+    let home = c.env.home().to_path_buf();
+
+    let foreign_plist = format!(
+        "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{unit}</string><key>ProgramArguments</key><array><string>/bin/true</string><string>--port</string><string>8178</string></array><key>EnvironmentVariables</key><dict><key>INSTRUKT_HOME</key><string>/tmp/foreign-instrukt-home</string></dict></dict></plist>\n"
+    );
+    std::fs::create_dir_all(plist_path.parent().unwrap()).unwrap();
+    std::fs::write(&plist_path, &foreign_plist).unwrap();
+    c.env.run(&home, ["install"]).failure();
+    assert_eq!(std::fs::read_to_string(&plist_path).unwrap(), foreign_plist);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_refuses_symlinked_plist() {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let plist_path = TranscriptionStandIn::plist_path(&c.env);
+    let target = c.env.path("outside-target.plist");
+    let home = c.env.home().to_path_buf();
+
+    std::fs::create_dir_all(plist_path.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"target-plist").unwrap();
+    std::os::unix::fs::symlink(&target, &plist_path).unwrap();
+    c.env.run(&home, ["install"]).failure();
+    assert!(
+        std::fs::symlink_metadata(&plist_path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"target-plist");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn linux_install_places_no_local_speech_to_text_server() {
+    use crate::fixtures::conversing::{Company, wait};
+    use instrukt_core::config::{LlmAdmission, inspect_global_transcription};
+    use instrukt_core::home::Home;
+    use instrukt_runner::installation::ResourceKind;
+
+    let mut c = Company::new("");
+    let manager = ServiceManager::new(&mut c.env);
+    manager.linger(true);
+    let home = c.env.home().to_path_buf();
+    let instrukt_home = Home::at_user_home(c.env.home().to_path_buf());
+
+    let installed = c.env.run(&home, ["install", "--json"]).success();
+    wait("runner service connects to Slack", || {
+        c.slack.connections() == 1
+    });
+    c.env.run(&home, ["install", "--check"]).success();
+
+    let report: serde_json::Value = serde_json::from_slice(&installed.get_output().stdout).unwrap();
+    let resources: Vec<ResourceKind> = report["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| serde_json::from_value(r["name"].clone()).unwrap())
+        .collect();
+    assert!(!resources.contains(&ResourceKind::Transcription));
+    assert!(!c.env.instrukt_home().join("cache/transcription").exists());
+    assert!(matches!(
+        inspect_global_transcription(&instrukt_home).unwrap(),
+        LlmAdmission::Unconfigured
+    ));
+}
+
+/// Focused CLI interaction check: on a shared stream where stdout and stderr
+/// interleave (a terminal or `2>&1`), an incomplete `instrukt install` flushes
+/// its `unmet:` lines before emitting the closing stderr directive that points
+/// to `each \`unmet:\` line above`.
+#[test]
+fn incomplete_install_flushes_unmet_lines_before_closing_stderr_line() {
+    let env = TestEnv::new();
+    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        [
+            format!(
+                "schema_version: {}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+            "modules: {history: false}".to_owned(),
+            "backup:".to_owned(),
+            "  endpoint: https://s3.example.test".to_owned(),
+            "  region: auto".to_owned(),
+            "  bucket: bkt".to_owned(),
+            "  access_key_id: ${BK_KEY}".to_owned(),
+            "  secret_access_key: ${BK_SECRET}".to_owned(),
+            format!("  age_recipient: {recipient}"),
+            "  time: '04:15'".to_owned(),
+            String::new(),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+
+    // Redirect stdout and stderr onto the same open file description so write
+    // order matches a shared terminal or `2>&1` stream.
+    let combined_path = env.path("combined.out");
+    let stdout_file = std::fs::File::create(&combined_path).unwrap();
+    let stderr_file = stdout_file.try_clone().unwrap();
+    let status = env
+        .instrukt_process(env.home())
+        .arg("install")
+        .stdout(std::process::Stdio::from(stdout_file))
+        .stderr(std::process::Stdio::from(stderr_file))
+        .status()
+        .unwrap();
+    assert!(!status.success());
+
+    let combined = std::fs::read_to_string(&combined_path).unwrap();
+    insta::assert_snapshot!(
+        masked(&env, &combined),
+        @r"
+    unmet: backup timer | [TMP]/home/.instrukt-crontab | projects:  | backup configuration is withheld; fix findings in ~/.instrukt/instrukt.yaml and rerun `instrukt install`
+    unmet: backup timer: `backup.access_key_id`: `${BK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_KEY`; daily home backup timer is withheld without withdrawing any existing timer
+    unmet: backup timer: `backup.secret_access_key`: `${BK_SECRET}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_SECRET`; daily home backup timer is withheld without withdrawing any existing timer
+    instrukt: the installation is incomplete; resolve each `unmet:` line above and run `instrukt install` again
+    "
+    );
 }

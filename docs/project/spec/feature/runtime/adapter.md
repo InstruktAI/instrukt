@@ -1,6 +1,6 @@
 ---
 description: Runtime-neutral adapter facade — universal live spine for unattended start, send, live state and turn observation, execution roots, listing, and caller identity, plus declared optional progressive capabilities with zero live runtime-database reads.
-visibility: public
+visibility: internal
 ---
 # Runtime Adapter — Spec
 
@@ -34,6 +34,7 @@ structured inputs and structured results. A session reference is
 | `caller_identity` | Takes the selected adapter and caller environment; returns the native session reference and any verified agent identity, or no caller. Performs no runtime I/O. |
 | `execution_root` | Takes an execution root path and a mode (`check` or `ensure`); reports whether the selected runtime holds a live project rooted exactly at that root, creating one in `ensure` mode, together with the runtime's own door for adding one. Never selects, alters, or removes an ancestor or descendant project; an unreachable or refusing runtime returns its cause and no answer. |
 | `list` | Takes a registered project checkout; returns operator-facing session summaries with native identity, display title, neutral state, and available native activity timestamps with provenance. |
+| `thread_link` | Best-effort optional lookup on a native session reference returning an `http`/`https` deep link opening that session in the runtime's UI when available, or `Ok(None)` when absent or unsupported (`project/instrukt/spec/feature/runner/anomaly-notification`). |
 
 ### Neutral state, presence, delivery, and activity vocabulary
 

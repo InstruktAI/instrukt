@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Python-specific testing idioms layered over the generic testing policy: pytest runner, file/marker conventions, snapshots, and the no-unit-test enforcement.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Python Testing — Policy

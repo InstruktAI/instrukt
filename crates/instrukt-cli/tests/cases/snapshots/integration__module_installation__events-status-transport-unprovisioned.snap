@@ -28,6 +28,14 @@ expression: "redact_machine(&unprovisioned[\"transport\"])"
     "dead_letters": null
   },
   {
+    "consumer": "operator-alert",
+    "scope": "local",
+    "reachable": true,
+    "stream": "INSTRUKT_LOCAL",
+    "reader": null,
+    "dead_letters": null
+  },
+  {
     "consumer": "change-notices",
     "scope": "cluster",
     "reachable": true,

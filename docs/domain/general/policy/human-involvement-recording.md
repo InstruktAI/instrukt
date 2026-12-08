@@ -1,6 +1,6 @@
 ---
 description: 'Audit-only record of whether a human was in the loop: which durable facts carry it, how the caller declares it, and why it never refuses the act it annotates.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Human Involvement Recording — Policy

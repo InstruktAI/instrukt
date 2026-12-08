@@ -25,7 +25,7 @@ use instrukt_core::config::{Admitted, AdmittedSecrets, Current, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
-use instrukt_runner::interfaces::ConversationPublisher;
+use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use jiff::Timestamp;
 use serde_yaml_ng::Value;
 
@@ -300,6 +300,7 @@ struct Connection {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
     publisher: Arc<dyn ConversationPublisher>,
+    alert_ports: Option<Arc<dyn CompanyPorts>>,
     env: Env,
     company: ProjectSlug,
     key: String,
@@ -356,6 +357,7 @@ pub struct StartConnections<'a> {
     pub connectors: Arc<dyn Connectors>,
     pub ephemeral: Arc<EphemeralTracker>,
     pub publisher: Arc<dyn ConversationPublisher>,
+    pub alert_ports: Option<Arc<dyn CompanyPorts>>,
     pub env: Env,
     pub supervise: AsyncSender<()>,
     pub meter: instrukt_outside::CallMeter,
@@ -369,6 +371,7 @@ pub struct Connections {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
     publisher: Arc<dyn ConversationPublisher>,
+    alert_ports: Option<Arc<dyn CompanyPorts>>,
     env: Env,
     supervise: AsyncSender<()>,
     meter: instrukt_outside::CallMeter,
@@ -389,6 +392,7 @@ impl Connections {
             connectors: args.connectors,
             ephemeral: args.ephemeral,
             publisher: args.publisher,
+            alert_ports: args.alert_ports,
             env: args.env,
             supervise: args.supervise,
             meter: args.meter,
@@ -406,6 +410,7 @@ impl Connections {
             connectors: Arc::clone(&self.connectors),
             ephemeral: Arc::clone(&self.ephemeral),
             publisher: Arc::clone(&self.publisher),
+            alert_ports: self.alert_ports.clone(),
             env: self.env.clone(),
             company: company.clone(),
             key: key.clone(),

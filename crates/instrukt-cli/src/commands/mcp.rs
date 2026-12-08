@@ -191,6 +191,10 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.out
                     .line(&format!("openid_provider: {}", report.openid_provider))?;
                 ctx.out.line(&format!(
+                    "signed_return_offered: {}",
+                    report.signed_return_offered
+                ))?;
+                ctx.out.line(&format!(
                     "ema_jwt_bearer_supported: {}",
                     report.ema_jwt_bearer_supported
                 ))?;
