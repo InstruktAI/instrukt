@@ -76,11 +76,12 @@ impl IssuerProofPin {
     }
 
     pub(crate) fn signed_return(issuer: impl Into<String>, offer: SignedReturnOffer) -> Self {
+        let (key_set, id_token_algorithms) = offer.into_parts();
         Self {
             kind: IssuerProofKind::SignedReturn,
             issuer: issuer.into(),
-            key_set: Some(offer.key_set),
-            id_token_algorithms: offer.algorithms,
+            key_set: Some(key_set),
+            id_token_algorithms,
         }
     }
 
@@ -191,8 +192,7 @@ pub(crate) fn pre_registration_decision(
             issuer,
         )));
     }
-    let usable_offer = offer.filter(|o| o.is_usable());
-    match (declared_client_signed_return, usable_offer) {
+    match (declared_client_signed_return, offer) {
         (Some(true), Some(offer)) => Ok(PreRegistrationPlan::Pinned(
             IssuerProofPin::signed_return(issuer, offer.clone()),
         )),
@@ -548,10 +548,10 @@ mod tests {
     use super::*;
 
     fn sample_offer() -> SignedReturnOffer {
-        SignedReturnOffer {
-            key_set: "https://id.example/jwks.json".into(),
-            algorithms: vec!["RS256".into(), "ES256".into()],
-        }
+        SignedReturnOffer::for_test(
+            "https://id.example/jwks.json",
+            vec!["RS256".into(), "ES256".into()],
+        )
     }
 
     #[test]

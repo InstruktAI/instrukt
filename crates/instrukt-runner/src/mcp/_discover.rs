@@ -45,15 +45,37 @@ pub struct DiscoveryReport {
 
 /// Provider-side signed-return capabilities extracted from authorization server
 /// discovery metadata (`mcp-access`, "The signed return").
+///
+/// Constructed only by [`signed_return_offer`], which guarantees `key_set` is
+/// non-empty and admitted and `algorithms` is non-empty and restricted to the
+/// supported asymmetric set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SignedReturnOffer {
-    pub key_set: String,
-    pub algorithms: Vec<String>,
+    key_set: String,
+    algorithms: Vec<String>,
 }
 
 impl SignedReturnOffer {
-    pub(crate) fn is_usable(&self) -> bool {
-        !self.key_set.is_empty() && !self.algorithms.is_empty()
+    pub(crate) fn into_parts(self) -> (String, Vec<String>) {
+        (self.key_set, self.algorithms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key_set(&self) -> &str {
+        &self.key_set
+    }
+
+    #[cfg(test)]
+    pub(crate) fn algorithms(&self) -> &[String] {
+        &self.algorithms
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(key_set: impl Into<String>, algorithms: Vec<String>) -> Self {
+        Self {
+            key_set: key_set.into(),
+            algorithms,
+        }
     }
 }
 
@@ -396,8 +418,7 @@ fn build_report(
         == Some(true);
     let openid_provider = additional_str(metadata, "userinfo_endpoint").is_some()
         && metadata.jwks_uri.as_deref().and_then(non_empty).is_some();
-    let signed_return_offered =
-        signed_return_offer(metadata).is_some_and(|offer| offer.is_usable());
+    let signed_return_offered = signed_return_offer(metadata).is_some();
     let ema_jwt_bearer_supported =
         string_list(metadata.additional_fields.get("grant_types_supported"))
             .iter()
@@ -592,8 +613,8 @@ mod tests {
         );
         // No userinfo_endpoint declared — still offered for declared sign_in.identity servers.
         let offer = signed_return_offer(&metadata).expect("expected signed-return offer");
-        assert_eq!(offer.key_set, "https://auth.example.com/jwks.json");
-        assert_eq!(offer.algorithms, vec!["RS256", "PS256"]);
+        assert_eq!(offer.key_set(), "https://auth.example.com/jwks.json");
+        assert_eq!(offer.algorithms(), &["RS256", "PS256"]);
 
         let report = build_report(
             "https://mcp.example.com/v1",
