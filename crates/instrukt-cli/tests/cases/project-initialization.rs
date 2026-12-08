@@ -376,7 +376,7 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
     let before = published(&env);
 
     let repo = env.git_repo("doctrine");
-    repo.write("docs/general/policy/always.md", &policy("Always"));
+    repo.write("docs/system/policy/always.md", &policy("Always"));
     repo.write("docs/domain/free/policy/free.md", &policy("Free"));
     repo.write("docs/domain/ops/policy/ops.md", &policy("Ops"));
     repo.write(

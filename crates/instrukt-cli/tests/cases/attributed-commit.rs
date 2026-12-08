@@ -706,12 +706,12 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     )
     .write("README.md", "# demo\n")
     .write(
-        "docs/general/index.yaml",
-        "expanded:\n  - general/policy/care\n",
+        "docs/system/index.yaml",
+        "expanded:\n  - system/policy/care\n",
     )
-    .write("docs/general/policy/care.md", &care)
+    .write("docs/system/policy/care.md", &care)
     .write(
-        "docs/_compressed/general/policy/care.md",
+        "docs/_compressed/system/policy/care.md",
         &unit_for(&care, "- MUST take care\n"),
     );
     repo.commit("initial valid docs");
@@ -722,20 +722,20 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     let head_before = repo.head();
     let huge = policy("Huge", &"Stay within cap.\n".repeat(2500));
     let stale_care = policy("Care", "Changed without unit renewal.");
-    let broken_side = "---\ndescription: About Side.\n---\n\n# Side — Policy\n\n## Required reads\n\n- general/policy/does-not-exist\n\n## Rules\n\nKeep side clean.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
+    let broken_side = "---\ndescription: About Side.\n---\n\n# Side — Policy\n\n## Required reads\n\n- system/policy/does-not-exist\n\n## Rules\n\nKeep side clean.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
     repo.write(
-        "docs/general/index.yaml",
-        "expanded:\n  - general/policy/care\n  - general/policy/huge\n",
+        "docs/system/index.yaml",
+        "expanded:\n  - system/policy/care\n  - system/policy/huge\n",
     )
-    .write("docs/general/policy/care.md", &stale_care)
-    .write("docs/general/policy/side.md", broken_side)
-    .write("docs/general/policy/huge.md", &huge)
+    .write("docs/system/policy/care.md", &stale_care)
+    .write("docs/system/policy/side.md", broken_side)
+    .write("docs/system/policy/huge.md", &huge)
     .write(
-        "docs/_compressed/general/policy/huge.md",
+        "docs/_compressed/system/policy/huge.md",
         &unit_for(&huge, &"- MUST stay within cap\n".repeat(1500)),
     )
     .write(
-        "docs/_compressed/general/policy/orphan.md",
+        "docs/_compressed/system/policy/orphan.md",
         &unit_for(&care, "- orphan\n"),
     );
     repo.git(["add", "docs"]);
@@ -758,14 +758,14 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     //    and --exempt continues recording exemptions via commit_wiring.
     repo.git(["reset", "--quiet", "--hard", "HEAD"]);
     let updated_care = policy("Care", "Take care every day.");
-    repo.write("docs/general/policy/care.md", &updated_care)
+    repo.write("docs/system/policy/care.md", &updated_care)
         .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &unit_for(&updated_care, "- MUST take care every day\n"),
         );
     repo.git(["add", "docs"]);
     // Corrupt working tree AFTER staging; gate reads the staged index only.
-    repo.write("docs/general/policy/care.md", "broken unstaged edit\n");
+    repo.write("docs/system/policy/care.md", "broken unstaged edit\n");
     env.run(
         repo.path(),
         [
@@ -779,7 +779,7 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     )
     .success();
     assert_ne!(repo.head(), head_before);
-    repo.git(["checkout", "--quiet", "--", "docs/general/policy/care.md"]);
+    repo.git(["checkout", "--quiet", "--", "docs/system/policy/care.md"]);
 
     // 3. On a todo's pre-fold work branch `<slug>/work`, the doc gate evaluates
     //    pending documentation and its target compressed unit under that todo's
@@ -789,12 +789,12 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     let target_body = "\n# Care — Policy\n\n## Rules\n\nTake care every single day.\n\n## Rationale\n\nWhy.\n\n## Scope\n\nAll.\n\n## Enforcement\n\nReview.\n\n## Exceptions\n\nNone.\n";
     let target_digest = hex::encode(Sha256::digest(target_body.as_bytes()));
     let pending_proc = "---\ndescription: Pending procedure.\nactivation_trigger: When doc-wave runs.\ndelivered_by:\n  - doc-wave\n---\n\n# Wave — Procedure\n\n## Goal\n\nRun.\n\n## Preconditions\n\nNone.\n\n## Steps\n\n1. Go.\n\n## Outputs\n\nDone.\n\n## Recovery\n\nRetry.\n";
-    repo.write("docs/general/policy/care.md", pending_care)
+    repo.write("docs/system/policy/care.md", pending_care)
         .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &format!("---\nsource_sha256: {target_digest}\nmodel: test-model\n---\n- MUST take care every single day\n"),
         )
-        .write("docs/general/procedure/wave.md", pending_proc);
+        .write("docs/system/procedure/wave.md", pending_proc);
     repo.git(["add", "docs"]);
     env.run(
         repo.path(),
@@ -813,7 +813,7 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
     // 4. Non-doc commits skip the documentation gate even when an unrelated
     //    doc defect exists outside the staged diff.
     repo.write(
-        "docs/general/policy/care.md",
+        "docs/system/policy/care.md",
         "broken doc outside staged diff\n",
     );
     repo.write("README.md", "# demo updated\n");

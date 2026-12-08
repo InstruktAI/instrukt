@@ -430,6 +430,6 @@ Then a candidate containing that head is judged by its coverage as before
 
 ## See Also
 
-- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md) — admission protects the shared work object.
-- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md) — the integrator interprets failures and selects remediation.
+- [general/principle/trust-and-guardrails](../../../../domain/general/principle/trust-and-guardrails.md) — admission protects the shared work object.
+- [general/principle/intelligence-boundaries](../../../../domain/general/principle/intelligence-boundaries.md) — the integrator interprets failures and selects remediation.
 - [project/instrukt/spec/domain/workflow](../../domain/workflow.md)

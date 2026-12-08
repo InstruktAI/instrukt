@@ -1,11 +1,11 @@
 ---
-source_sha256: a915b15ac8186a64533ed0bbc086010e180fe7b175e42189c27c2956e9d5d754
+source_sha256: 7234d63132b9033fe64cfbfa96bd323c24722411a377103d0435320fcf6e91fb
 model: claude-fable-5-2
 ---
 ## Required reads
-- [general/policy/commits](../../../../general/policy/commits.md)
-- [general/policy/snippet-value-contract](../../../../general/policy/snippet-value-contract.md)
-- [general/policy/onboarding](../../../../general/policy/onboarding.md)
+- [general/policy/commits](../../../general/policy/commits.md)
+- [general/policy/snippet-value-contract](../../../general/policy/snippet-value-contract.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 ## Scope and preconditions
 - goal = company agent reaches each service with remote MCP server; company documents name services and uses.
 - eligible callers = platform operator agent on host outside company-agent session (initial onboarding | maintenance, full `--company <name>`, global `mcp_clients`, `instrukt secrets` access, operator at hand for host/secret commands outside any session) | company agent answering verified workspace admin in DM with platform-framed envelope `admin=true` and `direct=true`.

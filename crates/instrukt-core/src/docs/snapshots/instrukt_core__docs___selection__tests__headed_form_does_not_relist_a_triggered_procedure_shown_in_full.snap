@@ -2,14 +2,14 @@
 source: crates/instrukt-core/src/docs/_selection.rs
 expression: rendered
 ---
-# General
+# System
 
 ## Held — Procedure
 
-when: Use when holding. — `instrukt docs get general/procedure/held --closure`
+when: Use when holding. — `instrukt docs get system/procedure/held --closure`
 
 Do the held thing.
 
 ## Triggered procedures — read each with `instrukt docs get <id> --closure`
 
-- general/procedure/other: What general/procedure/other says. — when: Use when other.
+- system/procedure/other: What system/procedure/other says. — when: Use when other.

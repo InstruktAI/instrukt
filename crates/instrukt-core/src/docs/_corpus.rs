@@ -598,8 +598,8 @@ impl Corpus {
         &self.baselines
     }
 
-    /// The domains this repository publishes: `general` when it holds
-    /// `docs/general/`, and each `<x>` of a `docs/domain/<x>/` it holds.
+    /// The domains this repository publishes: `system` when it holds
+    /// `docs/system/`, and each `<x>` of a `docs/domain/<x>/` it holds.
     pub fn published_domains(&self) -> &BTreeSet<DomainName> {
         &self.owned_domains
     }
@@ -655,7 +655,7 @@ impl Corpus {
 }
 
 /// The published position a repository file lies in, as the domain name it
-/// is addressed by: `general` for `docs/general/…`, `<x>` for
+/// is addressed by: `system` for `docs/system/…`, `<x>` for
 /// `docs/domain/<x>/…`.
 fn owned_domain(path: &str) -> Option<DomainName> {
     let home_rel = super::_identity::published_destination(path)?;

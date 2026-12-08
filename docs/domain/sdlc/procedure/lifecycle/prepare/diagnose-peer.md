@@ -12,8 +12,8 @@ parameters:
 
 ## Required reads
 
-- [general/policy/human-involvement-recording](../../../../../general/policy/human-involvement-recording.md)
-- [general/concept/failure-modes](../../../../../general/concept/failure-modes.md)
+- [general/policy/human-involvement-recording](../../../../general/policy/human-involvement-recording.md)
+- [general/concept/failure-modes](../../../../general/concept/failure-modes.md)
 
 ## Goal
 

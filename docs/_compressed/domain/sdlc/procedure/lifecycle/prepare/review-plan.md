@@ -1,5 +1,5 @@
 ---
-source_sha256: f7f84d2ed94c091b36933c7c73fed9d4019a8526dd31396cd54334d6abcb23a7
+source_sha256: 367c7087ef567081a28b6d08922a4bf1b61e00fa8a8847f221625936fcc0ca2a
 model: gemini-4-neon
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.

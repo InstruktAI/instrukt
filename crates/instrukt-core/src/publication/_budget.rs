@@ -128,11 +128,11 @@ pub fn check_budget_in_view(
     let mut found = BTreeSet::new();
     for path in view
         .links()
-        .filter(|path| matches!(*path, "docs" | "docs/general"))
+        .filter(|path| matches!(*path, "docs" | "docs/system"))
     {
         found.insert(checkout_finding(path, BudgetFindingKind::Link));
     }
-    if view.below("docs/general/").next().is_none() && found.is_empty() && read_issues.is_empty() {
+    if view.below("docs/system/").next().is_none() && found.is_empty() && read_issues.is_empty() {
         return Ok(BudgetReport::default());
     }
     let project = match classify_root(view.file(CONFIG_FILE_NAME)) {
@@ -141,13 +141,12 @@ pub fn check_budget_in_view(
     };
     let corpus = Corpus::from_sources(project.clone(), None, view.doc_sources());
     let (mut held, _) = super::_tree::held_positions(&view);
-    let general =
-        DomainName::parse(docs::GENERAL).map_err(|error| PublicationError::Rendering {
-            file: "docs/general/index.yaml".to_owned(),
-            reason: error.to_string(),
-        })?;
-    if !held.contains(&general) {
-        held.push(general.clone());
+    let system = DomainName::parse(docs::SYSTEM).map_err(|error| PublicationError::Rendering {
+        file: "docs/system/index.yaml".to_owned(),
+        reason: error.to_string(),
+    })?;
+    if !held.contains(&system) {
+        held.push(system.clone());
     }
     let mut indexes = BTreeMap::new();
     let mut raw_indexes = Vec::new();
@@ -158,10 +157,10 @@ pub fn check_budget_in_view(
             EntryIndex::Linked => {
                 found.insert(checkout_finding(&file, BudgetFindingKind::Link));
             }
-            EntryIndex::Absent if domain == &general => {
+            EntryIndex::Absent if domain == &system => {
                 found.insert(checkout_finding(
                     &file,
-                    BudgetFindingKind::Input("the General position has no index".to_owned()),
+                    BudgetFindingKind::Input("the System position has no index".to_owned()),
                 ));
             }
             EntryIndex::Absent => {}
@@ -200,7 +199,7 @@ pub fn check_budget_in_view(
         }
     }
     let units = indexes
-        .get(&general)
+        .get(&system)
         .is_none_or(|index| index.compression() != CompressionScope::Off);
     found.extend(
         read_issues
@@ -211,14 +210,14 @@ pub fn check_budget_in_view(
     for link in view.links() {
         let input = link == CONFIG_FILE_NAME
             || link == "docs"
-            || link == "docs/general"
-            || link.starts_with("docs/general/")
+            || link == "docs/system"
+            || link.starts_with("docs/system/")
             || link == "docs/domain"
             || link.starts_with("docs/domain/");
         let compressed = units
             && (link == _units::PLACE
-                || link.starts_with("docs/_compressed/general/")
-                || link == "docs/_compressed/general"
+                || link.starts_with("docs/_compressed/system/")
+                || link == "docs/_compressed/system"
                 || link.starts_with("docs/_compressed/domain/")
                 || link == "docs/_compressed/domain");
         if input || compressed {
@@ -228,7 +227,7 @@ pub fn check_budget_in_view(
     for finding in _units::reserved_folders(&view)
         .into_iter()
         .filter(|finding| {
-            finding.path.starts_with("docs/general/") || finding.path.starts_with("docs/domain/")
+            finding.path.starts_with("docs/system/") || finding.path.starts_with("docs/domain/")
         })
     {
         found.insert(checkout_finding(
@@ -311,7 +310,7 @@ pub fn check_budget_in_view(
             Ok(global) => {
                 for reference in &global.references {
                     source.note(
-                        "docs/general/index.yaml",
+                        "docs/system/index.yaml",
                         BudgetFindingKind::Rendering(format!(
                             "keeps `{reference}` for an agent program to resolve"
                         )),
@@ -386,7 +385,7 @@ impl Source for CheckoutGlobal<'_> {
                 self.note(&file, BudgetFindingKind::Rendering(reason))
             }
             other => self.note(
-                "docs/general/index.yaml",
+                "docs/system/index.yaml",
                 BudgetFindingKind::Input(other.to_string()),
             ),
         }
@@ -547,13 +546,13 @@ mod tests {
         write_file(root, CONFIG_FILE_NAME, "schema_version: 6\nproject: demo\n");
         write_file(
             root,
-            "docs/general/index.yaml",
-            "expanded:\n  - general/policy/alpha\n",
+            "docs/system/index.yaml",
+            "expanded:\n  - system/policy/alpha\n",
         );
-        write_file(root, "docs/general/policy/alpha.md", alpha);
+        write_file(root, "docs/system/policy/alpha.md", alpha);
         write_file(
             root,
-            "docs/_compressed/general/policy/alpha.md",
+            "docs/_compressed/system/policy/alpha.md",
             &unit_for(alpha, "- MUST stay within cap.\n"),
         );
         git::run(root, ["add", "."]).unwrap();
@@ -563,7 +562,7 @@ mod tests {
             "---\ndescription: Alpha.\n---\n# Alpha\n\n{}\n",
             "x".repeat(30_000)
         );
-        write_file(root, "docs/general/policy/alpha.md", &huge);
+        write_file(root, "docs/system/policy/alpha.md", &huge);
 
         let working_units = inspect_units_in_view(RepositoryView::WorkingTree(root), None).unwrap();
         assert_eq!(working_units.stale.len(), 1);
@@ -594,25 +593,25 @@ mod tests {
         write_file(root, CONFIG_FILE_NAME, "schema_version: 6\nproject: demo\n");
         write_file(
             root,
-            "docs/general/index.yaml",
-            "expanded:\n  - general/policy/alpha\nlisted:\n  - general/policy/planned-listed\n",
+            "docs/system/index.yaml",
+            "expanded:\n  - system/policy/alpha\nlisted:\n  - system/policy/planned-listed\n",
         );
-        write_file(root, "docs/general/policy/alpha.md", alpha);
+        write_file(root, "docs/system/policy/alpha.md", alpha);
         write_file(
             root,
-            "docs/_compressed/general/policy/alpha.md",
+            "docs/_compressed/system/policy/alpha.md",
             &unit_for(alpha, "- Base.\n"),
         );
         let long_desc = "L".repeat(200);
         write_file(
             root,
-            "docs/general/policy/planned-listed.md",
+            "docs/system/policy/planned-listed.md",
             &format!("---\ndescription: {long_desc}\ndelivered_by:\n  - my-todo\n---\n# Planned\n"),
         );
         let trig_desc = "T".repeat(180);
         write_file(
             root,
-            "docs/general/procedure/planned-trig.md",
+            "docs/system/procedure/planned-trig.md",
             &format!(
                 "---\ndescription: {trig_desc}\nactivation_trigger: When testing target budget.\ndelivered_by:\n  - my-todo\n---\n# Triggered\n"
             ),
@@ -620,12 +619,12 @@ mod tests {
         let retired_desc = "R".repeat(120);
         write_file(
             root,
-            "docs/general/procedure/retired-trig.md",
+            "docs/system/procedure/retired-trig.md",
             &format!(
                 "---\ndescription: {retired_desc}\nactivation_trigger: Old trigger.\n---\n# Old\n"
             ),
         );
-        write_file(root, "docs/general/procedure/retired-trig.my-todo.md", "");
+        write_file(root, "docs/system/procedure/retired-trig.my-todo.md", "");
 
         let target_report =
             check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
@@ -634,7 +633,7 @@ mod tests {
 
         // Removing `planned-trig` reduces measured bytes, proving target-delivered procedures are counted.
         let bytes_with_planned = target_report.entrypoints[0].bytes;
-        fs::remove_file(root.join("docs/general/procedure/planned-trig.md")).unwrap();
+        fs::remove_file(root.join("docs/system/procedure/planned-trig.md")).unwrap();
         let target_without_trig =
             check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
         assert!(target_without_trig.passed(), "{target_without_trig:?}");
@@ -645,7 +644,7 @@ mod tests {
 
         // Removing the retiring companion makes `retired-trig` live again, increasing measured bytes.
         let bytes_retired = target_without_trig.entrypoints[0].bytes;
-        fs::remove_file(root.join("docs/general/procedure/retired-trig.my-todo.md")).unwrap();
+        fs::remove_file(root.join("docs/system/procedure/retired-trig.my-todo.md")).unwrap();
         let target_unretired =
             check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
         assert!(target_unretired.passed(), "{target_unretired:?}");

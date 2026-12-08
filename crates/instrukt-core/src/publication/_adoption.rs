@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::_agents::targets;
 use super::_tree;
 use super::PublicationError;
-use crate::docs::{GENERAL, Position, SCHEMA_FILE, is_reserved_domain_folder};
+use crate::docs::{Position, SCHEMA_FILE, SYSTEM, is_reserved_domain_folder};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
 use crate::interfaces::{Answer, ConfiguredAgentRuntimes};
@@ -28,9 +28,9 @@ pub enum ClaimStatus {
 /// Whether the first sync would render the global agent files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GlobalFiles {
-    /// The repository holds no `docs/general/`.
+    /// The repository holds no `docs/system/`.
     NotHeld,
-    /// `docs/general/` is owned by another project; the sync would be
+    /// `docs/system/` is owned by another project; the sync would be
     /// refused.
     OwnedElsewhere(ProjectSlug),
     /// The sync writes the global file of each agent runtime the selected
@@ -57,7 +57,7 @@ pub struct PlannedGlobalFile {
 /// tree and the computer's ownership record. It claims nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimsPreview {
-    /// Each position the working tree holds, `general` first, then the
+    /// Each position the working tree holds, `system` first, then the
     /// domains by name.
     pub positions: Vec<(Position, ClaimStatus)>,
     /// Each `docs/domain/<x>/` the working tree holds under a reserved
@@ -91,10 +91,10 @@ pub fn preview_claims(
     };
     let mut positions = Vec::new();
     let mut reserved = Vec::new();
-    if holds_files(&root.join(Position::General.dir()))?
-        && let Ok(general) = DomainName::parse(GENERAL)
+    if holds_files(&root.join(Position::System.dir()))?
+        && let Ok(system) = DomainName::parse(SYSTEM)
     {
-        positions.push((Position::General, status(&general)));
+        positions.push((Position::System, status(&system)));
     }
     let domains = root.join("docs/domain");
     let mut names = Vec::new();
@@ -129,7 +129,7 @@ pub fn preview_claims(
             positions.push((Position::Domain(domain), claim));
         }
     }
-    let global_files = match positions.iter().find(|(p, _)| *p == Position::General) {
+    let global_files = match positions.iter().find(|(p, _)| *p == Position::System) {
         None => GlobalFiles::NotHeld,
         Some((_, ClaimStatus::OwnedBy(owner))) => GlobalFiles::OwnedElsewhere(owner.clone()),
         Some(_) => rendered_global_files(home, runtimes)?,

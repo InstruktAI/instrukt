@@ -260,4 +260,4 @@ And it offers the local skill path for that computer without claiming cluster co
 - [project/instrukt/spec/feature/configuration/configuration-editing](configuration-editing.md)
 - [project/instrukt/spec/feature/runner/module-installation](../runner/module-installation.md)
 - [project/instrukt/spec/feature/runner/single-ingress-webhook-termination](../runner/single-ingress-webhook-termination.md)
-- [general/policy/agent-facing-text](../../../../general/policy/agent-facing-text.md)
+- [general/policy/agent-facing-text](../../../../domain/general/policy/agent-facing-text.md)

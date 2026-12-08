@@ -1,5 +1,5 @@
 ---
-source_sha256: cb56fcdb9f3d5bfb0c9ab6a0636a9beb23fa8289cd5c901f674a3f0f6fbdbbae
+source_sha256: e54fc03ef57fd30200f2191b024d15406a537760e70fc11d39546c2aae599c28
 model: gpt-6.2-astra
 ---
 - scope = all agents authoring change descriptions, RFCs, architecture artifacts or implementation plans across all platform projects; no exceptions, including `change` and `bug` plans skipping `architecture`.

@@ -760,7 +760,7 @@ But a later head of that pull request carries no status from that verdict
 - [project/instrukt/spec/feature/configuration/owned-files](../configuration/owned-files.md)
 - [project/instrukt/spec/feature/work/github-record](github-record.md)
 - [project/instrukt/spec/feature/repository/attributed-commit](../repository/attributed-commit.md)
-- [general/concept/lineage-vs-authorship](../../../../general/concept/lineage-vs-authorship.md)
+- [general/concept/lineage-vs-authorship](../../../../domain/general/concept/lineage-vs-authorship.md)
 - https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
 - https://github.com/actions/create-github-app-token — GitHub's reference token issuance and bot commit-author example.
 

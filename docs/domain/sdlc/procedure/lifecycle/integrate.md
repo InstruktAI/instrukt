@@ -20,9 +20,10 @@ interruptible: false
 
 ## Required reads
 
-- [general/policy/commits](../../../../general/policy/commits.md)
-- [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)
-- [general/procedure/event-handling/overview](../../../../general/procedure/event-handling/overview.md)
+- general
+- [general/policy/commits](../../../general/policy/commits.md)
+- [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
+- [general/procedure/event-handling/overview](../../../general/procedure/event-handling/overview.md)
 
 ## Goal
 
