@@ -230,8 +230,8 @@ pub(super) enum ReceiverProbe {
     /// an unsigned `POST` must be rejected with `401`.
     SignedWebhook { route: String },
     /// The reserved sign-in return route on a sign-in-only ingress with no
-    /// declared webhook source: `POST` must receive the sign-in handler's own
-    /// `405` refusal (`GET required`) and privacy headers (`no-store`,
+    /// declared webhook source: `PUT` must receive the sign-in handler's own
+    /// `405` refusal (`GET or POST required`) and privacy headers (`no-store`,
     /// `no-referrer`).
     SignInReturn,
 }
@@ -262,7 +262,11 @@ pub(super) fn receiver_health(port: u16, probe: &ReceiverProbe) -> anyhow::Resul
         })?;
         // Rejection exercises the real receiver without publishing an event or
         // issuing a sign-in.
-        let response = client.post(&url).send().await.map_err(|error| {
+        let request = match probe {
+            ReceiverProbe::SignedWebhook { .. } => client.post(&url),
+            ReceiverProbe::SignInReturn => client.put(&url),
+        };
+        let response = request.send().await.map_err(|error| {
             if error.is_connect() {
                 anyhow::anyhow!(
                     "receiver loopback socket is unavailable; inspect the owned service and rerun instrukt install"
