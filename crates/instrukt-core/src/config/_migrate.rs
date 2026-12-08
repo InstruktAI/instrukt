@@ -829,4 +829,36 @@ connectors:
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
     }
+
+    #[test]
+    fn golden_v14_global_documents_migrate_losslessly_to_v15() {
+        crate::config::_runtime::install_fixture();
+        for (label, notify_line, expected) in [
+            ("absent", "", crate::config::Notify::RuntimeDefault),
+            ("off", "  notify: 'off'\n", crate::config::Notify::Off),
+            (
+                "command",
+                "  notify: echo alert\n",
+                crate::config::Notify::Command("echo alert".into()),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+                .opened(crate::home::Opening::Diagnostic);
+            let golden_v14 = format!("schema_version: 14\nrunner:\n  runtime: t3\n{notify_line}");
+            crate::fsx::atomic_write(&home.global_config(), golden_v14.as_bytes()).unwrap();
+            let upcycled = upcycle(yaml(&golden_v14), LayerKind::Global, None);
+            assert_eq!(
+                upcycled["schema_version"].as_u64(),
+                Some(GLOBAL_SCHEMA_VERSION),
+                "{label}"
+            );
+            assert!(
+                crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty(),
+                "{label}"
+            );
+            let loaded = crate::config::Configuration::load_global(&home).unwrap();
+            assert_eq!(loaded.runner_notify().unwrap(), expected, "{label}");
+        }
+    }
 }

@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 14;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 15;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -202,6 +202,8 @@ enum Shape {
     Llm,
     /// Machine release channel (`channel`: `stable` | `edge`).
     ReleaseChannel,
+    /// Anomaly and standing-wait notification route (`runner.notify`).
+    RunnerNotify,
 }
 
 enum Node {
@@ -332,7 +334,7 @@ fn schema() -> Node {
         (
             "runner",
             map(vec![
-                ("notify", Leaf(GlobalOnly, Shape::Str)),
+                ("notify", Leaf(GlobalOnly, Shape::RunnerNotify)),
                 ("runtime", Leaf(GlobalOnly, Shape::Str)),
                 ("autostart", Leaf(Both, Shape::Autostart)),
                 (
@@ -651,6 +653,7 @@ fn check_shape(
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
+        Shape::RunnerNotify => super::_notify::check(value, path, out),
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {
@@ -880,7 +883,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 14\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 15\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -1590,5 +1593,47 @@ runner: {{purge_finished_after: {window}}}
             &layer_json_schema(LayerKind::Company),
             &as_json(&company_doc)
         ));
+    }
+
+    #[test]
+    fn runner_notify_admits_off_command_and_connector_mapping_global_only() {
+        let global_schema = layer_json_schema(LayerKind::Global);
+        for valid in [
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: 'off'\n"),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: notify-send\n"),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
+            ),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: '#ops'\n"
+            ),
+        ] {
+            assert_eq!(check(&yaml(&valid), LayerKind::Global), [], "{valid}");
+            assert!(fits(&global_schema, &as_json(&valid)), "{valid}");
+        }
+        for invalid in [
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: ''\n"),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: true\n"),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n"
+            ),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n    extra: 1\n"
+            ),
+        ] {
+            assert!(
+                !check(&yaml(&invalid), LayerKind::Global).is_empty(),
+                "{invalid}"
+            );
+            assert!(!fits(&global_schema, &as_json(&invalid)), "{invalid}");
+        }
+        let project_doc = format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&project_doc), LayerKind::Project)),
+            [("runner.notify", FindingKind::NotPermittedInLayer)]
+        );
+        assert!(!fits(&editor_schema(), &as_json(&project_doc)));
     }
 }

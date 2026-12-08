@@ -14,7 +14,7 @@ use instrukt_core::config::{Configuration, Env, Notify};
 pub fn notify(config: &Configuration, env: &Env, reference: &str, deep_link: Option<&str>) {
     let command = match config.runner_notify() {
         Ok(Notify::Command(command)) => command,
-        Ok(Notify::Off | Notify::RuntimeDefault) => {
+        Ok(Notify::Off | Notify::RuntimeDefault | Notify::Connector(_)) => {
             tracing::info!(
                 event = "anomaly_not_notified",
                 reference,
