@@ -842,18 +842,28 @@ fn check_visibility_closure(
     reads: &mut RequiredReads<'_>,
     out: &mut Vec<Finding>,
 ) -> Result<(), DocsError> {
-    if !version.frontmatter_valid() {
+    let Some(source_vis) = version.declared_visibility() else {
         return Ok(());
-    }
-    if let Some(raw_vis) = version.frontmatter().raw.get("visibility")
-        && raw_vis.as_str().and_then(Visibility::parse).is_none()
-    {
-        return Ok(());
-    }
-    let source_vis = version.frontmatter().visibility;
+    };
     if source_vis == Visibility::Local {
         return Ok(());
     }
+    let corpus = reads.corpus;
+    let mut record = |target_id: &SnippetId, target_vis: Visibility, label: String| {
+        let mut finding = Finding::new(
+            version.path(),
+            FindingCode::ReferenceVisibility,
+            Some(format!(
+                "{} cannot require {label} ({})",
+                source_vis.as_str(),
+                target_vis.as_str()
+            )),
+        );
+        if let Some(target) = corpus.snippet(target_id) {
+            finding.involves.push(target.current().path().to_path_buf());
+        }
+        out.push(finding);
+    };
     for reference in version.required_reads() {
         match &reference.target {
             Some(RefTarget::Snippet(target_id)) => {
@@ -861,20 +871,7 @@ fn check_visibility_closure(
                     continue;
                 };
                 if target_vis < source_vis {
-                    let mut finding = Finding::new(
-                        version.path(),
-                        FindingCode::ReferenceVisibility,
-                        Some(format!(
-                            "{} cannot require {} ({})",
-                            source_vis.as_str(),
-                            reference.raw,
-                            target_vis.as_str()
-                        )),
-                    );
-                    if let Some(target) = reads.corpus.snippet(target_id) {
-                        finding.involves.push(target.current().path().to_path_buf());
-                    }
-                    out.push(finding);
+                    record(target_id, target_vis, reference.raw.clone());
                 }
             }
             Some(target @ RefTarget::Domain(_)) => {
@@ -883,21 +880,11 @@ fn check_visibility_closure(
                         continue;
                     };
                     if target_vis < source_vis {
-                        let mut finding = Finding::new(
-                            version.path(),
-                            FindingCode::ReferenceVisibility,
-                            Some(format!(
-                                "{} cannot require {} -> {} ({})",
-                                source_vis.as_str(),
-                                reference.raw,
-                                target_id,
-                                target_vis.as_str()
-                            )),
+                        record(
+                            &target_id,
+                            target_vis,
+                            format!("{} -> {target_id}", reference.raw),
                         );
-                        if let Some(target) = reads.corpus.snippet(&target_id) {
-                            finding.involves.push(target.current().path().to_path_buf());
-                        }
-                        out.push(finding);
                     }
                 }
             }
@@ -1070,20 +1057,12 @@ impl<'c> RequiredReads<'c> {
         if let Some(found) = self.visibilities.get(id) {
             return Ok(*found);
         }
-        let version_vis = |v: &Version| -> Option<Visibility> {
-            if !v.frontmatter_valid() {
-                return None;
-            }
-            if let Some(raw_vis) = v.frontmatter().raw.get("visibility")
-                && raw_vis.as_str().and_then(Visibility::parse).is_none()
-            {
-                return None;
-            }
-            Some(v.frontmatter().visibility)
-        };
         let vis = match self.corpus.snippet(id) {
-            Some(snippet) => version_vis(snippet.current()),
-            None => self.home_version(id)?.as_ref().and_then(version_vis),
+            Some(snippet) => snippet.current().declared_visibility(),
+            None => self
+                .home_version(id)?
+                .as_ref()
+                .and_then(Version::declared_visibility),
         };
         self.visibilities.insert(id.clone(), vis);
         Ok(vis)
