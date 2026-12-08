@@ -288,6 +288,18 @@ Check whether the implementation follows existing codebase paradigms:
    additional database for an external handoff is **Critical**. Any other
    `sdlc/policy/state-storage` breach is **Important**.
 
+<!-- planned:github-events-replace-minute-polling -->
+8. **Outside call cost**: For any change that adds or modifies a caller of a
+   service the project does not run, or a loop, schedule, retry or sweep that
+   runs without a request, verify that the design states its charged calls when
+   nothing changes, per change, and how both grow with the number of subjects,
+   that calls are counted per caller where they leave, and that the counted
+   calls match the stated cost (`sdlc/policy/outside-call-cost`). An uncounted
+   caller, an idle charged call contradicting the stated cost, or a periodic
+   read replacing an available service event without a declared fallback is
+   **Critical**; a missing cost statement is **Important**.
+<!-- /planned:github-events-replace-minute-polling -->
+
 Paradigm violations are **Important** at minimum. An introduced or worsened
 violation on the change path is Important. Where the reviewer establishes
 structural debt on the change path, absence of a preparatory deepening or a

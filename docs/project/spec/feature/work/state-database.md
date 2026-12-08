@@ -762,6 +762,19 @@ I/O inside transactions):
   (`project`, `candidate`, `canonical`, `coverage`, `name`, `moment`,
   `recorded_at`, `withdrawn_at`, `uncovered`, `imported`; primary key
   `(project, candidate)`).
+<!-- planned:github-events-replace-minute-polling -->
+- **`review_publications`** — external bookkeeping of what this computer last
+  wrote of a verdict at each GitHub destination (`project`, `commit_id`,
+  `destination_kind` in `status` or `pull_review`, `pull_request` — `0` for
+  commit status, pull-request number for pull review, `verdict`, `name` digest,
+  `moment`, `status_state`, `status_description`, `review_url`, `written_at`;
+  primary key `(project, commit_id, destination_kind, pull_request)`, added in
+  schema migration 54). Written only after GitHub accepts a publication write
+  (never a pre-effect mirror, `sdlc/policy/state-storage`), read to decide owed
+  writes without reading GitHub first
+  (`project/instrukt/spec/feature/work/github-apps`, Verdict publication), and
+  retired once its commit or pull request leaves active eligibility.
+<!-- /planned:github-events-replace-minute-polling -->
 
 ### Runner tables
 
@@ -1150,7 +1163,56 @@ the developer was notified. Key: `(project, todo_id)`. Columns: `project`,
 `todo_id`, `session`, `notified`, `occurrence` (the failed run the hold was
 set for).
 
+<!-- planned-change:github-events-replace-minute-polling -->
 **`wakeups`** — one row: `last_at`, the last wake-up.
+<!-- change:github-events-replace-minute-polling -->
+**`wakeups`** — one row: `last_at`, the last wake-up, and `last_sweep_at`
+(added in schema migration 54; nullable RFC 3339 UTC timestamp of this
+computer's last completed GitHub source sweep, `NULL` before any sweep
+completes; `project/instrukt/spec/domain/runner`, Change notices and the
+sweep).
+<!-- /planned-change:github-events-replace-minute-polling -->
+
+<!-- planned:github-events-replace-minute-polling -->
+**`outside_call_counts`** — runner-owned authoritative per-home outside-call
+counts (`project/instrukt/spec/domain/runner`, Outside call count;
+`project/instrukt/design/architecture/outside-gate`, Counting calls; added in
+schema migration 54). Key: `(hour_utc, service, scope, resource, caller,
+charged)`.
+
+| Column | Meaning |
+| --- | --- |
+| `hour_utc` | Hour bucket as RFC 3339 UTC truncated to the hour (`YYYY-MM-DDTHH:00:00Z`). |
+| `service` | Outside service name (e.g. `github`, `github-app`, `slack`, `s3`, `llm`, `mcp`, `self-update`). |
+| `scope` | Allowance scope key (such as API origin or account/bucket scope). |
+| `resource` | Rate-limit resource reported by the service (e.g. `core`, `graphql`), or empty string when unnamed. |
+| `caller` | Stable caller identity (runner loop/pass name or CLI command path). |
+| `charged` | `1` when charged against the service's allowance, `0` when free under the service's documented rule (e.g. GitHub `304 Not Modified`). |
+| `count` | Positive integer request count accumulated for that bucket and tuple. |
+
+Rows are added in one short transaction under `state/writer.lock` per hand-over
+(at the end of each runner pass and when a one-shot command exits, never
+spanning network I/O). Hours older than seven days are pruned in the same
+hand-over transaction.
+
+**`outside_allowance_marks`** — runner-owned authoritative nearing-end marks
+for outside-service allowances (`project/instrukt/spec/domain/runner`, Outside
+call count; `project/instrukt/spec/feature/runner/anomaly-notification`; added
+in schema migration 54). Key: `(service, scope, resource, reset_at)`.
+
+| Column | Meaning |
+| --- | --- |
+| `service`, `scope`, `resource` | Allowance coordinates matching `outside_call_counts`. |
+| `reset_at` | RFC 3339 UTC timestamp when the service's allowance window resets. |
+| `limit_total` | Service-reported allowance limit for the window. |
+| `remaining` | Lowest service-reported remaining count observed in the window. |
+| `trigger_caller` | Caller whose request received the nearing-end answer (`remaining * 5 <= limit_total`). |
+| `marked_at` | RFC 3339 UTC timestamp when the mark was recorded or updated. |
+| `notified_at` | RFC 3339 UTC timestamp when `runner.notify` was sent for this window; `NULL` until notified (at most once per allowance and window). |
+
+Marks for ended windows past the seven-day retention horizon are pruned during
+count hand-over.
+<!-- /planned:github-events-replace-minute-polling -->
 
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
 on this computer (`project/instrukt/spec/feature/runner/worktree-submission`,

@@ -1,5 +1,5 @@
 ---
-source_sha256: 367c7087ef567081a28b6d08922a4bf1b61e00fa8a8847f221625936fcc0ca2a
+source_sha256: 5d44717e49d31b1f62cc000b389d871c7a5f61550a05b68b72dcf50b237a1e42
 model: gemini-4-neon
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
@@ -47,6 +47,7 @@ model: gemini-4-neon
 ### 5. Grounding
 - MUST apply preparation artifact quality grounding and `sdlc/policy/substrate-anchoring`, verify against step 1 domain specs; nonexistent APIs/wrong fields/dirs defective.
 - MUST for external protocol/API client/auth/OAuth/retry/backoff/general library machinery verify outward assessment of established SDKs/libraries and grounded ADR if declined, including change/bug without architecture; hand-rolling or wrapping hand-rolled protocol without grounding Critical (`sdlc/policy/substrate-anchoring`).
+- MUST where plan adds/changes outside-service caller or request-less loop verify stated idle/per-change/growth cost in owning contract and count-based verification (`sdlc/policy/outside-call-cost`).
 - MUST independently derive ownership from domain meaning/reason to change, never chosen module/caller/adapter/runner/scheduler/storage/todo boundary/adjacent pattern; consumers use owner's published contract, no duplicate validation/defaults/recovery/state transitions.
 - MUST apply ownership to operational prerequisites and establishing acts incl one-time readiness/migration; upstream clause/prior approval no ownership evidence; check act against owner contract and role authority; MAY cross-context invoke contract; takeover/replication Critical under domain ownership; unmet prerequisite routed via dependency/blocker provisions.
 - MUST when changing waited-on operation verify caller wait statements vs cited code: shared resources held, other holders, outcome within deadline (`sdlc/policy/preparation-artifact-quality`); missing/contradicted statement finding.
