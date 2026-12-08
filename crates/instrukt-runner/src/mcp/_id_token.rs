@@ -69,6 +69,16 @@ pub(crate) fn parse_supported_asymmetric_alg(name: &str) -> Option<Algorithm> {
         .find_map(|&(canonical, alg)| (canonical == name).then_some(alg))
 }
 
+/// Filter advertised algorithm names to deduplicated canonical entries in the
+/// closed supported asymmetric set, preserving canonical supported order.
+pub(crate) fn filter_supported_asymmetric_algs(names: &[String]) -> Vec<String> {
+    SUPPORTED_ASYMMETRIC_ALGS
+        .iter()
+        .filter(|&&(canonical, _)| names.iter().any(|n| n == canonical))
+        .map(|&(canonical, _)| canonical.to_owned())
+        .collect()
+}
+
 /// Whether `alg` belongs to the closed supported asymmetric set.
 pub(crate) fn is_supported_asymmetric_alg(alg: Algorithm) -> bool {
     SUPPORTED_ASYMMETRIC_ALGS

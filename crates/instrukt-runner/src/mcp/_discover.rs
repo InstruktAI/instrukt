@@ -39,7 +39,65 @@ pub struct DiscoveryReport {
     pub pkce_s256_supported: bool,
     pub iss_parameter_supported: bool,
     pub openid_provider: bool,
+    pub signed_return_offered: bool,
     pub ema_jwt_bearer_supported: bool,
+}
+
+/// Provider-side signed-return capabilities extracted from authorization server
+/// discovery metadata (`mcp-access`, "The signed return").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SignedReturnOffer {
+    pub key_set: String,
+    pub algorithms: Vec<String>,
+}
+
+impl SignedReturnOffer {
+    pub(crate) fn is_usable(&self) -> bool {
+        !self.key_set.is_empty() && !self.algorithms.is_empty()
+    }
+}
+
+/// Whether `value` names the OIDC hybrid `code id_token` response type as an
+/// unordered two-token set separated by ASCII whitespace.
+pub(crate) fn is_code_id_token_response_type(value: &str) -> bool {
+    let mut tokens = value.split_ascii_whitespace();
+    matches!(
+        (tokens.next(), tokens.next(), tokens.next()),
+        (Some("code"), Some("id_token"), None) | (Some("id_token"), Some("code"), None)
+    )
+}
+
+/// Shared predicate deciding whether an authorization server's discovery
+/// metadata offers a supported OIDC signed authorization response (`code id_token`).
+///
+/// Does not require `userinfo_endpoint` because `sign_in.identity` may supply
+/// the speaker's email address instead.
+pub(crate) fn signed_return_offer(metadata: &AuthorizationMetadata) -> Option<SignedReturnOffer> {
+    let supports_hybrid = metadata
+        .response_types_supported
+        .as_ref()
+        .is_some_and(|types| types.iter().any(|rt| is_code_id_token_response_type(rt)));
+    if !supports_hybrid {
+        return None;
+    }
+    let key_set = metadata
+        .jwks_uri
+        .as_deref()
+        .and_then(non_empty)
+        .filter(|uri| instrukt_core::config::mcp_address_admitted(uri))?;
+    let advertised = string_list(
+        metadata
+            .additional_fields
+            .get("id_token_signing_alg_values_supported"),
+    );
+    let algorithms = super::_id_token::filter_supported_asymmetric_algs(&advertised);
+    if algorithms.is_empty() {
+        return None;
+    }
+    Some(SignedReturnOffer {
+        key_set: key_set.to_owned(),
+        algorithms,
+    })
 }
 
 /// Full discovered authorization server metadata used internally by sign-in
@@ -338,6 +396,8 @@ fn build_report(
         == Some(true);
     let openid_provider = additional_str(metadata, "userinfo_endpoint").is_some()
         && metadata.jwks_uri.as_deref().and_then(non_empty).is_some();
+    let signed_return_offered =
+        signed_return_offer(metadata).is_some_and(|offer| offer.is_usable());
     let ema_jwt_bearer_supported =
         string_list(metadata.additional_fields.get("grant_types_supported"))
             .iter()
@@ -353,6 +413,7 @@ fn build_report(
         pkce_s256_supported,
         iss_parameter_supported,
         openid_provider,
+        signed_return_offered,
         ema_jwt_bearer_supported,
     }
 }
@@ -373,6 +434,7 @@ fn empty_report(
         pkce_s256_supported: false,
         iss_parameter_supported: false,
         openid_provider: false,
+        signed_return_offered: false,
         ema_jwt_bearer_supported: false,
     }
 }
@@ -491,5 +553,101 @@ mod tests {
             matches!(result, Err(McpError::Server { .. })),
             "expected McpError::Server, got {result:?}"
         );
+    }
+
+    fn hybrid_metadata(
+        response_types: Option<&[&str]>,
+        jwks_uri: Option<&str>,
+        algs: &[&str],
+    ) -> AuthorizationMetadata {
+        let mut metadata = AuthorizationMetadata::default();
+        metadata.issuer = Some("https://auth.example.com".into());
+        metadata.response_types_supported =
+            response_types.map(|list| list.iter().map(|s| (*s).to_owned()).collect());
+        metadata.jwks_uri = jwks_uri.map(str::to_owned);
+        metadata.additional_fields.insert(
+            "id_token_signing_alg_values_supported".into(),
+            serde_json::json!(algs),
+        );
+        metadata
+    }
+
+    #[test]
+    fn code_id_token_response_type_matches_unordered_two_token_set_only() {
+        assert!(is_code_id_token_response_type("code id_token"));
+        assert!(is_code_id_token_response_type("id_token code"));
+        assert!(is_code_id_token_response_type("  id_token\tcode  "));
+        assert!(!is_code_id_token_response_type("code id_token token"));
+        assert!(!is_code_id_token_response_type("code"));
+        assert!(!is_code_id_token_response_type("id_token"));
+        assert!(!is_code_id_token_response_type("code code"));
+    }
+
+    #[test]
+    fn signed_return_offer_accepts_reordered_tokens_and_omitted_userinfo_and_filters_algs() {
+        let metadata = hybrid_metadata(
+            Some(&["code", "id_token code"]),
+            Some("https://auth.example.com/jwks.json"),
+            &["HS256", "EdDSA", "PS256", "RS256", "RS256"],
+        );
+        // No userinfo_endpoint declared — still offered for declared sign_in.identity servers.
+        let offer = signed_return_offer(&metadata).expect("expected signed-return offer");
+        assert_eq!(offer.key_set, "https://auth.example.com/jwks.json");
+        assert_eq!(offer.algorithms, vec!["RS256", "PS256"]);
+
+        let report = build_report(
+            "https://mcp.example.com/v1",
+            &CapturedResourceMetadata::default(),
+            &metadata,
+        );
+        assert!(report.signed_return_offered);
+        assert!(!report.openid_provider);
+    }
+
+    #[test]
+    fn signed_return_offer_rejects_missing_or_unadmitted_jwks_uri() {
+        let missing = hybrid_metadata(Some(&["code id_token"]), None, &["RS256"]);
+        assert!(signed_return_offer(&missing).is_none());
+
+        let non_https = hybrid_metadata(
+            Some(&["code id_token"]),
+            Some("http://auth.example.com/jwks.json"),
+            &["RS256"],
+        );
+        assert!(signed_return_offer(&non_https).is_none());
+    }
+
+    #[test]
+    fn signed_return_offer_rejects_hs256_only_eddsa_only_and_es512_only_providers() {
+        let hs_only = hybrid_metadata(
+            Some(&["code id_token"]),
+            Some("https://auth.example.com/jwks.json"),
+            &["HS256", "HS384"],
+        );
+        assert!(signed_return_offer(&hs_only).is_none());
+
+        let eddsa_only = hybrid_metadata(
+            Some(&["code id_token"]),
+            Some("https://auth.example.com/jwks.json"),
+            &["EdDSA"],
+        );
+        assert!(signed_return_offer(&eddsa_only).is_none());
+
+        let es512_only = hybrid_metadata(
+            Some(&["code id_token"]),
+            Some("https://auth.example.com/jwks.json"),
+            &["ES512"],
+        );
+        assert!(signed_return_offer(&es512_only).is_none());
+    }
+
+    #[test]
+    fn signed_return_offer_rejects_triple_hybrid_without_code_id_token() {
+        let triple = hybrid_metadata(
+            Some(&["code", "code id_token token"]),
+            Some("https://auth.example.com/jwks.json"),
+            &["RS256"],
+        );
+        assert!(signed_return_offer(&triple).is_none());
     }
 }
