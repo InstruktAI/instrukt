@@ -9,6 +9,7 @@ use crate::common;
 use crate::common::github::{CheckRun, Conclusion, StatusState};
 use crate::fixtures::documented;
 use crate::fixtures::flavor::{REPOSITORY, Tracked};
+use crate::fixtures::reviewed::Reviewed;
 use crate::fixtures::runtime;
 use crate::fixtures::webhooks as hooks;
 use crate::fixtures::work;
@@ -323,6 +324,126 @@ fn integrator_learns_candidate_ci_completion_when_github_sends_change_event() {
     assert!(
         opening.contains("runner.ci_completed") && opening.contains(&candidate),
         "expected runner.ci_completed for {candidate}, got: {opening}"
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA5
+#[test]
+fn idle_wake_between_two_sweeps_spends_zero_charged_github_calls() {
+    // Project with webhook ingress, canonical head, active candidate, opted-in
+    // automatic review with an open PR, and enabled todos with a reflected todo.
+    let mut project = Reviewed::opted_in();
+    project.github.add_project("acme", 1);
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET).unwrap();
+    let layer = project.repo.read("instrukt.yaml");
+    let updated = layer.replace("modules: {todos: false}", "modules: {todos: true}")
+        + "board: acme/1\nwebhooks:\n  github:\n    verify: github\n    secret: '${GH_HOOK}'\n";
+    project.repo.write("instrukt.yaml", &updated);
+    project
+        .repo
+        .commit("config: enable todos, board, and github webhook");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    project
+        .github
+        .set_branch(REPOSITORY, "main", &project.repo.head());
+    sync(&project.env, &project.repo);
+
+    // Canonical main CI status, a reflected todo, and an open ready PR.
+    let main_head = project.repo.head();
+    project
+        .github
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+    project
+        .env
+        .run(
+            project.repo.path(),
+            [
+                "todo",
+                "create",
+                "--kind",
+                "feature",
+                "idle-item",
+                "Idle todo.",
+            ],
+        )
+        .success();
+    let pr_head = project.push("feature", "one.txt");
+    let _pull = project.open("feature", false);
+
+    // Start sweep observes main, open PR, and reflects the todo onto GitHub.
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    let reviewer = project.rt.native_id("s1");
+    project
+        .record_at(&reviewer, &pr_head, "approve", Some("2030-01-10T12:01:00Z"))
+        .success();
+
+    // Push an integration candidate whose only non-canonical commit is the approved
+    // PR head, and mark its CI green.
+    project
+        .repo
+        .git(["checkout", "--quiet", "-b", "integrate", "main"]);
+    project.repo.git([
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "origin/feature",
+        "-m",
+        "integrate feature",
+    ]);
+    let candidate = project.repo.head();
+    project.repo.git(["push", "--quiet", "origin", "integrate"]);
+    project.repo.git(["checkout", "--quiet", "main"]);
+    project.github.set_check_run(
+        REPOSITORY,
+        &candidate,
+        "ci",
+        CheckRun::Completed(Conclusion::Success),
+    );
+
+    // Settle PR verdict publication, candidate derived approval, candidate CI
+    // read_head, and todo reflection.
+    let t_settle = t0 + jiff::SignedDuration::from_mins(2);
+    project.tick_at(t_settle);
+
+    // Snapshot charged outside_call_counts and raw GitHub request count before
+    // the idle round between sweeps (default runner.sweep is 30m).
+    let charged_github_calls = |p: &Reviewed, at: jiff::Timestamp| -> u64 {
+        let out = p
+            .env
+            .instrukt(p.repo.path())
+            .env("INSTRUKT_NOW", at.to_string())
+            .args(["status", "--json"])
+            .assert()
+            .success();
+        let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        report["outside_calls"]["services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["service"].as_str() == Some("github"))
+            .filter_map(|entry| entry["charged"].as_u64())
+            .sum()
+    };
+
+    let t_idle = t0 + jiff::SignedDuration::from_mins(5);
+    let charged_before = charged_github_calls(&project, t_idle);
+    let reqs_before = project.github.requests().len();
+
+    // When the runner wakes between two sweeps and nothing changed on GitHub:
+    project.tick_at(t_idle);
+
+    let charged_after = charged_github_calls(&project, t_idle);
+    let idle_reqs = &project.github.requests()[reqs_before..];
+    assert_eq!(
+        charged_after - charged_before,
+        0,
+        "idle wake between sweeps must charge 0 GitHub calls (before={charged_before}, after={charged_after}, reqs={idle_reqs:?})"
+    );
+    assert!(
+        idle_reqs.is_empty(),
+        "idle wake between sweeps must make 0 GitHub HTTP requests: {idle_reqs:?}"
     );
 }
 

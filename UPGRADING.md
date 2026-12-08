@@ -2,6 +2,56 @@
 
 ## 0.1.0
 
+### Event-driven GitHub observation, outside-call accounting, and `runner.sweep` (state v54, global config v15)
+
+GitHub CI observation, automatic pull-request review and co-review observation,
+company proposal opening, todo reflection inbound reads, and verdict
+publication now react to GitHub webhook change notices rather than polling
+GitHub every minute, backed by a slower safety sweep (`runner.sweep`, default
+`30m`, minimum `1m`) and per-service outside-call accounting (`outside_calls`
+in `instrukt status` and once-per-window `<= 20%` remaining allowance alerts).
+This release advances `state/instrukt.db` from schema version `53` to `54`
+(adding `outside_call_counts`, `outside_allowance_marks`, `read_heads`,
+`review_publications`, and `wakeups.last_sweep_at`) and global
+`~/.instrukt/instrukt.yaml` from schema version `14` to `15` (adding global
+`runner.sweep`).
+
+Complete these steps in order for each serving host and GitHub-backed project:
+
+1. **Upgrade the host through the authorized release and install path.**
+   Install the published release binary through the installer and run
+   `instrukt install`. `instrukt install` writes a pre-migration backup under
+   `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
+   from `53` to `54`, migrates global `~/.instrukt/instrukt.yaml` from `14` to
+   `15`, and restarts the runner service onto the new binary.
+2. **Configure a GitHub repository webhook for every GitHub-backed project (when an ingress is available).**
+   - Declare a `webhooks.github` entry in project `instrukt.yaml` (using
+     `instrukt config patch`) with `verify: github` and `secret: '${<SECRET_NAME>}'`
+     (storing `<SECRET_NAME>` via `instrukt secrets set <SECRET_NAME>`).
+   - In GitHub Repository Settings → Webhooks, point the webhook at your
+     ingress URL for `/hooks/inbound/project/<project>/github` with content
+     type `application/json`, the matching secret, and subscribe to these nine
+     GitHub events:
+     `check_run`, `check_suite`, `status`, `pull_request`,
+     `pull_request_review`, `pull_request_review_comment`,
+     `pull_request_review_thread`, `issues`, `issue_comment`.
+   - Run `instrukt sync` in the project checkout so the runner activates the
+     project's webhook source and `change-notices` durable consumer.
+3. **Choose `runner.sweep` for installations without an ingress.**
+   Installations with a working GitHub webhook ingress should keep the default
+   `runner.sweep: 30m` safety sweep (or leave `runner.sweep` unset).
+   Installations without an ingress that need faster GitHub pickup may declare
+   a shorter global safety sweep (for example `5m`; minimum `1m`) in
+   `~/.instrukt/instrukt.yaml` via `instrukt config patch --global`:
+   `runner: {sweep: 5m}`.
+4. **Verify call counts and source coverage.**
+   - Run `instrukt status` (or `instrukt status --json`) and inspect the
+     `outside_calls` section to confirm charged and uncharged (`304`) GitHub
+     call counts and remaining allowance drop near zero on idle rounds.
+   - Run `instrukt events status` to confirm the `change-notices` cluster
+     consumer is healthy and check `github_sweep_only_projects` for any
+     GitHub-backed project still relying solely on `runner.sweep`.
+
 ### Always-on `docs/system/` bootstrap position and on-demand `docs/domain/general/`
 
 The always-on documentation position moves from `docs/general/` to

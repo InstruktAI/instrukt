@@ -99,17 +99,29 @@ impl GitHubAccess {
         self.with_apps(|apps| Ok(apps.gate.clone()))
     }
     pub(crate) fn begin_pass(&self) -> Result<(), AppError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| setup("GitHub capability lock failed"))?;
-        if let Some(apps) = state.as_mut() {
-            apps.installations.clear();
-            apps.credentials.retain(|(_, _, operation), _| {
-                matches!(operation, Operation::Observe | Operation::ReviewObserve)
-            });
-        }
+        // Cached installations and credentials stay live until near expiry
+        // (`<= 30s`), configuration change (checked in `with_apps`), or
+        // targeted eviction on a `401`/`403` auth failure (`github-apps`,
+        // Installation credentials).
         Ok(())
+    }
+
+    /// Evicts the cached credential and installation entry for
+    /// `(repository, role, operation)` after a `401` or non-rate-limit `403`
+    /// GitHub response so the next request re-issues cleanly.
+    pub(crate) fn evict_credential(
+        &self,
+        repository: &str,
+        role: Option<&str>,
+        operation: Operation,
+    ) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some(apps) = state.as_mut()
+        {
+            let id = apps.selected(role).app_id;
+            apps.credentials.remove(&(repository.into(), id, operation));
+            apps.installations.remove(&(repository.into(), id));
+        }
     }
     pub(crate) fn issue(
         &self,
@@ -318,12 +330,11 @@ impl instrukt_runner::interfaces::GitHubCredentials for GitHubAccess {
         now: Timestamp,
     ) -> Result<Arc<Credential>, AppError> {
         let clock = Clock::starting(now);
-        self.with_apps(|apps| {
-            let id = apps.selected(None).app_id;
-            apps.credentials.remove(&(repository.into(), id, operation));
-            apps.installations.remove(&(repository.into(), id));
-            apps.issue(repository, None, operation, clock)
-        })
+        self.with_apps(|apps| apps.issue(repository, None, operation, clock))
+    }
+
+    fn evict_credential(&self, repository: &str, operation: Operation) {
+        GitHubAccess::evict_credential(self, repository, None, operation);
     }
 }
 impl instrukt_runner::interfaces::GitHubReadiness for GitHubAccess {

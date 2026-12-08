@@ -70,6 +70,48 @@ fn proposal_heads(listing: &str, canonical: &str) -> Vec<(String, CommitSha)> {
         .collect()
 }
 
+/// Pure Git + local `read_heads` check (zero GitHub API calls): whether this
+/// company home has any admitted recorded proposal head whose SHA differs from
+/// durable `read_heads` and therefore owes opening on GitHub.
+pub(super) fn has_new_admitted_proposals(
+    home: &instrukt_core::home::Home,
+    state: &crate::state::RunnerState,
+    project: &crate::interfaces::ProjectRef,
+    company: &dyn CompanyPorts,
+) -> bool {
+    let root = &project.root;
+    if instrukt_core::git::run(root, ["fetch", "--quiet", "--prune", REMOTE]).is_err() {
+        return false;
+    }
+    let Ok(canonical) = instrukt_core::git::default_branch(root, REMOTE) else {
+        return false;
+    };
+    let prefix = format!("refs/remotes/{REMOTE}");
+    let Ok(listing) = instrukt_core::git::run(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            prefix.as_str(),
+        ],
+    ) else {
+        return false;
+    };
+    let read_heads = load_read_heads(state, &project.slug).unwrap_or_default();
+    for (branch, head) in proposal_heads(&listing, &canonical) {
+        if read_heads.get(&(ReadSubjectKind::Proposal, branch)) == Some(&head) {
+            continue;
+        }
+        if matches!(
+            company.admitted_proposal(home, root, &head, ProposalSource::Recorded),
+            Ok(true)
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Steps one to four of a company home's pass, before the listing of open
 /// pull requests: runs the pruning Git fetch, branch ref inspection, local
 /// `company.admitted_proposal(..., Recorded)` check, and durable `read_heads`

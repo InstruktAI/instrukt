@@ -78,6 +78,67 @@ pub(super) fn github_pass(
             return;
         }
     }
+    // Project-level readiness/credential gate (`event-activation`, `github-apps`):
+    // before asking `port.readiness` (which issues installation credentials),
+    // check locally whether this project owes ANY GitHub read or write in CI
+    // observation, review observation, proposals, or verdict publication.
+    // When nothing is owed on an idle round between sweeps, skip `port.readiness`
+    // and `credentials.credential` completely while still running every-round
+    // local acting from cached pages, cached CI, and local `review_publications`.
+    let dependencies = match considered
+        .config
+        .dependency_branch_prefixes()
+        .map_err(|error| error.to_string())
+        .and_then(|prefixes| {
+            sources::dependency_heads(&project.root, &prefixes).map_err(|error| error.to_string())
+        }) {
+        Ok(heads) => heads,
+        Err(error) => {
+            tracing::warn!(event="dependency_heads_unreadable", project=%project.slug, error=%error);
+            Vec::new()
+        }
+    };
+    let ci_owed = has_owed_ci_work(state, &project.slug, observed, &dependencies, trigger);
+    let review_owed = considered.review
+        && crate::review::has_owed_github_work(
+            cx,
+            state,
+            considered,
+            observed.candidate.as_ref(),
+            &repository,
+            trigger,
+        );
+    if considered.review && !ci_owed && !review_owed {
+        ci_read(
+            cx,
+            state,
+            log,
+            considered,
+            observed,
+            &dependencies,
+            true,
+            gate_hold,
+            trigger,
+            &api_url,
+            &repository,
+            clock,
+            now,
+        );
+        crate::review::pass(
+            cx,
+            state,
+            log,
+            considered,
+            observed.candidate.as_ref(),
+            "",
+            &api_url,
+            &repository,
+            trigger,
+            clock,
+        );
+        return;
+    }
+
     // An opted-in project's admission is asked once, before CI is read: a
     // project not admitted here has its CI read as one that did not opt in
     // (`layered-configuration`, Automatic review enablement).
@@ -97,6 +158,7 @@ pub(super) fn github_pass(
         log,
         considered,
         observed,
+        &dependencies,
         readiness.as_ref().is_some_and(gates_ci),
         gate_hold,
         trigger,
@@ -157,6 +219,56 @@ fn gates_ci(readiness: &instrukt_core::interfaces::ReviewReadiness) -> bool {
     )
 }
 
+/// Pure local check (zero GitHub calls): whether any live CI commit
+/// (candidate, canonical head, or selected dependency head) owes a GitHub CI
+/// read on this round.
+fn has_owed_ci_work(
+    state: &RunnerState,
+    project: &instrukt_core::ids::ProjectSlug,
+    observed: &sources::MainObservation,
+    dependencies: &[(String, CommitSha)],
+    trigger: &RoundTrigger<'_>,
+) -> bool {
+    let candidate = observed.candidate.as_ref();
+    let head = observed.remote_main.as_ref();
+    if candidate.is_none() && head.is_none() && dependencies.is_empty() {
+        return false;
+    }
+    if trigger.sweep {
+        return true;
+    }
+    let read_heads = load_read_heads(state, project).unwrap_or_default();
+    let mut active_commits = BTreeSet::new();
+    if let Some(sha) = candidate {
+        active_commits.insert(sha);
+        if read_heads.get(&(ReadSubjectKind::Candidate, CANDIDATE_SUBJECT_KEY.to_owned()))
+            != Some(sha)
+        {
+            return true;
+        }
+    }
+    if let Some(sha) = head {
+        active_commits.insert(sha);
+        if read_heads.get(&(ReadSubjectKind::Canonical, CANONICAL_SUBJECT_KEY.to_owned()))
+            != Some(sha)
+        {
+            return true;
+        }
+    }
+    for (branch, sha) in dependencies {
+        active_commits.insert(sha);
+        if read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha) {
+            return true;
+        }
+    }
+    trigger
+        .notices
+        .commits
+        .iter()
+        .chain(trigger.owed.ci_commits.iter())
+        .any(|sha| active_commits.contains(sha))
+}
+
 /// The CI read of the GitHub pass: canonical, candidate and selected
 /// dependency heads, gated between sweeps by change notices, Git-found new
 /// heads (via durable `read_heads`), and transient in-process owed commits.
@@ -170,6 +282,7 @@ fn ci_read(
     log: &DbEventLog,
     considered: &Considered,
     observed: &sources::MainObservation,
+    dependencies: &[(String, CommitSha)],
     review_gate: bool,
     gate_hold: Option<crate::events::GateHoldCause>,
     trigger: &mut RoundTrigger<'_>,
@@ -188,20 +301,6 @@ fn ci_read(
     };
     let candidate = observed.candidate.clone();
     let head = observed.remote_main.clone();
-    let dependencies = match considered
-        .config
-        .dependency_branch_prefixes()
-        .map_err(|error| error.to_string())
-        .and_then(|prefixes| {
-            sources::dependency_heads(&project.root, &prefixes).map_err(|error| error.to_string())
-        }) {
-        Ok(heads) => heads,
-        Err(error) => {
-            tracing::warn!(event="dependency_heads_unreadable", project=%project.slug, error=%error);
-            // Canonical/candidate CI still progresses when dependency discovery fails.
-            Vec::new()
-        }
-    };
     let read_heads = match load_read_heads(state, &project.slug) {
         Ok(heads) => heads,
         Err(error) => {
@@ -259,7 +358,7 @@ fn ci_read(
             git_found_new.insert(sha.clone());
         }
     }
-    for (branch, sha) in &dependencies {
+    for (branch, sha) in dependencies {
         active_commits.insert(sha.clone());
         if read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha) {
             git_found_new.insert(sha.clone());
@@ -447,7 +546,7 @@ fn ci_read(
             {
                 to_record.push((ReadSubjectKind::Canonical, CANONICAL_SUBJECT_KEY, sha));
             }
-            for (branch, sha) in &dependencies {
+            for (branch, sha) in dependencies {
                 if results.contains_key(sha)
                     && read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha)
                 {
@@ -519,7 +618,7 @@ fn ci_read(
                     append(&event);
                 }
             }
-            for (branch, dep_sha) in &dependencies {
+            for (branch, dep_sha) in dependencies {
                 if let Some(observed) = results.get(dep_sha) {
                     for check in &observed.failed_checks {
                         append(&Event::DependencyFailing {
@@ -539,6 +638,15 @@ fn ci_read(
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
         }
         Err(err) => {
+            if matches!(
+                err,
+                ci::CiError::Status {
+                    status: 401 | 403,
+                    ..
+                }
+            ) {
+                credentials.evict_credential(repository, github::Operation::Observe);
+            }
             trigger.owed.ci_commits.extend(wanted);
             tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err);
         }
