@@ -314,8 +314,9 @@ server offers registration: a public client (`token_endpoint_auth_method:
 none`) whose one redirect address is the return address, for the authorization
 code and refresh token grants, named `instrukt <company>`; for a server that
 may take a signed return (see The signed return), it also asks for the `code
-id_token` response type, and the registration permits the signed return only
-when its answer grants it. The registration is
+id_token` response type and the `implicit` grant that OpenID Connect Dynamic
+Client Registration pairs with it, and the registration permits the signed
+return only when its answer grants both. The registration is
 refused when the authorization server's answer states something that
 contradicts what was asked: another redirect address, grant types without the
 authorization code grant, or a client authentication method that needs a
