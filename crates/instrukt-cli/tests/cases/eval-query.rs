@@ -1032,3 +1032,76 @@ fn company_environment_never_contacts_fleet_and_confines_to_own_company() {
         "expected company-environment non-pooling limitation, got {named_lims:?}"
     );
 }
+
+#[test]
+fn summary_lens_surfaces_missing_checkout_and_unreadable_publication_limitations() {
+    let env = TestEnv::new();
+    let repo = documented::project(&env, "demo", &[]);
+    documented::sync(&env, &repo);
+
+    // Remove the synced project checkout so the work reader reports CheckoutMissing.
+    std::fs::remove_dir_all(repo.path()).unwrap();
+
+    let out = env
+        .run(
+            env.home(),
+            ["eval", "query", "summary", "--project", "demo", "--json"],
+        )
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let lims: Vec<&str> = json["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        lims.iter()
+            .any(|l| l.starts_with("Project demo: Its checkout at ")
+                && l.contains("is not available.")),
+        "expected missing checkout limitation for demo, got {lims:?}"
+    );
+
+    // Filtering to another project omits demo's project limitation.
+    let other_out = env
+        .run(
+            env.home(),
+            ["eval", "query", "summary", "--project", "other", "--json"],
+        )
+        .success();
+    let other_json: Value = serde_json::from_slice(&other_out.get_output().stdout).unwrap();
+    let other_lims: Vec<&str> = other_json["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        !other_lims.iter().any(|l| l.starts_with("Project demo:")),
+        "filtered project should omit unrelated demo limitation: {other_lims:?}"
+    );
+
+    // Corrupting publication state surfaces PublicationUnreadable in summary limitations.
+    let home = Home::at_user_home(env.home().to_path_buf());
+    std::fs::write(
+        home.publication_state_dir().join("demo.yaml"),
+        "not: [valid: yaml",
+    )
+    .unwrap();
+    let corrupt_out = env
+        .run(env.home(), ["eval", "query", "summary", "--json"])
+        .success();
+    let corrupt_json: Value = serde_json::from_slice(&corrupt_out.get_output().stdout).unwrap();
+    let corrupt_lims: Vec<&str> = corrupt_json["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        corrupt_lims
+            .iter()
+            .any(|l| l.starts_with("Which projects this home publishes cannot be read:")),
+        "expected unreadable publication limitation, got {corrupt_lims:?}"
+    );
+}

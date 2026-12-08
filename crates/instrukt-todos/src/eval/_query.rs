@@ -398,6 +398,14 @@ fn build_summary(
     }
 
     let reading = read(home, work, None);
+    if let Err(error) = &reading.published {
+        limitations.push(
+            super::_read::Limitation::PublicationUnreadable {
+                error: error.to_string(),
+            }
+            .local(),
+        );
+    }
     let changes = match &reading.fingerprints {
         Ok(fps) => change_points(fps),
         Err(error) => {
@@ -419,6 +427,9 @@ fn build_summary(
         let scope = QueryScope::Project(proj.project.clone());
         if !filter.allows_scope(&scope) {
             continue;
+        }
+        for lim in &proj.limitations {
+            limitations.push(format!("Project {}: {}", proj.project, lim.local()));
         }
         for record in &proj.records {
             for stamp in &record.stamps {
