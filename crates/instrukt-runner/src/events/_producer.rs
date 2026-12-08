@@ -385,7 +385,7 @@ pub struct OperatorAttentionNeeded {
     pub session: instrukt_core::ids::SessionRef,
     pub role: instrukt_core::ids::RoleName,
     pub procedure: Option<String>,
-    pub home: String,
+    pub home: crate::standing::BindingHome,
     pub episode: String,
     pub summary: String,
     pub run_id: Option<String>,
@@ -407,7 +407,7 @@ impl OperatorAttentionNeeded {
                 DataField::of::<instrukt_core::ids::SessionRef>("session"),
                 DataField::of::<instrukt_core::ids::RoleName>("role"),
                 DataField::of::<Option<String>>("procedure"),
-                DataField::of::<String>("home"),
+                DataField::of::<crate::standing::BindingHome>("home"),
                 DataField::of::<String>("episode"),
                 DataField::of::<String>("summary"),
                 DataField::of::<Option<String>>("run_id"),
@@ -425,25 +425,8 @@ impl OperatorAttentionNeeded {
             ));
         };
         let subject = EventRef::new(ReferenceKind::Session, &self.session.to_string())?;
-        let event_home = if self.home == "platform" {
-            EventHome::None
-        } else if let Some(project) = self.home.strip_prefix("project:") {
-            EventHome::Project(
-                instrukt_core::ids::ProjectSlug::parse(project)
-                    .map_err(|error| EnvelopeError::Declaration(error.to_string()))?,
-            )
-        } else if let Some(company) = self.home.strip_prefix("company:") {
-            EventHome::Company(
-                instrukt_core::ids::ProjectSlug::parse(company)
-                    .map_err(|error| EnvelopeError::Declaration(error.to_string()))?,
-            )
-        } else {
-            return Err(EnvelopeError::Declaration(format!(
-                "operator_attention_needed has unsupported home `{}`",
-                self.home
-            )));
-        };
-        let mut producer = ProducerEvent::new(Self::declaration(), subject, event_home, data);
+        let mut producer =
+            ProducerEvent::new(Self::declaration(), subject, self.home.event_home(), data);
         producer.id = Some(occurrence_id(&[
             Self::EVENT_TYPE,
             &context.source,
