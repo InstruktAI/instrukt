@@ -6,8 +6,11 @@
 #![allow(clippy::unwrap_used, reason = "test: a failed step fails the test")]
 
 use crate::common;
+use crate::common::github::{CheckRun, Conclusion, StatusState};
 use crate::fixtures::documented;
+use crate::fixtures::flavor::{REPOSITORY, Tracked};
 use crate::fixtures::runtime;
+use crate::fixtures::webhooks as hooks;
 use crate::fixtures::work;
 use common::{Repo, TestEnv};
 use documented::{project, snippet, sync};
@@ -223,5 +226,178 @@ fn runner_runtime_activates_standing_procedures_with_todos_off_and_keeps_bluepri
         1,
         "{:?}",
         rt.calls()
+    );
+}
+
+fn setup_candidate_project(with_webhook: bool, global_sweep: Option<&str>) -> (Tracked, String) {
+    let project = Tracked::integrating();
+    if let Some(sweep) = global_sweep {
+        let global = project.env.instrukt_home().join("instrukt.yaml");
+        let mut cfg: serde_yaml_ng::Value =
+            serde_yaml_ng::from_slice(&std::fs::read(&global).unwrap()).unwrap();
+        cfg["runner"]["sweep"] = serde_yaml_ng::Value::String(sweep.to_owned());
+        std::fs::write(&global, serde_yaml_ng::to_string(&cfg).unwrap()).unwrap();
+    }
+    if with_webhook {
+        let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+        instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET).unwrap();
+        let proj_yaml = project.repo.path().join("instrukt.yaml");
+        let mut text = std::fs::read_to_string(&proj_yaml).unwrap();
+        text.push_str("webhooks:\n  github:\n    verify: github\n    secret: '${GH_HOOK}'\n");
+        std::fs::write(&proj_yaml, text).unwrap();
+        project.repo.commit("config: add github webhook");
+        project.repo.git(["push", "--quiet", "origin", "main"]);
+        sync(&project.env, &project.repo);
+    }
+    let main_head = project.repo.head();
+    project
+        .github
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+    project.repo.git(["checkout", "-q", "-b", "integrate"]);
+    project.repo.write("candidate.txt", "candidate\n");
+    let candidate = project.repo.commit("feat: candidate change");
+    project.repo.git(["push", "--quiet", "origin", "integrate"]);
+    project.repo.git(["checkout", "-q", "main"]);
+    project
+        .github
+        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress);
+    (project, candidate)
+}
+
+fn send_signed_github_webhook(
+    receiver: &hooks::Receiver,
+    project: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) {
+    let bytes = serde_json::to_vec(payload).unwrap();
+    let sig = hooks::signature(&bytes, hooks::SECRET);
+    let (status, body) = receiver.request(
+        "POST",
+        &format!("/hooks/inbound/project/{project}/github"),
+        &bytes,
+        &[("X-Hub-Signature-256", &sig), ("X-GitHub-Event", event)],
+    );
+    assert_eq!(status, 202, "webhook rejected ({status}): {body}");
+}
+
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA4
+#[test]
+fn integrator_learns_candidate_ci_completion_when_github_sends_change_event() {
+    let (mut project, candidate) = setup_candidate_project(true, None);
+
+    // Start sweep establishes durable `change-notices` reader, records initial
+    // read_heads, and leaves integrator idle while candidate CI is in progress.
+    project.tick_at("2030-01-10T12:00:00Z").success();
+    assert_eq!(project.rt.started_count(), 0, "{:?}", project.rt.calls());
+
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    let machine = instrukt_core::machine::machine_id(&home)
+        .unwrap()
+        .as_str()
+        .to_owned();
+    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
+
+    project.github.set_check_run(
+        REPOSITORY,
+        &candidate,
+        "ci",
+        CheckRun::Completed(Conclusion::Success),
+    );
+    send_signed_github_webhook(
+        &receiver,
+        "demo",
+        "check_run",
+        &serde_json::json!({
+            "action": "completed",
+            "repository": {"full_name": REPOSITORY},
+            "check_run": {"head_sha": candidate}
+        }),
+    );
+
+    // Next round (1 minute later, well before the 30m default sweep) delivers
+    // the completed CI result to the subscribed standing integrator.
+    project.tick_at("2030-01-10T12:01:00Z").success();
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let opening = project.rt.opening("s1");
+    assert!(
+        opening.contains("runner.ci_completed") && opening.contains(&candidate),
+        "expected runner.ci_completed for {candidate}, got: {opening}"
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA6
+#[test]
+fn missed_github_change_event_is_caught_by_the_next_sweep() {
+    let (mut project, candidate) = setup_candidate_project(true, None);
+
+    project.tick_at("2030-01-10T12:00:00Z").success();
+    assert_eq!(project.rt.started_count(), 0);
+
+    // CI completes on GitHub, but no webhook event arrives.
+    project.github.set_check_run(
+        REPOSITORY,
+        &candidate,
+        "ci",
+        CheckRun::Completed(Conclusion::Success),
+    );
+
+    // Between sweeps (5m < 30m default), no unnotified CI read occurs.
+    project.tick_at("2030-01-10T12:05:00Z").success();
+    assert_eq!(project.rt.started_count(), 0, "{:?}", project.rt.calls());
+
+    // When the next sweep runs (30m elapsed), integrator receives completion.
+    project.tick_at("2030-01-10T12:30:00Z").success();
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let opening = project.rt.opening("s1");
+    assert!(
+        opening.contains("runner.ci_completed") && opening.contains(&candidate),
+        "expected runner.ci_completed for {candidate}, got: {opening}"
+    );
+}
+
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA7
+#[test]
+fn no_ingress_installation_honors_declared_faster_sweep_while_default_keeps_slow_sweep() {
+    // Installation with no ingress declaring `runner.sweep: 2m`.
+    let (mut fast, fast_candidate) = setup_candidate_project(false, Some("2m"));
+    fast.tick_at("2030-01-10T12:00:00Z").success();
+    assert_eq!(fast.rt.started_count(), 0);
+
+    fast.github.set_check_run(
+        REPOSITORY,
+        &fast_candidate,
+        "ci",
+        CheckRun::Completed(Conclusion::Success),
+    );
+    fast.tick_at("2030-01-10T12:02:00Z").success();
+    assert_eq!(fast.rt.started_count(), 1, "{:?}", fast.rt.calls());
+    assert!(
+        fast.rt.opening("s1").contains("runner.ci_completed")
+            && fast.rt.opening("s1").contains(&fast_candidate)
+    );
+
+    // Installation with no ingress declaring no faster sweep keeps 30m default.
+    let (mut slow, slow_candidate) = setup_candidate_project(false, None);
+    slow.tick_at("2030-01-10T12:00:00Z").success();
+    assert_eq!(slow.rt.started_count(), 0);
+
+    slow.github.set_check_run(
+        REPOSITORY,
+        &slow_candidate,
+        "ci",
+        CheckRun::Completed(Conclusion::Success),
+    );
+    slow.tick_at("2030-01-10T12:02:00Z").success();
+    assert_eq!(
+        slow.rt.started_count(),
+        0,
+        "default sweep must stay at 30m when no faster sweep is declared"
+    );
+    slow.tick_at("2030-01-10T12:30:00Z").success();
+    assert_eq!(slow.rt.started_count(), 1, "{:?}", slow.rt.calls());
+    assert!(
+        slow.rt.opening("s1").contains("runner.ci_completed")
+            && slow.rt.opening("s1").contains(&slow_candidate)
     );
 }

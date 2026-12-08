@@ -26,7 +26,9 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
 pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
-pub(crate) use _change_notices::{ChangeNoticeBox, consumer as change_notices_consumer};
+pub(crate) use _change_notices::{
+    ChangeNoticeBox, ProjectNotices, consumer as change_notices_consumer,
+};
 pub(crate) use _conversation_host::{ConversationConsumerHost, LiveConversationPublisher};
 pub use _keyed::{
     CONVERSATION_MAX_ACK_PENDING, CONVERSATION_MAX_DELIVER, DeliveryMode, KeyedConsumerConfig,

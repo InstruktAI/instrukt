@@ -344,6 +344,79 @@ fn load_validators(state: &RunnerState, project: &ProjectSlug) -> Result<Validat
     Ok(loaded.unwrap_or_default())
 }
 
+/// Lock-free read of a commit's previously cached CI state from
+/// `request_validators` (zero GitHub calls). Returns `Ok(None)` when any
+/// required status or check-run page has not been cached yet.
+pub fn cached_commit_checks(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    api_url: &str,
+    repository: &str,
+    commit: &CommitSha,
+    reviewer: Option<&instrukt_core::github::Bot>,
+) -> Result<Option<CommitChecks>, CiError> {
+    let validators = load_validators(state, project)?;
+    let base = format!(
+        "{}/repos/{repository}/commits/{commit}",
+        api_url.trim_end_matches('/')
+    );
+    let (status, review_status) = match reviewer {
+        Some(bot) => {
+            let mut all: Vec<StatusEntry> = Vec::new();
+            for page in 1.. {
+                let paged = format!("{base}/statuses?per_page={STATUS_PAGE}&page={page}");
+                let Some(entry) = validators.answers.get(&paged) else {
+                    return Ok(None);
+                };
+                let items: Vec<StatusEntry> = parse(&paged, &entry.body)?;
+                let full = items.len() == STATUS_PAGE;
+                all.extend(items);
+                if !full {
+                    break;
+                }
+            }
+            reduce(&all, bot)
+        }
+        None => {
+            let url = format!("{base}/status");
+            let Some(entry) = validators.answers.get(&url) else {
+                return Ok(None);
+            };
+            (parse(&url, &entry.body)?, None)
+        }
+    };
+    let checks_url = format!("{base}/check-runs");
+    let Some(first_checks) = validators.answers.get(&checks_url) else {
+        return Ok(None);
+    };
+    let mut checks: CheckRuns = parse(&checks_url, &first_checks.body)?;
+    let mut page = 2;
+    while checks.check_runs.len() < checks.total_count {
+        let next_url = format!("{checks_url}?page={page}");
+        let Some(entry) = validators.answers.get(&next_url) else {
+            return Ok(None);
+        };
+        let next: CheckRuns = parse(&next_url, &entry.body)?;
+        if next.check_runs.is_empty() {
+            return Ok(None);
+        }
+        checks.total_count = checks.total_count.max(next.total_count);
+        checks.check_runs.extend(next.check_runs);
+        page += 1;
+    }
+    let failed_checks = checks
+        .check_runs
+        .iter()
+        .filter(|run| run.failed())
+        .cloned()
+        .collect();
+    Ok(Some(CommitChecks {
+        state: classify(&status, &checks),
+        failed_checks,
+        review_status,
+    }))
+}
+
 /// Replaces `project`'s validators and poll deferral in one transaction.
 fn save_validators(
     state: &RunnerState,

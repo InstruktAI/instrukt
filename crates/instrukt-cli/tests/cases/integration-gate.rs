@@ -185,7 +185,7 @@ fn work_head(project: &Tracked) -> String {
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
 fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
-    let project = finalized(true);
+    let mut project = finalized(true);
     log_snapshot!(
         "integrator-started-for-finalized-work",
         work::redact(&project.rt.opening(INTEGRATOR))
@@ -223,7 +223,8 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     project
         .github
         .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress);
-    project.tick();
+    let sweep_1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&sweep_1.to_string()).success();
     assert_eq!(
         project.rt.sent_count(INTEGRATOR),
         1,
@@ -237,7 +238,8 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
         "test",
         CheckRun::Completed(Conclusion::Success),
     );
-    project.tick();
+    let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&sweep_2.to_string()).success();
 
     assert_eq!(project.rt.sent_count(INTEGRATOR), 2);
     log_snapshot!(
@@ -292,7 +294,7 @@ fn failing_main() -> (Tracked, String) {
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
 #[test]
 fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
-    let (project, delivered) = failing_main();
+    let (mut project, delivered) = failing_main();
     assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
     log_snapshot!(
         "main-failing",
@@ -324,7 +326,8 @@ fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
         "test",
         CheckRun::Completed(Conclusion::Success),
     );
-    project.tick();
+    let sweep = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&sweep.to_string()).success();
 
     assert_eq!(project.rt.sent_count(INTEGRATOR), 2);
     log_snapshot!(
@@ -524,7 +527,7 @@ fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks()
 // spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
 #[test]
 fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence() {
-    let project = Tracked::integrating();
+    let mut project = Tracked::integrating();
     let config = project.repo.read("instrukt.yaml");
     project.repo.write(
         "instrukt.yaml",
@@ -556,6 +559,7 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         "origin",
         &format!("HEAD:refs/heads/{branch}"),
     ]);
+    let mut sweep_clock = jiff::Timestamp::now();
     for run in [
         CheckRun::InProgress,
         CheckRun::Completed(Conclusion::Success),
@@ -563,12 +567,13 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         project
             .github
             .set_check_run(REPOSITORY, &head, "required test", run);
-        project.tick();
+        sweep_clock += jiff::SignedDuration::from_mins(31);
+        project.tick_at(&sweep_clock.to_string()).success();
         assert_eq!(project.rt.started_count(), 0);
     }
 
     // The required failure is on the second page of the selected head's checks.
-    let report_failure = |id| {
+    let mut report_failure = |project: &mut Tracked, id| {
         let successful: Vec<_> = (1..=30).map(|id| serde_json::json!({"id": id, "name": format!("successful-{id}"), "status": "completed", "conclusion": "success"})).collect();
         for (suffix, checks) in [
             (format!("/commits/{head}/check-runs"), successful),
@@ -589,7 +594,8 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
                 },
             );
         }
-        project.tick();
+        sweep_clock += jiff::SignedDuration::from_mins(31);
+        project.tick_at(&sweep_clock.to_string()).success();
     };
     let assert_evidence = |message: &str, id| {
         let events: Vec<serde_json::Value> = message
@@ -607,7 +613,7 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
             })
         );
     };
-    report_failure(901);
+    report_failure(&mut project, 901);
     assert_eq!(project.rt.started_count(), 1);
     let opening = project.rt.opening("s1");
     let destination: Vec<_> = opening
@@ -623,12 +629,12 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     ");
     assert_evidence(&opening, 901);
     project.rt.set_status("s1", "ended ok");
-    report_failure(901);
+    report_failure(&mut project, 901);
     assert_eq!(project.rt.started_count(), 1);
     assert_eq!(project.rt.sent_count("s1"), 0);
 
     // A failed rerun is fresh evidence, not another delivery of the same run.
-    report_failure(902);
+    report_failure(&mut project, 902);
     assert_eq!(project.rt.started_count(), 1);
     assert_eq!(project.rt.sent_count("s1"), 1);
     assert_evidence(&project.rt.sent("s1", 1), 902);

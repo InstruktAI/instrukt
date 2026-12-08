@@ -10,8 +10,11 @@ use std::time::Duration;
 use anyhow::anyhow;
 use serde_json::{Value, json};
 
-use crate::common::github::CannedResponse;
+use crate::common::github::{CannedResponse, CheckRun, Conclusion, StatusState};
+use crate::fixtures::documented::sync;
+use crate::fixtures::flavor::{REPOSITORY, Tracked};
 use crate::fixtures::reviewed::Reviewed;
+use crate::fixtures::webhooks as hooks;
 
 /// Minimal loopback OpenAI-compatible stub answering benign screening verdicts.
 struct BenignLlmStub {
@@ -296,5 +299,180 @@ fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_o
         "cli.is_safe caller must be attributed: {llm_service}"
     );
 
+    Ok(())
+}
+
+fn caller_counts(service: &Value, caller: &str) -> (u64, u64) {
+    service["top_callers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["caller"].as_str() == Some(caller))
+        .map_or((0, 0), |entry| {
+            (
+                entry["charged"].as_u64().unwrap_or(0),
+                entry["uncharged"].as_u64().unwrap_or(0),
+            )
+        })
+}
+
+fn tracked_status_at(tracked: &Tracked, at: &str) -> anyhow::Result<Value> {
+    let out = tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .env("INSTRUKT_NOW", at)
+        .args(["status", "--json"])
+        .assert()
+        .success();
+    Ok(serde_json::from_slice(&out.get_output().stdout)?)
+}
+
+fn setup_ci_tracked(
+    with_webhook: bool,
+    with_dependency: bool,
+) -> anyhow::Result<(Tracked, String)> {
+    let project = Tracked::integrating();
+    if with_webhook {
+        let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+        instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET)?;
+        let proj_yaml = project.repo.path().join("instrukt.yaml");
+        let mut text = std::fs::read_to_string(&proj_yaml)?;
+        text.push_str("webhooks:\n  github:\n    verify: github\n    secret: '${GH_HOOK}'\n");
+        std::fs::write(&proj_yaml, text)?;
+        project.repo.commit("config: add github webhook");
+        project.repo.git(["push", "--quiet", "origin", "main"]);
+        sync(&project.env, &project.repo);
+    }
+    let main_head = project.repo.head();
+    project
+        .github
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+    if with_dependency {
+        project.repo.git(["checkout", "-q", "-b", "renovate/dep"]);
+        project.repo.write("dep.txt", "dep\n");
+        let dep_head = project.repo.commit("chore: update dep");
+        project
+            .repo
+            .git(["push", "--quiet", "origin", "renovate/dep"]);
+        project.repo.git(["checkout", "-q", "main"]);
+        project
+            .github
+            .set_check_run(REPOSITORY, &dep_head, "ci", CheckRun::InProgress);
+    }
+    project.repo.git(["checkout", "-q", "-b", "integrate"]);
+    project.repo.write("candidate.txt", "candidate\n");
+    let candidate = project.repo.commit("feat: candidate");
+    project.repo.git(["push", "--quiet", "origin", "integrate"]);
+    project.repo.git(["checkout", "-q", "main"]);
+    project
+        .github
+        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress);
+    Ok((project, candidate))
+}
+
+#[test]
+fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyhow::Result<()> {
+    let (mut project, candidate) = setup_ci_tracked(true, true)?;
+
+    // Start sweep reads canonical main, candidate, and renovate/dep.
+    project.tick_at("2030-01-10T12:00:00Z").success();
+    let before = tracked_status_at(&project, "2030-01-10T12:00:00Z")?;
+    let (ci_charged_before, _) = caller_counts(find_service(&before, "github")?, "runner.ci");
+    assert_eq!(
+        ci_charged_before, 6,
+        "start sweep reads 3 active commits (2 requests each): {before}"
+    );
+    let requests_before = project.github.requests().len();
+
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    let machine = instrukt_core::machine::machine_id(&home)?
+        .as_str()
+        .to_owned();
+    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
+
+    // Update ONLY candidate CI and deliver a signed check_run notice for it.
+    project.github.set_check_run(
+        REPOSITORY,
+        &candidate,
+        "ci",
+        CheckRun::Completed(Conclusion::Success),
+    );
+    let payload = json!({
+        "action": "completed",
+        "repository": {"full_name": REPOSITORY},
+        "check_run": {"head_sha": candidate}
+    });
+    let bytes = serde_json::to_vec(&payload)?;
+    let sig = hooks::signature(&bytes, hooks::SECRET);
+    let (status, body) = receiver.request(
+        "POST",
+        "/hooks/inbound/project/demo/github",
+        &bytes,
+        &[
+            ("X-Hub-Signature-256", &sig),
+            ("X-GitHub-Event", "check_run"),
+        ],
+    );
+    assert_eq!(status, 202, "webhook rejected: {body}");
+
+    project.tick_at("2030-01-10T12:01:00Z").success();
+
+    let after = tracked_status_at(&project, "2030-01-10T12:01:00Z")?;
+    let (ci_charged_after, ci_uncharged_after) =
+        caller_counts(find_service(&after, "github")?, "runner.ci");
+    let new_requests: Vec<_> = project
+        .github
+        .requests()
+        .into_iter()
+        .skip(requests_before)
+        .filter(|req| req.path.contains("/commits/"))
+        .collect();
+    assert_eq!(
+        new_requests.len(),
+        2,
+        "per-change notice must read only the named commit (1 combined status + 1 check-run page): {new_requests:?}"
+    );
+    assert!(
+        new_requests.iter().all(|req| req.path.contains(&candidate)),
+        "per-change CI requests must target only the noticed candidate commit: {new_requests:?}"
+    );
+    assert_eq!(
+        (ci_charged_after - ci_charged_before) + ci_uncharged_after,
+        2,
+        "outside_call_counts must attribute exactly 2 runner.ci requests to the notice round: {after}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unchanged_ci_sweep_304_records_zero_charged_calls() -> anyhow::Result<()> {
+    let (mut project, _candidate) = setup_ci_tracked(false, false)?;
+
+    // Start sweep reads canonical main and candidate (200 OK).
+    project.tick_at("2030-01-10T12:00:00Z").success();
+    let before = tracked_status_at(&project, "2030-01-10T12:00:00Z")?;
+    let (ci_charged_before, ci_uncharged_before) =
+        caller_counts(find_service(&before, "github")?, "runner.ci");
+    assert_eq!(
+        ci_charged_before, 4,
+        "expected 4 initial CI reads: {before}"
+    );
+    assert_eq!(ci_uncharged_before, 0);
+
+    // Nothing changes on GitHub; next sweep at +30m receives 304 Not Modified.
+    project.tick_at("2030-01-10T12:30:00Z").success();
+    let after = tracked_status_at(&project, "2030-01-10T12:30:00Z")?;
+    let (ci_charged_after, ci_uncharged_after) =
+        caller_counts(find_service(&after, "github")?, "runner.ci");
+    assert_eq!(
+        ci_charged_after - ci_charged_before,
+        0,
+        "unchanged 304 CI sweep must record 0 charged runner.ci calls: {after}"
+    );
+    assert_eq!(
+        ci_uncharged_after - ci_uncharged_before,
+        4,
+        "unchanged 304 CI sweep must record all 4 conditional 304 responses as uncharged: {after}"
+    );
     Ok(())
 }

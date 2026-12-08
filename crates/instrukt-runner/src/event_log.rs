@@ -41,6 +41,25 @@ impl DbEventLog {
     pub fn log(&self, event: &Event) -> Result<AppendOutcome, EventLogError> {
         self.state.write(|tx| self.append(tx, event))
     }
+
+    /// Lock-free check whether `event`'s effective occurrence is already in the
+    /// log, so idle rounds can avoid taking the writer lock.
+    pub fn is_logged(&self, event: &Event) -> Result<bool, EventLogError> {
+        let found = self.state.read(|conn, path| {
+            let sql = state::sql(path);
+            let key = effective_occurrence_id(conn, event)?;
+            let known: Option<u64> = conn
+                .query_row(
+                    "SELECT seq FROM events WHERE idempotency_key = ?1",
+                    params![key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(&sql)?;
+            Ok(known.is_some())
+        })?;
+        Ok(found.unwrap_or(false))
+    }
 }
 
 /// One committed source fact still awaiting stream acceptance.
