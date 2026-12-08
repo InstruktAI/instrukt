@@ -113,6 +113,16 @@ snapshot, rather than opening conversation tables. This boundary follows
     command identity before runtime execution so every turn, Turn 1 included,
     correlates identically against live runtime observations without clearing
     active-turn correlation when an explicit reply is posted mid-turn.
+
+<!-- planned:restore-company-analysis -->
+  - No state this context writes holds a file's bytes. The captured opening
+    request persists the start without its turn files. A start and its replay
+    for the same delivery fetch the files again into memory and hand them to
+    the runtime; a rollover's successor opening names each file as delivered
+    earlier and not retained. Turn correlation keys on the addressed
+    message's identity, never on file bytes.
+
+<!-- /planned:restore-company-analysis -->
   - Active-turn speaker resolution is fail-closed with three outcomes over
     `runtime`'s `read_state` (active turn identity plus neutral closed opening
     input) and a lock-free WAL snapshot of the state database
@@ -260,11 +270,20 @@ snapshot, rather than opening conversation tables. This boundary follows
     its cause to the commit's standard error and records nothing; the commit
     is unrecorded and waits for a person. A failure of this local store is a
     defect of the part, not an outage.
+<!-- planned-change:restore-company-analysis -->
   - Every admitted proposal adds at least one commit to the company's
     remote-tracking canonical branch and changes only the company's knowledge
     as publication classifies it (Knowledge source classification, below) and
     the root `AGENTS.md` rendered from it. One path outside that leaves the
     whole head waiting for a person.
+<!-- change:restore-company-analysis -->
+  - Every admitted proposal adds at least one commit to the company's
+    remote-tracking canonical branch and changes only the company's knowledge
+    as publication classifies it (Knowledge source classification, below), the
+    root `AGENTS.md` rendered from it, and the company's source records under
+    `sources/`. One path outside that leaves the whole head waiting for a
+    person.
+<!-- /planned-change:restore-company-analysis -->
   - Admission depends on the caller's declared proposal source (selected by
     runner under `project/instrukt/spec/feature/runner/pull-request-review`):
     - **Recorded local proposal:** every commit the head adds to the
@@ -285,6 +304,7 @@ snapshot, rather than opening conversation tables. This boundary follows
   carries it.
 ### Knowledge source classification
 
+<!-- planned-change:restore-company-analysis -->
 The proposal admission core consumes publication's ordinary company source
 classification and separately retains its explicit rendered root entrypoint
 case. The source-format input covers company-owned project taxonomy sources,
@@ -293,6 +313,26 @@ nor arbitrary generated/configuration/runtime paths. Company identity,
 source-appropriate authorship (recorded speaker/admin for local proposals or
 runner-established trusted human GitHub author for direct pull requests), and
 whole-head path invariants apply.
+<!-- change:restore-company-analysis -->
+The proposal admission core consumes publication's ordinary company source
+classification and separately retains its explicit rendered root entrypoint
+case. The source-format input covers company-owned project taxonomy sources,
+project index and optional schema; it admits neither base release-data edits
+nor arbitrary generated/configuration/runtime paths. Company identity,
+source-appropriate authorship (recorded speaker/admin for local proposals or
+runner-established trusted human GitHub author for direct pull requests), and
+whole-head path invariants apply.
+
+This context separately admits the company's source records
+(`general/spec/source-records`): a regular file directly under the
+repository's top-level `sources/` directory named `<identity>.yaml`, where
+the identity is 64 lowercase hexadecimal digits. Any other path under
+`sources/`, a nested directory, a symbolic link or another name leaves the
+whole head waiting for a person. Admission reads paths only; a record's
+content is reviewed with the knowledge it travels with. Publication's
+classification is unchanged: source records are never knowledge and never
+published.
+<!-- /planned-change:restore-company-analysis -->
 
 ## Ubiquitous language
 
@@ -335,6 +375,7 @@ whole-head path invariants apply.
   repository, in a turn whose speaker the connector recorded as an
   administrator of the company.
 
+<!-- planned-change:restore-company-analysis -->
 **Admitted proposal**
 : A head that adds at least one commit to the company's remote-tracking
   canonical branch, whose changed paths are only the company's knowledge as
@@ -344,6 +385,17 @@ whole-head path invariants apply.
   caller supplies trusted human pull-request provenance
   (`project/instrukt/spec/feature/runner/pull-request-review`). Only an
   admitted proposal enters automated proposal handoff to integration.
+<!-- change:restore-company-analysis -->
+**Admitted proposal**
+: A head that adds at least one commit to the company's remote-tracking
+  canonical branch, whose changed paths are only the company's knowledge as
+  publication classifies it, the root `AGENTS.md` rendered from it and the
+  company's source records under `sources/`, and that satisfies the caller's declared admission source — either every added
+  commit is a recorded knowledge proposal (recorded local proposal) or the
+  caller supplies trusted human pull-request provenance
+  (`project/instrukt/spec/feature/runner/pull-request-review`). Only an
+  admitted proposal enters automated proposal handoff to integration.
+<!-- /planned-change:restore-company-analysis -->
 
 ## Ownership boundary
 
@@ -393,10 +445,13 @@ whole-head path invariants apply.
   and media type and their content delivered readable to the turn), the
   code-owned in-memory size caps for fetched files, the internal `Transcriber` port and its direct OpenAI-compatible
   multipart HTTP adapter (`POST {url}/audio/transcriptions` through the
-  host-constructed `instrukt-outside::Gate`), member-envelope transcript and
-  attachment framing, and bounded JetStream retry (`CONVERSATION_MAX_DELIVER`)
-  with exhaustion settlement on transient attachment fetch or transcription
-  unavailability.
+  host-constructed `instrukt-outside::Gate`), handing each fetched non-audio
+  file to its turn as a runtime turn file, in message order, within code-owned
+  per-file and per-message byte caps that never exceed the selected runtime's
+  declared turn-file limits, member-envelope transcript and attachment framing
+  that marks each file delivered or not delivered with its cause, and bounded
+  JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
+  transient attachment fetch or transcription unavailability.
 <!-- /planned-change:restore-company-analysis -->
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
@@ -610,10 +665,19 @@ The company context emits no events.
 
 ## Context map position
 
+<!-- planned-change:restore-company-analysis -->
 - **Runtime** — customer / supplier: runtime supplies live `read_state` with
   structured active/recent turn correlation and neutral closed opening-input
   data for fail-closed active-speaker resolution and live turn tracking, plus
   idempotent start and send primitives (`project/instrukt/spec/domain/runtime`).
+<!-- change:restore-company-analysis -->
+- **Runtime** — customer / supplier: runtime supplies live `read_state` with
+  structured active/recent turn correlation and neutral closed opening-input
+  data for fail-closed active-speaker resolution and live turn tracking,
+  idempotent start and send primitives that carry turn files, and the
+  selected runtime's declared turn-file limits
+  (`project/instrukt/spec/domain/runtime`).
+<!-- /planned-change:restore-company-analysis -->
 - **Runner** — customer / supplier, both ways: runner supplies the local NATS
   JetStream conversation publication transport (`INSTRUKT_CONVERSATIONS`), the
   shared keyed-concurrency consumer runtime (`company-conversations`), keyed

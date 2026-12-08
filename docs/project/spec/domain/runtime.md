@@ -205,6 +205,7 @@ Cold-source positions and revisions remain opaque to consumers. Runner
 policy and dialogue/extraction decisions remain outside the adapter; concrete
 vendor storage and command interpretation remain inside its dedicated crate.
 
+<!-- planned-change:restore-company-analysis -->
 - **Runtime declarations:** `instrukt-core` defines the data-only
   `RuntimeDeclaration` carrier type and startup registry so `configuration`
   validates `runner.runtime`, compiled purge-capability admission, and shipped native-operation instruction catalogs without
@@ -213,6 +214,27 @@ vendor storage and command interpretation remain inside its dedicated crate.
   legacy-history record normalizer hook. `instrukt-cli` installs all compiled
   declarations once at startup (mirroring connector declarations) and fails
   closed if none is registered.
+<!-- change:restore-company-analysis -->
+- **Runtime declarations:** `instrukt-core` defines the data-only
+  `RuntimeDeclaration` carrier type and startup registry so `configuration`
+  validates `runner.runtime`, compiled purge-capability admission, and shipped native-operation instruction catalogs without
+  importing any runtime crate. Each concrete runtime adapter crate owns its
+  declaration values, its shipped instruction file, and any pure static
+  legacy-history record normalizer hook. `instrukt-cli` installs all compiled
+  declarations once at startup (mirroring connector declarations) and fails
+  closed if none is registered.
+- **Turn files:** a start or send may carry turn files, each a name, a media
+  type and its bytes, held in memory by the caller. Every declaration states
+  whether the runtime accepts turn files and, when it does, the largest file
+  and the most files one turn takes. The adapter hands turn files to the
+  runtime's own attachment surface, which makes each available to the agent as
+  a file of that turn, and writes them nowhere else; a delivered file then
+  lives in the runtime's own conversation store under the runtime's retention,
+  like the turn's text. The T3 declaration accepts turn files through T3's
+  native file attachments, up to 50 MiB per file and 100 files per turn.
+  Callers fit their files within the declared limits before sending; the
+  adapter refuses rather than drops a file that does not fit.
+<!-- /planned-change:restore-company-analysis -->
 - **Adapter factory wiring:** `instrukt-cli` is the sole crate that imports
   concrete runtime adapter crates and injects the selected `RuntimeAdapter`
   (plus environment-only caller-identity and optional configured-agent-runtimes
