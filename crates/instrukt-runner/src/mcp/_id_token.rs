@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, PublicKeyUse,
@@ -15,6 +16,7 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::Deserialize;
 use serde_json::Value;
+use subtle::ConstantTimeEq as _;
 
 use super::_http;
 
@@ -54,12 +56,30 @@ pub(crate) const CAUSE_AUDIENCE_MISMATCH: &str = "id_token audience does not mat
 pub(crate) const CAUSE_MISSING_SUB: &str = "id_token missing subject";
 pub(crate) const CAUSE_NONCE_MISMATCH: &str = "id_token nonce does not match sign-in";
 pub(crate) const CAUSE_INVALID_CLAIMS: &str = "id_token claims failed verification";
+pub(crate) const CAUSE_MISSING_ID_TOKEN: &str = "signed return omitted id_token";
+pub(crate) const CAUSE_AZP_MISMATCH: &str = "id_token authorized party does not match client";
+pub(crate) const CAUSE_ISSUED_BEFORE_SIGN_IN: &str =
+    "id_token was issued before this sign-in began";
+pub(crate) const CAUSE_MISSING_C_HASH: &str = "id_token omitted c_hash";
+pub(crate) const CAUSE_C_HASH_MISMATCH: &str = "id_token c_hash does not match authorization code";
 
 /// Verified issuer and subject extracted from an ID token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VerifiedIdToken {
     pub iss: String,
     pub sub: String,
+}
+
+/// Pinned expectations checked against the front-channel ID token in a signed
+/// authorization response (`code id_token`) before any token exchange.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SignedReturnExpectation<'a> {
+    pub issuer: &'a str,
+    pub client_id: &'a str,
+    pub allowed_algorithms: &'a [String],
+    pub expected_nonce: &'a str,
+    pub code: &'a str,
+    pub sign_in_started_at: i64,
 }
 
 /// Parse one JWS algorithm name into the closed supported asymmetric set.
@@ -247,6 +267,7 @@ pub(crate) fn verify_token_endpoint_with_jwks(
     let mut validation = Validation::new(alg);
     validation.leeway = ID_TOKEN_CLOCK_SKEW_SECS;
     validation.validate_exp = true;
+    validation.validate_nbf = true;
     validation.validate_aud = true;
     validation.set_issuer(&[issuer]);
     validation.set_audience(&[client_id]);
@@ -291,9 +312,176 @@ pub(crate) async fn verify_token_endpoint_id_token(
     verify_token_endpoint_with_jwks(id_token, issuer, client_id, None, expected_nonce, &jwks)
 }
 
+/// Synchronous helper verifying a token-endpoint ID token against `jwks_uri`.
+pub(crate) fn verify_token_endpoint_sync(
+    id_token: &str,
+    issuer: &str,
+    client_id: &str,
+    jwks_uri: Option<&str>,
+    expected_nonce: Option<&str>,
+) -> Result<VerifiedIdToken, String> {
+    let jwks_uri = jwks_uri.ok_or_else(|| "OpenID Provider metadata omits jwks_uri".to_owned())?;
+    if !instrukt_core::config::mcp_address_admitted(jwks_uri) {
+        return Err("OIDC endpoint address is not admitted".into());
+    }
+    _http::run_async(jwks_uri, async {
+        verify_token_endpoint_id_token(id_token, issuer, client_id, jwks_uri, expected_nonce).await
+    })
+    .map_err(|e| e.to_string())?
+    .map_err(str::to_owned)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Audience {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl Audience {
+    fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::Single(s) => s == expected,
+            Self::Multiple(list) => list.iter().any(|s| s == expected),
+        }
+    }
+
+    fn is_multiple(&self) -> bool {
+        matches!(self, Self::Multiple(list) if list.len() > 1)
+    }
+}
+
+#[derive(Deserialize)]
+struct SignedReturnClaims {
+    iss: String,
+    sub: String,
+    aud: Audience,
+    #[serde(default)]
+    azp: Option<String>,
+    iat: i64,
+    #[serde(default)]
+    nonce: Option<String>,
+    #[serde(default)]
+    c_hash: Option<String>,
+}
+
+fn alg_permitted_by_pin(alg: Algorithm, pinned: &[String]) -> bool {
+    is_supported_asymmetric_alg(alg)
+        && pinned
+            .iter()
+            .filter_map(|name| parse_supported_asymmetric_alg(name))
+            .any(|allowed| allowed == alg)
+}
+
+/// Compute the OpenID Connect Core §3.3.2.11 `c_hash` for `code` under `alg`:
+/// left-most half of the JWS hash digest, base64url-encoded without padding.
+pub(crate) fn compute_c_hash(alg: Algorithm, code: &str) -> Option<String> {
+    let (digest, half_len) = match alg {
+        Algorithm::RS256 | Algorithm::PS256 | Algorithm::ES256 => (
+            ring::digest::digest(&ring::digest::SHA256, code.as_bytes()),
+            16,
+        ),
+        Algorithm::RS384 | Algorithm::PS384 | Algorithm::ES384 => (
+            ring::digest::digest(&ring::digest::SHA384, code.as_bytes()),
+            24,
+        ),
+        Algorithm::RS512 | Algorithm::PS512 => (
+            ring::digest::digest(&ring::digest::SHA512, code.as_bytes()),
+            32,
+        ),
+        _ => return None,
+    };
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&digest.as_ref()[..half_len]))
+}
+
+/// Verify a front-channel signed-return ID token against an already-fetched `jwks`.
+pub(crate) fn verify_signed_return_with_jwks(
+    id_token: &str,
+    expect: &SignedReturnExpectation<'_>,
+    jwks: &JwkSet,
+) -> Result<VerifiedIdToken, &'static str> {
+    let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER)?;
+    let alg = header.alg;
+    if !alg_permitted_by_pin(alg, expect.allowed_algorithms) {
+        return Err(CAUSE_UNSUPPORTED_ALG);
+    }
+
+    let jwk = select_signing_jwk(jwks, alg, header.kid.as_deref()).ok_or(CAUSE_NO_SIGNING_KEY)?;
+    let decoding_key = DecodingKey::from_jwk(jwk).map_err(|_| CAUSE_INVALID_JWK)?;
+
+    let mut validation = Validation::new(alg);
+    validation.leeway = ID_TOKEN_CLOCK_SKEW_SECS;
+    validation.validate_exp = true;
+    validation.validate_nbf = true;
+    validation.validate_aud = true;
+    validation.set_issuer(&[expect.issuer]);
+    validation.set_audience(&[expect.client_id]);
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+
+    let claims = decode::<SignedReturnClaims>(id_token, &decoding_key, &validation)
+        .map_err(|err| map_jwt_error(&err))?
+        .claims;
+
+    if claims.iss != expect.issuer {
+        return Err(CAUSE_ISSUER_MISMATCH);
+    }
+    if !claims.aud.contains(expect.client_id) {
+        return Err(CAUSE_AUDIENCE_MISMATCH);
+    }
+    if claims.sub.trim().is_empty() {
+        return Err(CAUSE_MISSING_SUB);
+    }
+    if claims.aud.is_multiple() && claims.azp.as_deref() != Some(expect.client_id) {
+        return Err(CAUSE_AZP_MISMATCH);
+    }
+    if let Some(ref azp) = claims.azp
+        && azp != expect.client_id
+    {
+        return Err(CAUSE_AZP_MISMATCH);
+    }
+    let min_iat = expect
+        .sign_in_started_at
+        .saturating_sub(ID_TOKEN_CLOCK_SKEW_SECS as i64);
+    if claims.iat < min_iat {
+        return Err(CAUSE_ISSUED_BEFORE_SIGN_IN);
+    }
+    if claims.nonce.as_deref() != Some(expect.expected_nonce) {
+        return Err(CAUSE_NONCE_MISMATCH);
+    }
+    let Some(actual_c_hash) = claims.c_hash.as_deref() else {
+        return Err(CAUSE_MISSING_C_HASH);
+    };
+    let expected_c_hash = compute_c_hash(alg, expect.code).ok_or(CAUSE_UNSUPPORTED_ALG)?;
+    // Best-effort constant-time comparison via `subtle::ConstantTimeEq`.
+    if !bool::from(expected_c_hash.as_bytes().ct_eq(actual_c_hash.as_bytes())) {
+        return Err(CAUSE_C_HASH_MISMATCH);
+    }
+
+    Ok(VerifiedIdToken {
+        iss: claims.iss,
+        sub: claims.sub,
+    })
+}
+
+/// Fetch a fresh JWKS from the pinned `jwks_uri` and verify a front-channel
+/// signed-return ID token, returning the verified identity alongside the
+/// fetched `JwkSet` so post-exchange verification can reuse the same key set.
+pub(crate) async fn fetch_and_verify_signed_return(
+    id_token: &str,
+    jwks_uri: &str,
+    expect: &SignedReturnExpectation<'_>,
+) -> Result<(VerifiedIdToken, JwkSet), &'static str> {
+    let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER)?;
+    if !alg_permitted_by_pin(header.alg, expect.allowed_algorithms) {
+        return Err(CAUSE_UNSUPPORTED_ALG);
+    }
+    let jwks = fetch_jwks(jwks_uri).await?;
+    let verified = verify_signed_return_with_jwks(id_token, expect, &jwks)?;
+    Ok((verified, jwks))
+}
+
 #[cfg(test)]
 mod tests {
-    use base64::Engine as _;
     use jsonwebtoken::{EncodingKey, Header, encode};
     use ring::rand::SystemRandom;
     use ring::signature::{
@@ -589,6 +777,293 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
             )
             .unwrap_err(),
             CAUSE_INVALID_CLAIMS
+        );
+    }
+
+    fn signed_return_claims(alg: Algorithm, now: i64, code: &str, nonce: &str) -> Value {
+        json!({
+            "iss": "https://id.example",
+            "sub": "user-42",
+            "aud": "client-1",
+            "exp": now + 300,
+            "iat": now,
+            "nonce": nonce,
+            "c_hash": compute_c_hash(alg, code).unwrap(),
+        })
+    }
+
+    fn signed_return_expect<'a>(
+        algs: &'a [String],
+        nonce: &'a str,
+        code: &'a str,
+        started_at: i64,
+    ) -> SignedReturnExpectation<'a> {
+        SignedReturnExpectation {
+            issuer: "https://id.example",
+            client_id: "client-1",
+            allowed_algorithms: algs,
+            expected_nonce: nonce,
+            code,
+            sign_in_started_at: started_at,
+        }
+    }
+
+    #[test]
+    fn signed_return_verifier_accepts_rs256_ps256_es256_and_es384_in_mixed_jwks() {
+        let now = jiff::Timestamp::now().as_second();
+        let code = "secret-auth-code-value";
+        let nonce = "secret-nonce-value";
+        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let (p256_enc, p256_jwk) = ec_p256_fixture("ec-256");
+        let (p384_enc, p384_jwk) = ec_p384_fixture("ec-384");
+        let jwks = parse_jwks(
+            &json!({"keys": [
+                rsa_jwk("enc-only", "enc", Some("RSA-OAEP-256")),
+                rsa_jwk("rsa-sig", "sig", None),
+                p256_jwk,
+                p384_jwk,
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let algs = vec![
+            "RS256".into(),
+            "PS256".into(),
+            "ES256".into(),
+            "ES384".into(),
+        ];
+        let expect = signed_return_expect(&algs, nonce, code, now);
+
+        for (alg, kid, enc) in [
+            (Algorithm::RS256, "rsa-sig", &rsa_enc),
+            (Algorithm::PS256, "rsa-sig", &rsa_enc),
+            (Algorithm::ES256, "ec-256", &p256_enc),
+            (Algorithm::ES384, "ec-384", &p384_enc),
+        ] {
+            let mut hdr = Header::new(alg);
+            hdr.kid = Some(kid.into());
+            let tok = encode(&hdr, &signed_return_claims(alg, now, code, nonce), enc).unwrap();
+            let verified = verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap();
+            assert_eq!(verified.iss, "https://id.example");
+            assert_eq!(verified.sub, "user-42");
+        }
+    }
+
+    #[test]
+    fn compute_c_hash_uses_left_half_of_sha256_sha384_and_sha512() {
+        // 16 bytes -> 22 base64url chars; 24 bytes -> 32 chars; 32 bytes -> 43 chars.
+        let h256 = compute_c_hash(Algorithm::RS256, "abc").unwrap();
+        let h384 = compute_c_hash(Algorithm::ES384, "abc").unwrap();
+        let h512 = compute_c_hash(Algorithm::PS512, "abc").unwrap();
+        assert_eq!(h256.len(), 22);
+        assert_eq!(h384.len(), 32);
+        assert_eq!(h512.len(), 43);
+        assert_eq!(
+            compute_c_hash(Algorithm::ES256, "abc").as_deref(),
+            Some(h256.as_str())
+        );
+        assert_eq!(
+            compute_c_hash(Algorithm::RS384, "abc").as_deref(),
+            Some(h384.as_str())
+        );
+        assert_eq!(
+            compute_c_hash(Algorithm::RS512, "abc").as_deref(),
+            Some(h512.as_str())
+        );
+        assert!(compute_c_hash(Algorithm::HS256, "abc").is_none());
+        assert!(compute_c_hash(Algorithm::EdDSA, "abc").is_none());
+    }
+
+    #[test]
+    fn signed_return_verifier_enforces_iat_clock_skew_window() {
+        let now = jiff::Timestamp::now().as_second();
+        let code = "code-skew";
+        let nonce = "nonce-skew";
+        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", Some("RS256"))]}).to_string())
+            .unwrap();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, nonce, code, now);
+        let mut hdr = Header::new(Algorithm::RS256);
+        hdr.kid = Some("k1".into());
+
+        // Within 60s skew before sign-in start: accepted.
+        let mut within = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        within["iat"] = json!(now - 55);
+        let tok_ok = encode(&hdr, &within, &rsa_enc).unwrap();
+        assert!(verify_signed_return_with_jwks(&tok_ok, &expect, &jwks).is_ok());
+
+        // Older than 60s before sign-in start: rejected.
+        let mut too_old = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        too_old["iat"] = json!(now - 61);
+        let tok_old = encode(&hdr, &too_old, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok_old, &expect, &jwks).unwrap_err(),
+            CAUSE_ISSUED_BEFORE_SIGN_IN
+        );
+    }
+
+    #[test]
+    fn signed_return_verifier_enforces_multi_aud_azp_and_single_aud_azp() {
+        let now = jiff::Timestamp::now().as_second();
+        let code = "code-azp";
+        let nonce = "nonce-azp";
+        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", Some("RS256"))]}).to_string())
+            .unwrap();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, nonce, code, now);
+        let mut hdr = Header::new(Algorithm::RS256);
+        hdr.kid = Some("k1".into());
+
+        // Multi-aud without azp -> rejected.
+        let mut no_azp = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        no_azp["aud"] = json!(["client-1", "other-client"]);
+        let tok = encode(&hdr, &no_azp, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_AZP_MISMATCH
+        );
+
+        // Multi-aud with wrong azp -> rejected.
+        let mut wrong_azp = no_azp.clone();
+        wrong_azp["azp"] = json!("other-client");
+        let tok = encode(&hdr, &wrong_azp, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_AZP_MISMATCH
+        );
+
+        // Multi-aud with matching azp -> accepted.
+        let mut ok_azp = no_azp;
+        ok_azp["azp"] = json!("client-1");
+        let tok = encode(&hdr, &ok_azp, &rsa_enc).unwrap();
+        assert!(verify_signed_return_with_jwks(&tok, &expect, &jwks).is_ok());
+
+        // Single-aud with wrong azp -> rejected.
+        let mut single_wrong_azp = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        single_wrong_azp["azp"] = json!("other-client");
+        let tok = encode(&hdr, &single_wrong_azp, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_AZP_MISMATCH
+        );
+    }
+
+    #[test]
+    fn signed_return_verifier_rejects_expired_future_nbf_and_missing_iat() {
+        let now = jiff::Timestamp::now().as_second();
+        let code = "code-time";
+        let nonce = "nonce-time";
+        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", Some("RS256"))]}).to_string())
+            .unwrap();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, nonce, code, now);
+        let mut hdr = Header::new(Algorithm::RS256);
+        hdr.kid = Some("k1".into());
+
+        // Expired beyond 60s leeway.
+        let mut expired = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        expired["exp"] = json!(now - 120);
+        let tok = encode(&hdr, &expired, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_EXPIRED
+        );
+
+        // Future nbf beyond 60s leeway.
+        let mut future_nbf = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        future_nbf["nbf"] = json!(now + 120);
+        let tok = encode(&hdr, &future_nbf, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_NOT_YET_VALID
+        );
+
+        // Missing iat.
+        let mut no_iat = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        no_iat.as_object_mut().unwrap().remove("iat");
+        let tok = encode(&hdr, &no_iat, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_INVALID_CLAIMS
+        );
+    }
+
+    #[test]
+    fn signed_return_verifier_rejects_nonce_c_hash_iss_aud_alg_faults_without_leaking_secrets() {
+        let now = jiff::Timestamp::now().as_second();
+        let code = "SENSITIVE_CODE_987654";
+        let nonce = "SENSITIVE_NONCE_123456";
+        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", None)]}).to_string()).unwrap();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, nonce, code, now);
+        let mut hdr = Header::new(Algorithm::RS256);
+        hdr.kid = Some("k1".into());
+
+        // Wrong c_hash.
+        let mut bad_chash = signed_return_claims(Algorithm::RS256, now, "other-code", nonce);
+        let tok = encode(&hdr, &bad_chash, &rsa_enc).unwrap();
+        let err = verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err();
+        assert_eq!(err, CAUSE_C_HASH_MISMATCH);
+        assert!(!err.contains(code) && !err.contains(nonce) && !err.contains(&tok));
+
+        // Missing c_hash.
+        bad_chash.as_object_mut().unwrap().remove("c_hash");
+        let tok = encode(&hdr, &bad_chash, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_MISSING_C_HASH
+        );
+
+        // Wrong nonce.
+        let mut bad_nonce = signed_return_claims(Algorithm::RS256, now, code, "wrong-nonce");
+        let tok = encode(&hdr, &bad_nonce, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_NONCE_MISMATCH
+        );
+
+        // Missing nonce.
+        bad_nonce.as_object_mut().unwrap().remove("nonce");
+        let tok = encode(&hdr, &bad_nonce, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_NONCE_MISMATCH
+        );
+
+        // Wrong issuer.
+        let mut bad_iss = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        bad_iss["iss"] = json!("https://attacker.example");
+        let tok = encode(&hdr, &bad_iss, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_ISSUER_MISMATCH
+        );
+
+        // Wrong audience.
+        let mut bad_aud = signed_return_claims(Algorithm::RS256, now, code, nonce);
+        bad_aud["aud"] = json!("other-client");
+        let tok = encode(&hdr, &bad_aud, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_AUDIENCE_MISMATCH
+        );
+
+        // Alg outside pinned list (PS256 token when only RS256 is pinned).
+        let mut ps_hdr = Header::new(Algorithm::PS256);
+        ps_hdr.kid = Some("k1".into());
+        let tok = encode(
+            &ps_hdr,
+            &signed_return_claims(Algorithm::PS256, now, code, nonce),
+            &rsa_enc,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_UNSUPPORTED_ALG
         );
     }
 }

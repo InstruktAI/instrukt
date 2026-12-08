@@ -2373,6 +2373,7 @@ dependencies = [
  "serde_yaml_ng",
  "service-binding",
  "sha2 0.10.9",
+ "subtle",
  "tar",
  "tempfile",
  "thiserror 2.0.21",

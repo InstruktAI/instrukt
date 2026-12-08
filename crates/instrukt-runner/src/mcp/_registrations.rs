@@ -7,6 +7,7 @@
 //! stays NULL; only `secret_digest = SHA-256(secret)` is recorded to detect rotation).
 
 use std::path::Path;
+use std::time::Duration;
 
 use base64::Engine as _;
 use instrukt_core::config::{
@@ -21,6 +22,7 @@ use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use super::_discover::{self, DiscoveredAuth};
 use super::_http;
@@ -64,6 +66,10 @@ pub(crate) struct Registration {
     pub client_id: String,
     pub client_secret: Option<String>,
     pub return_address: String,
+    /// For dynamic registrations: `Some(true)` when RFC 7591 registration
+    /// confirmed `code id_token` + `implicit`, `Some(false)` when asked and
+    /// not granted, `None` for non-asking dynamic or declared registrations.
+    pub signed_return: Option<bool>,
 }
 
 struct StoredDeclaredRow {
@@ -165,6 +171,7 @@ fn declared_to_registration(row: StoredDeclaredRow, ingress_url: Option<&str>) -
         client_id: row.client_id,
         client_secret: None,
         return_address,
+        signed_return: None,
     }
 }
 
@@ -358,6 +365,7 @@ pub(crate) fn ensure_host_client_registration(
             client_id,
             client_secret: None,
             return_address,
+            signed_return: None,
         })
     })
     .map_err(McpError::State)
@@ -468,6 +476,7 @@ pub(crate) fn ensure_company_client_registration(
             client_id,
             client_secret: None,
             return_address,
+            signed_return: None,
         }))
     });
     match result.map_err(McpError::State)? {
@@ -479,31 +488,185 @@ pub(crate) fn ensure_company_client_registration(
     }
 }
 
-/// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`
-/// via `rmcp::transport::auth::AuthorizationManager::register_client`.
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedDcrRegistration {
+    client_id: String,
+    client_secret: Option<String>,
+    signed_return: bool,
+}
+
+fn parse_dcr_response(
+    status: u16,
+    body: &str,
+    return_address: &str,
+) -> Result<ParsedDcrRegistration, String> {
+    if status != 200 && status != 201 {
+        return Err(format!(
+            "dynamic client registration endpoint returned HTTP {status}"
+        ));
+    }
+    let doc: Value = serde_json::from_str(body)
+        .map_err(|_| "dynamic client registration response is not valid JSON".to_owned())?;
+    let Some(obj) = doc.as_object() else {
+        return Err("dynamic client registration response must be a JSON object".into());
+    };
+    let client_id = obj
+        .get("client_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "dynamic client registration response omitted `client_id`".to_owned())?;
+    let client_secret = obj
+        .get("client_secret")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if let Some(redirect_uris_val) = obj.get("redirect_uris") {
+        let Some(uris) = redirect_uris_val.as_array() else {
+            return Err("dynamic client registration returned non-array `redirect_uris`".into());
+        };
+        if !uris.iter().any(|v| v.as_str() == Some(return_address)) {
+            return Err(
+                "dynamic client registration did not confirm the requested redirect URI".into(),
+            );
+        }
+    }
+
+    let grant_types = match obj.get("grant_types") {
+        Some(val) => {
+            let Some(arr) = val.as_array() else {
+                return Err("dynamic client registration returned non-array `grant_types`".into());
+            };
+            let list: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+            if !list.contains(&"authorization_code") {
+                return Err(
+                    "dynamic client registration did not grant `authorization_code`".into(),
+                );
+            }
+            Some(list)
+        }
+        None => None,
+    };
+
+    let response_types = match obj.get("response_types") {
+        Some(val) => {
+            let Some(arr) = val.as_array() else {
+                return Err(
+                    "dynamic client registration returned non-array `response_types`".into(),
+                );
+            };
+            let list: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+            if !list
+                .iter()
+                .any(|rt| *rt == "code" || _discover::is_code_id_token_response_type(rt))
+            {
+                return Err(
+                    "dynamic client registration did not confirm a supported authorization response type"
+                        .into(),
+                );
+            }
+            Some(list)
+        }
+        None => None,
+    };
+
+    if let Some(auth_method) = obj
+        .get("token_endpoint_auth_method")
+        .and_then(Value::as_str)
+        && auth_method != "none"
+        && client_secret.is_none()
+    {
+        return Err(
+            "dynamic client registration required client authentication without returning a secret"
+                .into(),
+        );
+    }
+
+    let grants_implicit = grant_types
+        .as_ref()
+        .is_some_and(|list| list.contains(&"implicit"));
+    let grants_hybrid = response_types.as_ref().is_some_and(|list| {
+        list.iter()
+            .any(|rt| _discover::is_code_id_token_response_type(rt))
+    });
+
+    Ok(ParsedDcrRegistration {
+        client_id,
+        client_secret,
+        signed_return: grants_implicit && grants_hybrid,
+    })
+}
+
+fn register_dynamic_signed_return(
+    server: &ProjectSlug,
+    company: &ProjectSlug,
+    endpoint: &str,
+    return_address: &str,
+) -> Result<ParsedDcrRegistration, McpError> {
+    let http_client = _http::client(
+        server.as_str(),
+        Duration::from_secs(10),
+        Duration::from_secs(20),
+        false,
+    )?;
+    let request_body = json!({
+        "client_name": format!("instrukt {company}"),
+        "redirect_uris": [return_address],
+        "grant_types": ["authorization_code", "implicit", "refresh_token"],
+        "response_types": ["code", "code id_token"],
+        "token_endpoint_auth_method": "none",
+    });
+    let (status, body) = _http::run_async(server.as_str(), async {
+        _http::post_json_text(&http_client, endpoint, &request_body).await
+    })?
+    .map_err(|cause| McpError::Server {
+        server: server.to_string(),
+        cause: format!(
+            "dynamic client registration failed ({cause}); declare `sign_in.client_ref` or `sign_in.client`"
+        ),
+    })?;
+    parse_dcr_response(status, &body, return_address).map_err(|cause| McpError::Server {
+        server: server.to_string(),
+        cause: format!(
+            "dynamic client registration failed ({cause}); declare `sign_in.client_ref` or `sign_in.client`"
+        ),
+    })
+}
+
+/// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`.
+///
+/// When `ask_signed_return` is false, delegates unchanged to
+/// `rmcp::transport::auth::AuthorizationManager::register_client`. When true,
+/// posts the RFC 7591 JSON registration asking for `code id_token` alongside
+/// `implicit` directly so the server's grant is verified and persisted.
 pub(crate) fn ensure_dynamic_registration(
     home: &Home,
     company: &ProjectSlug,
     server: &ProjectSlug,
     auth: &DiscoveredAuth,
     ingress_url: &str,
+    ask_signed_return: bool,
     now: Timestamp,
 ) -> Result<Registration, McpError> {
     let existing = if let Some(read) = StateRead::open(home)? {
         read.conn()
             .query_row(
-                "SELECT return_id, issuer, client_id, client_secret, return_address
+                "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return
                  FROM mcp_registrations
                  WHERE company = ?1 AND server = ?2 AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
                  LIMIT 1",
                 params![company.as_str(), server.as_str()],
                 |r| {
+                    let sr: Option<i64> = r.get(5)?;
                     Ok(Registration {
                         return_id: r.get(0)?,
                         issuer: r.get(1)?,
                         client_id: r.get(2)?,
                         client_secret: r.get(3)?,
                         return_address: r.get(4)?,
+                        signed_return: sr.map(|v| v != 0),
                     })
                 },
             )
@@ -515,7 +678,8 @@ pub(crate) fn ensure_dynamic_registration(
 
     if let Some(reg) = existing {
         let expected_addr = return_address_for(Some(ingress_url), &reg.return_id);
-        if reg.issuer == auth.issuer && reg.return_address == expected_addr {
+        let signed_return_ready = !ask_signed_return || reg.signed_return.is_some();
+        if reg.issuer == auth.issuer && reg.return_address == expected_addr && signed_return_ready {
             return Ok(reg);
         }
     }
@@ -533,22 +697,31 @@ pub(crate) fn ensure_dynamic_registration(
 
     let return_id = random_hex_128()?;
     let return_address = return_address_for(Some(ingress_url), &return_id);
-    let mut manager = _discover::auth_manager(&auth.report.url, auth)?;
-    let client_name = format!("instrukt {company}");
-    let registered = _http::run_async(server.as_str(), async {
-        manager
-            .register_client(&client_name, &return_address, &[])
-            .await
-    })?
-    .map_err(|error| McpError::Server {
-        server: server.to_string(),
-        cause: format!(
-            "dynamic client registration failed ({}); declare `sign_in.client_ref` or `sign_in.client`",
-            _http::sanitize_auth_error(&error)
-        ),
-    })?;
-    let client_id = registered.client_id;
-    let client_secret = registered.client_secret;
+    let (client_id, client_secret, signed_return) = if ask_signed_return {
+        let parsed = register_dynamic_signed_return(server, company, endpoint, &return_address)?;
+        (
+            parsed.client_id,
+            parsed.client_secret,
+            Some(parsed.signed_return),
+        )
+    } else {
+        let mut manager = _discover::auth_manager(&auth.report.url, auth)?;
+        let client_name = format!("instrukt {company}");
+        let registered = _http::run_async(server.as_str(), async {
+            manager
+                .register_client(&client_name, &return_address, &[])
+                .await
+        })?
+        .map_err(|error| McpError::Server {
+            server: server.to_string(),
+            cause: format!(
+                "dynamic client registration failed ({}); declare `sign_in.client_ref` or `sign_in.client`",
+                _http::sanitize_auth_error(&error)
+            ),
+        })?;
+        (registered.client_id, registered.client_secret, None)
+    };
+    let signed_return_col = signed_return.map(i64::from);
 
     let mut db = StateDb::open(home)?;
     let path = db.path().to_path_buf();
@@ -568,8 +741,8 @@ pub(crate) fn ensure_dynamic_registration(
         }
         tx.execute(
             "INSERT INTO mcp_registrations
-             (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at)
-             VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, ?6, NULL, ?7, ?8, NULL)",
+             (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
+             VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, ?6, NULL, ?7, ?8, NULL, ?9)",
             params![
                 return_id,
                 company.as_str(),
@@ -579,6 +752,7 @@ pub(crate) fn ensure_dynamic_registration(
                 client_secret,
                 return_address,
                 now.to_string(),
+                signed_return_col,
             ],
         )
         .map_err(StateDbError::sqlite(&path))?;
@@ -588,6 +762,7 @@ pub(crate) fn ensure_dynamic_registration(
             client_id,
             client_secret,
             return_address,
+            signed_return,
         })
     })
     .map_err(McpError::State)
@@ -609,7 +784,7 @@ pub(crate) fn find_active_dynamic_registration(
     let row = read
         .conn()
         .query_row(
-            "SELECT return_id, issuer, client_id, client_secret, return_address
+            "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return
              FROM mcp_registrations
              WHERE company = ?1 AND server = ?2 AND return_id = ?3
                AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
@@ -617,12 +792,14 @@ pub(crate) fn find_active_dynamic_registration(
              LIMIT 1",
             params![company.as_str(), server.as_str(), return_id, issuer],
             |r| {
+                let sr: Option<i64> = r.get(5)?;
                 Ok(Registration {
                     return_id: r.get(0)?,
                     issuer: r.get(1)?,
                     client_id: r.get(2)?,
                     client_secret: r.get(3)?,
                     return_address: r.get(4)?,
+                    signed_return: sr.map(|v| v != 0),
                 })
             },
         )
@@ -723,4 +900,100 @@ pub fn server_registration_hint(
         };
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{ParsedDcrRegistration, parse_dcr_response};
+
+    const RETURN_ADDR: &str =
+        "https://ingress.example/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn parse_dcr_response_accepts_201_granting_code_id_token_and_implicit() {
+        let body = json!({
+            "client_id": "dyn-1",
+            "redirect_uris": [RETURN_ADDR],
+            "grant_types": ["authorization_code", "implicit", "refresh_token"],
+            "response_types": ["code", "id_token code"],
+            "token_endpoint_auth_method": "none",
+        })
+        .to_string();
+        assert_eq!(
+            parse_dcr_response(201, &body, RETURN_ADDR).unwrap(),
+            ParsedDcrRegistration {
+                client_id: "dyn-1".into(),
+                client_secret: None,
+                signed_return: true,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_dcr_response_records_signed_return_false_when_implicit_or_hybrid_omitted() {
+        let code_only = json!({
+            "client_id": "dyn-2",
+            "redirect_uris": [RETURN_ADDR],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        })
+        .to_string();
+        assert!(
+            !parse_dcr_response(200, &code_only, RETURN_ADDR)
+                .unwrap()
+                .signed_return
+        );
+
+        let hybrid_without_implicit = json!({
+            "client_id": "dyn-3",
+            "redirect_uris": [RETURN_ADDR],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code", "code id_token"],
+        })
+        .to_string();
+        assert!(
+            !parse_dcr_response(201, &hybrid_without_implicit, RETURN_ADDR)
+                .unwrap()
+                .signed_return
+        );
+    }
+
+    #[test]
+    fn parse_dcr_response_rejects_contradictory_redirect_grants_or_auth_method() {
+        let wrong_redirect = json!({
+            "client_id": "dyn-4",
+            "redirect_uris": ["https://other.example/cb"],
+        })
+        .to_string();
+        assert!(parse_dcr_response(201, &wrong_redirect, RETURN_ADDR).is_err());
+
+        let missing_auth_code = json!({
+            "client_id": "dyn-5",
+            "grant_types": ["implicit"],
+        })
+        .to_string();
+        assert!(parse_dcr_response(201, &missing_auth_code, RETURN_ADDR).is_err());
+
+        let secret_required_but_missing = json!({
+            "client_id": "dyn-6",
+            "token_endpoint_auth_method": "client_secret_basic",
+        })
+        .to_string();
+        assert!(parse_dcr_response(201, &secret_required_but_missing, RETURN_ADDR).is_err());
+    }
+
+    #[test]
+    fn parse_dcr_response_rejects_error_status_without_echoing_provider_body() {
+        let err = parse_dcr_response(
+            400,
+            r#"{"error":"invalid_client_metadata","error_description":"SECRET_LEAK_XYZ"}"#,
+            RETURN_ADDR,
+        )
+        .unwrap_err();
+        assert!(err.contains("400"), "{err}");
+        assert!(!err.contains("SECRET_LEAK_XYZ"), "{err}");
+    }
 }
