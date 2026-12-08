@@ -521,7 +521,12 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS review_gates;
+        "DROP TABLE IF EXISTS outside_call_counts;
+         DROP TABLE IF EXISTS outside_allowance_marks;
+         DROP TABLE IF EXISTS read_heads;
+         DROP TABLE IF EXISTS review_publications;
+         ALTER TABLE wakeups DROP COLUMN last_sweep_at;
+         DROP TABLE IF EXISTS review_gates;
          DROP TABLE IF EXISTS review_owner_approvals;
          DROP TABLE IF EXISTS review_pull_heads;
          DROP TABLE IF EXISTS review_input_cursors;
