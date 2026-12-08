@@ -984,11 +984,11 @@ fn operator_attention_needed_registers_in_catalog_maps_homes_and_dedups_by_episo
     assert_eq!(decl.home_kinds, vec![HomeKind::Project, HomeKind::Company]);
     assert_eq!(decl.related_kinds, vec![ReferenceKind::Session]);
 
-    let make = |home: &str, episode: &str| OperatorAttentionNeeded {
+    let make = |home: crate::standing::BindingHome, episode: &str| OperatorAttentionNeeded {
         session: session("standing-1"),
         role: RoleName::parse("installation-inspector").unwrap(),
         procedure: Some("project/instrukt/procedure/host-upgrade".into()),
-        home: home.into(),
+        home,
         episode: episode.into(),
         summary: "Host binary upgrade required".into(),
         run_id: Some("run-1".into()),
@@ -996,32 +996,45 @@ fn operator_attention_needed_registers_in_catalog_maps_homes_and_dedups_by_episo
     };
 
     let ctx = context();
-    let platform_env = make("platform", "upgrade:0.2.0").envelope(&ctx).unwrap();
+    let platform_env = make(crate::standing::BindingHome::Platform, "upgrade:0.2.0")
+        .envelope(&ctx)
+        .unwrap();
     decl.validate_producer(&platform_env).unwrap();
     assert_eq!(platform_env.home, EventHome::None);
+    assert_eq!(platform_env.data["home"], json!("platform"));
     assert_eq!(
         platform_env.subject,
         EventRef::new(ReferenceKind::Session, "t3:standing-1").unwrap()
     );
     assert_eq!(
         platform_env.id,
-        make("platform", "upgrade:0.2.0").envelope(&ctx).unwrap().id
+        make(crate::standing::BindingHome::Platform, "upgrade:0.2.0")
+            .envelope(&ctx)
+            .unwrap()
+            .id
     );
     assert_ne!(
         platform_env.id,
-        make("platform", "upgrade:0.3.0").envelope(&ctx).unwrap().id
+        make(crate::standing::BindingHome::Platform, "upgrade:0.3.0")
+            .envelope(&ctx)
+            .unwrap()
+            .id
     );
 
-    let project_env = make("project:demo", "ep-1").envelope(&ctx).unwrap();
+    let project_env = make(crate::standing::BindingHome::Project(demo()), "ep-1")
+        .envelope(&ctx)
+        .unwrap();
     decl.validate_producer(&project_env).unwrap();
     assert_eq!(project_env.home, EventHome::Project(demo()));
+    assert_eq!(project_env.data["home"], json!("project:demo"));
 
-    let company_env = make("company:acme", "ep-1").envelope(&ctx).unwrap();
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let company_env = make(crate::standing::BindingHome::Company(acme.clone()), "ep-1")
+        .envelope(&ctx)
+        .unwrap();
     decl.validate_producer(&company_env).unwrap();
-    assert_eq!(
-        company_env.home,
-        EventHome::Company(ProjectSlug::parse("acme").unwrap())
-    );
+    assert_eq!(company_env.home, EventHome::Company(acme));
+    assert_eq!(company_env.data["home"], json!("company:acme"));
 
-    assert!(make("person:alice", "ep-1").envelope(&ctx).is_err());
+    assert!(crate::standing::BindingHome::from_key("person:alice").is_err());
 }

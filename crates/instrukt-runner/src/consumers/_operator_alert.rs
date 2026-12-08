@@ -75,7 +75,7 @@ fn react(
         reference: fact.session.to_string(),
         summary: Some(fact.summary),
         role: Some(fact.role.to_string()),
-        home: Some(fact.home),
+        home: Some(fact.home.key()),
         deep_link: fact.deep_link,
     };
     match crate::anomaly::deliver(
@@ -176,7 +176,7 @@ mod tests {
             session: SessionRef::parse("t3:s1").unwrap(),
             role: RoleName::parse("installation-inspector").unwrap(),
             procedure: Some("project/instrukt/procedure/host-upgrade".into()),
-            home: "platform".into(),
+            home: crate::standing::BindingHome::Platform,
             episode: "host-upgrade:0.2.0".into(),
             summary: "Host binary upgrade required".into(),
             run_id: Some("run-1".into()),

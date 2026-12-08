@@ -25,7 +25,7 @@ const WAITING_SUMMARY: &str = "Standing session is waiting for operator input.";
 struct BoundStanding {
     session: SessionRef,
     procedure: String,
-    exact_home: String,
+    exact_home: super::BindingHome,
     role: RoleName,
 }
 
@@ -71,6 +71,8 @@ fn bound_standings(state: &RunnerState) -> Result<Vec<BoundStanding>, StateError
                         })?;
                     let role =
                         RoleName::parse(role).map_err(|error| state::invalid(path, error))?;
+                    let exact_home = super::BindingHome::from_key(&exact_home)
+                        .map_err(|error| state::invalid(path, error))?;
                     Ok(BoundStanding {
                         session,
                         procedure,
@@ -415,7 +417,9 @@ mod tests {
             session: SessionRef::parse("t3:s-already").unwrap(),
             role: RoleName::parse("company-integrator").unwrap(),
             procedure: Some("project/instrukt/procedure/host-upgrade".into()),
-            home: "company:acme".into(),
+            home: crate::standing::BindingHome::Company(
+                instrukt_core::ids::ProjectSlug::parse("acme").unwrap(),
+            ),
             episode: "custom-ep".into(),
             summary: "Already alerted explicitly".into(),
             run_id: Some("run-7".into()),

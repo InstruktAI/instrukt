@@ -98,7 +98,7 @@ struct StandingAlertCaller {
     session: instrukt_core::ids::SessionRef,
     role: instrukt_core::ids::RoleName,
     procedure: String,
-    home: String,
+    home: instrukt_runner::standing::BindingHome,
 }
 
 fn standing_alert_caller(
@@ -126,11 +126,11 @@ fn standing_alert_caller(
         );
     };
     let home = if assignment.platform {
-        "platform".to_owned()
+        instrukt_runner::standing::BindingHome::Platform
     } else if let Some(project) = &assignment.project {
-        format!("project:{project}")
+        instrukt_runner::standing::BindingHome::Project(project.clone())
     } else if let Some(company) = &assignment.company {
-        format!("company:{company}")
+        instrukt_runner::standing::BindingHome::Company(company.clone())
     } else {
         return Err(
             "this standing session's assignment records no execution home; recover its standing key before alerting the operator",
@@ -520,20 +520,29 @@ mod tests {
         standing_platform.procedure = Some(proc_id.clone());
         let caller =
             super::standing_alert_caller(Some(session.clone()), Some(&standing_platform)).unwrap();
-        assert_eq!(caller.home, "platform");
+        assert_eq!(
+            caller.home,
+            instrukt_runner::standing::BindingHome::Platform
+        );
 
         let mut standing_project = assigned(Some("demo"));
         standing_project.procedure = Some(proc_id.clone());
         let caller =
             super::standing_alert_caller(Some(session.clone()), Some(&standing_project)).unwrap();
-        assert_eq!(caller.home, "project:demo");
+        assert_eq!(
+            caller.home,
+            instrukt_runner::standing::BindingHome::Project(slug("demo"))
+        );
 
         let mut standing_company = assigned(None);
         standing_company.company = Some(slug("acme"));
         standing_company.procedure = Some(proc_id);
         let caller =
             super::standing_alert_caller(Some(session.clone()), Some(&standing_company)).unwrap();
-        assert_eq!(caller.home, "company:acme");
+        assert_eq!(
+            caller.home,
+            instrukt_runner::standing::BindingHome::Company(slug("acme"))
+        );
 
         // Todo orchestrator/worker refused.
         let mut todo_session = assigned(Some("demo"));
