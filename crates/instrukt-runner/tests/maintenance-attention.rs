@@ -16,7 +16,7 @@ use instrukt_runner::events::{
 };
 use instrukt_runner::maintenance::{
     AnnouncePolicy, BackupObstructionStanding, BackupStalled, EvalContext, ReviewReadinessStalled,
-    UpkeepArea, UpkeepFact, UpkeepObservation, evaluate,
+    UpkeepArea, UpkeepFact, UpkeepObservation, evaluate, remote_holds_paths, unique_local_commits,
 };
 use instrukt_runner::state::{RunnerState, StateError};
 use jiff::Timestamp;
@@ -353,5 +353,121 @@ fn concurrent_duplicate_transition_inserts_once_and_unconfigured_runtime_appends
     let db_log = event_log::DbEventLog::new(state.clone(), now);
     assert_eq!(db_log.unconfirmed()?.len(), 1);
     assert_eq!(count_events(&state)?, 1);
+    Ok(())
+}
+
+fn git_cmd(root: &std::path::Path, args: &[&str]) -> TestResult<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("{args:?}: {output:?}").into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+#[test]
+fn checkout_remote_holds_paths_distinguishes_superseded_unique_absent_and_untracked() -> TestResult
+{
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    git_cmd(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    git_cmd(root, &["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    fsx::write(local.join("config.yaml"), "version: 1\n")?;
+    fsx::write(local.join("obsolete.txt"), "bye\n")?;
+    git_cmd(&local, &["add", "config.yaml", "obsolete.txt"])?;
+    git_cmd(&local, &["commit", "-m", "initial"])?;
+    git_cmd(&local, &["push", "origin", "main"])?;
+
+    git_cmd(root, &["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    fsx::write(upstream.join("config.yaml"), "version: 2\n")?;
+    git_cmd(&upstream, &["rm", "obsolete.txt"])?;
+    git_cmd(&upstream, &["add", "config.yaml"])?;
+    git_cmd(
+        &upstream,
+        &["commit", "-m", "bump config and drop obsolete"],
+    )?;
+    let remote_main = git_cmd(&upstream, &["rev-parse", "HEAD"])?;
+    git_cmd(&upstream, &["push", "origin", "main"])?;
+    git_cmd(&local, &["fetch", "origin"])?;
+
+    // 1. Local edit matches origin/main byte-for-byte -> true.
+    fsx::write(local.join("config.yaml"), "version: 2\n")?;
+    assert!(remote_holds_paths(&local, &remote_main));
+
+    // 2. Also delete obsolete.txt locally (absent on both) -> still true.
+    fsx::remove_file(local.join("obsolete.txt"))?;
+    assert!(remote_holds_paths(&local, &remote_main));
+
+    // 3. Unique local edit differing from origin/main -> false.
+    fsx::write(local.join("config.yaml"), "version: 99\n")?;
+    assert!(!remote_holds_paths(&local, &remote_main));
+
+    // 4. Restore superseded config.yaml, add untracked file not on origin/main -> false.
+    fsx::write(local.join("config.yaml"), "version: 2\n")?;
+    fsx::write(local.join("scratch.txt"), "human notes\n")?;
+    assert!(!remote_holds_paths(&local, &remote_main));
+    Ok(())
+}
+
+#[test]
+fn checkout_unique_local_commits_filters_patch_equivalent_commits_via_git_cherry() -> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    git_cmd(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    git_cmd(root, &["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    fsx::write(local.join("file.txt"), "base\n")?;
+    git_cmd(&local, &["add", "file.txt"])?;
+    git_cmd(&local, &["commit", "-m", "base"])?;
+    git_cmd(&local, &["push", "origin", "main"])?;
+
+    // Local makes a commit whose exact patch will also land on origin/main.
+    fsx::write(local.join("file.txt"), "shared change\n")?;
+    git_cmd(&local, &["add", "file.txt"])?;
+    git_cmd(&local, &["commit", "-m", "local copy of change"])?;
+    let local_shared = git_cmd(&local, &["rev-parse", "HEAD"])?;
+
+    // Upstream lands the same patch with a different commit message/SHA.
+    git_cmd(root, &["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    fsx::write(upstream.join("file.txt"), "shared change\n")?;
+    git_cmd(&upstream, &["add", "file.txt"])?;
+    git_cmd(&upstream, &["commit", "-m", "upstream PR merge"])?;
+    let remote_main = git_cmd(&upstream, &["rev-parse", "HEAD"])?;
+    git_cmd(&upstream, &["push", "origin", "main"])?;
+    git_cmd(&local, &["fetch", "origin"])?;
+
+    // Patch-equivalent commit is filtered out by git cherry (- prefix).
+    assert!(unique_local_commits(&local, &remote_main, &local_shared).is_empty());
+
+    // Add a genuinely unique local commit -> reported by git cherry (+ prefix).
+    fsx::write(local.join("unique.txt"), "only local\n")?;
+    git_cmd(&local, &["add", "unique.txt"])?;
+    git_cmd(&local, &["commit", "-m", "unique local work"])?;
+    let local_unique = git_cmd(&local, &["rev-parse", "HEAD"])?;
+    assert_eq!(
+        unique_local_commits(&local, &remote_main, &local_unique),
+        vec![local_unique]
+    );
     Ok(())
 }

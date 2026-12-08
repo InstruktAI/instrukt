@@ -255,13 +255,20 @@ pub fn tick(
         _readiness::refresh(cx.home, readiness.as_mut(), clock, &mut true);
     }
     let considered = considered(&admitted);
+    let git_gate = instrukt_outside::Gate::new(
+        Arc::new(move || now),
+        Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    );
     let woke = event_platform(cx, &state, &admitted).and_then(|platform| {
         wake(
             cx,
             &state,
             now,
             clock,
+            &admitted,
             &considered,
+            &git_gate,
             platform.as_ref(),
             true,
             &invocation,
@@ -431,6 +438,11 @@ pub fn run(
     let mut retention = DeferredPass::Idle(crate::thread_retention::Reported::default());
     // Self-update: periodic GitHub Releases polling and verified binary updates.
     let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
+    let git_gate = instrukt_outside::Gate::new(
+        Arc::clone(&clock),
+        Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    );
     let (self_update_restart_tx, mut self_update_restart_rx) = tokio::sync::mpsc::channel::<()>(1);
     let mut self_update = DeferredPass::Idle(false);
     tracing::info!(event = "runner_started");
@@ -549,7 +561,9 @@ pub fn run(
                     &state,
                     clock(),
                     &*clock,
+                    &admitted,
                     &considered,
+                    &git_gate,
                     enabled_platform,
                     false,
                     &invocation,
@@ -827,7 +841,9 @@ fn wake(
     state: &RunnerState,
     now: Timestamp,
     clock: &(dyn Fn() -> Timestamp + Sync),
+    admitted: &Admitted,
     considered: &[Considered],
+    git_gate: &instrukt_outside::Gate,
     platform: Option<&EventPlatform>,
     drain: bool,
     invocation: &crate::keyed::RuntimeInvocation,
@@ -844,20 +860,66 @@ fn wake(
         previous_wake: previous,
         state,
     };
+    let maintenance_cx = crate::maintenance::EvalContext::new(
+        cx.home,
+        state,
+        admitted.global(),
+        now,
+        crate::maintenance::AnnouncePolicy::DeferToWake,
+    );
     // Observe once before dispatch so all local readers see an integrated revision.
     // Synchronization is independent of event-module enablement and emits no main-ahead event.
     let mut mains = std::collections::BTreeMap::new();
     for considered in considered {
         let project = &considered.project;
-        match sources::observe_main(&project.root) {
-            Ok(observed) => {
-                if let Err(error) = sources::synchronize_main(&project.root, &observed) {
-                    tracing::warn!(event = "canonical_checkout_sync_failed", project = %project.slug, error = %error);
+        match sources::observe_main_gated(&project.root, git_gate) {
+            sources::MainObserveOutcome::Observed(observed) => {
+                match sources::synchronize_main(&project.root, &observed) {
+                    Ok(()) => {
+                        crate::maintenance::evaluate(
+                            &maintenance_cx,
+                            crate::maintenance::UpkeepArea::Checkout,
+                            Some(&project.slug),
+                            crate::maintenance::UpkeepObservation::Clear,
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(event = "canonical_checkout_sync_failed", project = %project.slug, error = %error);
+                        if let Some(obs) = crate::maintenance::observe_checkout_sync_error(
+                            &project.slug,
+                            &project.root,
+                            &observed,
+                            &error,
+                        ) {
+                            crate::maintenance::evaluate(
+                                &maintenance_cx,
+                                crate::maintenance::UpkeepArea::Checkout,
+                                Some(&project.slug),
+                                obs,
+                            );
+                        }
+                    }
                 }
                 mains.insert(project.slug.clone(), observed);
             }
-            Err(error) => {
-                tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error)
+            sources::MainObserveOutcome::Waiting { error } => {
+                if let Some(error) = error {
+                    tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error);
+                }
+            }
+            sources::MainObserveOutcome::Defect(error) => {
+                tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error);
+                let obs = crate::maintenance::observe_checkout_remote_defect(
+                    &project.slug,
+                    &project.root,
+                    &error,
+                );
+                crate::maintenance::evaluate(
+                    &maintenance_cx,
+                    crate::maintenance::UpkeepArea::Checkout,
+                    Some(&project.slug),
+                    obs,
+                );
             }
         }
     }

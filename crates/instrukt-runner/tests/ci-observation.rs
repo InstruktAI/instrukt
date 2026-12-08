@@ -6,7 +6,10 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_runner::event_log::DbEventLog;
 use instrukt_runner::events::{AppendOutcome, CiResult, Event, GateHoldCause, HeldGateFact};
-use instrukt_runner::sources::observe_main;
+use instrukt_runner::sources::{
+    MainObserveOutcome, SourceError, SyncRefusal, observe_main, observe_main_gated,
+    synchronize_main,
+};
 use instrukt_runner::state::RunnerState;
 
 fn git(root: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
@@ -157,4 +160,111 @@ fn ci_completed_re_emits_once_after_each_intervening_candidate_hold() {
     assert_eq!(ci_ids.len(), 3);
     let unique: std::collections::BTreeSet<&String> = ci_ids.iter().collect();
     assert_eq!(unique.len(), 3);
+}
+
+#[test]
+fn observe_main_gated_waits_on_unreachable_remote_and_defects_on_missing_repo()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let repo = dir.path().join("repo");
+    instrukt_core::fsx::create_dir_all(&repo)?;
+    git(&repo, &["init", "--initial-branch=main"])?;
+    git(&repo, &["commit", "--allow-empty", "-m", "init"])?;
+
+    // Grab an unused localhost port so HTTP connection is immediately refused.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("http://127.0.0.1:{port}/repo.git"),
+        ],
+    )?;
+
+    let now: jiff::Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let gate = instrukt_outside::Gate::new(
+        std::sync::Arc::new(move || now),
+        std::sync::Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    );
+
+    // First attempt fails with connection refused -> Waiting with error.
+    let first = observe_main_gated(&repo, &gate);
+    assert!(
+        matches!(first, MainObserveOutcome::Waiting { error: Some(_) }),
+        "expected Waiting with error on connection refused, got: {first:?}"
+    );
+    // Second immediate attempt inside backoff window waits without calling git.
+    let second = observe_main_gated(&repo, &gate);
+    assert!(
+        matches!(second, MainObserveOutcome::Waiting { error: None }),
+        "expected gate-held Waiting without error, got: {second:?}"
+    );
+
+    // Missing local repo path is a defect, not temporary unavailability.
+    let missing = dir.path().join("does-not-exist.git");
+    git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &missing.display().to_string(),
+        ],
+    )?;
+    let defect = observe_main_gated(&repo, &gate);
+    assert!(
+        matches!(defect, MainObserveOutcome::Defect(_)),
+        "expected Defect on nonexistent remote repo, got: {defect:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn synchronize_main_maps_fast_forward_failure_into_structured_refusal()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    git(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    git(root, &["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    git(&local, &["config", "init.defaultBranch", "main"])?;
+    instrukt_core::fsx::write(local.join(".gitignore"), "generated.txt\n")?;
+    git(&local, &["add", ".gitignore"])?;
+    git(&local, &["commit", "-m", "ignore generated.txt"])?;
+    git(&local, &["push", "origin", "main"])?;
+
+    // Advance origin/main by force-tracking generated.txt.
+    git(root, &["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    instrukt_core::fsx::write(upstream.join("generated.txt"), "from upstream\n")?;
+    git(&upstream, &["add", "-f", "generated.txt"])?;
+    git(&upstream, &["commit", "-m", "track generated.txt"])?;
+    git(&upstream, &["push", "origin", "main"])?;
+
+    // Place an ignored generated.txt locally: git status stays clean, but
+    // `git merge --ff-only --no-overwrite-ignore` refuses to overwrite it.
+    instrukt_core::fsx::write(local.join("generated.txt"), "local ignored content\n")?;
+    let observed = observe_main(&local)?;
+    let err = synchronize_main(&local, &observed)
+        .err()
+        .ok_or("expected sync refusal")?;
+    assert!(
+        matches!(
+            err,
+            SourceError::Sync {
+                refusal: SyncRefusal::FastForwardFailed(_),
+                ..
+            }
+        ),
+        "expected FastForwardFailed refusal, got: {err:?}"
+    );
+    Ok(())
 }

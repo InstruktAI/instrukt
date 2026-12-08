@@ -2,6 +2,7 @@
 //! `delivery: state` platform lifecycle facts (`instrukt.upkeep.<area>.{stalled,recovered}`)
 //! (`project/instrukt/spec/feature/runner/maintenance-attention`).
 
+mod _checkout;
 mod _events;
 
 use instrukt_core::config::Configuration;
@@ -13,6 +14,11 @@ use crate::event_log::{self, LastStanding};
 use crate::events::{EmissionContext, EventHomeOwner, EventRef, occurrence_id};
 use crate::state::RunnerState;
 use crate::transport::EventScope;
+
+pub use _checkout::{
+    checkout_stuck_state, observe_checkout_remote_defect, observe_checkout_sync_error,
+    remote_holds_paths, unique_local_commits,
+};
 
 pub use _events::{
     BackupObstructionStanding, BackupStalled, CheckoutRefusal, CheckoutStalled,
