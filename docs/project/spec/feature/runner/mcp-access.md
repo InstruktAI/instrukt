@@ -37,6 +37,7 @@ mcp:
         email_field: message
 ```
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 | Field | Contract |
 | --- | --- |
 | `mcp.<name>` | The server's name, following the grammar of a project slug. Declared in the global layer for the computer, or in a company home for work done for that company. |
@@ -51,6 +52,23 @@ mcp:
 | `sign_in.client.id`, `sign_in.client.secret` | With `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
 | `sign_in.accept_return_without_issuer` | With `speaker_login: sign-in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
 | `sign_in.identity.url`, `sign_in.identity.email_field` | With `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+<!-- change:verified-mcp-issuer-profiles -->
+| Field | Contract |
+| --- | --- |
+| `mcp.<name>` | The server's name, following the grammar of a project slug. Declared in the global layer for the computer, or in a company home for work done for that company. |
+| `url` | The server's network address. Required. It is an `https` address, or an `http` address on this computer's loopback; any other address is a validation finding, because a login would cross the network unprotected. |
+| `description` | One line saying what the server is for; `list` shows it. Required. A description that spans lines is a validation finding. |
+| `speaker_login` | Company home only: how a speaker's login is obtained. `stored`, the default: the value stored for the speaker's member entry under `credential`. `sign-in`: the speaker signs in to the server once, and instrukt keeps that login (see Sign-in). |
+| `credential` | Company home only, with `speaker_login: stored`: the name under `members.<member>.credentials` whose value a speaker's call carries (`project/instrukt/spec/feature/configuration/company-homes`). |
+| `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own login, references that home's secrets file, requires `credential` or `speaker_login: sign-in`, and is carried only by a call with no speaker; it is a stored value whatever `speaker_login` says. In the global layer it is the machine's own login and references the machine's secrets file. |
+| `sign_in.mode` | With `speaker_login: sign-in`, optional: `authorization-code`, the default and only mode: interactive per-speaker browser sign-in. |
+| `sign_in.scopes` | With `speaker_login: sign-in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
+| `sign_in.client_ref` | With `speaker_login: sign-in`, optional: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across every company that references it, without exposing the host's secrets to any company home. |
+| `sign_in.client.id`, `sign_in.client.secret` | With `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
+| `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
+| `sign_in.accept_return_without_issuer` | With `speaker_login: sign-in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
+| `sign_in.identity.url`, `sign_in.identity.email_field` | With `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 Global `mcp_clients.<name>` (declared only in `~/.instrukt/instrukt.yaml`) holds
 reusable host-level OAuth clients whose `issuer` (required authorization server
@@ -63,6 +81,14 @@ any mismatch is refused so a company declaration can never redirect a host clien
 secret to another server. The discovered issuer is the one the authorization
 server's own metadata names, compared character for character; `instrukt mcp
 discover` reports it as `issuer`.
+
+<!-- planned:verified-mcp-issuer-profiles -->
+A global `mcp_clients.<name>` may also carry `signed_return`, `true` or `false`
+(the default), with the meaning `sign_in.client.signed_return` has for a
+company's declared client: the operator's statement that the host client is
+registered with its authorization server for the `code id_token` response
+type. It holds for every company that references the host client.
+<!-- /planned:verified-mcp-issuer-profiles -->
 
 `instrukt config schema --company <name> mcp` shows these fields with their
 contracts for a company home, and `instrukt config schema --global mcp` (and
@@ -77,6 +103,7 @@ that company's work.
 A shared company API key impersonating arbitrary users is not supported;
 `speaker_login` takes only `stored` or `sign-in`.
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 These are validation findings naming the server and the field: an unknown
 field; a literal `login`, `mcp_clients` or client value; `speaker_login`,
 `credential` or `sign_in` in the global layer; `mcp_clients` outside the global
@@ -90,6 +117,22 @@ the two `sign_in.identity` fields without the other; an identity `url` that is
 not an absolute `https` address or carries credentials or a fragment; a `login`
 without `credential` or `speaker_login: sign-in` in a company home; and a
 missing `url` or `description`.
+<!-- change:verified-mcp-issuer-profiles -->
+These are validation findings naming the server and the field: an unknown
+field; a literal `login`, `mcp_clients` or client value; `speaker_login`,
+`credential` or `sign_in` in the global layer; `mcp_clients` outside the global
+layer; `speaker_login: stored` without
+`credential`; `speaker_login: sign-in` together with `credential`; `sign_in`
+without `speaker_login: sign-in`; both `sign_in.client` and `sign_in.client_ref`
+set together; `sign_in.client_ref` naming no declared global `mcp_clients.<name>`
+key; `sign_in.mode` other than `authorization-code`; `sign_in.client` without
+`id`; an `accept_return_without_issuer`, a client's `signed_return` or a
+`mcp_clients.<name>.signed_return` that is not `true` or `false`; one of
+the two `sign_in.identity` fields without the other; an identity `url` that is
+not an absolute `https` address or carries credentials or a fragment; a `login`
+without `credential` or `speaker_login: sign-in` in a company home; and a
+missing `url` or `description`.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 ### Whose declarations a call sees
 
