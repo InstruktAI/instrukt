@@ -9,7 +9,7 @@ project schema (docs/project/schema.yaml): not written: sdlc is not published on
 kept instructions (.instrukt/adopted/AGENTS.md): created: the hand-written AGENTS.md, byte for byte, kept until its instructions are placed in docs/project/
   AGENTS.md is generated from now on: the next commit through instrukt's hook writes its rendering from docs/project/index.yaml over it
 editor schemas (.instrukt/schemas/): created
-  .instrukt/schemas/general-index.schema.json: schema written
+  .instrukt/schemas/system-index.schema.json: schema written
   .instrukt/schemas/domain-index.schema.json: schema written
   .instrukt/schemas/project-index.schema.json: schema written
   .instrukt/schemas/snippet-schema.schema.json: schema written

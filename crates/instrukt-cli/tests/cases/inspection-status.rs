@@ -157,7 +157,7 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
         )],
     );
     first
-        .write("docs/general/index.yaml", "expanded: []\n")
+        .write("docs/system/index.yaml", "expanded: []\n")
         .write(
             "instrukt.yaml",
             &format!(
@@ -165,7 +165,7 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
                 instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         )
-        .commit("publish general doctrine");
+        .commit("publish system doctrine");
     documented::sync(&env, &first);
     let published_first = first.head();
     first.write("new", "new").commit("feat: another change");
@@ -230,16 +230,16 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
     insta::assert_json_snapshot!(published.iter().map(|p| (&p["position"], &p["owner"])).collect::<Vec<_>>(), @r#"
 [
   [
-    "general",
-    "first"
-  ],
-  [
     "ideas",
     "first"
   ],
   [
     "reviews",
     "second"
+  ],
+  [
+    "system",
+    "first"
   ]
 ]
 "#);
@@ -248,8 +248,8 @@ fn status_reports_adoption_publication_modules_and_other_projects_without_change
             .iter().map(|p| &p["position"]).collect::<Vec<_>>(),
         @r#"
 [
-  "general",
-  "ideas"
+  "ideas",
+  "system"
 ]
 "#
     );

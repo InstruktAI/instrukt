@@ -114,7 +114,7 @@ pub fn closure_command(id: &SnippetId) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InFull {
     pub id: SnippetId,
-    /// The name of the position it belongs to (`general`, a domain,
+    /// The name of the position it belongs to (`system`, a domain,
     /// `project`), whose heading it sits under.
     pub position: String,
     /// Its body after the read pipeline: frontmatter and required reads
@@ -131,7 +131,7 @@ pub struct InFull {
 /// place its body would have had: under the heading of its own position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
-    /// The position the read belongs to (a domain, `general`, `project`),
+    /// The position the read belongs to (a domain, `system`, `project`),
     /// whose heading it sits under.
     pub position: String,
     /// Its [`reference_line`] or [`domain_reference_line`].
@@ -161,7 +161,7 @@ impl Entry {
 /// What one position's selection renders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
-    /// The position's name: `general`, the domain, `project`.
+    /// The position's name: `system`, the domain, `project`.
     pub position: String,
     /// The traversal, in order: each required read before the entry
     /// requiring it, each once — a snippet in full, or, in a committed
@@ -385,10 +385,10 @@ mod tests {
 
     fn selection(listed: Vec<Listing>, triggered: Vec<Listing>) -> Selection {
         Selection {
-            position: "general".to_owned(),
+            position: "system".to_owned(),
             in_full: vec![Entry::InFull(InFull {
-                id: id("general/procedure/held"),
-                position: "general".to_owned(),
+                id: id("system/procedure/held"),
+                position: "system".to_owned(),
                 body: "# Held — Procedure\n\nDo the held thing.\n".to_owned(),
                 trigger: Some("Use when holding.".to_owned()),
             })],
@@ -402,8 +402,8 @@ mod tests {
     fn headed_form_heads_plain_listings_with_the_get_command() {
         let rendered = selection(
             vec![
-                listing("general/policy/first", None),
-                listing("general/policy/second", None),
+                listing("system/policy/first", None),
+                listing("system/policy/second", None),
             ],
             Vec::new(),
         )
@@ -415,13 +415,13 @@ mod tests {
     fn headed_form_keeps_listed_entries_under_listed_and_excludes_only_in_full_from_triggered() {
         let rendered = selection(
             vec![
-                listing("general/policy/plain", None),
-                listing("general/procedure/listed", Some("Use when listed.")),
+                listing("system/policy/plain", None),
+                listing("system/procedure/listed", Some("Use when listed.")),
             ],
             vec![
-                listing("general/procedure/held", Some("Use when holding.")),
-                listing("general/procedure/listed", Some("Use when listed.")),
-                listing("general/procedure/other", Some("Use when other.")),
+                listing("system/procedure/held", Some("Use when holding.")),
+                listing("system/procedure/listed", Some("Use when listed.")),
+                listing("system/procedure/other", Some("Use when other.")),
             ],
         )
         .render_headed();
@@ -432,13 +432,13 @@ mod tests {
     fn inline_form_renders_listed_as_plain_and_excludes_only_in_full_from_triggered() {
         let rendered = selection(
             vec![
-                listing("general/policy/plain", None),
-                listing("general/procedure/listed", Some("Use when listed.")),
+                listing("system/policy/plain", None),
+                listing("system/procedure/listed", Some("Use when listed.")),
             ],
             vec![
-                listing("general/procedure/held", Some("Use when holding.")),
-                listing("general/procedure/listed", Some("Use when listed.")),
-                listing("general/procedure/other", Some("Use when other.")),
+                listing("system/procedure/held", Some("Use when holding.")),
+                listing("system/procedure/listed", Some("Use when listed.")),
+                listing("system/procedure/other", Some("Use when other.")),
             ],
         )
         .render();
@@ -450,8 +450,8 @@ mod tests {
         let rendered = selection(
             Vec::new(),
             vec![
-                listing("general/procedure/held", Some("Use when holding.")),
-                listing("general/procedure/other", Some("Use when other.")),
+                listing("system/procedure/held", Some("Use when holding.")),
+                listing("system/procedure/other", Some("Use when other.")),
             ],
         )
         .render_headed();

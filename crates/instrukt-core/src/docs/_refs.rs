@@ -19,9 +19,13 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::_identity::{Placement, place, published_origin};
-use super::_position::{GENERAL, Position};
+use super::_position::{Position, SYSTEM};
 use super::_text;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
+
+/// The shared on-demand doctrine domain that sibling domains may reference
+/// alongside `system`.
+const GENERAL: &str = "general";
 
 /// What a well-formed reference names.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -29,7 +33,7 @@ use crate::ids::{DomainName, ProjectSlug, SnippetId};
 pub enum RefTarget {
     /// A snippet, by identity (published or local).
     Snippet(SnippetId),
-    /// A bare domain name (`general` included): that domain's `expanded`
+    /// A bare domain name (`system` included): that domain's `expanded`
     /// set, each with its closure.
     Domain(DomainName),
     /// A published domain's generated bundle, named by path.
@@ -252,9 +256,10 @@ pub(super) fn see_also(lines: &[_text::Line<'_>]) -> Vec<SeeAlso> {
 
 /// Whether a reference standing in `from` may name `target`. References
 /// run upward only, from a specific body toward the generic one
-/// (`general/policy/referencing-doc-snippets`): `general` names only
-/// `general`; a domain names only itself and `general`; the project names
-/// itself, `general` and any domain. `project` is the slug the validated
+/// (`general/policy/referencing-doc-snippets`): `system` names only
+/// `system`; `general` names only `general` and `system`; any other domain
+/// names only itself, `general` and `system`; the project names itself,
+/// `system` and any domain. `project` is the slug the validated
 /// repository declares, the only project its snippets name.
 pub(super) fn runs_upward(
     from: &Position,
@@ -274,8 +279,13 @@ pub(super) fn runs_upward(
         RefTarget::Domain(domain) | RefTarget::Bundle(domain) => domain.clone(),
     };
     match from {
-        Position::General => domain.as_str() == GENERAL,
-        Position::Domain(own) => domain.as_str() == GENERAL || domain == *own,
+        Position::System => domain.as_str() == SYSTEM,
+        Position::Domain(own) if own.as_str() == GENERAL => {
+            domain.as_str() == SYSTEM || domain.as_str() == GENERAL
+        }
+        Position::Domain(own) => {
+            domain.as_str() == SYSTEM || domain.as_str() == GENERAL || domain == *own
+        }
         Position::Project => true,
     }
 }
@@ -284,10 +294,15 @@ pub(super) fn runs_upward(
 /// states it after the reference.
 pub(super) fn upward_from(from: &Position) -> String {
     match from {
-        Position::General => format!("{GENERAL} references only {GENERAL}"),
-        Position::Domain(domain) => format!("{domain} references only {domain} and {GENERAL}"),
+        Position::System => format!("{SYSTEM} references only {SYSTEM}"),
+        Position::Domain(domain) if domain.as_str() == GENERAL => {
+            format!("{GENERAL} references only {GENERAL} and {SYSTEM}")
+        }
+        Position::Domain(domain) => {
+            format!("{domain} references only {domain}, {GENERAL} and {SYSTEM}")
+        }
         Position::Project => {
-            format!("project references only its own project, {GENERAL} and domains")
+            format!("project references only its own project, {SYSTEM} and domains")
         }
     }
 }
@@ -371,6 +386,10 @@ mod tests {
             snippet("sdlc/policy/x")
         );
         assert_eq!(
+            target("~/.instrukt/docs/system/policy/x.md"),
+            snippet("system/policy/x")
+        );
+        assert_eq!(
             target("~/.instrukt/docs/general/policy/x.md"),
             snippet("general/policy/x")
         );
@@ -396,7 +415,7 @@ mod tests {
             entry("project/demo/spec/a").target,
             snippet("project/demo/spec/a")
         );
-        for name in ["sdlc", "general"] {
+        for name in ["sdlc", "general", "system"] {
             assert_eq!(
                 entry(name).target,
                 Some(RefTarget::Domain(DomainName::parse(name).unwrap()))
@@ -423,17 +442,37 @@ mod tests {
     fn references_run_upward_only() {
         let project = ProjectSlug::parse("demo").unwrap();
         let acme = Position::of_domain(&DomainName::parse("acme").unwrap());
+        let general = Position::of_domain(&DomainName::parse("general").unwrap());
         let named = |from: &Position, raw: &str| {
             let target = entry(raw).target.unwrap();
             runs_upward(from, &target, Some(&project))
         };
-        let general = Position::General;
-        assert!(named(&general, "general/policy/x"));
-        assert!(named(&general, "general"));
+        let system = Position::System;
+        assert!(named(&system, "system/policy/x"));
+        assert!(named(&system, "system"));
+        for raw in [
+            "general/policy/x",
+            "general",
+            "acme/policy/x",
+            "acme",
+            "project/demo/spec/a",
+        ] {
+            assert!(!named(&system, raw), "system -> {raw}");
+        }
+        for raw in ["general/policy/x", "general", "system/policy/x", "system"] {
+            assert!(named(&general, raw), "general -> {raw}");
+        }
         for raw in ["acme/policy/x", "acme", "project/demo/spec/a"] {
             assert!(!named(&general, raw), "general -> {raw}");
         }
-        for raw in ["acme/policy/x", "acme", "general/policy/x", "general"] {
+        for raw in [
+            "acme/policy/x",
+            "acme",
+            "general/policy/x",
+            "general",
+            "system/policy/x",
+            "system",
+        ] {
             assert!(named(&acme, raw), "acme -> {raw}");
         }
         for raw in ["ops/policy/x", "ops", "project/demo/spec/a"] {
@@ -441,6 +480,7 @@ mod tests {
         }
         for raw in [
             "project/demo/spec/a",
+            "system/policy/x",
             "general/policy/x",
             "acme",
             "ops/policy/x",
@@ -451,6 +491,8 @@ mod tests {
         let manifest = RefTarget::LocalFile("docs/project/baseline.md".to_owned());
         assert!(runs_upward(&Position::Project, &manifest, Some(&project)));
         assert!(!runs_upward(&acme, &manifest, Some(&project)));
+        assert!(!runs_upward(&general, &manifest, Some(&project)));
+        assert!(!runs_upward(&system, &manifest, Some(&project)));
     }
 
     #[test]
