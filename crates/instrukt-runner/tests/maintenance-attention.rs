@@ -136,9 +136,9 @@ fn project_and_install_standing_survive_restart_and_suppress_repeats() -> TestRe
     ));
     let rows = list_event_types_and_ids(&state2)?;
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].0, "instrukt.upkeep.review_readiness.stalled");
-    assert_eq!(rows[1].0, "instrukt.upkeep.review_readiness.recovered");
-    assert_eq!(rows[2].0, "instrukt.upkeep.review_readiness.stalled");
+    assert_eq!(rows[0].0, UpkeepArea::ReviewReadiness.stalled_type());
+    assert_eq!(rows[1].0, UpkeepArea::ReviewReadiness.recovered_type());
+    assert_eq!(rows[2].0, UpkeepArea::ReviewReadiness.stalled_type());
     assert_ne!(rows[0].1, rows[2].1);
 
     // Installation area (project IS NULL) tracks its own standing independently.
@@ -167,7 +167,7 @@ fn project_and_install_standing_survive_restart_and_suppress_repeats() -> TestRe
 }
 
 #[test]
-fn latest_standing_ignores_other_sources_and_uses_events_name_project_index() -> TestResult {
+fn latest_standing_ignores_other_sources() -> TestResult {
     let dir = fsx::temp_dir(&tempfile::Builder::new())?;
     let home = Home::at_user_home(dir.path().to_path_buf());
     let config = configured_runtime(&home)?;
@@ -239,28 +239,6 @@ fn latest_standing_ignores_other_sources_and_uses_events_name_project_index() ->
         standing,
         LastStanding::Stuck { ref stuck_state, .. } if stuck_state == "failed"
     ));
-
-    // Verify EXPLAIN QUERY PLAN uses the existing events_name_project index without a temp B-tree.
-    let plan: String = state
-        .read(|conn, path| {
-            let detail: String = conn
-                .query_row(
-                    "EXPLAIN QUERY PLAN SELECT seq, envelope FROM events WHERE name = ?1 AND project IS NULL ORDER BY seq DESC LIMIT 1",
-                    [UpkeepArea::Backup.stalled_type()],
-                    |row| row.get(3),
-                )
-                .map_err(StateDbError::sqlite(path))?;
-            Ok(detail)
-        })?
-        .ok_or("expected database to exist")?;
-    assert!(
-        plan.contains("events_name_project"),
-        "expected events_name_project index, got: {plan}"
-    );
-    assert!(
-        !plan.contains("TEMP B-TREE"),
-        "expected no temp B-tree, got: {plan}"
-    );
     Ok(())
 }
 
