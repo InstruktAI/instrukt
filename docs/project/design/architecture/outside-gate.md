@@ -156,18 +156,34 @@ an App credential issuance, counts each of them, and a request sent outside
 any attempt counts the same.
 
 The host makes one call meter per process and hands it to its parts, as it
-makes the gate; nothing is a global. Each part attaches the meter at the
-hook its established client offers for every request
-(`sdlc/policy/substrate-anchoring`):
+makes the gate; nothing is a global. Each part attaches the meter where every
+request of its established client passes (`sdlc/policy/substrate-anchoring`).
+That is the client's own per-request hook where the client offers one without
+the part giving up the client's defaults, and otherwise the part's single
+send function that every request of that client goes through:
 
-- the clients `http` builds (`build_client`, `shared_no_redirect_client`) and
-  every caller of them count in the adapter that sends the request;
-- an `octocrab` client counts in a Tower layer it is built with
-  (`OctocrabBuilder::with_layer`);
-- an AWS SDK client counts in an interceptor registered on its configuration
-  (the SDK's `Intercept`, read after each attempt);
-- a long-lived connection (a WebSocket or a protocol stream) counts the
-  requests that open or renew it, not the messages it carries.
+- **The clients `http` builds** (`build_client`, `shared_no_redirect_client`):
+  counted in the part's function that sends each request.
+- **`octocrab`**, built with its default configuration over the shared client
+  (`Octocrab::builder()` … `build_with_reqwest`): counted in the part's send
+  functions. That builder offers no per-request layer; `with_layer` exists
+  only on a builder that drops octocrab's default configuration. The send
+  functions call octocrab's raw request methods (`_get`, `_post`, `_patch`,
+  `_put`) and read the `http::Response`, GraphQL included. A part whose send
+  uses octocrab's typed helpers moves to the raw methods, so the answer's
+  status and headers (`304`, `x-ratelimit-*`) reach the meter.
+- **`slack-morphism`**: counted in the part's `sdk_call`, which every Web API
+  method call passes through. One method call is one request.
+- **`rmcp`'s streamable HTTP transport**: counted in the part's
+  `StreamableHttpClient` implementation, which wraps the reqwest one. OAuth
+  calls are counted in the part's HTTP execution function.
+- **An AWS SDK client**: counted in an interceptor registered on its
+  configuration (the SDK's `Intercept`, read after each attempt).
+- **A long-lived connection** (a WebSocket or a protocol stream): the requests
+  that open or renew it are counted, not the messages it carries.
+
+A request a client makes inside one send without the part seeing it, such as
+a redirect the client follows, counts once with that send.
 
 A count is kept per hour of the host's clock for:
 

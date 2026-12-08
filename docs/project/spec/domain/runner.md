@@ -1741,13 +1741,26 @@ projects from the cluster stream on every computer, not only on the reacting
 one, and interprets those a GitHub-verified source relayed through the shared
 GitHub normalization. For each it notes the subject the document names, for
 the project's sources on this computer
-(`project/instrukt/spec/feature/runner/event-activation`), and acknowledges the
-fact; it reads nothing from GitHub and starts nothing. A source takes the
-notices of its subjects at its next round and reads each subject once.
+(`project/instrukt/spec/feature/runner/event-activation`). It reads nothing
+from GitHub and starts nothing. A source takes the notices of its subjects at
+its next round and reads each subject once. A notice is acknowledged once the
+read it caused has finished, or at once when it names no subject this
+computer's sources own. A notice whose read a round could not finish stays
+unacknowledged, and the stream delivers it again to a later round, whether
+that round runs in the long-lived service or in another tick.
+
+A subject the runner's own Git observation turns into a GitHub read is found
+new when Git shows it at a head other than the one its read heads record
+names. Those subjects are the integrate candidate, remote canonical main's
+head, each selected dependency-update branch, and each company
+knowledge-proposal branch. The record is written once the subject's read, or
+for a proposal its opening, has finished. A bounded tick therefore reads
+nothing again that an earlier tick already read.
 
 | Aspect | Declaration |
 | --- | --- |
-| Notices | Transient: held in the runner process until the round that reads their subjects. A notice lost to a restart is caught by the sweep the runner service runs when it starts. A bounded tick reads the stream before its sources, so its notices are read in the same tick. |
+| Notices | Transient: held in the runner process until the round that reads their subjects. Delivery stays in the stream until the read finishes, so an unfinished read is delivered again. A bounded tick reads the stream before its sources, so its notices are read in the same tick. |
+| Read heads | External bookkeeping: per project and Git-observed subject, the head the runner last finished reading GitHub for (or, for a knowledge proposal, opening), kept in `state/instrukt.db` and written in one short transaction after that read, off the network. Owner: the runner. Loss costs one conditional read per subject, and for a proposal one lookup before opening. Scope: one home. Bound: one row per subject Git observation currently finds; a row is removed when observation no longer finds its subject (candidate promoted or replaced, branch deleted, proposal merged or closed). |
 | Last sweep | External bookkeeping: the moment of this computer's last completed sweep, kept beside the last wake-up in `state/instrukt.db`, so a sweep runs once the cadence has passed since it, whichever invocation runs it. Loss costs one sweep. Scope: one home. |
 | Cadence | `runner.sweep`, global only (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 
