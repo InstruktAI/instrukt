@@ -44,7 +44,6 @@ pub(crate) const CAUSE_INVALID_HEADER: &str = "id_token has an invalid JWT heade
 pub(crate) const CAUSE_UNSUPPORTED_ALG: &str =
     "id_token uses an unsupported or unpinned signing algorithm";
 pub(crate) const CAUSE_JWKS_UNADMITTED: &str = "key set address is not admitted";
-pub(crate) const CAUSE_JWKS_FETCH: &str = "key set fetch failed";
 pub(crate) const CAUSE_JWKS_INVALID: &str = "key set response is not valid JWKS JSON";
 pub(crate) const CAUSE_NO_SIGNING_KEY: &str = "matching signing key not found in key set";
 pub(crate) const CAUSE_INVALID_JWK: &str = "unsupported signing key in key set";
@@ -188,10 +187,17 @@ pub(crate) fn parse_jwks(text: &str) -> Result<JwkSet, &'static str> {
     Ok(JwkSet { keys })
 }
 
-/// Fetch a fresh JWKS from `jwks_uri` over the admitted no-redirect HTTP client.
-pub(crate) async fn fetch_jwks(jwks_uri: &str) -> Result<JwkSet, &'static str> {
+/// Fetch a fresh JWKS from `jwks_uri` over the admitted no-redirect HTTP client,
+/// preserving the non-secret failure class (HTTP status, timeout, connect, body
+/// limit, client init, invalid JWKS) in both the returned cause and warning log.
+pub(crate) async fn fetch_jwks(jwks_uri: &str) -> Result<JwkSet, String> {
     if !instrukt_core::config::mcp_address_admitted(jwks_uri) {
-        return Err(CAUSE_JWKS_UNADMITTED);
+        tracing::warn!(
+            event = "mcp_jwks_fetch_failed",
+            class = "unadmitted_address",
+            "key set fetch failed"
+        );
+        return Err(CAUSE_JWKS_UNADMITTED.to_owned());
     }
     let http_client = _http::client(
         jwks_uri,
@@ -199,14 +205,41 @@ pub(crate) async fn fetch_jwks(jwks_uri: &str) -> Result<JwkSet, &'static str> {
         Duration::from_secs(20),
         false,
     )
-    .map_err(|_| CAUSE_JWKS_FETCH)?;
-    let (status, text) = _http::get_json_text(&http_client, jwks_uri, None)
+    .map_err(|_| {
+        tracing::warn!(
+            event = "mcp_jwks_fetch_failed",
+            class = "client_init",
+            "key set fetch failed"
+        );
+        "key set fetch failed (client initialization)".to_owned()
+    })?;
+    let (status, text) = _http::get_json_text_classified(&http_client, jwks_uri, None)
         .await
-        .map_err(|_| CAUSE_JWKS_FETCH)?;
+        .map_err(|err| {
+            tracing::warn!(
+                event = "mcp_jwks_fetch_failed",
+                class = err.class(),
+                "key set fetch failed"
+            );
+            format!("key set fetch failed ({})", err.detail())
+        })?;
     if status != 200 {
-        return Err(CAUSE_JWKS_FETCH);
+        tracing::warn!(
+            event = "mcp_jwks_fetch_failed",
+            class = "http_status",
+            status,
+            "key set fetch failed"
+        );
+        return Err(format!("key set endpoint returned HTTP {status}"));
     }
-    parse_jwks(&text)
+    parse_jwks(&text).map_err(|cause| {
+        tracing::warn!(
+            event = "mcp_jwks_fetch_failed",
+            class = "invalid_jwks",
+            "key set fetch failed"
+        );
+        cause.to_owned()
+    })
 }
 
 pub(crate) fn map_jwt_error(err: &jsonwebtoken::errors::Error) -> &'static str {
@@ -303,13 +336,14 @@ pub(crate) async fn verify_token_endpoint_id_token(
     client_id: &str,
     jwks_uri: &str,
     expected_nonce: Option<&str>,
-) -> Result<VerifiedIdToken, &'static str> {
-    let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER)?;
+) -> Result<VerifiedIdToken, String> {
+    let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER.to_owned())?;
     if !is_supported_asymmetric_alg(header.alg) {
-        return Err(CAUSE_UNSUPPORTED_ALG);
+        return Err(CAUSE_UNSUPPORTED_ALG.to_owned());
     }
     let jwks = fetch_jwks(jwks_uri).await?;
     verify_token_endpoint_with_jwks(id_token, issuer, client_id, None, expected_nonce, &jwks)
+        .map_err(str::to_owned)
 }
 
 /// Synchronous helper verifying a token-endpoint ID token against `jwks_uri`.
@@ -328,7 +362,6 @@ pub(crate) fn verify_token_endpoint_sync(
         verify_token_endpoint_id_token(id_token, issuer, client_id, jwks_uri, expected_nonce).await
     })
     .map_err(|e| e.to_string())?
-    .map_err(str::to_owned)
 }
 
 #[derive(Deserialize)]
@@ -470,13 +503,14 @@ pub(crate) async fn fetch_and_verify_signed_return(
     id_token: &str,
     jwks_uri: &str,
     expect: &SignedReturnExpectation<'_>,
-) -> Result<(VerifiedIdToken, JwkSet), &'static str> {
-    let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER)?;
+) -> Result<(VerifiedIdToken, JwkSet), String> {
+    let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER.to_owned())?;
     if !alg_permitted_by_pin(header.alg, expect.allowed_algorithms) {
-        return Err(CAUSE_UNSUPPORTED_ALG);
+        return Err(CAUSE_UNSUPPORTED_ALG.to_owned());
     }
     let jwks = fetch_jwks(jwks_uri).await?;
-    let verified = verify_signed_return_with_jwks(id_token, expect, &jwks)?;
+    let verified =
+        verify_signed_return_with_jwks(id_token, expect, &jwks).map_err(str::to_owned)?;
     Ok((verified, jwks))
 }
 
