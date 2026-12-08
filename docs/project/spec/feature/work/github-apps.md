@@ -499,12 +499,12 @@ Cost under `sdlc/policy/outside-call-cost`:
 
 A computer that holds no evidence for an eligible head recognises the verdict
 the reviewer bot published last for that commit via those same conditional
-`octocrab` reads, made when a GitHub change names the commit or a pull request
-at it and at the sweep. On rounds with no GitHub change and no sweep,
-recognition reuses the cached `request_validators` responses without issuing a
-GitHub request. In both cases, recognition returns recognised commits in memory
-for that pass so observation asks no review for them without persisting a
-separate local recognition mirror.
+`octocrab` reads, made at the sweep or when a GitHub change names the commit or
+a pull request at it. On a non-sweep round, for any eligible head that no GitHub
+change names, recognition reuses the cached `request_validators` responses
+without issuing a GitHub request. In both cases, recognition returns recognised
+commits in memory for that pass without persisting a separate local recognition
+mirror, and observation skips review for those commits.
 <!-- /planned-change:github-events-replace-minute-polling -->
 
 | Read | Counts when |

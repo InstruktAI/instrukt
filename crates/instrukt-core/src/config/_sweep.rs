@@ -11,16 +11,20 @@ use serde_yaml_ng::Value;
 
 use super::_error::FindingKind;
 use super::_schema::KeyFinding;
-use super::_thread_retention::{SpanRefusal, parse_whole_unit_span};
+use super::_thread_retention::{
+    SpanRefusal, UNREPRESENTABLE_SPAN_REASON, WHOLE_UNIT_SPAN_GRAMMAR, parse_whole_unit_span,
+};
 
 /// Global-only key naming the runner's safety-sweep cadence.
 pub const RUNNER_SWEEP_KEY: &str = "runner.sweep";
 
-/// Default `runner.sweep` text matching [`DEFAULT_SWEEP`].
-pub const DEFAULT_SWEEP_TEXT: &str = "30m";
-
 /// Default `runner.sweep` cadence when the global layer omits the key.
 pub const DEFAULT_SWEEP: Duration = Duration::from_secs(30 * 60);
+
+/// Default `runner.sweep` cadence rendered in configuration text.
+pub fn default_sweep_text() -> String {
+    format_duration(DEFAULT_SWEEP)
+}
 
 /// Minimum permitted `runner.sweep` cadence.
 pub const MIN_SWEEP: Duration = Duration::from_secs(60);
@@ -43,12 +47,12 @@ pub enum SweepRefusal {
 impl SweepRefusal {
     pub(super) fn reason(self) -> String {
         match self {
-            Self::Grammar => "expected a whole number from 1 followed by s, m, h, d or w".into(),
+            Self::Grammar => format!("expected {WHOLE_UNIT_SPAN_GRAMMAR}"),
             Self::TooShort => format!(
                 "runner.sweep must be at least {}",
                 format_duration(MIN_SWEEP)
             ),
-            Self::Unrepresentable => "expected a span instrukt can represent".into(),
+            Self::Unrepresentable => UNREPRESENTABLE_SPAN_REASON.into(),
         }
     }
 }
@@ -101,7 +105,7 @@ pub(super) fn json_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "string",
         "pattern": SWEEP_PATTERN,
-        "default": DEFAULT_SWEEP_TEXT,
+        "default": default_sweep_text(),
         "description": "Safety-sweep cadence for reading GitHub event sources when webhook deliveries are missed or no ingress is configured.",
     })
 }
@@ -151,13 +155,7 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].key, RUNNER_SWEEP_KEY);
         assert_eq!(findings[0].kind, FindingKind::InvalidValue);
-        assert_eq!(
-            findings[0].message,
-            format!(
-                "runner.sweep must be at least {}",
-                format_duration(MIN_SWEEP)
-            )
-        );
+        insta::assert_snapshot!(findings[0].message, @"runner.sweep must be at least 1m");
         Ok(())
     }
 
@@ -219,18 +217,22 @@ mod tests {
     fn global_schema_publishes_sweep_default_and_pattern() {
         let global_schema = layer_json_schema(LayerKind::Global);
         let sweep_schema = &global_schema["properties"]["runner"]["properties"]["sweep"];
-        assert_eq!(sweep_schema["default"], DEFAULT_SWEEP_TEXT);
+        assert_eq!(sweep_schema["default"], "30m");
         assert_eq!(sweep_schema["pattern"], SWEEP_PATTERN);
     }
 
     #[test]
-    fn project_and_editor_schemas_omit_runner_sweep() {
+    fn project_schema_omits_runner_sweep() {
         let project_schema = layer_json_schema(LayerKind::Project);
         assert!(
             project_schema["properties"]["runner"]["properties"]
                 .get("sweep")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn editor_schema_omits_runner_sweep() {
         let editor = editor_schema();
         assert!(
             editor["properties"]["runner"]["properties"]

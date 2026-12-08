@@ -822,7 +822,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             insert_at(
                 &mut root,
                 &["runner", "sweep"],
-                text(super::_sweep::DEFAULT_SWEEP_TEXT),
+                Value::String(super::_sweep::default_sweep_text()),
             );
             insert_at(
                 &mut root,
