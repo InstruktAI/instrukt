@@ -260,7 +260,7 @@ pub struct InstallArgs {
     /// Compare desired and actual infrastructure, and report pending upgrades, without changing packages, services or data; nonzero while anything is unmet or pending.
     #[arg(long)]
     check: bool,
-    /// Limit convergence to one scope's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
+    /// Limit convergence to one scope's dependencies (`conversations` converges the runner service and, on macOS, the local speech-to-text server). Full demand still protects shared resources and leaves the global home backup timer untouched.
     #[arg(long, value_parser = ["todos", "events", "history", "conversations"])]
     module: Option<String>,
     /// Render per-resource results and findings as JSON.
