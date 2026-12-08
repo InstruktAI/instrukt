@@ -1,0 +1,502 @@
+//! Isolated-store integration tests for maintenance-attention event-log
+//! standing lookup, restart survival, concurrent duplicate idempotency, and
+//! `runner.runtime` gating (`project/instrukt/spec/domain/runner`).
+
+use std::error::Error;
+
+use instrukt_core::config::{Configuration, GLOBAL_SCHEMA_VERSION};
+use instrukt_core::fsx;
+use instrukt_core::home::Home;
+use instrukt_core::ids::ProjectSlug;
+use instrukt_core::machine::machine_id;
+use instrukt_core::state_db::StateDbError;
+use instrukt_runner::event_log::{self, LastStanding};
+use instrukt_runner::events::{
+    EmissionContext, EventEnvelope, EventHomeOwner, EventRef, ReferenceKind,
+};
+use instrukt_runner::maintenance::{
+    AnnouncePolicy, BackupObstructionStanding, BackupStalled, CheckoutRefusal, CheckoutStalled,
+    EvalContext, ReviewReadinessStalled, UpkeepArea, UpkeepFact, UpkeepObservation, evaluate,
+    observe_checkout_sync_error,
+};
+use instrukt_runner::sources::{
+    MainObservation, SourceError, SyncRefusal, observe_main, synchronize_main,
+};
+use instrukt_runner::state::{RunnerState, StateError};
+use jiff::Timestamp;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+fn write_global_config(home: &Home, body: &str) -> TestResult {
+    fsx::create_dir_all(home.root())?;
+    fsx::write(home.global_config(), body)?;
+    Ok(())
+}
+
+fn configured_runtime(home: &Home) -> TestResult<Configuration> {
+    write_global_config(
+        home,
+        &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n"),
+    )?;
+    Ok(Configuration::load_global(home)?)
+}
+
+fn unconfigured_runtime(home: &Home) -> TestResult<Configuration> {
+    write_global_config(home, &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"))?;
+    Ok(Configuration::load_global(home)?)
+}
+
+fn count_events(state: &RunnerState) -> TestResult<usize> {
+    Ok(state
+        .read(|conn, path| {
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+                .map_err(StateDbError::sqlite(path))?;
+            Ok(count as usize)
+        })?
+        .unwrap_or(0))
+}
+
+fn list_event_types_and_ids(state: &RunnerState) -> TestResult<Vec<(String, String)>> {
+    Ok(state
+        .read(|conn, path| {
+            let mut stmt = conn
+                .prepare("SELECT name, id FROM events ORDER BY seq ASC")
+                .map_err(StateDbError::sqlite(path))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(StateDbError::sqlite(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StateDbError::sqlite(path))?;
+            Ok(rows)
+        })?
+        .unwrap_or_default())
+}
+
+#[test]
+fn project_and_install_standing_survive_restart_and_suppress_repeats() -> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let config = configured_runtime(&home)?;
+    let now: Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let slug = ProjectSlug::parse("acme")?;
+
+    let stuck_project = || {
+        UpkeepObservation::stuck(
+            "unmet-v1".into(),
+            UpkeepFact::ReviewReadinessStalled(ReviewReadinessStalled {
+                project: slug.clone(),
+                stuck_state: "unmet-v1".into(),
+                finding: "app not installed".into(),
+            }),
+        )
+    };
+
+    // First wake emits stalled.
+    let state1 = RunnerState::new(&home);
+    let cx1 = EvalContext::new(&home, &state1, &config, now, AnnouncePolicy::DeferToWake);
+    assert!(evaluate(
+        &cx1,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        stuck_project(),
+    ));
+
+    // Fresh RunnerState simulating runner restart sees same stuck_state and suppresses.
+    let state2 = RunnerState::new(&home);
+    let cx2 = EvalContext::new(&home, &state2, &config, now, AnnouncePolicy::DeferToWake);
+    assert!(!evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        stuck_project(),
+    ));
+    assert_eq!(count_events(&state2)?, 1);
+
+    // Clear emits recovered once, and a second clear emits nothing.
+    assert!(evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        UpkeepObservation::Clear,
+    ));
+    assert!(!evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        UpkeepObservation::Clear,
+    ));
+
+    // Recurrence emits a new stalled event with a distinct occurrence ID.
+    assert!(evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        stuck_project(),
+    ));
+    let rows = list_event_types_and_ids(&state2)?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].0, UpkeepArea::ReviewReadiness.stalled_type());
+    assert_eq!(rows[1].0, UpkeepArea::ReviewReadiness.recovered_type());
+    assert_eq!(rows[2].0, UpkeepArea::ReviewReadiness.stalled_type());
+    assert_ne!(rows[0].1, rows[2].1);
+
+    // Installation area (project IS NULL) tracks its own standing independently.
+    let stuck_backup = || {
+        UpkeepObservation::stuck(
+            "stale".into(),
+            UpkeepFact::BackupStalled(BackupStalled {
+                stuck_state: "stale".into(),
+                standing: BackupObstructionStanding::Stale,
+                stale: true,
+                last_success: Some(now),
+                failure: None,
+            }),
+        )
+    };
+    assert!(evaluate(&cx2, UpkeepArea::Backup, None, stuck_backup()));
+    assert!(!evaluate(&cx2, UpkeepArea::Backup, None, stuck_backup()));
+    assert!(evaluate(
+        &cx2,
+        UpkeepArea::Backup,
+        None,
+        UpkeepObservation::Clear,
+    ));
+    assert_eq!(count_events(&state2)?, 5);
+    Ok(())
+}
+
+#[test]
+fn latest_standing_ignores_other_sources() -> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let config = configured_runtime(&home)?;
+    let now: Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let state = RunnerState::new(&home);
+    let local_id = machine_id(&home)?.to_string();
+    let cx = EvalContext::new(&home, &state, &config, now, AnnouncePolicy::DeferToWake);
+
+    // Emit local backup stalled first.
+    assert!(evaluate(
+        &cx,
+        UpkeepArea::Backup,
+        None,
+        UpkeepObservation::stuck(
+            "failed".into(),
+            UpkeepFact::BackupStalled(BackupStalled {
+                stuck_state: "failed".into(),
+                standing: BackupObstructionStanding::Failed,
+                stale: false,
+                last_success: None,
+                failure: Some("bucket error".into()),
+            }),
+        ),
+    ));
+
+    // Materialize a newer backup.recovered row from a different computer.
+    let remote_ctx = EmissionContext {
+        source: "other-computer".into(),
+        time: now,
+        project_owner: EventHomeOwner::None,
+        caller_session: None,
+    };
+    let remote_fact = UpkeepFact::InstallRecovered {
+        area: UpkeepArea::Backup,
+        payload: instrukt_runner::maintenance::InstallUpkeepRecovered {
+            stuck_state: "failed".into(),
+        },
+    };
+    let remote_env: EventEnvelope =
+        remote_fact.envelope(&remote_ctx, "remote-recovery-id".into())?;
+    let encoded = remote_env.encode()?;
+    let db_path = home.state_db_file();
+    state.write::<_, StateError>(|tx| {
+        tx.execute(
+            "INSERT INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state)
+             VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?1, ?2, NULL, '{}', ?3, ?1, ?4, 'local', 'confirmed')",
+            instrukt_core::state_db::rusqlite::params![
+                remote_env.id,
+                remote_env.event_type,
+                encoded,
+                now.to_string()
+            ],
+        )
+        .map_err(StateDbError::sqlite(&db_path))?;
+        Ok(())
+    })?;
+
+    // Local computer's standing must still see its own Stuck fact by stepping past the remote row.
+    let expected_subject = EventRef::new(ReferenceKind::Install, &format!("{local_id}/instrukt"))?;
+    let standing = event_log::latest_upkeep_standing(
+        &state,
+        UpkeepArea::Backup.stalled_type(),
+        UpkeepArea::Backup.recovered_type(),
+        None,
+        &local_id,
+        &expected_subject,
+    )?;
+    assert!(matches!(
+        standing,
+        LastStanding::Stuck { ref stuck_state, .. } if stuck_state == "failed"
+    ));
+    Ok(())
+}
+
+#[test]
+fn concurrent_duplicate_transition_inserts_once_and_unconfigured_runtime_appends_nothing()
+-> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let unconfigured = unconfigured_runtime(&home)?;
+    let now: Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let slug = ProjectSlug::parse("acme")?;
+    let state = RunnerState::new(&home);
+
+    let obs = || {
+        UpkeepObservation::stuck(
+            "unmet".into(),
+            UpkeepFact::ReviewReadinessStalled(ReviewReadinessStalled {
+                project: slug.clone(),
+                stuck_state: "unmet".into(),
+                finding: "missing app".into(),
+            }),
+        )
+    };
+
+    // Unconfigured runner.runtime appends nothing and creates no events.
+    let cx_unconfigured = EvalContext::new(
+        &home,
+        &state,
+        &unconfigured,
+        now,
+        AnnouncePolicy::DeferToWake,
+    );
+    assert!(!evaluate(
+        &cx_unconfigured,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        obs(),
+    ));
+    assert_eq!(count_events(&state)?, 0);
+
+    // Unreadable runner.runtime (invalid type) fails closed and appends nothing.
+    write_global_config(
+        &home,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime:\n    nested: true\n"
+        ),
+    )?;
+    let invalid_runtime = Configuration::load_global(&home)?;
+    let cx_invalid = EvalContext::new(
+        &home,
+        &state,
+        &invalid_runtime,
+        now,
+        AnnouncePolicy::DeferToWake,
+    );
+    assert!(!evaluate(
+        &cx_invalid,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        obs(),
+    ));
+    assert_eq!(count_events(&state)?, 0);
+
+    // Concurrent writers racing on the same initial observation produce one row.
+    let configured = configured_runtime(&home)?;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            let barrier = std::sync::Arc::clone(&barrier);
+            let home = home.clone();
+            let state = state.clone();
+            let configured = configured.clone();
+            let slug = slug.clone();
+            scope.spawn(move || {
+                barrier.wait();
+                let cx =
+                    EvalContext::new(&home, &state, &configured, now, AnnouncePolicy::DeferToWake);
+                evaluate(
+                    &cx,
+                    UpkeepArea::ReviewReadiness,
+                    Some(&slug),
+                    UpkeepObservation::stuck(
+                        "unmet".into(),
+                        UpkeepFact::ReviewReadinessStalled(ReviewReadinessStalled {
+                            project: slug.clone(),
+                            stuck_state: "unmet".into(),
+                            finding: "missing app".into(),
+                        }),
+                    ),
+                );
+            });
+        }
+    });
+    let db_log = event_log::DbEventLog::new(state.clone(), now);
+    assert_eq!(db_log.unconfirmed()?.len(), 1);
+    assert_eq!(count_events(&state)?, 1);
+    Ok(())
+}
+
+fn git_cmd(root: &std::path::Path, args: &[&str]) -> TestResult<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("{args:?}: {output:?}").into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+fn observe_stalled_checkout(
+    slug: &ProjectSlug,
+    local: &std::path::Path,
+) -> TestResult<CheckoutStalled> {
+    let observed = observe_main(local)?;
+    let error = synchronize_main(local, &observed)
+        .err()
+        .ok_or("expected canonical sync refusal")?;
+    let obs = observe_checkout_sync_error(slug, local, &observed, &error)
+        .ok_or("expected checkout stuck observation")?;
+    match obs {
+        UpkeepObservation::Stuck { fact, .. } => match *fact {
+            UpkeepFact::CheckoutStalled(stalled) => Ok(stalled),
+            other => Err(format!("expected CheckoutStalled, got {other:?}").into()),
+        },
+        UpkeepObservation::Clear => Err("expected Stuck observation".into()),
+    }
+}
+
+#[test]
+fn checkout_observation_distinguishes_superseded_unique_absent_and_untracked() -> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    let slug = ProjectSlug::parse("demo")?;
+    git_cmd(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    git_cmd(root, &["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    fsx::write(local.join("config.yaml"), "version: 1\n")?;
+    fsx::write(local.join("obsolete.txt"), "bye\n")?;
+    git_cmd(&local, &["add", "config.yaml", "obsolete.txt"])?;
+    git_cmd(&local, &["commit", "-m", "initial"])?;
+    git_cmd(&local, &["push", "origin", "main"])?;
+
+    git_cmd(root, &["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    fsx::write(upstream.join("config.yaml"), "version: 2\n")?;
+    git_cmd(&upstream, &["rm", "obsolete.txt"])?;
+    git_cmd(&upstream, &["add", "config.yaml"])?;
+    git_cmd(
+        &upstream,
+        &["commit", "-m", "bump config and drop obsolete"],
+    )?;
+    git_cmd(&upstream, &["push", "origin", "main"])?;
+
+    // 1. Local edit matches origin/main byte-for-byte -> remote_holds_changes == Some(true).
+    fsx::write(local.join("config.yaml"), "version: 2\n")?;
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.refusal, CheckoutRefusal::LocalChanges);
+    assert_eq!(stalled.remote_holds_changes, Some(true));
+    assert_eq!(stalled.failure, None);
+
+    // 2. Also delete obsolete.txt locally (absent on both) -> still Some(true).
+    fsx::remove_file(local.join("obsolete.txt"))?;
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.remote_holds_changes, Some(true));
+
+    // 3. Unique local edit differing from origin/main -> Some(false).
+    fsx::write(local.join("config.yaml"), "version: 99\n")?;
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.remote_holds_changes, Some(false));
+
+    // 4. Restore superseded config.yaml, add untracked file not on origin/main -> Some(false).
+    fsx::write(local.join("config.yaml"), "version: 2\n")?;
+    fsx::write(local.join("scratch.txt"), "human notes\n")?;
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.remote_holds_changes, Some(false));
+    Ok(())
+}
+
+#[test]
+fn checkout_diverged_observation_reports_unique_commits_and_marks_failed_inspection() -> TestResult
+{
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    let slug = ProjectSlug::parse("demo")?;
+    git_cmd(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    git_cmd(root, &["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    fsx::write(local.join("file.txt"), "base\n")?;
+    git_cmd(&local, &["add", "file.txt"])?;
+    git_cmd(&local, &["commit", "-m", "base"])?;
+    git_cmd(&local, &["push", "origin", "main"])?;
+
+    // Local makes a commit whose exact patch will also land on origin/main.
+    fsx::write(local.join("file.txt"), "shared change\n")?;
+    git_cmd(&local, &["add", "file.txt"])?;
+    git_cmd(&local, &["commit", "-m", "local copy of change"])?;
+
+    // Upstream lands the same patch with a different commit message/SHA.
+    git_cmd(root, &["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    fsx::write(upstream.join("file.txt"), "shared change\n")?;
+    git_cmd(&upstream, &["add", "file.txt"])?;
+    git_cmd(&upstream, &["commit", "-m", "upstream PR merge"])?;
+    git_cmd(&upstream, &["push", "origin", "main"])?;
+
+    // Verified diverged observation with no unique patch reports empty unique_commits and no failure.
+    let verified_empty = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(verified_empty.refusal, CheckoutRefusal::Diverged);
+    assert!(verified_empty.unique_commits.is_empty());
+    assert_eq!(verified_empty.failure, None);
+
+    // Failed inspection (missing remote_main) records diagnostic failure and distinct stuck_state.
+    let failed_obs = observe_checkout_sync_error(
+        &slug,
+        &local,
+        &MainObservation {
+            remote_main: None,
+            candidate: None,
+        },
+        &SourceError::Sync {
+            dir: local.display().to_string(),
+            refusal: SyncRefusal::Diverged,
+        },
+    )
+    .ok_or("expected checkout observation on failed inspection")?;
+    let UpkeepObservation::Stuck { fact, .. } = failed_obs else {
+        return Err("expected Stuck observation".into());
+    };
+    let UpkeepFact::CheckoutStalled(failed) = *fact else {
+        return Err("expected CheckoutStalled".into());
+    };
+    assert!(failed.failure.is_some());
+    assert_ne!(failed.stuck_state, verified_empty.stuck_state);
+
+    // Add a genuinely unique local commit -> reported in unique_commits.
+    fsx::write(local.join("unique.txt"), "only local\n")?;
+    git_cmd(&local, &["add", "unique.txt"])?;
+    git_cmd(&local, &["commit", "-m", "unique local work"])?;
+    let local_unique = git_cmd(&local, &["rev-parse", "HEAD"])?;
+    let with_unique = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(with_unique.unique_commits, vec![local_unique]);
+    assert_eq!(with_unique.failure, None);
+    Ok(())
+}

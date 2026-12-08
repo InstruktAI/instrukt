@@ -96,6 +96,8 @@ mod layered_configuration;
 mod living_workspaces;
 #[path = "cases/logging.rs"]
 mod logging;
+#[path = "cases/maintenance-attention.rs"]
+mod maintenance_attention;
 #[path = "cases/mcp-access.rs"]
 mod mcp_access;
 #[path = "cases/message-attachments.rs"]

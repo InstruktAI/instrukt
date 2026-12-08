@@ -740,8 +740,11 @@ its own reviewed one-off worktree; main is integrator-only while `modules.todos`
 is enabled in an adopted project. Before dispatch
 each tick, the runner fetches canonical remote main and fast-forwards a clean
 canonical checkout when it lags. Post-merge publication and blueprint
-maintenance run on each computer; dirty or diverged checkouts are reported and
-preserved. No integrator-owned local sync or main-ahead event is needed. New
+maintenance run on each computer; dirty, misplaced or diverged checkouts are
+preserved untouched, and persistent upkeep obstructions wake their standing
+owner once per stuck state through
+`project/instrukt/spec/feature/runner/maintenance-attention`. No routine
+integrator local sync or main-ahead event is needed. New
 phase branches use freshly fetched origin/main. Session ending remains the
 runtime's responsibility. A step is done when the record carries its artifact
 and stamp, never when a session's reply says so. Whatever needs the human is a

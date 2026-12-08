@@ -327,3 +327,110 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
         @"self-update:failed:converge:0.1.1"
     );
 }
+
+#[test]
+fn poll_failure_clears_on_answered_poll_while_preserving_notified_episode() {
+    let active = instrukt_core::BUILD_VERSION;
+    let make_failed = |stage: UpdateFailureStage| SelfUpdateState {
+        last_outcome: Some(UpdateOutcome::Failed),
+        failure_stage: Some(stage),
+        last_error: Some("earlier error".into()),
+        notified_failure_episode: Some(format!("{}:{active}", stage.as_str())),
+        ..SelfUpdateState::default()
+    };
+
+    let mut poll_up = make_failed(UpdateFailureStage::Poll);
+    settle_failure_after_poll(&mut poll_up, &PollAction::UpToDate);
+    assert_eq!(poll_up.last_outcome, Some(UpdateOutcome::Ok));
+    assert_eq!(poll_up.failure_stage, None);
+    assert_eq!(poll_up.last_error, None);
+    assert_eq!(
+        poll_up.notified_failure_episode.as_deref(),
+        Some(format!("poll:{active}").as_str())
+    );
+
+    let dummy_install = PollAction::Install(Box::new(InstallTarget {
+        channel: ReleaseChannel::Stable,
+        expected_release: "9.9.9".into(),
+        tag: "v9.9.9".into(),
+        checksums_url: String::new(),
+        preloaded_checksums: None,
+        archive_url: None,
+        archive_name: None,
+        expected_sha256: None,
+        asset_updated_at: None,
+        response_etag: None,
+        assets: Vec::new(),
+    }));
+    let mut poll_offer = make_failed(UpdateFailureStage::Poll);
+    settle_failure_after_poll(&mut poll_offer, &dummy_install);
+    assert_eq!(poll_offer.last_outcome, Some(UpdateOutcome::Ok));
+    assert_eq!(poll_offer.failure_stage, None);
+    assert_eq!(
+        poll_offer.notified_failure_episode.as_deref(),
+        Some(format!("poll:{active}").as_str())
+    );
+}
+
+#[test]
+fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_clear_on_poll() {
+    let active = instrukt_core::BUILD_VERSION;
+    let make_failed = |stage: UpdateFailureStage| SelfUpdateState {
+        last_outcome: Some(UpdateOutcome::Failed),
+        failure_stage: Some(stage),
+        last_error: Some("earlier error".into()),
+        notified_failure_episode: Some(format!("{}:{active}", stage.as_str())),
+        ..SelfUpdateState::default()
+    };
+
+    let mut install_up = make_failed(UpdateFailureStage::Install);
+    settle_failure_after_poll(&mut install_up, &PollAction::UpToDate);
+    assert_eq!(install_up.last_outcome, Some(UpdateOutcome::Ok));
+    assert_eq!(install_up.failure_stage, None);
+    assert_eq!(
+        install_up.notified_failure_episode.as_deref(),
+        Some(format!("install:{active}").as_str())
+    );
+
+    let dummy_install = PollAction::Install(Box::new(InstallTarget {
+        channel: ReleaseChannel::Stable,
+        expected_release: "9.9.9".into(),
+        tag: "v9.9.9".into(),
+        checksums_url: String::new(),
+        preloaded_checksums: None,
+        archive_url: None,
+        archive_name: None,
+        expected_sha256: None,
+        asset_updated_at: None,
+        response_etag: None,
+        assets: Vec::new(),
+    }));
+    let mut install_offer = make_failed(UpdateFailureStage::Install);
+    settle_failure_after_poll(&mut install_offer, &dummy_install);
+    assert_eq!(install_offer.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(
+        install_offer.failure_stage,
+        Some(UpdateFailureStage::Install)
+    );
+
+    let mut converge = make_failed(UpdateFailureStage::Converge);
+    settle_failure_after_poll(&mut converge, &PollAction::UpToDate);
+    assert_eq!(converge.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(converge.failure_stage, Some(UpdateFailureStage::Converge));
+
+    let mut assessment = make_failed(UpdateFailureStage::Assessment);
+    settle_failure_after_poll(&mut assessment, &PollAction::UpToDate);
+    assert_eq!(assessment.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(
+        assessment.failure_stage,
+        Some(UpdateFailureStage::Assessment)
+    );
+
+    let mut poll_unavail = make_failed(UpdateFailureStage::Poll);
+    settle_failure_after_poll(
+        &mut poll_unavail,
+        &PollAction::TemporaryUnavailable("503".into()),
+    );
+    assert_eq!(poll_unavail.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(poll_unavail.failure_stage, Some(UpdateFailureStage::Poll));
+}

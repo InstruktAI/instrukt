@@ -133,7 +133,7 @@ pub fn poll_channel(
         }
     };
 
-    match _poll::poll_releases(channel, &api_url, state, now, gate) {
+    let action = match _poll::poll_releases(channel, &api_url, state, now, gate) {
         _poll::PollResult::NotDue => PollAction::NotDue,
         _poll::PollResult::NotModified { next_poll_at } => {
             record_poll_scope(state, channel, &api_url);
@@ -311,7 +311,35 @@ pub fn poll_channel(
                 }
             }
         }
+    };
+    settle_failure_after_poll(state, &action);
+    action
+}
+
+/// Ends a recorded failure only when the stage it names proceeds again,
+/// leaving `notified_failure_episode` intact (`runner` domain, *A recorded
+/// failure stands only while it holds*).
+fn settle_failure_after_poll(state: &mut SelfUpdateState, action: &PollAction) {
+    if state.last_outcome != Some(UpdateOutcome::Failed) {
+        return;
     }
+    let clears = match action {
+        PollAction::UpToDate => matches!(
+            state.failure_stage,
+            Some(UpdateFailureStage::Poll | UpdateFailureStage::Install)
+        ),
+        PollAction::Install(_) => state.failure_stage == Some(UpdateFailureStage::Poll),
+        PollAction::NotDue | PollAction::TemporaryUnavailable(_) | PollAction::Failed(_) => false,
+    };
+    if clears {
+        end_recorded_failure(state);
+    }
+}
+
+fn end_recorded_failure(state: &mut SelfUpdateState) {
+    state.last_outcome = Some(UpdateOutcome::Ok);
+    state.failure_stage = None;
+    state.last_error = None;
 }
 
 fn record_poll_scope(state: &mut SelfUpdateState, channel: ReleaseChannel, api_url: &str) {
@@ -656,6 +684,23 @@ fn execute_pass_on_target(
 
     let initial_state = state.clone();
     let active_release = instrukt_core::BUILD_VERSION;
+    if state.next_poll_at.is_none_or(|due| now >= due)
+        && state.last_outcome == Some(UpdateOutcome::Failed)
+        && matches!(
+            state.failure_stage,
+            Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
+        )
+        && _install::assess_installed_binary(target_binary, home, active_release).is_ok()
+    {
+        end_recorded_failure(&mut state);
+        state.assessment = Some(UpdateAssessment::Healthy);
+        state.assessed_release = Some(active_release.to_owned());
+        state.last_assessed_at = Some(now);
+        tracing::info!(
+            event = "self_update_reassessment_healthy",
+            active = %active_release,
+        );
+    }
     let action = poll_channel(home, config, env, &mut state, active_release, now, gate);
     match action {
         PollAction::NotDue => {
