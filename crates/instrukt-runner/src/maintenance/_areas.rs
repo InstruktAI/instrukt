@@ -5,8 +5,12 @@
 
 use instrukt_core::config::Module;
 use instrukt_core::git;
+use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::interfaces::ReviewReadiness;
+use instrukt_core::interfaces::{
+    BackupStanding, BackupStandingError, HomeBackupStanding as _, ReviewReadiness,
+    SelfUpdateStanding as _, UpdateStanding, UpdateStandingError, UpdateStandingStatus,
+};
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::repository::{
     GenerationOutcome, Hook, HookRunRecord, SyncOutcome, hooks_status,
@@ -17,9 +21,10 @@ use crate::self_update::_state::redact_error;
 use crate::sources::CANONICAL_REMOTE;
 
 use super::{
-    EvalContext, GraphHandoffStalled, ProposalBlockedItem, ProposalsStalled, PublicationOutcome,
-    PublicationStalled, ReclamationOwedItem, ReclamationStalled, ReviewReadinessStalled,
-    UpkeepArea, UpkeepFact, UpkeepObservation, evaluate, stuck_state_digest,
+    BackupObstructionStanding, BackupStalled, EvalContext, GraphHandoffStalled,
+    ProposalBlockedItem, ProposalsStalled, PublicationOutcome, PublicationStalled,
+    ReclamationOwedItem, ReclamationStalled, ReviewReadinessStalled, SelfUpdateStage,
+    SelfUpdateStalled, UpkeepArea, UpkeepFact, UpkeepObservation, evaluate, stuck_state_digest,
 };
 
 /// Observes `publication` and `graph_handoff` upkeep for one considered project
@@ -318,6 +323,134 @@ pub fn observe_review_readiness(
 ) {
     if let Some(obs) = classify_review_readiness(project, readiness) {
         evaluate(cx, UpkeepArea::ReviewReadiness, Some(project), obs);
+    }
+}
+
+/// Pure classifier for the installation `backup` upkeep area. Unconfigured,
+/// never-run, and unreadable global-config states stay unobserved; unreadable
+/// backup bookkeeping (`home.backup_state_file()`) counts as stuck
+/// (`standing: bookkeeping_unreadable`). `stuck_state` depends on `standing`
+/// only, excluding free-text `failure`.
+pub fn classify_backup(
+    home: &Home,
+    result: Result<BackupStanding, BackupStandingError>,
+) -> Option<UpkeepObservation> {
+    match result {
+        Ok(BackupStanding::Unconfigured | BackupStanding::NeverRun { .. }) => None,
+        Ok(BackupStanding::Ok { .. }) => Some(UpkeepObservation::Clear),
+        Ok(BackupStanding::Stale { last_success, .. }) => {
+            let standing = BackupObstructionStanding::Stale;
+            let stuck_state = stuck_state_digest(&[standing.as_str()]);
+            Some(UpkeepObservation::stuck(
+                stuck_state.clone(),
+                UpkeepFact::BackupStalled(BackupStalled {
+                    stuck_state,
+                    standing,
+                    stale: true,
+                    last_success: Some(last_success.at),
+                    failure: None,
+                }),
+            ))
+        }
+        Ok(BackupStanding::Failed {
+            stale,
+            last_success,
+            last_error,
+            ..
+        }) => {
+            let standing = BackupObstructionStanding::Failed;
+            let stuck_state = stuck_state_digest(&[standing.as_str()]);
+            Some(UpkeepObservation::stuck(
+                stuck_state.clone(),
+                UpkeepFact::BackupStalled(BackupStalled {
+                    stuck_state,
+                    standing,
+                    stale,
+                    last_success: last_success.map(|s| s.at),
+                    failure: Some(redact_error(&last_error)),
+                }),
+            ))
+        }
+        Err(err) if err.path == home.backup_state_file() => {
+            let standing = BackupObstructionStanding::BookkeepingUnreadable;
+            let stuck_state = stuck_state_digest(&[standing.as_str()]);
+            Some(UpkeepObservation::stuck(
+                stuck_state.clone(),
+                UpkeepFact::BackupStalled(BackupStalled {
+                    stuck_state,
+                    standing,
+                    stale: false,
+                    last_success: None,
+                    failure: Some(redact_error(&err.reason)),
+                }),
+            ))
+        }
+        Err(err) => {
+            tracing::warn!(
+                event = "maintenance_backup_config_unreadable",
+                path = %err.path.display(),
+                reason = %err.reason
+            );
+            None
+        }
+    }
+}
+
+/// Pure classifier for the installation `self_update` upkeep area.
+/// `Failed` with `Some(stage)` is stuck with `stuck_state = (stage, active_release)`;
+/// `Failed` without a stage, `Pending`, `NeverChecked`, and `Err` stay unobserved;
+/// `Ok` and `Held` clear.
+pub fn classify_self_update(
+    result: Result<UpdateStanding, UpdateStandingError>,
+) -> Option<UpkeepObservation> {
+    let Ok(standing) = result else {
+        return None;
+    };
+    match standing.standing {
+        UpdateStandingStatus::Failed => {
+            let Some(stage) = standing.failure_stage else {
+                tracing::warn!(
+                    event = "maintenance_self_update_missing_stage",
+                    active_release = %standing.active_release
+                );
+                return None;
+            };
+            let stage = SelfUpdateStage::from(stage);
+            let stuck_state = stuck_state_digest(&[stage.as_str(), &standing.active_release]);
+            let failure = redact_error(
+                standing
+                    .last_error
+                    .as_deref()
+                    .unwrap_or("self-update failed"),
+            );
+            Some(UpkeepObservation::stuck(
+                stuck_state.clone(),
+                UpkeepFact::SelfUpdateStalled(SelfUpdateStalled {
+                    stuck_state,
+                    stage,
+                    active_release: standing.active_release,
+                    failure,
+                }),
+            ))
+        }
+        UpdateStandingStatus::Ok | UpdateStandingStatus::Held => Some(UpkeepObservation::Clear),
+        UpdateStandingStatus::Pending | UpdateStandingStatus::NeverChecked => None,
+    }
+}
+
+/// Observes both installation upkeep areas (`backup` and `self_update`) on
+/// each wake, including checkout-free platform hosts with zero projects.
+pub fn observe_installation(cx: &EvalContext<'_>) {
+    if !cx.runtime_active {
+        return;
+    }
+    let backup = crate::backup::Standing.standing(cx.home, cx.now);
+    if let Some(obs) = classify_backup(cx.home, backup) {
+        evaluate(cx, UpkeepArea::Backup, None, obs);
+    }
+    let self_update = crate::self_update::Standing.standing(cx.home);
+    if let Some(obs) = classify_self_update(self_update) {
+        evaluate(cx, UpkeepArea::SelfUpdate, None, obs);
     }
 }
 
@@ -626,5 +759,194 @@ mod tests {
             panic!("expected review_readiness stuck");
         };
         assert_eq!(r1, r2);
+    }
+
+    #[test]
+    fn backup_and_self_update_classifiers_cover_all_standings_and_error_paths() {
+        use instrukt_core::config::ReleaseChannel;
+        use instrukt_core::interfaces::{BackupSuccess, UpdateAssessment, UpdateFailureStage};
+        use jiff::Timestamp;
+
+        let home = Home::at_user_home(PathBuf::from("/tmp/fake-home"));
+        let now: Timestamp = "2026-12-08T10:00:00Z".parse().unwrap();
+        let success = BackupSuccess {
+            at: now,
+            generation: "gen-1".into(),
+        };
+
+        assert_eq!(
+            classify_backup(&home, Ok(BackupStanding::Unconfigured)),
+            None
+        );
+        assert_eq!(
+            classify_backup(&home, Ok(BackupStanding::NeverRun { admitted: true })),
+            None
+        );
+        assert_eq!(
+            classify_backup(
+                &home,
+                Ok(BackupStanding::Ok {
+                    admitted: true,
+                    last_attempt_at: now,
+                    last_success: success.clone(),
+                })
+            ),
+            Some(UpkeepObservation::Clear)
+        );
+        let Some(UpkeepObservation::Stuck {
+            fact: stale_fact, ..
+        }) = classify_backup(
+            &home,
+            Ok(BackupStanding::Stale {
+                admitted: true,
+                last_attempt_at: now,
+                last_success: success.clone(),
+            }),
+        )
+        else {
+            panic!("expected backup stale stuck");
+        };
+        assert!(matches!(
+            *stale_fact,
+            UpkeepFact::BackupStalled(BackupStalled {
+                standing: BackupObstructionStanding::Stale,
+                stale: true,
+                ..
+            })
+        ));
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: f1, ..
+        }) = classify_backup(
+            &home,
+            Ok(BackupStanding::Failed {
+                admitted: true,
+                stale: false,
+                last_attempt_at: now,
+                last_success: Some(success),
+                last_error: "err one".into(),
+            }),
+        )
+        else {
+            panic!("expected backup failed stuck");
+        };
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: f2, ..
+        }) = classify_backup(
+            &home,
+            Ok(BackupStanding::Failed {
+                admitted: true,
+                stale: true,
+                last_attempt_at: now,
+                last_success: None,
+                last_error: "err two".into(),
+            }),
+        )
+        else {
+            panic!("expected backup failed stuck");
+        };
+        assert_eq!(f1, f2);
+        let Some(UpkeepObservation::Stuck {
+            fact: book_fact, ..
+        }) = classify_backup(
+            &home,
+            Err(BackupStandingError {
+                path: home.backup_state_file(),
+                reason: "invalid json".into(),
+            }),
+        )
+        else {
+            panic!("expected bookkeeping_unreadable stuck");
+        };
+        assert!(matches!(
+            *book_fact,
+            UpkeepFact::BackupStalled(BackupStalled {
+                standing: BackupObstructionStanding::BookkeepingUnreadable,
+                ..
+            })
+        ));
+        assert_eq!(
+            classify_backup(
+                &home,
+                Err(BackupStandingError {
+                    path: home.global_config(),
+                    reason: "bad yaml".into(),
+                })
+            ),
+            None
+        );
+
+        let make_update =
+            |standing: UpdateStandingStatus, stage: Option<UpdateFailureStage>, release: &str| {
+                UpdateStanding {
+                    channel: ReleaseChannel::Stable,
+                    active_release: release.into(),
+                    standing,
+                    assessment: UpdateAssessment::NotAssessed,
+                    held_release: None,
+                    last_checked_at: None,
+                    last_attempt_at: None,
+                    last_success_at: None,
+                    last_assessed_at: None,
+                    assessed_release: None,
+                    failure_stage: stage,
+                    last_error: Some("failure detail".into()),
+                }
+            };
+        assert_eq!(
+            classify_self_update(Ok(make_update(
+                UpdateStandingStatus::NeverChecked,
+                None,
+                "0.1.0"
+            ))),
+            None
+        );
+        assert_eq!(
+            classify_self_update(Ok(make_update(
+                UpdateStandingStatus::Pending,
+                None,
+                "0.1.0"
+            ))),
+            None
+        );
+        assert_eq!(
+            classify_self_update(Ok(make_update(UpdateStandingStatus::Failed, None, "0.1.0"))),
+            None
+        );
+        assert_eq!(
+            classify_self_update(Err(UpdateStandingError {
+                path: home.global_config(),
+                reason: "unreadable".into(),
+            })),
+            None
+        );
+        assert_eq!(
+            classify_self_update(Ok(make_update(UpdateStandingStatus::Ok, None, "0.1.0"))),
+            Some(UpkeepObservation::Clear)
+        );
+        assert_eq!(
+            classify_self_update(Ok(make_update(UpdateStandingStatus::Held, None, "0.1.0"))),
+            Some(UpkeepObservation::Clear)
+        );
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: u1, ..
+        }) = classify_self_update(Ok(make_update(
+            UpdateStandingStatus::Failed,
+            Some(UpdateFailureStage::Converge),
+            "0.1.0",
+        )))
+        else {
+            panic!("expected self_update stuck");
+        };
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: u2, ..
+        }) = classify_self_update(Ok(make_update(
+            UpdateStandingStatus::Failed,
+            Some(UpdateFailureStage::Converge),
+            "0.2.0",
+        )))
+        else {
+            panic!("expected self_update stuck");
+        };
+        assert_ne!(u1, u2);
     }
 }
