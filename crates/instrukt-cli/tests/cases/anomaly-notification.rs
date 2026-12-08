@@ -348,16 +348,26 @@ fn unattended_anomalies_deliver_through_company_slack_connector() {
         1,
         "expected exactly one DM alert, got: {messages:?}"
     );
-    assert_eq!(messages[0]["channel"], "D_OPERATOR");
-    assert_eq!(messages[0]["metadata"]["event_type"], "instrukt_private");
-    let dm_text = messages[0]["text"].as_str().unwrap();
     let native_id = project.rt.native_id("s1");
-    insta::assert_snapshot!(dm_text.replace(&native_id, "[SESSION]"), @"
-    Instrukt anomaly alert
-    Ref: t3:[SESSION]
-    Link: https://example.test/threads/[SESSION]
-    ");
+    insta::assert_json_snapshot!(snapshot_dm(&messages[0], &native_id), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt anomaly alert\nRef: t3:[SESSION]\nLink: https://example.test/threads/[SESSION]"
+    }
+    "#);
     assert_eq!(slack.conversations_open_calls(), 0);
+}
+
+fn snapshot_dm(message: &serde_json::Value, session_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "channel": message["channel"],
+        "metadata": message["metadata"],
+        "text": message["text"].as_str().unwrap().replace(session_id, "[SESSION]"),
+    })
 }
 
 struct StandingAlertEnv {
@@ -429,7 +439,7 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
     let env = StandingAlertEnv::start();
     let cwd = env.computer.project.path();
 
-    // (a) Bound standing session (focused role `installation-inspector` with `operator-alert:own`)
+    // (a) Bound standing session (standing role `installation-inspector` with `operator-alert:own`)
     // emits an explicit operator alert delivered via retained `operator-alert` consumer.
     let first = env
         .computer
@@ -464,15 +474,16 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
 
     let messages = env.slack.stored_messages();
     assert_eq!(messages.len(), 1, "expected 1 Slack DM, got: {messages:?}");
-    assert_eq!(messages[0]["channel"], "D_OPERATOR");
-    assert_eq!(messages[0]["metadata"]["event_type"], "instrukt_private");
-    let text = messages[0]["text"].as_str().unwrap();
-    insta::assert_snapshot!(text.replace(&env.session_id, "[SESSION]"), @"
-    Instrukt operator attention needed (installation-inspector · platform)
-    Host binary upgrade required
-    Ref: t3:[SESSION]
-    Link: https://example.test/threads/[SESSION]
-    ");
+    insta::assert_json_snapshot!(snapshot_dm(&messages[0], &env.session_id), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt operator attention needed (installation-inspector · platform)\nHost binary upgrade required\nRef: t3:[SESSION]\nLink: https://example.test/threads/[SESSION]"
+    }
+    "#);
 
     // (b) Repeating the same `(session, episode)` deduplicates with zero duplicate Slack posts.
     let repeat = env
@@ -575,15 +586,16 @@ fn standing_session_waiting_for_input_alerts_once_and_suppresses_after_explicit_
         1,
         "expected exactly one automatic wait alert across two ticks, got: {messages:?}"
     );
-    assert_eq!(messages[0]["channel"], "D_OPERATOR");
-    assert_eq!(messages[0]["metadata"]["event_type"], "instrukt_private");
-    let wait_text = messages[0]["text"].as_str().unwrap();
-    insta::assert_snapshot!(wait_text.replace(&env.session_id, "[SESSION]"), @"
-    Instrukt operator attention needed (installation-inspector · platform)
-    Standing session is waiting for operator input.
-    Ref: t3:[SESSION]
-    Link: https://example.test/threads/[SESSION]
-    ");
+    insta::assert_json_snapshot!(snapshot_dm(&messages[0], &env.session_id), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt operator attention needed (installation-inspector · platform)\nStanding session is waiting for operator input.\nRef: t3:[SESSION]\nLink: https://example.test/threads/[SESSION]"
+    }
+    "#);
 
     // (b) Move to a fresh run, alert explicitly first, then enter `needs-input` on that same run:
     // the explicit alert delivers once and the safety net suppresses any duplicate for that run.
