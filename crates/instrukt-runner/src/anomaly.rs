@@ -233,18 +233,26 @@ mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
-    use instrukt_core::config::{Admitted, AgentSelection, ConnectorNotify, GLOBAL_SCHEMA_VERSION};
+    use instrukt_core::config::{
+        Admitted, AgentSelection, Configuration, ConnectorNotify, Env, GLOBAL_SCHEMA_VERSION,
+    };
     use instrukt_core::fsx;
-    use instrukt_core::ids::ProjectSlug;
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::{ProjectSlug, SessionRef};
     use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
     use instrukt_runtime::{
         Conversation, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-        ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, Thread,
+        ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation,
+        SendEvidence, Thread,
     };
+    use jiff::Timestamp;
 
-    use super::*;
+    use super::{
+        DeliveryOutcome, OperatorAlert, best_effort_thread_link, deliver, format_connector_message,
+        shell_operands,
+    };
     use crate::interfaces::{
-        CompanyError, CompanyStart, CompanySupervision, ConversationConsumerContext,
+        CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
         ProposalSource, ProposalStoreCondition, UnestablishedProposal,
     };
 

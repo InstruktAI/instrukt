@@ -98,16 +98,19 @@ fn react(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    use instrukt_core::config::{Admitted, ConnectorNotify, GLOBAL_SCHEMA_VERSION};
+    use instrukt_core::config::{Admitted, ConnectorNotify, Env, GLOBAL_SCHEMA_VERSION};
     use instrukt_core::fsx;
+    use instrukt_core::home::Home;
     use instrukt_core::ids::{RoleName, SessionRef};
+    use jiff::Timestamp;
+    use serde_json::{Value, json};
 
-    use super::*;
-    use crate::events::{EmissionContext, EventHomeOwner};
+    use super::{OPERATOR_ALERT_CONSUMER, OperatorAlertDelivery, consumer};
+    use crate::events::{EmissionContext, EventEnvelope, EventHomeOwner, OperatorAttentionNeeded};
     use crate::interfaces::{
-        CompanyError, CompanyStart, CompanySupervision, ConversationConsumerContext,
+        CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
         ProposalSource, ProposalStoreCondition, UnestablishedProposal,
     };
 
