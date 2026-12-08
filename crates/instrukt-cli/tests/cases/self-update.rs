@@ -583,3 +583,107 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
     );
     Ok(())
 }
+
+/// Focused integration check: while a `converge` failure stands, each due pass
+/// re-runs the read-only binary assessment across `UpToDate` polls without
+/// repeating `runner.notify` or clearing `notified_failure_episode`, and clears
+/// the failure only once assessment returns healthy.
+#[test]
+fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_healthy() -> Result<()>
+{
+    let mut env = TestEnv::new();
+    let fake = FakeGitHub::start();
+    let notify_log = env.path("notify.log");
+    let notify_script = env.path("notify.sh");
+    std::fs::write(
+        &notify_script,
+        format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", notify_log.display()),
+    )?;
+    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o755))?;
+
+    let target_bin = configure_machine(
+        &mut env,
+        &fake,
+        ReleaseChannel::Stable,
+        Some(&notify_script),
+    )?;
+    let active = instrukt_core::BUILD_VERSION;
+    let healthy_flag = env.path("healthy");
+    std::fs::write(
+        &target_bin,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"${{1:-}}\" = \"--version\" ]; then\n\
+               printf 'instrukt {active}\\n'\n\
+               exit 0\n\
+             fi\n\
+             if [ \"${{1:-}}\" = \"install\" ] && [ \"${{2:-}}\" = \"--check\" ]; then\n\
+               if [ -f \"{flag}\" ]; then\n\
+                 exit 0\n\
+               fi\n\
+               printf 'service unhealthy\\n' >&2\n\
+               exit 1\n\
+             fi\n\
+             exit 1\n",
+            flag = healthy_flag.display()
+        ),
+    )?;
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+
+    let state_dir = env.instrukt_home().join("state");
+    std::fs::create_dir_all(&state_dir)?;
+    let state_file = state_dir.join("self-update.json");
+    std::fs::write(
+        &state_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "last_outcome": "failed",
+            "failure_stage": "converge",
+            "last_error": "earlier convergence error",
+            "notified_failure_episode": format!("converge:{active}"),
+            "assessment": "unhealthy"
+        })
+        .to_string(),
+    )?;
+
+    // First due pass: install --check fails -> stays failed/converge across UpToDate, zero new notify.
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    let after_unhealthy = status_json(&env)?;
+    assert_eq!(
+        after_unhealthy["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert_eq!(
+        after_unhealthy["self_update"]["failure_stage"],
+        UpdateFailureStage::Converge.as_str()
+    );
+    assert!(
+        !notify_log.exists(),
+        "unhealthy re-assessment must not re-notify"
+    );
+
+    // Operator repairs installation -> healthy flag appears -> next due pass clears failure.
+    std::fs::write(&healthy_flag, "ok")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
+    env.run(env.home(), ["tick"]).success();
+
+    let after_healthy = status_json(&env)?;
+    assert_eq!(
+        after_healthy["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert!(after_healthy["self_update"]["failure_stage"].is_null());
+    assert_eq!(
+        after_healthy["self_update"]["assessment"],
+        UpdateAssessment::Healthy.as_str()
+    );
+    assert_eq!(after_healthy["self_update"]["assessed_release"], active);
+
+    let persisted: SelfUpdateState = serde_json::from_slice(&std::fs::read(&state_file)?)?;
+    assert_eq!(
+        persisted.notified_failure_episode.as_deref(),
+        Some(format!("converge:{active}").as_str())
+    );
+    Ok(())
+}
