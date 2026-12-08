@@ -136,7 +136,7 @@ fn query(args: QueryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         computers: args.computers,
         home_scope,
     };
-    let result = eval::query_local(
+    let result = eval::query_covering(
         &ctx.home,
         &env,
         &work,
@@ -159,6 +159,7 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             "an evaluation report reads a project's work record; run this inside its git repository"
         );
     };
+    let home_scope = resolve_home_eval_scope(ctx)?;
     let work = Work::new(
         ctx.home.clone(),
         crate::wiring::environment(ctx)?,
@@ -173,6 +174,7 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         computers: &args.computers,
         since: args.since,
         now: ctx.clock.now(),
+        home_scope,
     })?;
     let out = match args.out {
         Some(path) if path.is_absolute() => path,

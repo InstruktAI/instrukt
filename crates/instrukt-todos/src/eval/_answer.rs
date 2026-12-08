@@ -1,10 +1,13 @@
 //! What a computer answers to an evaluation request
 //! (`project/instrukt/spec/feature/work/eval-report`, "Computers in a
-//! report"): per project, its outcomes per eval set and model across all of
-//! its stamps under that set, each todo, review and findings report counted
-//! once per set, with only the earliest and latest stamp time of each row,
-//! the commits it records setting each set, and the limitations it found.
-//! No stamp, artifact or conversation leaves the computer.
+//! report", and `project/instrukt/spec/feature/work/eval-query`, "Computers
+//! and companies"): per operator project, its outcomes and aggregate behavior
+//! counts per eval set and model across stamps and operator-project activity,
+//! with only the earliest and latest stamp or activity time of each row, the
+//! commits it records setting each set, optional aggregate lens counts, and
+//! the limitations it found. No stamp, artifact, conversation, individual
+//! governed or runtime activity entry, session list, workspace list, or
+//! company evidence leaves the computer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +19,16 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::_query::{
+    LocalBehaviorSlice, SessionMeta, compute_local_behavior, governed_row_model, index_sessions,
+};
+use super::_query_types::{
+    ActivityActionCount, ActivityScopeGroup, BehaviorCounts, DocReadCount, HomeEvalScope, Lens,
+    QueryFilter, QueryScope, RefusalGroupRow,
+};
 use super::_read::{Limitation, Reading, read};
 use super::{ChangePoints, Model, Tally, change_points, model_of, tally};
+use crate::activity::ActivitySnapshot;
 use crate::evidence::StampRecord;
 use crate::work::{Clock, TodoRecord, Work};
 
@@ -30,6 +41,38 @@ pub struct Request {
     pub format: u32,
     /// The start of the requested range.
     pub since: Option<Timestamp>,
+    /// Optional lens for `eval query` fleet requests; omitted by `eval report`
+    /// and older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<Lens>,
+    /// Optional doctrine window filter (eval fingerprint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// Optional operator project filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectSlug>,
+    /// Optional model filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Aggregate snippet read counts for one doctrine window on an answering computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetDocWindowCounts {
+    pub fingerprint: Option<String>,
+    pub reads: Vec<DocReadCount>,
+}
+
+/// Aggregate-only lens counts carried on `Answer` for `eval query` fleet requests.
+/// Never carries individual entries, session lists, workspace lists, or company rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetLensCounts {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<ActivityScopeGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doc_reads: Vec<FleetDocWindowCounts>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<RefusalGroupRow>,
 }
 
 /// A computer's answer.
@@ -38,8 +81,11 @@ pub struct Answer {
     pub format: u32,
     /// What limits this computer's whole answer.
     pub limitations: Vec<String>,
-    /// Every project this computer knows, in its reading order.
+    /// Every operator project this computer knows, in its reading order.
     pub projects: Vec<ProjectAnswer>,
+    /// Optional aggregate lens counts for `eval query` requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_counts: Option<FleetLensCounts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,10 +95,11 @@ pub struct ProjectAnswer {
     pub sets: Vec<SetAnswer>,
 }
 
-/// One eval set's outcomes in a project, across all of its stamps.
+/// One eval set's outcomes and behavior counts in a project, across stamps and
+/// operator-project activity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetAnswer {
-    /// `None` for stamps that copied no eval fingerprint.
+    /// `None` for evidence that copied no eval fingerprint.
     pub fingerprint: Option<String>,
     /// Every timed change point this computer records for the set.
     pub changed_by: Vec<(ProjectSlug, CommitSha)>,
@@ -62,13 +109,18 @@ pub struct SetAnswer {
     pub models: Vec<ModelAnswer>,
 }
 
-/// One model's outcomes within a set, with its earliest and latest stamp.
+/// One model's outcomes and behavior counts within a set, with its earliest
+/// and latest stamp or activity time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelAnswer {
     pub model: Model,
     pub first: Timestamp,
     pub last: Timestamp,
     pub tally: Tally,
+    /// Aggregate behavior counts; `None` on older peers or when this computer's
+    /// activity store was unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<BehaviorCounts>,
 }
 
 /// Which wording an answer's limitations take: local for this computer's
@@ -89,12 +141,13 @@ pub fn answer(request: &Value, reading: &Reading, wording: Wording) -> Answer {
             format: ANSWER_FORMAT,
             limitations: vec![Words { wording }.computer(&Limitation::UnknownRequestFormat)],
             projects: Vec::new(),
+            lens_counts: None,
         },
     }
 }
 
 /// What a computer answers to `request`, of the known format, from what it
-/// read.
+/// read. Company-scoped and global activity never enters `Answer`.
 pub fn answer_known(request: &Request, reading: &Reading, wording: Wording) -> Answer {
     let mut words = Words { wording };
     let mut limitations = Vec::new();
@@ -117,69 +170,256 @@ pub fn answer_known(request: &Request, reading: &Reading, wording: Wording) -> A
             count: changes.untimed,
         }));
     }
-    let projects = reading
-        .projects
-        .iter()
-        .map(|read| {
-            let mut sets: BTreeMap<Option<&str>, Vec<(&TodoRecord, &StampRecord)>> =
-                BTreeMap::new();
-            for record in &read.records {
-                for stamp in &record.stamps {
-                    if request.since.is_none_or(|since| stamp.at >= since) {
-                        sets.entry(stamp.eval_fingerprint.as_deref())
-                            .or_default()
-                            .push((record, stamp));
-                    }
+
+    let filter = QueryFilter {
+        since: request.since,
+        window: request.window.clone(),
+        project: request.project.clone(),
+        company: None,
+        model: request.model.clone(),
+        computers: Vec::new(),
+        home_scope: HomeEvalScope::Operator,
+    };
+
+    let (activity_readable, sessions, behavior_by_project) = match &reading.activity {
+        Ok(snap) => {
+            let sessions = index_sessions(snap);
+            let slices = compute_local_behavior(
+                snap,
+                &sessions,
+                reading.runtime_activity_supported,
+                request.since,
+                Some(&filter),
+            );
+            let mut by_project: BTreeMap<
+                ProjectSlug,
+                BTreeMap<Option<String>, BTreeMap<Model, LocalBehaviorSlice>>,
+            > = BTreeMap::new();
+            for ((scope, fp, model), slice) in slices {
+                // Strictly operator projects only — company and global evidence
+                // never leave the computer.
+                if let QueryScope::Project(slug) = scope {
+                    by_project
+                        .entry(slug)
+                        .or_default()
+                        .entry(fp)
+                        .or_default()
+                        .insert(model, slice);
                 }
             }
-            ProjectAnswer {
-                project: read.project.clone(),
-                limitations: read
-                    .limitations
-                    .iter()
-                    .map(|limitation| words.project(&read.project, limitation))
-                    .collect(),
-                sets: sets
-                    .into_iter()
-                    .map(|(fingerprint, stamps)| set(fingerprint, &stamps, &changes))
-                    .collect(),
+            (true, Some(sessions), by_project)
+        }
+        Err(error) => {
+            limitations.push(words.computer(&Limitation::ActivityUnreadable {
+                error: error.clone(),
+            }));
+            (false, None, BTreeMap::new())
+        }
+    };
+
+    // Union operator projects from `reading.projects` (preserving reading order)
+    // and activity-only operator projects (sorted by slug).
+    let mut seen_projects: BTreeSet<ProjectSlug> = BTreeSet::new();
+    let mut projects = Vec::new();
+    for read in &reading.projects {
+        if request
+            .project
+            .as_ref()
+            .is_some_and(|wanted| wanted != &read.project)
+        {
+            continue;
+        }
+        seen_projects.insert(read.project.clone());
+        let mut stamp_sets: BTreeMap<Option<String>, Vec<(&TodoRecord, &StampRecord)>> =
+            BTreeMap::new();
+        for record in &read.records {
+            for stamp in &record.stamps {
+                if request.since.is_some_and(|since| stamp.at < since) {
+                    continue;
+                }
+                if !filter.allows_window(stamp.eval_fingerprint.as_deref()) {
+                    continue;
+                }
+                if !filter.allows_model(&model_of(stamp)) {
+                    continue;
+                }
+                stamp_sets
+                    .entry(stamp.eval_fingerprint.clone())
+                    .or_default()
+                    .push((record, stamp));
             }
-        })
-        .collect();
+        }
+        let proj_behavior = behavior_by_project.get(&read.project);
+        let sets = project_sets(
+            &stamp_sets,
+            proj_behavior,
+            &changes,
+            activity_readable,
+            reading.runtime_activity_supported,
+        );
+        projects.push(ProjectAnswer {
+            project: read.project.clone(),
+            limitations: read
+                .limitations
+                .iter()
+                .map(|limitation| words.project(&read.project, limitation))
+                .collect(),
+            sets,
+        });
+    }
+
+    let empty_stamps: BTreeMap<Option<String>, Vec<(&TodoRecord, &StampRecord)>> = BTreeMap::new();
+    for (slug, proj_behavior) in &behavior_by_project {
+        if seen_projects.contains(slug) {
+            continue;
+        }
+        if request
+            .project
+            .as_ref()
+            .is_some_and(|wanted| wanted != slug)
+        {
+            continue;
+        }
+        let sets = project_sets(
+            &empty_stamps,
+            Some(proj_behavior),
+            &changes,
+            activity_readable,
+            reading.runtime_activity_supported,
+        );
+        projects.push(ProjectAnswer {
+            project: slug.clone(),
+            limitations: Vec::new(),
+            sets,
+        });
+    }
+
+    let lens_counts = match (request.lens, &reading.activity, sessions.as_ref()) {
+        (Some(lens), Ok(snap), Some(sessions)) => {
+            build_fleet_lens_counts(lens, snap, sessions, &filter)
+        }
+        _ => None,
+    };
+
+    let has_evidence = projects.iter().any(|p| !p.sets.is_empty());
+    if !reading.runtime_activity_supported
+        && (has_evidence || matches!(request.lens, Some(Lens::Summary | Lens::Bypasses)))
+    {
+        limitations.push(words.computer(&Limitation::RuntimeActivityUnavailable));
+    }
+
     Answer {
         format: ANSWER_FORMAT,
         limitations,
         projects,
+        lens_counts,
     }
 }
 
-/// One eval set's answer from all of its stamps in a project.
+fn project_sets(
+    stamp_sets: &BTreeMap<Option<String>, Vec<(&TodoRecord, &StampRecord)>>,
+    proj_behavior: Option<&BTreeMap<Option<String>, BTreeMap<Model, LocalBehaviorSlice>>>,
+    changes: &ChangePoints,
+    activity_readable: bool,
+    runtime_supported: bool,
+) -> Vec<SetAnswer> {
+    let mut fingerprints: BTreeSet<Option<String>> = BTreeSet::new();
+    fingerprints.extend(stamp_sets.keys().cloned());
+    if let Some(beh) = proj_behavior {
+        fingerprints.extend(beh.keys().cloned());
+    }
+    fingerprints
+        .into_iter()
+        .filter_map(|fp| {
+            let stamps = stamp_sets.get(&fp).map(Vec::as_slice).unwrap_or(&[]);
+            let behavior = proj_behavior.and_then(|m| m.get(&fp));
+            set(
+                fp.as_deref(),
+                stamps,
+                behavior,
+                changes,
+                activity_readable,
+                runtime_supported,
+            )
+        })
+        .collect()
+}
+
+/// One eval set's answer from all of its stamps and operator-project behavior
+/// slices in a project.
 fn set(
     fingerprint: Option<&str>,
     stamps: &[(&TodoRecord, &StampRecord)],
+    behavior_slices: Option<&BTreeMap<Model, LocalBehaviorSlice>>,
     changes: &ChangePoints,
-) -> SetAnswer {
-    let mut by_model: BTreeMap<Model, Vec<(&TodoRecord, &StampRecord)>> = BTreeMap::new();
+    activity_readable: bool,
+    runtime_supported: bool,
+) -> Option<SetAnswer> {
+    let mut stamps_by_model: BTreeMap<Model, Vec<(&TodoRecord, &StampRecord)>> = BTreeMap::new();
     for (record, stamp) in stamps {
-        by_model
+        stamps_by_model
             .entry(model_of(stamp))
             .or_default()
             .push((record, stamp));
     }
-    let models = by_model
+
+    let mut all_models: BTreeSet<Model> = BTreeSet::new();
+    all_models.extend(stamps_by_model.keys().cloned());
+    if let Some(slices) = behavior_slices {
+        all_models.extend(slices.keys().cloned());
+    }
+
+    let models: Vec<ModelAnswer> = all_models
         .into_iter()
-        .filter_map(|(model, stamps)| {
-            let first = stamps.iter().map(|(_, stamp)| stamp.at).min()?;
-            let last = stamps.iter().map(|(_, stamp)| stamp.at).max()?;
+        .filter_map(|model| {
+            let model_stamps = stamps_by_model.get(&model);
+            let slice = behavior_slices.and_then(|m| m.get(&model));
+            let mut first: Option<Timestamp> = None;
+            let mut last: Option<Timestamp> = None;
+            let row_tally = if let Some(list) = model_stamps {
+                for (_, s) in list {
+                    first = Some(first.map_or(s.at, |cur| cur.min(s.at)));
+                    last = Some(last.map_or(s.at, |cur| cur.max(s.at)));
+                }
+                tally(list)
+            } else {
+                Tally::default()
+            };
+            let behavior = if activity_readable {
+                if let Some(s) = slice {
+                    if let Some(f) = s.first {
+                        first = Some(first.map_or(f, |cur| cur.min(f)));
+                    }
+                    if let Some(l) = s.last {
+                        last = Some(last.map_or(l, |cur| cur.max(l)));
+                    }
+                    Some(s.counts.clone())
+                } else {
+                    Some(BehaviorCounts {
+                        runtime_sessions: runtime_supported.then_some(0),
+                        ungoverned_first_sessions: runtime_supported.then_some(0),
+                        ..BehaviorCounts::default()
+                    })
+                }
+            } else {
+                None
+            };
+            let (first, last) = (first?, last?);
             Some(ModelAnswer {
                 model,
                 first,
                 last,
-                tally: tally(&stamps),
+                tally: row_tally,
+                behavior,
             })
         })
         .collect();
-    SetAnswer {
+
+    if models.is_empty() {
+        return None;
+    }
+
+    Some(SetAnswer {
         fingerprint: fingerprint.map(str::to_owned),
         changed_by: fingerprint
             .and_then(|f| changes.by_fingerprint.get(f))
@@ -192,6 +432,186 @@ fn set(
             .unwrap_or_default(),
         order_unknown: fingerprint.is_some_and(|f| changes.untimed_fingerprints.contains(f)),
         models,
+    })
+}
+
+/// Computes aggregate-only lens counts strictly from operator-project entries.
+/// Company-scoped and global entries are excluded so they never leave the computer.
+fn build_fleet_lens_counts(
+    lens: Lens,
+    snap: &ActivitySnapshot,
+    sessions: &BTreeMap<String, SessionMeta>,
+    filter: &QueryFilter,
+) -> Option<FleetLensCounts> {
+    match lens {
+        Lens::Activity => {
+            let mut grouped: BTreeMap<QueryScope, BTreeMap<String, (usize, usize, usize)>> =
+                BTreeMap::new();
+            for row in &snap.governed_actions {
+                if filter.since.is_some_and(|s| row.occurred_at < s) {
+                    continue;
+                }
+                let scope = QueryScope::from_entry(&row.scope);
+                if !matches!(scope, QueryScope::Project(_)) {
+                    continue;
+                }
+                let model = governed_row_model(row, sessions);
+                if !filter.allows_scope(&scope)
+                    || !filter.allows_window(row.eval_fingerprint.as_deref())
+                    || !filter.allows_model(&model)
+                {
+                    continue;
+                }
+                let counts = grouped
+                    .entry(scope)
+                    .or_default()
+                    .entry(row.action.clone())
+                    .or_default();
+                match row.outcome.as_str() {
+                    "completed" => counts.0 += 1,
+                    "refused" => counts.1 += 1,
+                    "failed" => counts.2 += 1,
+                    _ => {}
+                }
+            }
+            let activity = grouped
+                .into_iter()
+                .map(|(scope, actions)| ActivityScopeGroup {
+                    scope,
+                    counts: actions
+                        .into_iter()
+                        .map(
+                            |(action, (completed, refused, failed))| ActivityActionCount {
+                                action,
+                                completed,
+                                refused,
+                                failed,
+                                total: completed + refused + failed,
+                            },
+                        )
+                        .collect(),
+                })
+                .collect();
+            Some(FleetLensCounts {
+                activity,
+                ..FleetLensCounts::default()
+            })
+        }
+        Lens::Docs => {
+            let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> =
+                BTreeMap::new();
+            for row in &snap.governed_actions {
+                if row.action != "docs.get" || row.outcome != "completed" {
+                    continue;
+                }
+                if filter.since.is_some_and(|s| row.occurred_at < s) {
+                    continue;
+                }
+                let scope = QueryScope::from_entry(&row.scope);
+                if !matches!(scope, QueryScope::Project(_)) {
+                    continue;
+                }
+                let model = governed_row_model(row, sessions);
+                if !filter.allows_scope(&scope)
+                    || !filter.allows_window(row.eval_fingerprint.as_deref())
+                    || !filter.allows_model(&model)
+                {
+                    continue;
+                }
+                let Some(subject) = row.subject.as_deref() else {
+                    continue;
+                };
+                let window_entry = reads_by_window
+                    .entry(row.eval_fingerprint.clone())
+                    .or_default();
+                for part in subject.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    *window_entry.entry(part.to_owned()).or_insert(0) += 1;
+                }
+            }
+            let doc_reads = reads_by_window
+                .into_iter()
+                .map(|(fingerprint, counts)| {
+                    let mut reads: Vec<DocReadCount> = counts
+                        .into_iter()
+                        .map(|(snippet, reads)| DocReadCount { snippet, reads })
+                        .collect();
+                    reads.sort_by(|a, b| {
+                        b.reads
+                            .cmp(&a.reads)
+                            .then_with(|| a.snippet.cmp(&b.snippet))
+                    });
+                    FleetDocWindowCounts { fingerprint, reads }
+                })
+                .collect();
+            Some(FleetLensCounts {
+                doc_reads,
+                ..FleetLensCounts::default()
+            })
+        }
+        Lens::Refusals => {
+            #[derive(PartialEq, Eq, PartialOrd, Ord)]
+            struct RefusalKey {
+                scope: QueryScope,
+                action: String,
+                role: Option<String>,
+                eval_fingerprint: Option<String>,
+                outcome: String,
+                code: Option<String>,
+            }
+            let mut counts: BTreeMap<RefusalKey, usize> = BTreeMap::new();
+            for row in &snap.governed_actions {
+                if !matches!(row.outcome.as_str(), "refused" | "failed") {
+                    continue;
+                }
+                if filter.since.is_some_and(|s| row.occurred_at < s) {
+                    continue;
+                }
+                let scope = QueryScope::from_entry(&row.scope);
+                if !matches!(scope, QueryScope::Project(_)) {
+                    continue;
+                }
+                let model = governed_row_model(row, sessions);
+                if !filter.allows_scope(&scope)
+                    || !filter.allows_window(row.eval_fingerprint.as_deref())
+                    || !filter.allows_model(&model)
+                {
+                    continue;
+                }
+                let role = row.role.clone().or_else(|| {
+                    row.session_id
+                        .as_deref()
+                        .and_then(|sid| sessions.get(sid))
+                        .and_then(|meta| meta.role.clone())
+                });
+                *counts
+                    .entry(RefusalKey {
+                        scope,
+                        action: row.action.clone(),
+                        role,
+                        eval_fingerprint: row.eval_fingerprint.clone(),
+                        outcome: row.outcome.clone(),
+                        code: row.code.clone(),
+                    })
+                    .or_insert(0) += 1;
+            }
+            let refusals = counts
+                .into_iter()
+                .map(|(key, count)| RefusalGroupRow {
+                    scope: key.scope,
+                    action: key.action,
+                    role: key.role,
+                    eval_fingerprint: key.eval_fingerprint,
+                    outcome: key.outcome,
+                    code: key.code,
+                    count,
+                })
+                .collect();
+            Some(FleetLensCounts {
+                refusals,
+                ..FleetLensCounts::default()
+            })
+        }
+        Lens::Summary | Lens::Bypasses | Lens::Workspaces => None,
     }
 }
 
@@ -339,8 +759,11 @@ mod tests {
     use instrukt_runner::interfaces::{CatchUp, TodoKind};
 
     use super::{ANSWER_FORMAT, Answer, Wording, answer, decode};
+    use crate::activity::{
+        ActivitySnapshot, EntryScope, GovernedActionRow, RuntimeActRow, SessionAttributionRow,
+    };
     use crate::eval::_read::{Limitation, ProjectRead, Reading, Stored, Why};
-    use crate::eval::Tally;
+    use crate::eval::{BehaviorCounts, Model, Tally};
     use crate::evidence::{
         Actor, ContentDigest, ModelIdentity, ModelProvenance, PreparationReview, ReviewVerdict,
         StampFact, StampRecord,
@@ -415,6 +838,8 @@ mod tests {
             projects,
             published: Ok(()),
             fingerprints: Ok(fingerprints),
+            activity: Ok(ActivitySnapshot::default()),
+            runtime_activity_supported: true,
         }
     }
 
@@ -498,7 +923,7 @@ mod tests {
                 set,
                 named(&["fingerprint", "changed_by", "order_unknown", "models"]),
             ),
-            (row, named(&["model", "first", "last", "tally"])),
+            (row, named(&["model", "first", "last", "tally", "behavior"])),
             (&row["model"], named(&["kind", "model", "version"])),
             (
                 &row["tally"],
@@ -512,6 +937,16 @@ mod tests {
                     "findings",
                     "returns",
                     "human",
+                ]),
+            ),
+            (
+                &row["behavior"],
+                named(&[
+                    "governed_actions",
+                    "refused_actions",
+                    "failed_actions",
+                    "runtime_sessions",
+                    "ungoverned_first_sessions",
                 ]),
             ),
         ] {
@@ -581,6 +1016,7 @@ mod tests {
                 format: ANSWER_FORMAT,
                 limitations: vec![Limitation::UnknownRequestFormat.public()],
                 projects: Vec::new(),
+                lens_counts: None,
             }
         );
     }
@@ -606,5 +1042,228 @@ mod tests {
         ] {
             assert!(decode(&refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn decode_tolerates_older_v1_answers_and_unknown_extra_fields() {
+        let older = json!({
+            "format": 1,
+            "limitations": [],
+            "projects": [{
+                "project": "demo",
+                "limitations": [],
+                "sets": [{
+                    "fingerprint": "A",
+                    "changed_by": [],
+                    "order_unknown": false,
+                    "models": [{
+                        "model": {"kind": "human"},
+                        "first": at(1),
+                        "last": at(2),
+                        "tally": Tally::default()
+                    }]
+                }]
+            }]
+        })
+        .to_string();
+        let decoded = decode(&older).expect("older v1 payload decodes");
+        assert_eq!(decoded.lens_counts, None);
+        assert_eq!(decoded.projects[0].sets[0].models[0].behavior, None);
+
+        let newer = json!({
+            "format": 1,
+            "limitations": [],
+            "future_top_field": "ignored",
+            "projects": [{
+                "project": "demo",
+                "limitations": [],
+                "future_project_field": 42,
+                "sets": [{
+                    "fingerprint": "A",
+                    "changed_by": [],
+                    "order_unknown": false,
+                    "models": [{
+                        "model": {"kind": "human"},
+                        "first": at(1),
+                        "last": at(2),
+                        "tally": Tally::default(),
+                        "future_model_field": true
+                    }]
+                }]
+            }]
+        })
+        .to_string();
+        let decoded_newer = decode(&newer).expect("newer v1 payload with extra fields decodes");
+        assert_eq!(decoded_newer.projects.len(), 1);
+    }
+
+    #[test]
+    fn company_evidence_and_individual_entries_never_leave_the_computer() {
+        let snap = ActivitySnapshot {
+            session_attributions: vec![SessionAttributionRow {
+                session_id: "t3:secret-session".into(),
+                attributed_at: at(5),
+                role: "company-agent".into(),
+                provider: Some("anthropic".into()),
+                model: Some("claude-sonnet".into()),
+                model_version: None,
+                scope: EntryScope::Company(slug("acme")),
+                eval_fingerprint: Some("fp-acme".into()),
+            }],
+            governed_actions: vec![
+                GovernedActionRow {
+                    machine_id: "aaaaaaaaaaaaaaaa".into(),
+                    occurred_at: at(10),
+                    session_id: Some("t3:secret-session".into()),
+                    role: Some("company-agent".into()),
+                    human_involved: None,
+                    scope: EntryScope::Company(slug("acme")),
+                    eval_fingerprint: Some("fp-acme".into()),
+                    action: "docs.get".into(),
+                    subject: Some("company/secret/doc".into()),
+                    outcome: "completed".into(),
+                    code: None,
+                    result_ref: None,
+                },
+                GovernedActionRow {
+                    machine_id: "aaaaaaaaaaaaaaaa".into(),
+                    occurred_at: at(12),
+                    session_id: Some("t3:proj-session".into()),
+                    role: Some("builder".into()),
+                    human_involved: None,
+                    scope: EntryScope::Project(slug("demo")),
+                    eval_fingerprint: Some("fp-demo".into()),
+                    action: "docs.get".into(),
+                    subject: Some("sdlc/policy/testing".into()),
+                    outcome: "completed".into(),
+                    code: None,
+                    result_ref: Some("ref-secret-123".into()),
+                },
+            ],
+            captured_sessions: Vec::new(),
+            runtime_acts: Vec::new(),
+        };
+        let rd = Reading {
+            projects: vec![project("demo", Vec::new(), Vec::new())],
+            published: Ok(()),
+            fingerprints: Ok(Vec::new()),
+            activity: Ok(snap),
+            runtime_activity_supported: true,
+        };
+        let answered = answer(
+            &json!({"format": 1, "since": null, "lens": "activity"}),
+            &rd,
+            Wording::Public,
+        );
+        let serialized = serde_json::to_string(&answered).unwrap();
+        assert!(
+            !serialized.contains("acme"),
+            "company slug leaked: {serialized}"
+        );
+        assert!(
+            !serialized.contains("t3:secret-session"),
+            "company session leaked: {serialized}"
+        );
+        assert!(
+            !serialized.contains("t3:proj-session"),
+            "project session id leaked: {serialized}"
+        );
+        assert!(
+            !serialized.contains("ref-secret-123"),
+            "individual entry result_ref leaked: {serialized}"
+        );
+        let lens_counts = answered.lens_counts.as_ref().expect("activity lens counts");
+        assert_eq!(lens_counts.activity.len(), 1);
+        assert_eq!(lens_counts.activity[0].counts[0].total, 1);
+    }
+
+    #[test]
+    fn activity_only_eval_set_emits_set_answer_with_activity_timestamps() {
+        let snap = ActivitySnapshot {
+            session_attributions: vec![SessionAttributionRow {
+                session_id: "t3:s-act".into(),
+                attributed_at: at(5),
+                role: "builder".into(),
+                provider: Some("anthropic".into()),
+                model: Some("claude-sonnet".into()),
+                model_version: None,
+                scope: EntryScope::Project(slug("non-todo-proj")),
+                eval_fingerprint: Some("fp-act-only".into()),
+            }],
+            governed_actions: vec![
+                GovernedActionRow {
+                    machine_id: "aaaaaaaaaaaaaaaa".into(),
+                    occurred_at: at(10),
+                    session_id: Some("t3:s-act".into()),
+                    role: Some("builder".into()),
+                    human_involved: None,
+                    scope: EntryScope::Project(slug("non-todo-proj")),
+                    eval_fingerprint: Some("fp-act-only".into()),
+                    action: "docs.get".into(),
+                    subject: Some("general/principle/grounding".into()),
+                    outcome: "completed".into(),
+                    code: None,
+                    result_ref: None,
+                },
+                GovernedActionRow {
+                    machine_id: "aaaaaaaaaaaaaaaa".into(),
+                    occurred_at: at(25),
+                    session_id: Some("t3:s-act".into()),
+                    role: Some("builder".into()),
+                    human_involved: None,
+                    scope: EntryScope::Project(slug("non-todo-proj")),
+                    eval_fingerprint: Some("fp-act-only".into()),
+                    action: "repo.commit".into(),
+                    subject: None,
+                    outcome: "refused".into(),
+                    code: Some("permission_denied".into()),
+                    result_ref: None,
+                },
+            ],
+            captured_sessions: Vec::new(),
+            runtime_acts: vec![RuntimeActRow {
+                session_id: "t3:s-act".into(),
+                native_item_id: "a1".into(),
+                occurred_at: at(30),
+                kind: "command_execution".into(),
+                target: Some("cargo".into()),
+                status: "completed".into(),
+                exit_code: Some(0),
+            }],
+        };
+        let rd = Reading {
+            projects: Vec::new(),
+            published: Ok(()),
+            fingerprints: Ok(Vec::new()),
+            activity: Ok(snap),
+            runtime_activity_supported: true,
+        };
+        let answered = answer(&request(), &rd, Wording::Public);
+        assert_eq!(answered.projects.len(), 1);
+        assert_eq!(answered.projects[0].project.as_str(), "non-todo-proj");
+        assert_eq!(answered.projects[0].sets.len(), 1);
+        let set = &answered.projects[0].sets[0];
+        assert_eq!(set.fingerprint.as_deref(), Some("fp-act-only"));
+        assert_eq!(set.models.len(), 1);
+        let m = &set.models[0];
+        assert_eq!(
+            m.model,
+            Model::Reported {
+                model: "anthropic".into(),
+                version: "claude-sonnet".into(),
+            }
+        );
+        assert_eq!((m.first, m.last), (at(10), at(30)));
+        assert_eq!(m.tally, Tally::default());
+        assert_eq!(
+            m.behavior,
+            Some(BehaviorCounts {
+                governed_actions: 2,
+                refused_actions: 1,
+                failed_actions: 0,
+                runtime_sessions: Some(1),
+                ungoverned_first_sessions: Some(0),
+            })
+        );
     }
 }

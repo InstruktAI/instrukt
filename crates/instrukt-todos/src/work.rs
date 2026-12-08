@@ -128,6 +128,7 @@ impl Work {
         self.github = github;
         self
     }
+
     /// The project rooted at `root`, as its project layer names it.
     pub fn project_at(&self, root: &std::path::Path) -> Result<ProjectRef, WorkError> {
         let config = Configuration::load(&self.home, Some(root))?;

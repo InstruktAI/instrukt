@@ -35,10 +35,10 @@ use crate::evidence::{
 use crate::work::TodoRecord;
 
 pub use _answer::{
-    ANSWER_FORMAT, Answer, EvaluationAnswering, ModelAnswer, ProjectAnswer, Request, SetAnswer,
-    Unreadable, Wording, answer, answer_known, decode,
+    ANSWER_FORMAT, Answer, EvaluationAnswering, FleetDocWindowCounts, FleetLensCounts, ModelAnswer,
+    ProjectAnswer, Request, SetAnswer, Unreadable, Wording, answer, answer_known, decode,
 };
-pub use _coverage::{Asked, Refused, covering};
+pub use _coverage::{Asked, Refused, covering, query_covering};
 pub use _pool::{Part, Pooling, pool};
 pub use _query::{
     ActivityActionCount, ActivityData, ActivityEntry, ActivityScopeGroup, BehaviorCounts,
@@ -186,6 +186,7 @@ impl std::ops::AddAssign<&Tally> for Tally {
 pub struct ModelRow {
     pub model: Model,
     pub tally: Tally,
+    pub behavior: Option<BehaviorCounts>,
 }
 
 /// Builds the report from `inputs`.
@@ -387,6 +388,7 @@ fn rows(stamps: &[(&TodoRecord, &StampRecord)]) -> Vec<ModelRow> {
         .map(|(model, stamps)| ModelRow {
             model,
             tally: tally(&stamps),
+            behavior: None,
         })
         .collect()
 }
