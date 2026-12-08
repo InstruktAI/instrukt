@@ -140,9 +140,11 @@ fn focused_help_and_execution_use_the_recorded_binding() {
         String::from_utf8_lossy(&refused.get_output().stderr)
     );
     assert!(
-        before.changed().is_empty(),
+        before
+            .changed_excluding_activity(&env.instrukt_home())
+            .is_empty(),
         "workspace admission changed {:?}",
-        before.changed()
+        before.changed_excluding_activity(&env.instrukt_home())
     );
     // A machine-wide installation read outside the reviewer's grants is
     // refused before any project layer is read, so a project layer that
@@ -731,9 +733,11 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         String::from_utf8_lossy(&refused.get_output().stderr)
     );
     assert!(
-        before_workspace.changed().is_empty(),
+        before_workspace
+            .changed_excluding_activity(&env.instrukt_home())
+            .is_empty(),
         "company refusal changed {:?}",
-        before_workspace.changed()
+        before_workspace.changed_excluding_activity(&env.instrukt_home())
     );
 
     // A company-assigned session is unconditionally refused `instrukt repo submit`

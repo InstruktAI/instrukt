@@ -899,6 +899,34 @@ impl Snapshot {
             .collect()
     }
 
+    /// Paths that appeared, disappeared or changed since the snapshot,
+    /// excluding `state/activity.db*`, `state/activity.lock`, and directory
+    /// mtime/creation entries on `home` / `home/state` caused by recording
+    /// governed activity. Every other file (owned config, `state/instrukt.db`,
+    /// `state/writer.lock`, `log_dir`, `.t3`) remains strictly checked.
+    pub fn changed_excluding_activity(&self, instrukt_home: &Path) -> Vec<PathBuf> {
+        let state = instrukt_home.join("state");
+        let allowed_files = [
+            state.join("activity.db"),
+            state.join("activity.db-wal"),
+            state.join("activity.db-shm"),
+            state.join("activity.db-journal"),
+            state.join("activity.lock"),
+        ];
+        self.changed()
+            .into_iter()
+            .filter(|path| {
+                if allowed_files.iter().any(|allowed| allowed == path) {
+                    return false;
+                }
+                if (path == instrukt_home || path == &state) && path.is_dir() {
+                    return false;
+                }
+                true
+            })
+            .collect()
+    }
+
     fn walk_trees(&self) -> Vec<(PathBuf, Stat)> {
         let mut found = Vec::new();
         for tree in &self.trees {
