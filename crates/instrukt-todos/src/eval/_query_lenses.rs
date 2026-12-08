@@ -13,8 +13,9 @@ use jiff::Timestamp;
 use super::_query::{SessionMeta, governed_row_model};
 use super::_query_types::{
     ActivityActionCount, ActivityData, ActivityEntry, ActivityScopeGroup, BypassSession,
-    BypassesData, CompactRuntimeAct, DocReadCount, DocsData, DocsWindow, HomeEvalScope,
-    QueryFilter, QueryScope, RefusalGroupRow, RefusalsData, WorkspaceReuseRow, WorkspacesData,
+    BypassesData, CompactRuntimeAct, DocReadCount, DocsData, DocsScopeGroup, DocsWindow,
+    HomeEvalScope, QueryFilter, QueryScope, RefusalGroupRow, RefusalsData, WorkspaceReuseRow,
+    WorkspacesData,
 };
 use super::Model;
 use crate::activity::{
@@ -458,8 +459,9 @@ pub(super) fn aggregate_doc_reads(
     sessions: &BTreeMap<String, SessionMeta>,
     filter: &QueryFilter,
     projects_only: bool,
-) -> BTreeMap<Option<String>, BTreeMap<String, usize>> {
-    let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> = BTreeMap::new();
+) -> BTreeMap<(QueryScope, Option<String>), BTreeMap<String, usize>> {
+    let mut reads_by_scope_window: BTreeMap<(QueryScope, Option<String>), BTreeMap<String, usize>> =
+        BTreeMap::new();
     for row in &snap.governed_actions {
         if row.action != GovernedAction::DocsGet || row.outcome != ActionOutcome::Completed {
             continue;
@@ -481,8 +483,8 @@ pub(super) fn aggregate_doc_reads(
         let Some(subject) = row.subject.as_deref() else {
             continue;
         };
-        let window_entry = reads_by_window
-            .entry(row.eval_fingerprint.clone())
+        let window_entry = reads_by_scope_window
+            .entry((scope, row.eval_fingerprint.clone()))
             .or_default();
         // `docs get` stores comma-separated delivered snippet ids in `subject`.
         // Skip any bare `domain:<name>` fallback (e.g. a domain without an index
@@ -495,7 +497,7 @@ pub(super) fn aggregate_doc_reads(
             *window_entry.entry(part.to_owned()).or_insert(0) += 1;
         }
     }
-    reads_by_window
+    reads_by_scope_window
 }
 
 pub(super) fn sorted_doc_reads(counts: BTreeMap<String, usize>) -> Vec<DocReadCount> {
@@ -548,43 +550,100 @@ pub(super) fn build_docs(
         }
     };
 
-    let mut reads_by_window = aggregate_doc_reads(snap, sessions, filter, false);
+    let reads_by_scope_window = aggregate_doc_reads(snap, sessions, filter, false);
+    let mut by_scope: BTreeMap<QueryScope, BTreeMap<Option<String>, BTreeMap<String, usize>>> =
+        BTreeMap::new();
+    for ((scope, fp), counts) in reads_by_scope_window {
+        by_scope.entry(scope).or_default().insert(fp, counts);
+    }
 
-    // Ensure the current window is represented when it matches `--window` and
-    // we have a published inventory (so unread snippets are visible even with 0 reads).
+    // Ensure the current window is represented per relevant scope when it
+    // matches `--window` and we have a published inventory, so unread snippets
+    // are visible per project or company without pooling across scopes.
     if let Some(cur) = &current_fp
         && filter.allows_window(Some(cur.as_str()))
         && delivered_snippets.is_some()
     {
-        reads_by_window.entry(Some(cur.clone())).or_default();
+        for windows in by_scope.values_mut() {
+            windows.entry(Some(cur.clone())).or_default();
+        }
+        if let Some(slug) = &filter.project {
+            let scope = QueryScope::Project(slug.clone());
+            if filter.allows_scope(&scope) {
+                by_scope
+                    .entry(scope)
+                    .or_default()
+                    .entry(Some(cur.clone()))
+                    .or_default();
+            }
+        }
+        if let Some(slug) = &filter.company {
+            let scope = QueryScope::Company(slug.clone());
+            if filter.allows_scope(&scope) {
+                by_scope
+                    .entry(scope)
+                    .or_default()
+                    .entry(Some(cur.clone()))
+                    .or_default();
+            }
+        }
+        match &filter.home_scope {
+            HomeEvalScope::Company(slug) => {
+                let scope = QueryScope::Company(slug.clone());
+                if filter.allows_scope(&scope) {
+                    by_scope
+                        .entry(scope)
+                        .or_default()
+                        .entry(Some(cur.clone()))
+                        .or_default();
+                }
+            }
+            HomeEvalScope::Operator => {
+                if let Ok(records) = PublishedRecord::load_all(home) {
+                    for record in records {
+                        let scope = QueryScope::Project(record.project);
+                        if filter.allows_scope(&scope) {
+                            by_scope
+                                .entry(scope)
+                                .or_default()
+                                .entry(Some(cur.clone()))
+                                .or_default();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let mut has_non_current = false;
-    let mut windows = Vec::new();
-    for (fp, counts) in reads_by_window {
-        let is_current = fp.is_some() && fp == current_fp;
-        if !is_current {
-            has_non_current = true;
+    let mut scopes = Vec::new();
+    for (scope, windows_map) in by_scope {
+        let mut windows = Vec::new();
+        for (fp, counts) in windows_map {
+            let is_current = fp.is_some() && fp == current_fp;
+            if !is_current {
+                has_non_current = true;
+            }
+            let unread = if is_current {
+                delivered_snippets.as_ref().map(|all| {
+                    all.iter()
+                        .filter(|id| !counts.contains_key(id.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                None
+            };
+            windows.push(DocsWindow {
+                fingerprint: fp,
+                is_current,
+                reads: sorted_doc_reads(counts),
+                unread,
+            });
         }
-        let unread = if is_current {
-            delivered_snippets.as_ref().map(|all| {
-                all.iter()
-                    .filter(|id| !counts.contains_key(id.as_str()))
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-        } else {
-            None
-        };
-        windows.push(DocsWindow {
-            fingerprint: fp,
-            is_current,
-            reads: sorted_doc_reads(counts),
-            unread,
-        });
+        scopes.push(DocsScopeGroup { scope, windows });
     }
 
-    // Put current window last (or keep deterministic order with None first, then fingerprint).
     if has_non_current {
         limitations.push(
             "Unread snippets cannot be listed for earlier or unfingerprinted doctrine windows because per-window snippet inventories are not kept."
@@ -594,7 +653,7 @@ pub(super) fn build_docs(
 
     DocsData {
         current_fingerprint: current_fp,
-        windows,
+        scopes,
     }
 }
 

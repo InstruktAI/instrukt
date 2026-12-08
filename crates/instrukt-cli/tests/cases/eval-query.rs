@@ -916,7 +916,29 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
     )
     .success();
 
-    // Also insert one read from an earlier window.
+    // Also record a company-scoped read of `ideas/concept/unread-one` (the snippet
+    // `demo` did NOT read) in the current window to prove company reads never pool
+    // with or alter a project's read counts or unread list, and vice versa.
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-08T10:00:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:company-sess".into()),
+            role: Some("company-agent".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Company(slug!("acme")),
+            eval_fingerprint: Some(current_fp.clone()),
+            action: GovernedAction::DocsGet,
+            subject: Some("ideas/concept/unread-one".into()),
+            outcome: ActionOutcome::Completed,
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+
+    // Also insert one read from an earlier window in project `demo`.
     ActivityStore::append_governed(
         &home,
         &GovernedActionRow {
@@ -936,8 +958,9 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
     )
     .unwrap();
 
-    // Current window lists direct, --domain, and --closure delivered reads,
-    // removes all of them from unread, and never invents a `domain:ideas` snippet.
+    // Unnarrowed current window groups by project and company separately,
+    // never pools company reads into project counts or unread lists, and never
+    // invents a `domain:ideas` snippet.
     let out = env
         .run(
             env.home(),
@@ -945,11 +968,17 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
         )
         .success();
     let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    let windows = json["data"]["windows"].as_array().unwrap();
-    assert_eq!(windows.len(), 1);
-    assert_eq!(windows[0]["is_current"], true);
+    let scopes = json["data"]["scopes"].as_array().unwrap();
+    assert_eq!(scopes.len(), 2);
+
+    let demo_scope = scopes
+        .iter()
+        .find(|s| s["scope"] == serde_json::json!({"kind": "project", "slug": "demo"}))
+        .expect("project demo scope group");
+    assert_eq!(demo_scope["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(demo_scope["windows"][0]["is_current"], true);
     assert_eq!(
-        windows[0]["reads"],
+        demo_scope["windows"][0]["reads"],
         serde_json::json!([
             {"snippet": "ideas/concept/read-one", "reads": 2},
             {"snippet": "ideas/concept/closure-dep", "reads": 1},
@@ -957,11 +986,95 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
             {"snippet": "ideas/concept/domain-expanded", "reads": 1}
         ])
     );
-    let unread = windows[0]["unread"].as_array().unwrap();
     assert_eq!(
-        unread,
-        &vec![serde_json::json!("ideas/concept/unread-one")],
-        "only unread-one should remain unread after direct, --domain, and --closure reads"
+        demo_scope["windows"][0]["unread"],
+        serde_json::json!(["ideas/concept/unread-one"]),
+        "company read of unread-one must not remove it from project demo's unread list"
+    );
+
+    let acme_scope = scopes
+        .iter()
+        .find(|s| s["scope"] == serde_json::json!({"kind": "company", "slug": "acme"}))
+        .expect("company acme scope group");
+    assert_eq!(acme_scope["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(acme_scope["windows"][0]["is_current"], true);
+    assert_eq!(
+        acme_scope["windows"][0]["reads"],
+        serde_json::json!([
+            {"snippet": "ideas/concept/unread-one", "reads": 1}
+        ])
+    );
+    assert_eq!(
+        acme_scope["windows"][0]["unread"],
+        serde_json::json!([
+            "ideas/concept/closure-dep",
+            "ideas/concept/closure-root",
+            "ideas/concept/domain-expanded",
+            "ideas/concept/read-one"
+        ]),
+        "project demo reads must not remove snippets from company acme's unread list"
+    );
+
+    // Readable unnarrowed output shows project and company sections separately.
+    let readable = env
+        .run(
+            env.home(),
+            ["eval", "query", "docs", "--window", &current_fp],
+        )
+        .success();
+    let readable_text =
+        String::from_utf8_lossy(&readable.get_output().stdout).replace(&current_fp, "[CURRENT_FP]");
+    insta::assert_snapshot!("uc-eq5-docs-scoped-text", readable_text);
+
+    // Narrowed `--project demo` and `--company acme` return only their own scope.
+    let only_demo = env
+        .run(
+            env.home(),
+            [
+                "eval",
+                "query",
+                "docs",
+                "--project",
+                "demo",
+                "--window",
+                &current_fp,
+                "--json",
+            ],
+        )
+        .success();
+    let only_demo_json: Value = serde_json::from_slice(&only_demo.get_output().stdout).unwrap();
+    assert_eq!(
+        only_demo_json["data"]["scopes"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        only_demo_json["data"]["scopes"][0]["scope"],
+        serde_json::json!({"kind": "project", "slug": "demo"})
+    );
+
+    let only_acme = env
+        .run(
+            env.home(),
+            [
+                "eval",
+                "query",
+                "docs",
+                "--company",
+                "acme",
+                "--window",
+                &current_fp,
+                "--json",
+            ],
+        )
+        .success();
+    let only_acme_json: Value = serde_json::from_slice(&only_acme.get_output().stdout).unwrap();
+    assert_eq!(
+        only_acme_json["data"]["scopes"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        only_acme_json["data"]["scopes"][0]["scope"],
+        serde_json::json!({"kind": "company", "slug": "acme"})
     );
 
     // Earlier window omits unread list and states the limitation.
@@ -979,7 +1092,13 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
         )
         .success();
     let earlier_json: Value = serde_json::from_slice(&earlier.get_output().stdout).unwrap();
-    assert!(earlier_json["data"]["windows"][0].get("unread").is_none());
+    let earlier_scopes = earlier_json["data"]["scopes"].as_array().unwrap();
+    assert_eq!(earlier_scopes.len(), 1);
+    assert_eq!(
+        earlier_scopes[0]["scope"],
+        serde_json::json!({"kind": "project", "slug": "demo"})
+    );
+    assert!(earlier_scopes[0]["windows"][0].get("unread").is_none());
     insta::assert_json_snapshot!(
         "uc-eq5-earlier-window-limitations",
         earlier_json["limitations"]

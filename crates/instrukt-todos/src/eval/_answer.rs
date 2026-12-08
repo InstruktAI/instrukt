@@ -59,9 +59,13 @@ pub struct Request {
     pub model: Option<String>,
 }
 
-/// Aggregate snippet read counts for one doctrine window on an answering computer.
+/// Aggregate snippet read counts for one operator project and doctrine window
+/// on an answering computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetDocWindowCounts {
+    /// Operator project scope; omitted only by older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<QueryScope>,
     pub fingerprint: Option<String>,
     pub reads: Vec<DocReadCount>,
 }
@@ -446,7 +450,8 @@ fn build_fleet_lens_counts(
         Lens::Docs => {
             let doc_reads = aggregate_doc_reads(snap, sessions, filter, true)
                 .into_iter()
-                .map(|(fingerprint, counts)| FleetDocWindowCounts {
+                .map(|((scope, fingerprint), counts)| FleetDocWindowCounts {
+                    scope: Some(scope),
                     fingerprint,
                     reads: sorted_doc_reads(counts),
                 })
