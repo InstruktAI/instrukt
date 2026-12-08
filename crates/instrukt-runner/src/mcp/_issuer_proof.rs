@@ -672,13 +672,14 @@ mod tests {
             Some(false),
         )
         .unwrap_err();
-        assert!(err.contains("crm"), "{err}");
-        assert!(err.contains("accept_return_without_issuer: true"), "{err}");
-        assert!(err.contains("signed_return: true"), "{err}");
+        insta::assert_snapshot!(
+            err,
+            @"MCP server `crm` authorization server does not advertise RFC 9207 `iss` on returns, `sign_in.accept_return_without_issuer: true` is not set, and the declared client does not permit signed returns (`signed_return: true`)"
+        );
     }
 
     #[test]
-    fn dynamic_client_defers_to_dcr_and_finalize_pin_accepts_or_refuses() {
+    fn dynamic_client_defers_to_dcr_and_finalize_pin_accepts_granted_registration() {
         let offer = sample_offer();
         let plan = pre_registration_decision(
             "crm",
@@ -689,32 +690,36 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(
-            plan,
-            PreRegistrationPlan::AskDynamicSignedReturn(offer.clone())
-        );
+        assert_eq!(plan, PreRegistrationPlan::AskDynamicSignedReturn(offer));
 
-        let pin = finalize_pin("crm", "https://id.example", plan.clone(), Some(true)).unwrap();
+        let pin = finalize_pin("crm", "https://id.example", plan, Some(true)).unwrap();
         assert_eq!(pin.kind(), IssuerProofKind::SignedReturn);
         assert_eq!(pin.algorithms_column().as_deref(), Some("RS256 ES256"));
+    }
 
+    #[test]
+    fn finalize_pin_refuses_when_dynamic_registration_does_not_grant_signed_return() {
+        let offer = sample_offer();
+        let plan = PreRegistrationPlan::AskDynamicSignedReturn(offer);
         let err = finalize_pin("crm", "https://id.example", plan, Some(false)).unwrap_err();
-        assert!(err.contains("crm"), "{err}");
-        assert!(err.contains("accept_return_without_issuer: true"), "{err}");
-        assert!(err.contains("code id_token"), "{err}");
+        insta::assert_snapshot!(
+            err,
+            @"MCP server `crm` authorization server does not advertise RFC 9207 `iss` on returns, `sign_in.accept_return_without_issuer: true` is not set, and dynamic client registration did not grant signed returns (`code id_token` with `implicit`)"
+        );
     }
 
     #[test]
     fn missing_provider_offer_refuses_naming_server_and_missing_offer() {
         let err = pre_registration_decision("erp", "https://id.example", false, false, None, None)
             .unwrap_err();
-        assert!(err.contains("erp"), "{err}");
-        assert!(err.contains("accept_return_without_issuer: true"), "{err}");
-        assert!(err.contains("code id_token"), "{err}");
+        insta::assert_snapshot!(
+            err,
+            @"MCP server `erp` authorization server does not advertise RFC 9207 `iss` on returns, `sign_in.accept_return_without_issuer: true` is not set, and the authorization server does not offer a supported OIDC signed return (`code id_token`)"
+        );
     }
 
     #[test]
-    fn pin_from_row_round_trips_and_rejects_corrupted_rows() {
+    fn pin_from_row_round_trips_signed_return() {
         let pin = IssuerProofPin::signed_return("https://id.example", sample_offer());
         let restored = IssuerProofPin::from_row(
             pin.kind().as_str(),
@@ -724,8 +729,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(restored, pin);
+    }
 
-        // Unsupported alg in pinned column fails closed.
+    #[test]
+    fn pin_from_row_rejects_unsupported_algorithm_in_pinned_column() {
         assert!(
             IssuerProofPin::from_row(
                 "signed_return",
@@ -735,7 +742,10 @@ mod tests {
             )
             .is_err()
         );
-        // Unadmitted non-https key set fails closed.
+    }
+
+    #[test]
+    fn pin_from_row_rejects_unadmitted_non_https_key_set() {
         assert!(
             IssuerProofPin::from_row(
                 "signed_return",
@@ -745,7 +755,10 @@ mod tests {
             )
             .is_err()
         );
-        // Non-signed-return with key_set populated fails closed.
+    }
+
+    #[test]
+    fn pin_from_row_rejects_non_signed_return_carrying_key_set() {
         assert!(
             IssuerProofPin::from_row(
                 "named_return",
@@ -786,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn envelope_check_rejects_wrong_response_mode_and_wrong_return_id() {
+    fn envelope_check_rejects_query_return_for_signed_return_pin() {
         let signed = pending_with_pin(IssuerProofPin::signed_return(
             "https://id.example",
             sample_offer(),
@@ -804,7 +817,10 @@ mod tests {
                 .check_claimed_return_envelope(&signed.return_id, &query_entry)
                 .is_err()
         );
+    }
 
+    #[test]
+    fn envelope_check_rejects_fragment_return_for_named_return_pin() {
         let named = pending_with_pin(IssuerProofPin::named_return("https://id.example"));
         let fragment_entry = SignInReturnEntry {
             return_id: named.return_id.clone(),
@@ -819,7 +835,14 @@ mod tests {
                 .check_claimed_return_envelope(&named.return_id, &fragment_entry)
                 .is_err()
         );
+    }
 
+    #[test]
+    fn envelope_check_rejects_mismatched_return_id_before_error_handling() {
+        let signed = pending_with_pin(IssuerProofPin::signed_return(
+            "https://id.example",
+            sample_offer(),
+        ));
         let wrong_return_id = SignInReturnEntry {
             return_id: "ffffffffffffffffffffffffffffffff".into(),
             response_mode: SignInResponseMode::Fragment,
@@ -836,7 +859,7 @@ mod tests {
     }
 
     #[test]
-    fn envelope_check_closes_declined_on_error_and_checks_outer_iss_on_code() {
+    fn envelope_check_closes_declined_on_matching_fragment_error() {
         let signed = pending_with_pin(IssuerProofPin::signed_return(
             "https://id.example",
             sample_offer(),
@@ -855,7 +878,14 @@ mod tests {
                 .unwrap(),
             ClaimedReturnAction::Declined("access_denied".into())
         );
+    }
 
+    #[test]
+    fn envelope_check_rejects_mismatched_outer_iss_on_signed_return() {
+        let signed = pending_with_pin(IssuerProofPin::signed_return(
+            "https://id.example",
+            sample_offer(),
+        ));
         let wrong_iss_entry = SignInReturnEntry {
             return_id: signed.return_id.clone(),
             response_mode: SignInResponseMode::Fragment,
