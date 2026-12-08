@@ -71,12 +71,14 @@ pub struct DomainRequest<'a> {
     pub domain: &'a str,
 }
 
-/// The text `docs get` prints, and whether a configured value in it could
-/// not be resolved (the read then reports failure).
+/// The text `docs get` prints, whether a configured value in it could not be
+/// resolved (the read then reports failure), and the canonical ids of the
+/// snippets whose bodies were delivered by this read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
     pub text: String,
     pub unresolved: bool,
+    pub delivered_ids: Vec<String>,
 }
 
 /// A retained phase belongs to the immutable todo, even when its slug changed.
@@ -585,9 +587,14 @@ fn plain<'i>(
         out.push(block);
         unresolved |= failed;
     }
+    let delivered_ids = roots
+        .iter()
+        .map(|loaded| loaded.entry.id.as_str().to_owned())
+        .collect();
     Ok(Reading {
         text: finish(out),
         unresolved,
+        delivered_ids,
     })
 }
 
@@ -631,6 +638,7 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
         return Ok(Reading {
             text: finish(out),
             unresolved: false,
+            delivered_ids: Vec::new(),
         });
     };
     let mut expansion = Expansion::default();
@@ -706,6 +714,10 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
         );
         out.push(String::new());
     }
+    let delivered_ids: Vec<String> = in_full
+        .iter()
+        .map(|entry| entry.id.as_str().to_owned())
+        .collect();
     let section = Selection {
         position: domain.as_str().to_owned(),
         in_full: in_full
@@ -738,6 +750,7 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     Ok(Reading {
         text: finish(out),
         unresolved,
+        delivered_ids,
     })
 }
 

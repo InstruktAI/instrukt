@@ -495,7 +495,11 @@ impl RecordContext<'_> {
             scope,
             eval_fingerprint,
             action: cmd.action,
-            subject: cmd.subject.clone(),
+            subject: self
+                .ctx
+                .activity_subject
+                .clone()
+                .or_else(|| cmd.subject.clone()),
             outcome,
             code,
             result_ref: self.ctx.activity_ref.clone(),

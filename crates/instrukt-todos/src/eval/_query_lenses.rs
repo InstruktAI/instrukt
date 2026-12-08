@@ -485,7 +485,13 @@ pub(super) fn aggregate_doc_reads(
             .entry(row.eval_fingerprint.clone())
             .or_default();
         // `docs get` stores comma-separated delivered snippet ids in `subject`.
-        for part in subject.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        // Skip any bare `domain:<name>` fallback (e.g. a domain without an index
+        // that delivered no snippet bodies) so it never masquerades as a snippet id.
+        for part in subject
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("domain:"))
+        {
             *window_entry.entry(part.to_owned()).or_insert(0) += 1;
         }
     }
