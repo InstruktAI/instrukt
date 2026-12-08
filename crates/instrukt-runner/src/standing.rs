@@ -592,38 +592,102 @@ fn record_standing_attribution(
     let Some(attribution) = assignment.invocation.attribution() else {
         return;
     };
-    let row = state
-        .read(|conn, path| {
-            conn.query_row(
-                "SELECT exact_home, declaration FROM procedure_responsibilities WHERE responsibility=?1",
-                params![responsibility],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(state::sql(path))
-        })
-        .ok()
-        .flatten()
-        .flatten();
-    let Some((exact_home, declaration)) = row else {
+    let row = match state.read(|conn, path| {
+        conn.query_row(
+            "SELECT exact_home, declaration FROM procedure_responsibilities WHERE responsibility=?1",
+            params![responsibility],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(state::sql(path))
+    }) {
+        Ok(Some(Some(row))) => row,
+        Ok(Some(None)) | Ok(None) => {
+            tracing::warn!(
+                event = "standing_session_attribution_failed",
+                responsibility,
+                session = %session,
+                "standing responsibility row absent when recording session attribution"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "standing_session_attribution_failed",
+                responsibility,
+                session = %session,
+                error = %error,
+                "could not read standing responsibility for session attribution"
+            );
+            return;
+        }
+    };
+    let (exact_home, declaration) = row;
+    let parsed = match serde_json::from_str::<serde_json::Value>(&declaration) {
+        Ok(v) => v,
+        Err(error) => {
+            tracing::warn!(
+                event = "standing_session_attribution_failed",
+                responsibility,
+                session = %session,
+                error = %error,
+                "standing responsibility declaration could not be decoded for session attribution"
+            );
+            return;
+        }
+    };
+    let Some(raw_role) = parsed.get("role").and_then(|r| r.as_str()) else {
+        tracing::warn!(
+            event = "standing_session_attribution_failed",
+            responsibility,
+            session = %session,
+            "standing responsibility declaration omitted role for session attribution"
+        );
         return;
     };
-    let role = serde_json::from_str::<serde_json::Value>(&declaration)
-        .ok()
-        .and_then(|v| v.get("role").and_then(|r| r.as_str()).map(str::to_owned))
-        .and_then(|r| instrukt_core::ids::RoleName::parse(&r).ok());
-    let Some(role) = role else {
-        return;
+    let role = match instrukt_core::ids::RoleName::parse(raw_role) {
+        Ok(role) => role,
+        Err(error) => {
+            tracing::warn!(
+                event = "standing_session_attribution_failed",
+                responsibility,
+                session = %session,
+                role = raw_role,
+                error = %error,
+                "standing responsibility declaration role is invalid for session attribution"
+            );
+            return;
+        }
     };
     let scope = if let Some(company) = exact_home.strip_prefix("company:") {
         match ProjectSlug::parse(company) {
             Ok(slug) => crate::interfaces::AttributionScope::Company(slug),
-            Err(_) => crate::interfaces::AttributionScope::Platform,
+            Err(error) => {
+                tracing::warn!(
+                    event = "standing_session_attribution_failed",
+                    responsibility,
+                    session = %session,
+                    exact_home = %exact_home,
+                    error = %error,
+                    "standing responsibility company scope is invalid for session attribution"
+                );
+                return;
+            }
         }
     } else if let Some(project) = exact_home.strip_prefix("project:") {
         match ProjectSlug::parse(project) {
             Ok(slug) => crate::interfaces::AttributionScope::Project(slug),
-            Err(_) => crate::interfaces::AttributionScope::Platform,
+            Err(error) => {
+                tracing::warn!(
+                    event = "standing_session_attribution_failed",
+                    responsibility,
+                    session = %session,
+                    exact_home = %exact_home,
+                    error = %error,
+                    "standing responsibility project scope is invalid for session attribution"
+                );
+                return;
+            }
         }
     } else {
         crate::interfaces::AttributionScope::Platform
