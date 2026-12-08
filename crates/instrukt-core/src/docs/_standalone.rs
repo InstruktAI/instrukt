@@ -8,7 +8,7 @@ use super::_refs::{self, Slot, SlotSection};
 use super::_render::{resolve_values, splice, strip_required_reads};
 use super::{
     Corpus, DocsError, DomainIndex, Lens, Listing, Position, PositionIndex, PositionSchema,
-    RefTarget, SourceFile, Values, Version, View, Visibility,
+    RefTarget, SourceFile, Values, View, Visibility,
 };
 use crate::config::SkillValues;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
@@ -319,7 +319,7 @@ pub fn admit_standalone(
             matches!(
                 snippet.view(Lens::Current),
                 View::Visible { version, .. }
-                    if valid_visibility(version) == Some(Visibility::Local)
+                    if version.declared_visibility() == Some(Visibility::Local)
             )
         })
     };
@@ -347,7 +347,7 @@ pub fn admit_standalone(
                     && matches!(
                         s.view(Lens::Current),
                         View::Visible { version, .. }
-                            if valid_visibility(version) != Some(Visibility::Local)
+                            if version.declared_visibility() != Some(Visibility::Local)
                                 && version.frontmatter().entry.activation_trigger.is_some()
                     )
             })
@@ -422,18 +422,6 @@ struct Walk<'a> {
     findings: Vec<Finding>,
 }
 
-fn valid_visibility(version: &Version) -> Option<Visibility> {
-    if !version.frontmatter_valid() {
-        return None;
-    }
-    if let Some(raw_vis) = version.frontmatter().raw.get("visibility")
-        && raw_vis.as_str().and_then(Visibility::parse).is_none()
-    {
-        return None;
-    }
-    Some(version.frontmatter().visibility)
-}
-
 impl Walk<'_> {
     fn refused(&mut self, path: &Path, raw: &str, reason: &str) {
         let chain = self
@@ -457,7 +445,7 @@ impl Walk<'_> {
         if let Some((source_vis, raw)) = required_by
             && let Some(snippet) = self.corpus.snippet(id)
             && let View::Visible { version, .. } = snippet.view(Lens::Current)
-            && let Some(target_vis) = valid_visibility(version)
+            && let Some(target_vis) = version.declared_visibility()
             && target_vis < source_vis
         {
             self.findings.push(Finding::new(
@@ -490,7 +478,7 @@ impl Walk<'_> {
             self.refused(from, id.as_str(), "pending-only prerequisite");
             return;
         };
-        let source_vis = valid_visibility(version);
+        let source_vis = version.declared_visibility();
         if source_vis == Some(Visibility::Local) {
             return;
         }
