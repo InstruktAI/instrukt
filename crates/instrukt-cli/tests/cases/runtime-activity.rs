@@ -46,6 +46,7 @@ fn setup_retaining_env() -> std::io::Result<(TestEnv, std::path::PathBuf, FakeT3
     Ok((env, root, t3))
 }
 
+// spec: project/instrukt/spec/feature/work/runtime-activity UC-RA1
 #[test]
 fn runtime_activity_survives_retention_purge_without_payload_leak() {
     let (mut env, root, t3) = setup_retaining_env().unwrap();
@@ -150,7 +151,38 @@ fn runtime_activity_survives_retention_purge_without_payload_leak() {
             .any(|a| a.kind == "web_search" && a.target.is_none())
     );
 
-    // Raw file bytes of state/activity.db contain zero secrets, outputs, diffs, or dialogue.
+    // Examine the deleted session's compact runtime activity through `instrukt eval query bypasses --json`.
+    let queried = env
+        .run(&root, ["eval", "query", "bypasses", "--json"])
+        .success();
+    let query_stdout = String::from_utf8_lossy(&queried.get_output().stdout);
+    let json: serde_json::Value = serde_json::from_str(&query_stdout).unwrap();
+    assert_eq!(json["data"]["runtime_activity_available"], true);
+    let sessions = json["data"]["sessions"].as_array().unwrap();
+    let found = sessions
+        .iter()
+        .find(|s| s["session"] == expected_session)
+        .expect("deleted thread's session must appear in `eval query bypasses`");
+    let query_acts = found["acts"].as_array().unwrap();
+    assert_eq!(query_acts.len(), 3);
+    assert!(query_acts.iter().any(|a| {
+        a["kind"] == "command_execution"
+            && a["target"] == "git status"
+            && a["exit_code"] == 0
+            && a["status"] == "completed"
+    }));
+    assert!(
+        query_acts
+            .iter()
+            .any(|a| { a["kind"] == "file_change" && a["target"] == "crates/demo/src/lib.rs" })
+    );
+    assert!(
+        query_acts
+            .iter()
+            .any(|a| a["kind"] == "web_search" && a["target"].is_null())
+    );
+
+    // Neither state/activity.db nor `eval query bypasses` output contains secrets, outputs, diffs, or dialogue.
     let raw_bytes = std::fs::read(home.activity_db_file()).unwrap();
     let raw_text = String::from_utf8_lossy(&raw_bytes);
     for forbidden in [
@@ -166,6 +198,10 @@ fn runtime_activity_survives_retention_purge_without_payload_leak() {
         assert!(
             !raw_text.contains(forbidden),
             "forbidden text `{forbidden}` leaked into state/activity.db"
+        );
+        assert!(
+            !query_stdout.contains(forbidden),
+            "forbidden text `{forbidden}` leaked into `eval query bypasses`"
         );
     }
 }

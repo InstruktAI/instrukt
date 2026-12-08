@@ -14,6 +14,10 @@
 mod _answer;
 mod _coverage;
 mod _pool;
+mod _query;
+mod _query_format;
+mod _query_lenses;
+mod _query_types;
 mod _read;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +40,14 @@ pub use _answer::{
 };
 pub use _coverage::{Asked, Refused, covering};
 pub use _pool::{Part, Pooling, pool};
+pub use _query::{
+    ActivityActionCount, ActivityData, ActivityEntry, ActivityScopeGroup, BehaviorCounts,
+    BypassSession, BypassesData, CompactRuntimeAct, DocReadCount, DocsData, DocsWindow,
+    HomeEvalScope, Lens, LensData, QueryFilter, QueryResult, QueryScope, RefusalGroupRow,
+    RefusalsData, SummaryData, SummaryModelRow, SummaryScopeGroup, SummaryWindow,
+    WorkspaceReuseRow, WorkspacesData, query_local,
+};
+pub use _query_format::render_query_text;
 pub use _read::{Limitation, ProjectRead, Reading, Stored, Why, read};
 
 /// One project as the report reads it.

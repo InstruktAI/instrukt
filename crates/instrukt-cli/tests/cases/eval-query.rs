@@ -1,0 +1,917 @@
+//! Integration tests for `instrukt eval query <lens>`
+//! (`project/instrukt/spec/feature/work/eval-query`, `UC-EQ1`..`UC-EQ6`).
+
+use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+use instrukt_core::home::Home;
+use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
+use instrukt_core::publication::EvalFingerprint;
+use instrukt_runner::interfaces::{
+    AttributionScope, SessionAttribution as _, SessionAttributionRecord,
+};
+use instrukt_todos::activity::{
+    ActivityStore, CaptureBatchWrite, CapturedSessionRow, EntryScope, GovernedActionRow,
+    RuntimeActRow, WorkSessionAttribution,
+};
+use jiff::Timestamp;
+use serde_json::Value;
+
+use crate::common::TestEnv;
+use crate::fixtures::documented;
+
+macro_rules! ts {
+    ($text:expr) => {
+        $text.parse::<Timestamp>().unwrap()
+    };
+}
+
+macro_rules! slug {
+    ($name:expr) => {
+        ProjectSlug::parse($name).unwrap()
+    };
+}
+
+type ActSpec<'a> = (
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+    Option<i32>,
+    Timestamp,
+);
+
+fn record_act(
+    home: &Home,
+    session_id: &str,
+    scope: EntryScope,
+    provider: Option<&str>,
+    model: Option<&str>,
+    acts: &[ActSpec<'_>],
+) -> Result<(), instrukt_todos::activity::ActivityError> {
+    let updated_at = acts
+        .iter()
+        .map(|(_, _, _, _, _, at)| *at)
+        .max()
+        .unwrap_or(Timestamp::UNIX_EPOCH);
+    let session = CapturedSessionRow {
+        session_id: session_id.to_owned(),
+        source: "t3:fixture".to_owned(),
+        incarnation: "inc-1".to_owned(),
+        scope,
+        provider: provider.map(str::to_owned),
+        model: model.map(str::to_owned),
+        model_version: None,
+        updated_at,
+    };
+    let act_rows: Vec<RuntimeActRow> = acts
+        .iter()
+        .map(
+            |(item_id, kind, target, status, exit_code, at)| RuntimeActRow {
+                session_id: session_id.to_owned(),
+                native_item_id: (*item_id).to_owned(),
+                kind: (*kind).to_owned(),
+                target: target.map(str::to_owned),
+                status: (*status).to_owned(),
+                exit_code: *exit_code,
+                occurred_at: *at,
+            },
+        )
+        .collect();
+    ActivityStore::commit_capture_batch(
+        home,
+        &CaptureBatchWrite {
+            sessions: &[session],
+            acts: &act_rows,
+            examined: &[],
+            position: None,
+        },
+    )
+}
+
+// spec: project/instrukt/spec/feature/work/eval-query UC-EQ1
+#[test]
+fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
+    let mut env = TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2026-12-01T09:00:00Z");
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/ideas/policy/rule.md",
+            documented::snippet(
+                "policy",
+                "Rule",
+                "A doctrine rule.",
+                "eval: true\n",
+                &[],
+                "Rule version one.\n",
+            ),
+        )],
+    );
+    documented::sync(&env, &repo);
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let fp1 = EvalFingerprint::current(&home)
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+
+    // Publish a second doctrine window.
+    env.set_env("INSTRUKT_NOW", "2026-12-05T09:00:00Z");
+    repo.write(
+        "docs/domain/ideas/policy/rule.md",
+        &documented::snippet(
+            "policy",
+            "Rule",
+            "A doctrine rule.",
+            "eval: true\n",
+            &[],
+            "Rule version two.\n",
+        ),
+    );
+    repo.commit("docs: update eval rule");
+    documented::sync(&env, &repo);
+    let fp2 = EvalFingerprint::current(&home)
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+    assert_ne!(fp1, fp2);
+
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+    )
+    .unwrap();
+
+    // Window 1, model A: 2 governed actions (1 completed, 1 refused) + 1 ungoverned-first runtime session.
+    let attr = WorkSessionAttribution::new(home.clone());
+    attr.record(&SessionAttributionRecord {
+        session: SessionRef::parse("t3:w1-a").unwrap(),
+        attributed_at: ts!("2026-12-02T10:00:00Z"),
+        role: RoleName::parse("builder").unwrap(),
+        provider: Some("claudeAgent".into()),
+        model: Some("claude-opus-4-6".into()),
+        model_version: None,
+        scope: AttributionScope::Project(slug!("demo")),
+        eval_fingerprint: Some(fp1.clone()),
+    });
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-02T10:05:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:w1-a".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some(fp1.clone()),
+            action: "docs.get".into(),
+            subject: Some("ideas/policy/rule".into()),
+            outcome: "completed".into(),
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-02T10:06:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:w1-a".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some(fp1.clone()),
+            action: "repo.commit".into(),
+            subject: None,
+            outcome: "refused".into(),
+            code: Some("role_scope_refused".into()),
+            result_ref: None,
+        },
+    )
+    .unwrap();
+    // Runtime act BEFORE the first governed action (10:01 < 10:05) => ungoverned_first!
+    record_act(
+        &home,
+        "t3:w1-a",
+        EntryScope::Project(slug!("demo")),
+        Some("claudeAgent"),
+        Some("claude-opus-4-6"),
+        &[(
+            "i1",
+            "command_execution",
+            Some("git status"),
+            "completed",
+            Some(0),
+            ts!("2026-12-02T10:01:00Z"),
+        )],
+    )
+    .unwrap();
+
+    // Window 2, model B: 2 governed actions (1 completed, 1 failed) + 1 governed-first runtime session.
+    attr.record(&SessionAttributionRecord {
+        session: SessionRef::parse("t3:w2-b").unwrap(),
+        attributed_at: ts!("2026-12-06T10:00:00Z"),
+        role: RoleName::parse("builder").unwrap(),
+        provider: Some("codex".into()),
+        model: Some("gpt-5-4".into()),
+        model_version: None,
+        scope: AttributionScope::Project(slug!("demo")),
+        eval_fingerprint: Some(fp2.clone()),
+    });
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-06T10:01:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:w2-b".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some(fp2.clone()),
+            action: "docs.get".into(),
+            subject: Some("ideas/policy/rule".into()),
+            outcome: "completed".into(),
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-06T10:03:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:w2-b".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some(fp2.clone()),
+            action: "todo.stamp".into(),
+            subject: Some("demo-todo".into()),
+            outcome: "failed".into(),
+            code: Some("command_failed".into()),
+            result_ref: None,
+        },
+    )
+    .unwrap();
+    // Runtime act AFTER the first governed action (10:02 > 10:01) => governed-first!
+    record_act(
+        &home,
+        "t3:w2-b",
+        EntryScope::Project(slug!("demo")),
+        Some("codex"),
+        Some("gpt-5-4"),
+        &[(
+            "i2",
+            "command_execution",
+            Some("cargo test"),
+            "completed",
+            Some(0),
+            ts!("2026-12-06T10:02:00Z"),
+        )],
+    )
+    .unwrap();
+
+    // Run outside any git checkout (`env.home()`).
+    let out = env
+        .run(
+            env.home(),
+            ["eval", "query", "summary", "--project", "demo", "--json"],
+        )
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let scopes = json["data"]["scopes"].as_array().unwrap();
+    assert_eq!(scopes.len(), 1);
+    let windows = scopes[0]["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 2);
+
+    assert_eq!(windows[0]["fingerprint"], fp1);
+    assert_eq!(windows[0]["process_changed_from_previous"], false);
+    let m1 = &windows[0]["models"][0];
+    assert_eq!(m1["model"]["model"], "claudeAgent");
+    assert_eq!(m1["model"]["version"], "claude-opus-4-6");
+    assert_eq!(m1["behavior"]["governed_actions"], 2);
+    assert_eq!(m1["behavior"]["refused_actions"], 1);
+    assert_eq!(m1["refusal_rate"], 0.5);
+    assert_eq!(m1["ungoverned_first_share"], 1.0);
+
+    assert_eq!(windows[1]["fingerprint"], fp2);
+    assert_eq!(windows[1]["process_changed_from_previous"], true);
+    assert_eq!(windows[1]["model_changed_from_previous"], true);
+    let m2 = &windows[1]["models"][0];
+    assert_eq!(m2["model"]["model"], "codex");
+    assert_eq!(m2["model"]["version"], "gpt-5-4");
+    assert_eq!(m2["behavior"]["governed_actions"], 2);
+    assert_eq!(m2["behavior"]["failed_actions"], 1);
+    assert_eq!(m2["failure_rate"], 0.5);
+    assert_eq!(m2["ungoverned_first_share"], 0.0);
+
+    // Readable text surface works cleanly too.
+    let text_out = env
+        .run(
+            env.home(),
+            ["eval", "query", "summary", "--project", "demo"],
+        )
+        .success();
+    let text = String::from_utf8_lossy(&text_out.get_output().stdout);
+    assert!(text.contains("[process change]"));
+    assert!(text.contains("[model change]"));
+}
+
+// spec: project/instrukt/spec/feature/work/eval-query UC-EQ2
+#[test]
+fn activity_lens_groups_governed_actions_separately_for_projects_companies_and_global() {
+    let env = TestEnv::new();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+    )
+    .unwrap();
+
+    for (scope, action, outcome) in [
+        (EntryScope::Project(slug!("demo")), "docs.get", "completed"),
+        (EntryScope::Project(slug!("demo")), "docs.get", "completed"),
+        (EntryScope::Company(slug!("acme")), "mcp.call", "completed"),
+        (EntryScope::Company(slug!("acme")), "mcp.call", "refused"),
+        (EntryScope::Global, "workspace.list", "completed"),
+    ] {
+        ActivityStore::append_governed(
+            &home,
+            &GovernedActionRow {
+                occurred_at: ts!("2026-12-08T10:00:00Z"),
+                machine_id: "aaaaaaaaaaaaaaaa".into(),
+                session_id: Some("t3:s1".into()),
+                role: Some("builder".into()),
+                human_involved: Some(false),
+                scope,
+                eval_fingerprint: Some("sha256:fp1".into()),
+                action: action.into(),
+                subject: None,
+                outcome: outcome.into(),
+                code: (outcome == "refused").then(|| "role_scope_refused".into()),
+                result_ref: None,
+            },
+        )
+        .unwrap();
+    }
+
+    let out = env
+        .run(env.home(), ["eval", "query", "activity", "--json"])
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let groups = json["data"]["groups"].as_array().unwrap();
+    assert_eq!(
+        groups.len(),
+        3,
+        "project, company, and global stay separate"
+    );
+    assert!(groups.iter().any(|g| {
+        g["scope"]["kind"] == "project"
+            && g["scope"]["slug"] == "demo"
+            && g["counts"][0]["action"] == "docs.get"
+            && g["counts"][0]["completed"] == 2
+    }));
+    assert!(groups.iter().any(|g| {
+        g["scope"]["kind"] == "company"
+            && g["scope"]["slug"] == "acme"
+            && g["counts"][0]["action"] == "mcp.call"
+            && g["counts"][0]["completed"] == 1
+            && g["counts"][0]["refused"] == 1
+    }));
+    // Lead L-9: global entries stay under explicit `global` group and are excluded by --project/--company.
+    assert!(groups.iter().any(|g| {
+        g["scope"]["kind"] == "global" && g["counts"][0]["action"] == "workspace.list"
+    }));
+
+    let proj_only = env
+        .run(
+            env.home(),
+            ["eval", "query", "activity", "--project", "demo", "--json"],
+        )
+        .success();
+    let proj_json: Value = serde_json::from_slice(&proj_only.get_output().stdout).unwrap();
+    assert_eq!(proj_json["data"]["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(proj_json["data"]["groups"][0]["scope"]["slug"], "demo");
+}
+
+// spec: project/instrukt/spec/feature/work/eval-query UC-EQ3
+#[test]
+fn bypasses_lens_distinguishes_no_governed_actions_late_governed_and_preceding_steps() {
+    let env = TestEnv::new();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+    )
+    .unwrap();
+
+    // Session 1: attributed by runner (NOT a governed step!), ran command + web search with NO governed actions.
+    WorkSessionAttribution::new(home.clone()).record(&SessionAttributionRecord {
+        session: SessionRef::parse("t3:s-none").unwrap(),
+        attributed_at: ts!("2026-12-08T09:59:00Z"),
+        role: RoleName::parse("builder").unwrap(),
+        provider: Some("claudeAgent".into()),
+        model: Some("claude-sonnet-5-5".into()),
+        model_version: None,
+        scope: AttributionScope::Project(slug!("demo")),
+        eval_fingerprint: Some("sha256:fp1".into()),
+    });
+    record_act(
+        &home,
+        "t3:s-none",
+        EntryScope::Project(slug!("demo")),
+        Some("claudeAgent"),
+        Some("claude-sonnet-5-5"),
+        &[
+            (
+                "n1",
+                "command_execution",
+                Some("git status"),
+                "completed",
+                Some(0),
+                ts!("2026-12-08T10:00:00Z"),
+            ),
+            (
+                "n2",
+                "web_search",
+                None,
+                "completed",
+                None,
+                ts!("2026-12-08T10:01:00Z"),
+            ),
+        ],
+    )
+    .unwrap();
+
+    // Session 2: listed workspaces BEFORE changing a workspace file.
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-08T10:00:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:s-preceded".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some("sha256:fp1".into()),
+            action: "workspace.list".into(),
+            subject: Some("project:demo".into()),
+            outcome: "completed".into(),
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+    record_act(
+        &home,
+        "t3:s-preceded",
+        EntryScope::Project(slug!("demo")),
+        None,
+        None,
+        &[(
+            "p1",
+            "file_change",
+            Some("workspaces/project/demo/notes/index.md"),
+            "completed",
+            None,
+            ts!("2026-12-08T10:02:00Z"),
+        )],
+    )
+    .unwrap();
+
+    // Session 3 (F-5 closure): acted BEFORE its first governed action, but DID take a governed action later.
+    record_act(
+        &home,
+        "t3:s-late",
+        EntryScope::Project(slug!("demo")),
+        None,
+        None,
+        &[(
+            "l1",
+            "command_execution",
+            Some("cargo check"),
+            "completed",
+            Some(0),
+            ts!("2026-12-08T10:00:00Z"),
+        )],
+    )
+    .unwrap();
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-08T10:05:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:s-late".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some("sha256:fp1".into()),
+            action: "docs.get".into(),
+            subject: Some("ideas/policy/rule".into()),
+            outcome: "completed".into(),
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+
+    let out = env
+        .run(env.home(), ["eval", "query", "bypasses", "--json"])
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(json["data"]["runtime_activity_available"], true);
+    let no_gov = json["data"]["sessions_with_no_governed_actions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(no_gov, &vec![Value::String("t3:s-none".into())]);
+
+    let sessions = json["data"]["sessions"].as_array().unwrap();
+    let s_none = sessions
+        .iter()
+        .find(|s| s["session"] == "t3:s-none")
+        .unwrap();
+    assert_eq!(s_none["no_governed_actions"], true);
+    assert_eq!(
+        s_none["preceding_by_kind"]["command_execution"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let s_prec = sessions
+        .iter()
+        .find(|s| s["session"] == "t3:s-preceded")
+        .unwrap();
+    assert_eq!(s_prec["no_governed_actions"], false);
+    assert_eq!(
+        s_prec["preceding_by_kind"]["file_change"],
+        serde_json::json!(["workspace.list"])
+    );
+
+    let s_late = sessions
+        .iter()
+        .find(|s| s["session"] == "t3:s-late")
+        .unwrap();
+    assert_eq!(
+        s_late["no_governed_actions"], false,
+        "late governed action must NOT be lumped into no_governed_actions"
+    );
+    assert_eq!(
+        s_late["preceding_by_kind"]["command_execution"],
+        serde_json::json!([])
+    );
+}
+
+// spec: project/instrukt/spec/feature/work/eval-query UC-EQ4
+#[test]
+fn workspaces_lens_reports_unextracted_workspaces_with_reuse_and_excludes_promoted() {
+    let env = TestEnv::new();
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/ideas/concept/idea.md",
+            documented::snippet("concept", "Idea", "An idea.", "", &[], "A fact."),
+        )],
+    );
+    documented::sync(&env, &repo);
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+    )
+    .unwrap();
+
+    // Create two project workspaces: one unextracted, one promoted (extracted).
+    env.run(
+        repo.path(),
+        [
+            "workspace",
+            "init",
+            "active-research",
+            "--title",
+            "Active Research",
+            "--summary",
+            "Unextracted findings",
+        ],
+    )
+    .success();
+    env.run(
+        repo.path(),
+        [
+            "workspace",
+            "init",
+            "extracted-notes",
+            "--title",
+            "Extracted Notes",
+            "--summary",
+            "Already promoted",
+        ],
+    )
+    .success();
+    env.run(
+        repo.path(),
+        [
+            "workspace",
+            "update",
+            "extracted-notes",
+            "--promoted",
+            "ideas/concept/idea",
+        ],
+    )
+    .success();
+
+    // Read & update `active-research` across multiple sessions + record runtime file change on its files.
+    for (sess, cmd) in [
+        ("s-ws-1", vec!["workspace", "show", "active-research"]),
+        ("s-ws-2", vec!["workspace", "show", "active-research"]),
+        (
+            "s-ws-2",
+            vec![
+                "workspace",
+                "update",
+                "active-research",
+                "--summary",
+                "Updated findings",
+            ],
+        ),
+    ] {
+        env.instrukt(repo.path())
+            .env("T3CODE_THREAD_ID", sess)
+            .args(&cmd)
+            .assert()
+            .success();
+    }
+    let home = Home::at_user_home(env.home().to_path_buf());
+    record_act(
+        &home,
+        "t3:s-ws-3",
+        EntryScope::Project(slug!("demo")),
+        None,
+        None,
+        &[(
+            "ws-f1",
+            "file_change",
+            Some("workspaces/project/demo/active-research/notes.md"),
+            "completed",
+            None,
+            ts!("2026-12-08T10:10:00Z"),
+        )],
+    )
+    .unwrap();
+
+    let out = env
+        .run(
+            env.home(),
+            ["eval", "query", "workspaces", "--project", "demo", "--json"],
+        )
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let workspaces = json["data"]["workspaces"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "promoted workspace must be excluded");
+    let ws = &workspaces[0];
+    assert_eq!(ws["slug"], "active-research");
+    assert_eq!(ws["governed_reads"], 2);
+    assert_eq!(ws["governed_updates"], 2); // init + update
+    assert_eq!(ws["runtime_file_acts"], 1);
+    assert_eq!(ws["distinct_sessions"], 3);
+}
+
+// spec: project/instrukt/spec/feature/work/eval-query UC-EQ5
+#[test]
+fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() {
+    let env = TestEnv::new();
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[
+            (
+                "docs/domain/ideas/concept/read-one.md",
+                documented::snippet(
+                    "concept",
+                    "Read One",
+                    "A read snippet.",
+                    "eval: true\n",
+                    &[],
+                    "Body one.\n",
+                ),
+            ),
+            (
+                "docs/domain/ideas/concept/unread-one.md",
+                documented::snippet(
+                    "concept",
+                    "Unread One",
+                    "An unread snippet.",
+                    "eval: true\n",
+                    &[],
+                    "Body two.\n",
+                ),
+            ),
+        ],
+    );
+    documented::sync(&env, &repo);
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let current_fp = EvalFingerprint::current(&home)
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+
+    env.run(repo.path(), ["docs", "get", "ideas/concept/read-one"])
+        .success();
+    env.run(repo.path(), ["docs", "get", "ideas/concept/read-one"])
+        .success();
+
+    // Also insert one read from an earlier window.
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-11-01T10:00:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:old".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some("sha256:earlier-window".into()),
+            action: "docs.get".into(),
+            subject: Some("ideas/concept/read-one".into()),
+            outcome: "completed".into(),
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+
+    // Current window lists both read counts and unread delivered snippets.
+    let out = env
+        .run(
+            env.home(),
+            ["eval", "query", "docs", "--window", &current_fp, "--json"],
+        )
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let windows = json["data"]["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0]["is_current"], true);
+    assert_eq!(
+        windows[0]["reads"],
+        serde_json::json!([{"snippet": "ideas/concept/read-one", "reads": 2}])
+    );
+    let unread = windows[0]["unread"].as_array().unwrap();
+    assert!(
+        unread.iter().any(|u| u == "ideas/concept/unread-one"),
+        "unread delivered snippet must be listed: {unread:?}"
+    );
+    assert!(
+        !unread.iter().any(|u| u == "ideas/concept/read-one"),
+        "read snippet must not appear in unread"
+    );
+
+    // Earlier window omits unread list and states the limitation.
+    let earlier = env
+        .run(
+            env.home(),
+            [
+                "eval",
+                "query",
+                "docs",
+                "--window",
+                "sha256:earlier-window",
+                "--json",
+            ],
+        )
+        .success();
+    let earlier_json: Value = serde_json::from_slice(&earlier.get_output().stdout).unwrap();
+    assert!(earlier_json["data"]["windows"][0].get("unread").is_none());
+    let lims = earlier_json["limitations"].as_array().unwrap();
+    assert!(
+        lims.iter()
+            .any(|l| l.as_str().unwrap_or("").contains("Unread snippets")),
+        "earlier window must state unread-snippet limitation: {lims:?}"
+    );
+}
+
+// spec: project/instrukt/spec/feature/work/eval-query UC-EQ6
+#[test]
+fn refusals_lens_groups_refused_actions_by_action_role_window_and_code() {
+    let env = TestEnv::new();
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/ideas/concept/idea.md",
+            documented::snippet("concept", "Idea", "An idea.", "", &[], "A fact."),
+        )],
+    );
+    documented::sync(&env, &repo);
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+    )
+    .unwrap();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let current_fp = EvalFingerprint::current(&home)
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+    {
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:company-ref','company-agent')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Trigger two admission refusals under the current doctrine window.
+    for target in ["--project", "--company"] {
+        let arg = if target == "--project" {
+            "demo"
+        } else {
+            "beta"
+        };
+        env.instrukt(env.home())
+            .env("T3CODE_THREAD_ID", "company-ref")
+            .args(["eval", "query", "summary", target, arg])
+            .assert()
+            .failure();
+    }
+
+    let out = env
+        .run(env.home(), ["eval", "query", "refusals", "--json"])
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let groups = json["data"]["groups"].as_array().unwrap();
+    assert!(
+        groups.iter().any(|g| {
+            g["action"] == "eval.query"
+                && g["role"] == "company-agent"
+                && g["eval_fingerprint"] == current_fp
+                && g["outcome"] == "refused"
+                && g["code"] == "company_boundary_refused"
+                && g["count"] == 2
+        }),
+        "expected grouped refusal count=2 for company-agent: {groups:?}"
+    );
+}
+
+#[test]
+fn unsupported_runtime_states_limitation_and_never_fabricates_zero() {
+    let env = TestEnv::new();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    std::fs::create_dir_all(home.root()).unwrap();
+    // No runtime configured => no BehavioralActivity capability.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+    )
+    .unwrap();
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: ts!("2026-12-08T10:00:00Z"),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("t3:s1".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(slug!("demo")),
+            eval_fingerprint: Some("sha256:fp1".into()),
+            action: "docs.get".into(),
+            subject: Some("ideas/concept/idea".into()),
+            outcome: "completed".into(),
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+
+    let summary_out = env
+        .run(env.home(), ["eval", "query", "summary", "--json"])
+        .success();
+    let summary: Value = serde_json::from_slice(&summary_out.get_output().stdout).unwrap();
+    let row = &summary["data"]["scopes"][0]["windows"][0]["models"][0];
+    assert!(row["behavior"].get("runtime_sessions").is_none());
+    assert!(row["ungoverned_first_share"].is_null());
+    assert!(summary["limitations"].as_array().unwrap().iter().any(|l| {
+        l.as_str()
+            .unwrap_or("")
+            .contains("Runtime activity is unavailable")
+    }));
+
+    let bypasses_out = env
+        .run(env.home(), ["eval", "query", "bypasses", "--json"])
+        .success();
+    let bypasses: Value = serde_json::from_slice(&bypasses_out.get_output().stdout).unwrap();
+    assert_eq!(bypasses["data"]["runtime_activity_available"], false);
+    assert!(bypasses["limitations"].as_array().unwrap().iter().any(|l| {
+        l.as_str()
+            .unwrap_or("")
+            .contains("Runtime activity is unavailable")
+    }));
+}
