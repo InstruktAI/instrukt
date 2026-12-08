@@ -379,16 +379,17 @@ admission.
 ### Caller-scoped retrieval access
 
 `docs::index`, `docs::get`, and `docs::get_domain` accept a typed `ReadAccess`
-boundary (`Full`, `Company(own_company)`, or `PublicOnly`) supplied by the CLI
-from the caller's recorded session assignment
+boundary (`Full` or `Company(own_company)`) supplied by the CLI from the
+caller's recorded session assignment
 (`project/instrukt/spec/feature/configuration/roles-and-capabilities`), never
 from a caller-supplied CLI flag. `Full` admits all three levels across all
-positions; `Company(own_company)` admits `local`, `internal`, and `public` for
-the caller's own company repository (`company-<key>`), `internal` and `public`
-for global/domain positions, and `public` only for other projects; `PublicOnly`
-admits `public` only across every position. Non-admitted snippets are omitted
-from listings, domain reads, and closures without disclosing their existence or
-foreign checkout paths (`project/instrukt/spec/feature/docs/progressive-retrieval`).
+positions. `Company(own_company)` admits `local`, `internal`, and `public` for
+the caller's own company repository (`company-<key>`) and for global/domain
+positions (every agent on the computer reads `local`, with no gate exceptions),
+and admits `public` only for other projects or companies. Non-admitted snippets
+are omitted from listings, domain reads, and closures without disclosing their
+existence or foreign checkout paths
+(`project/instrukt/spec/feature/docs/progressive-retrieval`).
 <!-- /planned:restore-snippet-visibility-gating -->
 
 Docs supplies current bodies and section/reference spans to publication, which

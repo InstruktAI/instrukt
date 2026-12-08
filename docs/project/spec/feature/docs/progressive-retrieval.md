@@ -261,23 +261,25 @@ naming both commits alongside their normal output. They publish nothing.
 Retrieval enforces each snippet's `visibility` (`local` < `internal` < `public`)
 by construction from the caller's recorded session assignment
 (`project/instrukt/spec/feature/configuration/roles-and-capabilities`), never
-from a caller-supplied CLI flag:
+from a caller-supplied CLI flag. `local` means on the computer only — readable
+by every agent running on that computer across global, domain, and own
+project/company-home positions with no per-session exceptions:
 
 | Caller relationship (`ReadAccess`) | Own company project (`company-<key>`) | Global / domain positions | Other projects / companies |
 | --- | --- | --- | --- |
 | `Full` (no company-scoped assignment) | `local`, `internal`, `public` | `local`, `internal`, `public` | `local`, `internal`, `public` |
-| `Company(key)` (assignment names `company: key`) | `local`, `internal`, `public` | `internal`, `public` | `public` only |
-| `PublicOnly` (outsider-facing session) | `public` only | `public` only | `public` only |
+| `Company(key)` (assignment names `company: key`) | `local`, `internal`, `public` | `local`, `internal`, `public` | `public` only |
 
 - **`docs index`:** omits non-admitted snippets from listings and suppresses
   `# Source of project <slug>:` checkout paths for projects outside the
-  caller's internal relationship.
+  caller's relationship (`Company(key)` requesting another project).
 - **`docs get` (plain and `--closure`):** treats any non-admitted requested id
-  identically to an unknown id (preventing existence disclosure) and omits
-  non-admitted targets from transitive required reads.
-- **`docs get --domain <x>`:** omits non-admitted `expanded`, `listed`,
-  triggered, and subscribed entries silently without naming hidden ids in
-  `# Required reads left out:`.
+  identically to an unknown id (preventing existence disclosure), omits
+  non-admitted targets from transitive required reads, and suppresses the
+  checkout path in `source:` for foreign projects outside the caller's
+  relationship.
+- **`docs get --domain <x>`:** admits all three levels for every agent on the
+  computer (`Full` and `Company(key)` alike).
 <!-- /planned:restore-snippet-visibility-gating -->
 
 ## Use cases
@@ -403,10 +405,9 @@ Given a computer publishes a global domain containing `local`, `internal`, and `
 When an unrestricted operator or non-company session lists and reads across all positions
 Then it receives `local`, `internal`, and `public` snippets across the domain and both companies
 When a session whose recorded assignment binds it to `company: acme` lists and reads documentation
-Then it receives `local`, `internal`, and `public` snippets from `company-acme`, `internal` and `public` snippets from global domains (with `local` domain snippets silently omitted from `index` and `get --domain`), and `public` snippets only from `company-beta` (with `company-beta`'s checkout path suppressed)
-And requesting a `local` global snippet or a `local` or `internal` snippet of `company-beta` directly fails as an unknown id without disclosing its existence
-When retrieval runs under `PublicOnly` access
-Then only `public` snippets are listed or returned across every position and any `internal` or `local` id fails as an unknown id
+Then it receives `local`, `internal`, and `public` snippets from `company-acme` and from the global domain (via `index`, `get`, `--closure`, and `get --domain`)
+And it receives only `public` snippets from `company-beta` (with `company-beta`'s checkout path suppressed in `index` and `get`)
+And requesting a `local` or `internal` snippet of `company-beta` directly fails as an unknown id without disclosing its existence
 ```
 <!-- /planned:restore-snippet-visibility-gating -->
 

@@ -19,7 +19,7 @@ visibility: 'public'
 - The position never decides who may read a snippet, and neither does `visibility`: every reader reads every snippet.
 <!-- change:restore-snippet-visibility-gating -->
 - The position never decides who may read a snippet; `visibility` does (`general/spec/snippet-authoring-schema`). Every snippet carries an audience level ordered `local` < `internal` (default) < `public`, enforced by construction across publication targets and retrieval rather than by asking an agent to hide text:
-  - **`local`**: computer agents only — agents running on the host or company computer, never published into standalone skills.
+  - **`local`**: computer agents only — readable by every agent running on the computer (company-bound sessions included, across global, domain, and own project/company-home snippets with no per-session exceptions), never published into standalone skills. Where a snippet should not reach some agents on the computer, change where it is filed rather than adding exceptions to the visibility gate.
   - **`internal`** (default): company members and administrators, both on the computer and in published standalone skills.
   - **`public`**: outsiders too (such as help desk visitors); the only level an outsider-facing session reads.
 - Classify `visibility` by these heuristics (semantic author and reviewer judgment — never a type validator, `general/principle/intelligence-boundaries`):

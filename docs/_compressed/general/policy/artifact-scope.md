@@ -1,5 +1,5 @@
 ---
-source_sha256: bda7bbdfc85e7eb17986e259ecc20741db7be28053af390660fe70ff1bcdbb09
+source_sha256: d2dff7fe5e7e23964edb198bf3a98b44ac80773f5144f50fc82ad32b6dfd6045
 model: gemini-4-neon
 ---
 - MUST determine scope before creating any doc snippet; exactly one position.
@@ -8,7 +8,7 @@ model: gemini-4-neon
 - Project = `docs/project/`, project-specific knowledge; committed main published to and served from `~/.instrukt/docs/project/<slug>/...`.
 - position = serving location and identity prefix (`project/<slug>/` | `general/` | domain name); project identity reachable anywhere; position never decides readership.
 - `visibility` = audience gate (`general/spec/snippet-authoring-schema`), ordered `local` < `internal` (default) < `public`, enforced by construction across publication targets and retrieval, NEVER by asking an agent to hide text -- keeps identity stable while preventing leaks:
-  - `local` = computer agents only (host/company computer), never published in standalone skills.
+  - `local` = computer agents only: readable by every agent running on the computer (company-bound sessions included, global/domain/own project or company-home alike, no per-session exceptions), never published in standalone skills; where a snippet should not reach some agents, change where it is filed, not the gate.
   - `internal` (default) = company members & admins, both on computer and in published standalone skills.
   - `public` = outsiders too (e.g. help desk visitors); only level an outsider-facing session reads.
 - MUST classify `visibility` by semantic judgment (author + reviewer, NEVER a type validator, `general/principle/intelligence-boundaries`):
