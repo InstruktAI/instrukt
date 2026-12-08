@@ -302,11 +302,11 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         );
     // References against the direction, beside upward ones that pass.
     repo.write(
-        "docs/general/index.yaml",
-        "expanded: [general/principle/base]\nlisted: [general/concept/down]\n",
+        "docs/system/index.yaml",
+        "expanded: [system/principle/base]\nlisted: [system/concept/down]\n",
     )
     .write(
-        "docs/general/principle/base.md",
+        "docs/system/principle/base.md",
         &snippet("principle", "", ""),
     )
     .write(
@@ -317,15 +317,15 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         "docs/domain/ops/principle/far.md",
         &snippet("principle", "", ""),
     )
-    // Against the direction: general -> a domain snippet and a domain by
+    // Against the direction: system -> a domain snippet and a domain by
     // name; a domain -> a project snippet and another domain's snippet,
     // linked, under See Also; the project -> another project.
     .write(
-        "docs/general/concept/down.md",
+        "docs/system/concept/down.md",
         &referring(
             "concept",
             "- ops/principle/far\n- acme\n",
-            "- general/principle/base\n",
+            "- system/principle/base\n",
         ),
     )
     .write(
@@ -341,24 +341,24 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         &referring(
             "concept",
             "- project/other/design/shape\n",
-            "- general/principle/base\n",
+            "- system/principle/base\n",
         ),
     )
-    // Upward: a domain -> general and itself; the project -> itself,
-    // general and a domain.
+    // Upward: a domain -> system and itself; the project -> itself,
+    // system and a domain.
     .write(
         "docs/domain/acme/concept/fine.md",
         &referring(
             "concept",
-            "- general\n- acme/principle/care\n",
-            "- general/principle/base\n",
+            "- system\n- acme/principle/care\n",
+            "- system/principle/base\n",
         ),
     )
     .write(
         "docs/project/concept/home.md",
         &referring(
             "concept",
-            "- project/demo/design/shape\n- general/principle/base\n- ops/principle/far\n",
+            "- project/demo/design/shape\n- system/principle/base\n- ops/principle/far\n",
             "- [project/demo/design/retired](../design/retired.md)\n",
         ),
     );
@@ -374,7 +374,7 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         "docs/domain/portable/concept/dependency.md",
         &referring(
             "concept",
-            "- general/principle/base\n- portable/concept/absent\n",
+            "- system/principle/base\n- portable/concept/absent\n",
             "",
         )
         .replace("## Why", "<!-- @config: missing.generic -->\n\n## Why"),
@@ -385,7 +385,7 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
     )
     .write(
         "docs/domain/local/concept/work.md",
-        &referring("concept", "- general/principle/base\n", ""),
+        &referring("concept", "- system/principle/base\n", ""),
     );
     repo.write(
         "docs/project/concept/way.md",
@@ -620,30 +620,34 @@ fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
         "schema_version: 6\nproject: demo\ncompany_repository: true\nmodules: {todos: false}\n",
     )
     .write(
-        "docs/general/principle/root.md",
+        "docs/system/principle/root.md",
         &snippet("principle", "", ""),
     )
     .write(
-        "docs/general/policy/top.md",
+        "docs/system/policy/top.md",
         &snippet("policy", "", "").replace(
             "# Sample — Policy\n",
-            "# Sample — Policy\n\n## Required reads\n\n- general/principle/root\n",
+            "# Sample — Policy\n\n## Required reads\n\n- system/principle/root\n",
         ),
     )
     .write(
-        "docs/general/spec/coming.md",
+        "docs/system/spec/coming.md",
         &snippet("spec", "delivered_by: [build-coming]\n", ""),
     )
     .write(
-        "docs/general/index.yaml",
-        "expanded: [general/policy/top, general/spec/coming, general/policy/absent, acme/policy/rules]\n\
-         listed: [general/principle/root, not an id]\n\
-         agents:\n  claude: [general/policy/top]\n  cursor: [general/policy/top]\n  1invalid: [general/policy/top]\n\
+        "docs/system/index.yaml",
+        "expanded: [system/policy/top, system/spec/coming, system/policy/absent, acme/policy/rules]\n\
+         listed: [system/principle/root, not an id]\n\
+         agents:\n  claude: [system/policy/top]\n  cursor: [system/policy/top]\n  1invalid: [system/policy/top]\n\
          bundles: [x]\ncompression: invalid\nskill: true\n",
     )
     .write(
+        "docs/domain/general/index.yaml",
+        "description: Shared doctrine.\nskill: false\n",
+    )
+    .write(
         "docs/domain/acme/index.yaml",
-        "agents: {}\nexpanded: [general/policy/top]\nlisted: [acme/procedure/listen, acme/procedure/work/overview]\ncompression: [baseline]\nskill: null\n",
+        "agents: {}\nexpanded: [system/policy/top]\nlisted: [acme/procedure/listen, acme/procedure/work/overview]\ncompression: [baseline]\nskill: null\n",
     )
     .write(
         "docs/project/index.yaml",

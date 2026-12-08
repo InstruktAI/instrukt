@@ -2,15 +2,15 @@
 source: crates/instrukt-core/src/docs/_selection.rs
 expression: rendered
 ---
-# General
+# System
 
 ## Held — Procedure
 
-when: Use when holding. — `instrukt docs get general/procedure/held --closure`
+when: Use when holding. — `instrukt docs get system/procedure/held --closure`
 
 Do the held thing.
 
-- general/policy/plain: What general/policy/plain says. — `instrukt docs get general/policy/plain`
-- general/procedure/listed: What general/procedure/listed says. — `instrukt docs get general/procedure/listed`
-- general/procedure/listed: What general/procedure/listed says. — when: Use when listed. — `instrukt docs get general/procedure/listed --closure`
-- general/procedure/other: What general/procedure/other says. — when: Use when other. — `instrukt docs get general/procedure/other --closure`
+- system/policy/plain: What system/policy/plain says. — `instrukt docs get system/policy/plain`
+- system/procedure/listed: What system/procedure/listed says. — `instrukt docs get system/procedure/listed`
+- system/procedure/listed: What system/procedure/listed says. — when: Use when listed. — `instrukt docs get system/procedure/listed --closure`
+- system/procedure/other: What system/procedure/other says. — when: Use when other. — `instrukt docs get system/procedure/other --closure`

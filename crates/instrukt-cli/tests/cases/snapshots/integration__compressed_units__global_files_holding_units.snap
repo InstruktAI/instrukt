@@ -8,19 +8,19 @@ Full prose: `[TMP]/home/.instrukt/rendered/claude.uncompressed.md` (no runtime l
 
 Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
 
-# General
+# System
 
-## general/principle/attention
+## system/principle/attention
 
 - MUST attend -- it is the principle
 
-## general/policy/care
+## system/policy/care
 
 - MUST take care -- work lasts
 
-# General
+# System
 
-## general/policy/agents/claude
+## system/policy/agents/claude
 
 - PREFER plain words -- Claude reads them
 
@@ -30,12 +30,12 @@ Full prose: `[TMP]/home/.instrukt/rendered/codex.uncompressed.md` (no runtime lo
 
 Compressed sections (headed by document name) hold rules, not prose: `MUST` required, `NEVER` forbidden, `MAY` permitted, `PREFER` default unless reasoned; ` -- ` reason; `<term> = <meaning>` defines; `->` then, `|` or, `vs` tension; ids, commands, paths, code, configured values verbatim. Read the named document first for cases, wording or reasons left open.
 
-# General
+# System
 
-## general/principle/attention
+## system/principle/attention
 
 - MUST attend -- it is the principle
 
-## general/policy/care
+## system/policy/care
 
 - MUST take care -- work lasts

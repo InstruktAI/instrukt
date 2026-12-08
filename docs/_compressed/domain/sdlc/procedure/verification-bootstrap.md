@@ -1,5 +1,5 @@
 ---
-source_sha256: 1e88bb1d0cae4496a114e0168621b7da81aa4950d571ce0e696a94775112fcb0
+source_sha256: b1c4658b61dcf6e6ec27db30457d91f76e26cfb5788194ba605b4c9ef5fd83de
 model: gpt-6.2-sol
 ---
 - goal = autonomous repeatable isolated live verification substrate + initial Layer 1/2 fills, no manual first-run prototyping.

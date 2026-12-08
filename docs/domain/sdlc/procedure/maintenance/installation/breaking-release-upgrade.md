@@ -8,7 +8,7 @@ visibility: public
 ## Required reads
 
 - [sdlc/policy/backward-compatibility-hygiene](../../../policy/backward-compatibility-hygiene.md)
-- [general/policy/human-contract](../../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../../general/policy/human-contract.md)
 
 ## Goal
 

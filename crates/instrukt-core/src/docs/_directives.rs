@@ -10,7 +10,7 @@
 //!   rendering resolves no configured value, so it is the same on every
 //!   computer.
 //! - A `@config` directive with a `runtime.*` path is a finding in what a
-//!   global agent file renders in full: General's expanded and agent
+//!   global agent file renders in full: System's expanded and agent
 //!   selections, with their closure. Publication has no runtime session.
 
 use std::collections::BTreeSet;
@@ -64,7 +64,7 @@ pub(super) fn check(
         seen: BTreeSet::new(),
         out,
     };
-    if let Some(index) = position_index(repo_root, &Position::General)? {
+    if let Some(index) = position_index(repo_root, &Position::System)? {
         for id in rendered_in_full(&index) {
             walk.reference(&Reference {
                 raw: id.as_str().to_owned(),
@@ -121,12 +121,12 @@ fn position_index(
     }
 }
 
-/// The ids an index has rendered in full: `expanded`, and for `general`
+/// The ids an index has rendered in full: `expanded`, and for `system`
 /// every agent CLI's `agents` snippets.
 fn rendered_in_full(index: &PositionIndex) -> Vec<&crate::ids::SnippetId> {
     let mut ids: Vec<_> = index.expanded().iter().collect();
-    if let PositionIndex::General(general) = index {
-        ids.extend(general.agents.values().flatten());
+    if let PositionIndex::System(system) = index {
+        ids.extend(system.agents.values().flatten());
     }
     ids
 }

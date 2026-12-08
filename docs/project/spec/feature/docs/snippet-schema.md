@@ -47,7 +47,7 @@ Generic rules, for every type:
 
 ### `schema.yaml`
 
-- At most one per position, at its root: `docs/general/schema.yaml`,
+- At most one per position, at its root: `docs/system/schema.yaml`,
   `docs/domain/<x>/schema.yaml`, `docs/project/schema.yaml`. A `schema.yaml`
   anywhere else is a finding.
 - Each key is a folder path relative to the position root, in whole segments,

@@ -1,5 +1,5 @@
 ---
-source_sha256: 71dc473e8c9378aee78718e6e330d12cb5cddb936e5be04be3edde5d4310c4fb
+source_sha256: e44bbb7ad0f490e174cddc5402554bb2dc6deeda14f7add9b53a7e897ddfa8d3
 model: gpt-6.2-sol
 ---
 - MAY work on task-required files in dirty `main`; repo root cleanliness not required for integration: integrator uses runtime-recognized isolated worktree, path supplied by runtime (`sdlc/procedure/lifecycle/integrate`).

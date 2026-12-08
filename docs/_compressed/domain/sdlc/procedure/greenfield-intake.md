@@ -1,5 +1,5 @@
 ---
-source_sha256: f3a49a1e05471a3f72a52920673f92429233b0c900e2b06b571e6e30a16f7373
+source_sha256: aa6e0b049622dc870a325026c1a9535d1a092e802ea7b871420498b8a5c030b2
 model: gpt-6.2-astra
 ---
 - preconditions = delivery portfolio and applicable baseline policies loaded; any design handoff (design-spec, art, HTML prototypes) and named reference repo available.

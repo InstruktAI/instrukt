@@ -32,7 +32,7 @@ work: the authoring agent renews stale or missing units in its change under
 
 ### Which sources have a unit
 
-Each documentation position's `index.yaml` (`docs/general/index.yaml`, each
+Each documentation position's `index.yaml` (`docs/system/index.yaml`, each
 `docs/domain/<x>/index.yaml`, and `docs/project/index.yaml`) selects that
 position's compression scope through its optional `compression` setting
 (`project/instrukt/spec/feature/docs/position-index`). This spec owns the
@@ -42,7 +42,7 @@ defaulting to `baseline` when omitted:
 | Scope | In-scope sources of that position |
 | --- | --- |
 | `off` | None. |
-| `baseline` | Each `expanded` id (and, in `docs/general/index.yaml`, each `agents` id) with its transitive required reads within that position. |
+| `baseline` | Each `expanded` id (and, in `docs/system/index.yaml`, each `agents` id) with its transitive required reads within that position. |
 | `listed` | Everything in `baseline`, plus every delivered id named in that position's `listed` list. |
 | `everything` | Every delivered snippet of that position. |
 
@@ -163,11 +163,11 @@ agent files against each runtime's declared vendor instruction-file size cap
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
 - **Scope.** Checks every runtime with a declared size cap when the repository
-  holds `docs/general/`. A repository without `docs/general/` renders no capped
+  holds `docs/system/`. A repository without `docs/system/` renders no capped
   global entrypoint and exits zero.
 - **Offline checkout rendering.** Reads the repository checkout alone—no home,
   publication, live runtime, or network—and writes nothing. Renders each capped
-  runtime's global file from the repository's `docs/general/` and every
+  runtime's global file from the repository's `docs/system/` and every
   `docs/domain/<x>/` position in the checkout, with runtime-specific framing,
   the notation legend when holding units, and a deterministic canonical
   uncompressed-copy pointer line when holding units.
@@ -198,7 +198,8 @@ agent files against each runtime's declared vendor instruction-file size cap
   the checkout as that todo will deliver it: each source, position index,
   listing, and triggered procedure with that todo's pending documentation in
   the checkout applied (and other todos' pending material withheld), matching
-  `instrukt docs units --target <slug>` and `instrukt repo commit --todo <slug>`.
+  `instrukt docs units --target <slug>` (commit-gate lens selection is owned by
+  `project/instrukt/spec/feature/repository/attributed-commit`).
   A unit written for a source the todo changes is held compressed there rather
   than falling back to prose before the delivery folds; read without the slug,
   the same unit is stale and renders in prose until the fold.

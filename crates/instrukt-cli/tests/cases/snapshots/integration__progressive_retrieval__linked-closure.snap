@@ -1,11 +1,10 @@
 ---
 source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
-assertion_line: 887
 expression: "stdout(&env, &read)"
 ---
 # instrukt docs get --closure: acme/procedure/start
 # Required reads (included): acme/policy/rules, acme/principle/care, acme/concept/terms
-# Ambient general reads (omitted): general/spec/ground
+# Ambient system reads (omitted): system/spec/ground
 
 ---
 id: acme/policy/rules

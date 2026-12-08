@@ -9,6 +9,7 @@ role: diagnosis-driver
 
 ## Required reads
 
+- general
 - sdlc
 - [sdlc/procedure/lifecycle/prepare/diagnose-peer](diagnose-peer.md)
 - [sdlc/policy/process-change-authority](../../../policy/process-change-authority.md)
