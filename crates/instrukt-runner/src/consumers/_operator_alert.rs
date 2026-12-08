@@ -268,6 +268,6 @@ mod tests {
         .unwrap();
         let err = (fail_consumer.reaction)(&envelope, now).unwrap_err();
         assert_eq!(err.stage, OPERATOR_ALERT_CONSUMER);
-        assert!(err.detail.contains("slack outage"));
+        assert_eq!(err.detail, "slack outage");
     }
 }
