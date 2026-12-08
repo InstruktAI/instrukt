@@ -1,5 +1,5 @@
 ---
-source_sha256: deb3df4c010a5abd285688c975f821b145afd8f16db85da165561887f0ca0053
+source_sha256: 496caab75e57bf6516ea777dfa240b34af49271f6120c090111e904d9d7cba03
 model: gemini-4-neon
 ---
 - goal = show human recorded delivery outcomes and agent behavior (governed actions, runtime activity) over time across every deployment relative to process-document set and models, and present evidence-grounded doctrine or workspace-extraction proposals for human decision.
@@ -16,9 +16,9 @@ model: gemini-4-neon
 4.
 - MUST state missing evidence/incomplete history alongside affected comparisons, including every unanswered computer and reason, and any computer/runtime without runtime activity; treat report as recorded evidence under `general/principle/grounding`; comparison alone establishes no cause.
 5.
-- MUST when human asks to diagnose behavior, inspect doctrine adoption, find workspace extraction candidates or review doctrine improvements, query named lenses via `instrukt eval query <lens>` (`summary`, `activity`, `bypasses`, `workspaces`, `docs`, `refusals`) narrowed by `--since`, `--window`, `--project` | `--company`, `--model`, `--computer` (`--json` for structured counts); NEVER query evaluation stores directly.
+- MUST when human asks to diagnose behavior, inspect doctrine adoption, find workspace extraction candidates or review doctrine improvements, read relevant lenses via `instrukt eval query` (`instrukt eval query -h` owns available lenses, narrowing options, machine-readable output).
 6.
-- MUST interpret lens facts by intelligence against window doctrine (`general/principle/intelligence-boundaries`): inspect bypass precedence (`bypasses`), refusal hot spots (`refusals`), unread published snippets in current window (`docs`), high-reuse unextracted workspaces (`workspaces`); present bounded, specific doctrine-refinement or workspace-extraction proposals with supporting lens evidence and limitations for human decision; NEVER edit doctrine or promote workspace material automatically without human decision (`general/policy/human-contract`).
+- MUST interpret recorded lens facts by intelligence against window doctrine (`general/principle/intelligence-boundaries`): examine precedence before runtime acts, refusal hot spots, unread current-window snippets, high-reuse unextracted workspaces; present bounded, specific doctrine-refinement or workspace-extraction proposals with supporting evidence and stated limitations for human decision (`general/policy/human-contract`); leave doctrine and workspace promotions unchanged until human decides.
 - outputs = opened/served HTML report with reachable address (when reporting); explanation of observed changes, eval-set commit SHAs, evidence and limitations; when running review loop: concrete evidence-backed doctrine or workspace-extraction proposals for human decision with zero automatic doctrine edits.
 ## Recovery
 - MUST show empty-history result and say no comparison available if no recorded evidence.
