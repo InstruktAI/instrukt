@@ -456,7 +456,10 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(first_stdout, format!("alerted {event_id}\n"));
+    insta::assert_snapshot!(
+        first_stdout.replace(&event_id, "[EVENT_ID]"),
+        @"alerted [EVENT_ID]"
+    );
     env.computer.tick();
 
     let messages = env.slack.stored_messages();
@@ -488,7 +491,10 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
         .assert()
         .success();
     let repeat_stdout = String::from_utf8_lossy(&repeat.get_output().stdout);
-    assert_eq!(repeat_stdout, format!("already alerted {event_id}\n"));
+    insta::assert_snapshot!(
+        repeat_stdout.replace(&event_id, "[EVENT_ID]"),
+        @"already alerted [EVENT_ID]"
+    );
     env.computer.tick();
     assert_eq!(env.slack.stored_messages().len(), 1);
 
