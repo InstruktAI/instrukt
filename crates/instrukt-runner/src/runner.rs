@@ -237,7 +237,13 @@ pub fn tick(
     crate::computer_fleet::tick_step(cx.home, admitted.global(), cx.wiring, clock());
     // Evaluate local home backup staleness under the runner lock independently
     // of event-platform or wake failures.
-    crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, now);
+    crate::backup::check_staleness_on_wake(
+        cx.home,
+        admitted.global(),
+        cx.env,
+        cx.wiring.company.as_deref(),
+        now,
+    );
     let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)? else {
         tracing::info!(event = "tick_runner_busy");
         return Ok(TickOutcome::Busy);
@@ -291,7 +297,13 @@ pub fn tick(
     if let Some(deferred) = deferred {
         deferred.run(&mut crate::reclamation::Reported::default());
     }
-    crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock());
+    crate::self_update::tick_pass(&crate::self_update::PassContext {
+        home: cx.home,
+        config: admitted.global(),
+        env: cx.env,
+        company: cx.wiring.company.as_deref(),
+        now: clock(),
+    });
     // The CLI arranges finite retention work in a private process; a tick
     // cannot leave a thread behind when its caller process exits.
     woke?;
@@ -357,12 +369,13 @@ pub fn run(
     // From here on every part of this runner uses the generation in force:
     // nothing in its process reads the configuration files on its own.
     instrukt_core::config::serve(cx.home, &current);
-    crate::self_update::complete_pending_convergence(
-        cx.home,
-        current.get().global(),
-        cx.env,
-        clock(),
-    );
+    crate::self_update::complete_pending_convergence(&crate::self_update::PassContext {
+        home: cx.home,
+        config: current.get().global(),
+        env: cx.env,
+        company: cx.wiring.company.as_deref(),
+        now: clock(),
+    });
     crate::state::admission_outcome(cx.home, clock(), crate::state::AdmissionOutcome::Replaced);
     // Readiness is kept on a thread of its own: refreshed now and on each
     // wake, never by a start.
@@ -472,7 +485,13 @@ pub fn run(
         let admitted = current.get();
         // Evaluate local home backup staleness under the runner lock on every
         // wake independently of RuntimeInvocation::acquire.
-        crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, woke_at);
+        crate::backup::check_staleness_on_wake(
+            cx.home,
+            admitted.global(),
+            cx.env,
+            cx.wiring.company.as_deref(),
+            woke_at,
+        );
         if let Some(readiness) = &readiness {
             readiness.wake();
         }
@@ -580,6 +599,7 @@ pub fn run(
                 let home = cx.home.clone();
                 let config = admitted.global().clone();
                 let env = cx.env.clone();
+                let company = cx.wiring.company.clone();
                 let gate = Arc::clone(&self_update_gate);
                 let restart_tx = self_update_restart_tx.clone();
                 DeferredPass::start(
@@ -587,14 +607,15 @@ pub fn run(
                     "self_update_pass_unstarted",
                     false,
                     move |restart| {
-                        if crate::self_update::execute_pass(
-                            &home,
-                            &config,
-                            &env,
-                            woke_at,
-                            Some(gate.as_ref()),
-                            service,
-                        ) {
+                        let pass_cx = crate::self_update::PassContext {
+                            home: &home,
+                            config: &config,
+                            env: &env,
+                            company: company.as_deref(),
+                            now: woke_at,
+                        };
+                        if crate::self_update::execute_pass(&pass_cx, Some(gate.as_ref()), service)
+                        {
                             *restart = true;
                             let _ = restart_tx.try_send(());
                         }
@@ -839,6 +860,7 @@ fn wake(
         home: cx.home,
         env: cx.env,
         runtimes: &cx.wiring.runtimes,
+        company: cx.wiring.company.as_deref(),
         now,
         tz: cx.tz,
         previous_wake: previous,
