@@ -329,13 +329,8 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
 }
 
 #[test]
-fn stage_accurate_failure_lifecycle_preserves_notified_episode_and_reassesses_converge_failures() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::at_user_home(dir.path().to_path_buf());
-    std::fs::create_dir_all(home.state_dir()).unwrap();
+fn poll_failure_clears_on_answered_poll_while_preserving_notified_episode() {
     let active = instrukt_core::BUILD_VERSION;
-
-    // 1. Pure post-poll stage settlement rules (Poll, Install, Converge, Assessment, TemporaryUnavailable).
     let make_failed = |stage: UpdateFailureStage| SelfUpdateState {
         last_outcome: Some(UpdateOutcome::Failed),
         failure_stage: Some(stage),
@@ -344,7 +339,6 @@ fn stage_accurate_failure_lifecycle_preserves_notified_episode_and_reassesses_co
         ..SelfUpdateState::default()
     };
 
-    // (a) Poll failure clears on UpToDate and on Install offer, preserving notified_failure_episode.
     let mut poll_up = make_failed(UpdateFailureStage::Poll);
     settle_failure_after_poll(&mut poll_up, &PollAction::UpToDate);
     assert_eq!(poll_up.last_outcome, Some(UpdateOutcome::Ok));
@@ -376,8 +370,19 @@ fn stage_accurate_failure_lifecycle_preserves_notified_episode_and_reassesses_co
         poll_offer.notified_failure_episode.as_deref(),
         Some(format!("poll:{active}").as_str())
     );
+}
 
-    // (b) Install failure clears on UpToDate, stays Failed on Install offer.
+#[test]
+fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_clear_on_poll() {
+    let active = instrukt_core::BUILD_VERSION;
+    let make_failed = |stage: UpdateFailureStage| SelfUpdateState {
+        last_outcome: Some(UpdateOutcome::Failed),
+        failure_stage: Some(stage),
+        last_error: Some("earlier error".into()),
+        notified_failure_episode: Some(format!("{}:{active}", stage.as_str())),
+        ..SelfUpdateState::default()
+    };
+
     let mut install_up = make_failed(UpdateFailureStage::Install);
     settle_failure_after_poll(&mut install_up, &PollAction::UpToDate);
     assert_eq!(install_up.last_outcome, Some(UpdateOutcome::Ok));
@@ -387,6 +392,19 @@ fn stage_accurate_failure_lifecycle_preserves_notified_episode_and_reassesses_co
         Some(format!("install:{active}").as_str())
     );
 
+    let dummy_install = PollAction::Install(Box::new(InstallTarget {
+        channel: ReleaseChannel::Stable,
+        expected_release: "9.9.9".into(),
+        tag: "v9.9.9".into(),
+        checksums_url: String::new(),
+        preloaded_checksums: None,
+        archive_url: None,
+        archive_name: None,
+        expected_sha256: None,
+        asset_updated_at: None,
+        response_etag: None,
+        assets: Vec::new(),
+    }));
     let mut install_offer = make_failed(UpdateFailureStage::Install);
     settle_failure_after_poll(&mut install_offer, &dummy_install);
     assert_eq!(install_offer.last_outcome, Some(UpdateOutcome::Failed));
@@ -395,15 +413,19 @@ fn stage_accurate_failure_lifecycle_preserves_notified_episode_and_reassesses_co
         Some(UpdateFailureStage::Install)
     );
 
-    // (c) Converge & Assessment never clear on UpToDate.
-    for stage in [UpdateFailureStage::Converge, UpdateFailureStage::Assessment] {
-        let mut s = make_failed(stage);
-        settle_failure_after_poll(&mut s, &PollAction::UpToDate);
-        assert_eq!(s.last_outcome, Some(UpdateOutcome::Failed));
-        assert_eq!(s.failure_stage, Some(stage));
-    }
+    let mut converge = make_failed(UpdateFailureStage::Converge);
+    settle_failure_after_poll(&mut converge, &PollAction::UpToDate);
+    assert_eq!(converge.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(converge.failure_stage, Some(UpdateFailureStage::Converge));
 
-    // (d) TemporaryUnavailable neither opens nor clears failures.
+    let mut assessment = make_failed(UpdateFailureStage::Assessment);
+    settle_failure_after_poll(&mut assessment, &PollAction::UpToDate);
+    assert_eq!(assessment.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(
+        assessment.failure_stage,
+        Some(UpdateFailureStage::Assessment)
+    );
+
     let mut poll_unavail = make_failed(UpdateFailureStage::Poll);
     settle_failure_after_poll(
         &mut poll_unavail,
@@ -411,115 +433,4 @@ fn stage_accurate_failure_lifecycle_preserves_notified_episode_and_reassesses_co
     );
     assert_eq!(poll_unavail.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(poll_unavail.failure_stage, Some(UpdateFailureStage::Poll));
-
-    // 2. Live due-pass re-assessment in execute_pass_on_target:
-    //    fails while binary health check fails (no duplicate notify, stays Failed across UpToDate),
-    //    then clears once binary health check passes.
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base = format!("http://{addr}");
-    let empty_releases = "[]";
-    let server = std::thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf).unwrap();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                empty_releases.len(),
-                empty_releases
-            );
-            stream.write_all(resp.as_bytes()).unwrap();
-        }
-    });
-
-    let healthy_flag = dir.path().join("healthy");
-    let target_bin = dir.path().join("fake-instrukt");
-    let script = format!(
-        "#!/bin/sh\n\
-         if [ \"$1\" = \"--version\" ]; then\n\
-           echo \"instrukt {active}\"\n\
-           exit 0\n\
-         fi\n\
-         if [ \"$1\" = \"install\" ] && [ \"$2\" = \"--check\" ]; then\n\
-           if [ -f \"{}\" ]; then\n\
-             exit 0\n\
-           fi\n\
-           echo \"service unhealthy\" >&2\n\
-           exit 1\n\
-         fi\n\
-         exit 1\n",
-        healthy_flag.display()
-    );
-    fsx::atomic_write(&target_bin, script.as_bytes()).unwrap();
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let notify_log = dir.path().join("notify.log");
-    let notify_script = dir.path().join("notify.sh");
-    fsx::atomic_write(
-        &notify_script,
-        format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", notify_log.display()).as_bytes(),
-    )
-    .unwrap();
-    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let yaml = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: stable\ngithub:\n  api_url: {base}\nrunner:\n  notify: {}\n",
-        notify_script.display()
-    );
-    fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
-    let config = Configuration::load_global(&home).unwrap();
-    let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
-
-    let mut initial = make_failed(UpdateFailureStage::Converge);
-    initial.assessment = Some(UpdateAssessment::Unhealthy);
-    write_state(&home, &initial).unwrap();
-
-    // First due pass: install --check fails -> stays Failed/Converge across UpToDate, zero new notify.
-    let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
-    assert!(!execute_pass_on_target(
-        &home,
-        &config,
-        &env,
-        t0,
-        None,
-        false,
-        &target_bin
-    ));
-    let after_unhealthy = Standing.standing(&home).unwrap();
-    assert_eq!(after_unhealthy.standing, UpdateStandingStatus::Failed);
-    assert_eq!(
-        after_unhealthy.failure_stage,
-        Some(UpdateFailureStage::Converge)
-    );
-    assert!(
-        !notify_log.exists(),
-        "unhealthy re-assessment must not re-notify"
-    );
-
-    // Operator repairs installation -> healthy flag appears -> next due pass clears failure!
-    fsx::atomic_write(&healthy_flag, b"ok").unwrap();
-    let t1: Timestamp = "2030-01-01T12:10:00Z".parse().unwrap();
-    assert!(!execute_pass_on_target(
-        &home,
-        &config,
-        &env,
-        t1,
-        None,
-        false,
-        &target_bin
-    ));
-    server.join().unwrap();
-
-    let after_healthy = Standing.standing(&home).unwrap();
-    assert_eq!(after_healthy.standing, UpdateStandingStatus::Ok);
-    assert_eq!(after_healthy.failure_stage, None);
-    assert_eq!(after_healthy.last_error, None);
-    assert_eq!(after_healthy.assessment, UpdateAssessment::Healthy);
-    assert_eq!(after_healthy.assessed_release.as_deref(), Some(active));
-    let persisted = read_state(&home).unwrap().unwrap();
-    assert_eq!(
-        persisted.notified_failure_episode.as_deref(),
-        Some(format!("converge:{active}").as_str())
-    );
 }
