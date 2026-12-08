@@ -20,15 +20,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::_query::{
-    LocalBehaviorSlice, SessionMeta, compute_local_behavior, governed_row_model, index_sessions,
+    LocalBehaviorSlice, SessionMeta, changed_by_for, compute_local_behavior, index_sessions,
+};
+use super::_query_lenses::{
+    aggregate_activity, aggregate_doc_reads, aggregate_refusals, sorted_doc_reads,
 };
 use super::_query_types::{
-    ActivityActionCount, ActivityScopeGroup, BehaviorCounts, DocReadCount, HomeEvalScope, Lens,
-    QueryFilter, QueryScope, RefusalGroupRow,
+    ActivityScopeGroup, BehaviorCounts, DocReadCount, HomeEvalScope, Lens, QueryFilter, QueryScope,
+    RefusalGroupRow,
 };
 use super::_read::{Limitation, Reading, read};
 use super::{ChangePoints, Model, Tally, change_points, model_of, tally};
-use crate::activity::{ActionOutcome, ActivitySnapshot, GovernedAction, OutcomeCode};
+use crate::activity::ActivitySnapshot;
 use crate::evidence::StampRecord;
 use crate::work::{Clock, TodoRecord, Work};
 
@@ -421,15 +424,7 @@ fn set(
 
     Some(SetAnswer {
         fingerprint: fingerprint.map(str::to_owned),
-        changed_by: fingerprint
-            .and_then(|f| changes.by_fingerprint.get(f))
-            .map(|points| {
-                points
-                    .iter()
-                    .map(|(_, project, commit)| (project.clone(), commit.clone()))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        changed_by: changed_by_for(fingerprint, changes),
         order_unknown: fingerprint.is_some_and(|f| changes.untimed_fingerprints.contains(f)),
         models,
     })
@@ -444,103 +439,16 @@ fn build_fleet_lens_counts(
     filter: &QueryFilter,
 ) -> Option<FleetLensCounts> {
     match lens {
-        Lens::Activity => {
-            let mut grouped: BTreeMap<QueryScope, BTreeMap<GovernedAction, (usize, usize, usize)>> =
-                BTreeMap::new();
-            for row in &snap.governed_actions {
-                if filter.since.is_some_and(|s| row.occurred_at < s) {
-                    continue;
-                }
-                let scope = QueryScope::from_entry(&row.scope);
-                if !matches!(scope, QueryScope::Project(_)) {
-                    continue;
-                }
-                let model = governed_row_model(row, sessions);
-                if !filter.allows_scope(&scope)
-                    || !filter.allows_window(row.eval_fingerprint.as_deref())
-                    || !filter.allows_model(&model)
-                {
-                    continue;
-                }
-                let counts = grouped
-                    .entry(scope)
-                    .or_default()
-                    .entry(row.action)
-                    .or_default();
-                match row.outcome {
-                    ActionOutcome::Completed => counts.0 += 1,
-                    ActionOutcome::Refused => counts.1 += 1,
-                    ActionOutcome::Failed => counts.2 += 1,
-                }
-            }
-            let activity = grouped
-                .into_iter()
-                .map(|(scope, actions)| ActivityScopeGroup {
-                    scope,
-                    counts: actions
-                        .into_iter()
-                        .map(
-                            |(action, (completed, refused, failed))| ActivityActionCount {
-                                action,
-                                completed,
-                                refused,
-                                failed,
-                                total: completed + refused + failed,
-                            },
-                        )
-                        .collect(),
-                })
-                .collect();
-            Some(FleetLensCounts {
-                activity,
-                ..FleetLensCounts::default()
-            })
-        }
+        Lens::Activity => Some(FleetLensCounts {
+            activity: aggregate_activity(snap, sessions, filter, true, false).groups,
+            ..FleetLensCounts::default()
+        }),
         Lens::Docs => {
-            let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> =
-                BTreeMap::new();
-            for row in &snap.governed_actions {
-                if row.action != GovernedAction::DocsGet || row.outcome != ActionOutcome::Completed
-                {
-                    continue;
-                }
-                if filter.since.is_some_and(|s| row.occurred_at < s) {
-                    continue;
-                }
-                let scope = QueryScope::from_entry(&row.scope);
-                if !matches!(scope, QueryScope::Project(_)) {
-                    continue;
-                }
-                let model = governed_row_model(row, sessions);
-                if !filter.allows_scope(&scope)
-                    || !filter.allows_window(row.eval_fingerprint.as_deref())
-                    || !filter.allows_model(&model)
-                {
-                    continue;
-                }
-                let Some(subject) = row.subject.as_deref() else {
-                    continue;
-                };
-                let window_entry = reads_by_window
-                    .entry(row.eval_fingerprint.clone())
-                    .or_default();
-                for part in subject.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    *window_entry.entry(part.to_owned()).or_insert(0) += 1;
-                }
-            }
-            let doc_reads = reads_by_window
+            let doc_reads = aggregate_doc_reads(snap, sessions, filter, true)
                 .into_iter()
-                .map(|(fingerprint, counts)| {
-                    let mut reads: Vec<DocReadCount> = counts
-                        .into_iter()
-                        .map(|(snippet, reads)| DocReadCount { snippet, reads })
-                        .collect();
-                    reads.sort_by(|a, b| {
-                        b.reads
-                            .cmp(&a.reads)
-                            .then_with(|| a.snippet.cmp(&b.snippet))
-                    });
-                    FleetDocWindowCounts { fingerprint, reads }
+                .map(|(fingerprint, counts)| FleetDocWindowCounts {
+                    fingerprint,
+                    reads: sorted_doc_reads(counts),
                 })
                 .collect();
             Some(FleetLensCounts {
@@ -549,63 +457,7 @@ fn build_fleet_lens_counts(
             })
         }
         Lens::Refusals => {
-            #[derive(PartialEq, Eq, PartialOrd, Ord)]
-            struct RefusalKey {
-                scope: QueryScope,
-                action: GovernedAction,
-                role: Option<String>,
-                eval_fingerprint: Option<String>,
-                outcome: ActionOutcome,
-                code: Option<OutcomeCode>,
-            }
-            let mut counts: BTreeMap<RefusalKey, usize> = BTreeMap::new();
-            for row in &snap.governed_actions {
-                if !matches!(row.outcome, ActionOutcome::Refused | ActionOutcome::Failed) {
-                    continue;
-                }
-                if filter.since.is_some_and(|s| row.occurred_at < s) {
-                    continue;
-                }
-                let scope = QueryScope::from_entry(&row.scope);
-                if !matches!(scope, QueryScope::Project(_)) {
-                    continue;
-                }
-                let model = governed_row_model(row, sessions);
-                if !filter.allows_scope(&scope)
-                    || !filter.allows_window(row.eval_fingerprint.as_deref())
-                    || !filter.allows_model(&model)
-                {
-                    continue;
-                }
-                let role = row.role.clone().or_else(|| {
-                    row.session_id
-                        .as_deref()
-                        .and_then(|sid| sessions.get(sid))
-                        .and_then(|meta| meta.role.clone())
-                });
-                *counts
-                    .entry(RefusalKey {
-                        scope,
-                        action: row.action,
-                        role,
-                        eval_fingerprint: row.eval_fingerprint.clone(),
-                        outcome: row.outcome,
-                        code: row.code,
-                    })
-                    .or_insert(0) += 1;
-            }
-            let refusals = counts
-                .into_iter()
-                .map(|(key, count)| RefusalGroupRow {
-                    scope: key.scope,
-                    action: key.action,
-                    role: key.role,
-                    eval_fingerprint: key.eval_fingerprint,
-                    outcome: key.outcome,
-                    code: key.code,
-                    count,
-                })
-                .collect();
+            let (refusals, _) = aggregate_refusals(snap, sessions, filter, true);
             Some(FleetLensCounts {
                 refusals,
                 ..FleetLensCounts::default()

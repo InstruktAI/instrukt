@@ -22,12 +22,20 @@ use crate::activity::{
     RuntimeActKind, RuntimeActRow,
 };
 
-pub(super) fn build_activity(
+pub(super) struct ActivityAggregation {
+    pub groups: Vec<ActivityScopeGroup>,
+    pub entries: Vec<ActivityEntry>,
+    pub any_unknown_role_or_model: bool,
+    pub any_unfingerprinted: bool,
+}
+
+pub(super) fn aggregate_activity(
     snap: &ActivitySnapshot,
     sessions: &BTreeMap<String, SessionMeta>,
     filter: &QueryFilter,
-    limitations: &mut Vec<String>,
-) -> ActivityData {
+    projects_only: bool,
+    include_entries: bool,
+) -> ActivityAggregation {
     let mut grouped: BTreeMap<QueryScope, BTreeMap<GovernedAction, (usize, usize, usize)>> =
         BTreeMap::new();
     let mut entries = Vec::new();
@@ -39,6 +47,9 @@ pub(super) fn build_activity(
             continue;
         }
         let scope = QueryScope::from_entry(&row.scope);
+        if projects_only && !matches!(scope, QueryScope::Project(_)) {
+            continue;
+        }
         let model = governed_row_model(row, sessions);
         if !filter.allows_scope(&scope)
             || !filter.allows_window(row.eval_fingerprint.as_deref())
@@ -70,28 +81,21 @@ pub(super) fn build_activity(
             ActionOutcome::Failed => counts.2 += 1,
         }
 
-        entries.push(ActivityEntry {
-            occurred_at: row.occurred_at,
-            scope,
-            session: row.session_id.clone(),
-            role,
-            model,
-            eval_fingerprint: row.eval_fingerprint.clone(),
-            action: row.action,
-            subject: row.subject.clone(),
-            outcome: row.outcome,
-            code: row.code,
-            result_ref: row.result_ref.clone(),
-        });
-    }
-
-    if any_unknown_role_or_model {
-        limitations.push(
-            "Some governed actions came from sessions whose role or model is unknown.".to_owned(),
-        );
-    }
-    if any_unfingerprinted {
-        limitations.push("Some governed actions carry no eval fingerprint.".to_owned());
+        if include_entries {
+            entries.push(ActivityEntry {
+                occurred_at: row.occurred_at,
+                scope,
+                session: row.session_id.clone(),
+                role,
+                model,
+                eval_fingerprint: row.eval_fingerprint.clone(),
+                action: row.action,
+                subject: row.subject.clone(),
+                outcome: row.outcome,
+                code: row.code,
+                result_ref: row.result_ref.clone(),
+            });
+        }
     }
 
     let groups = grouped
@@ -113,7 +117,33 @@ pub(super) fn build_activity(
         })
         .collect();
 
-    ActivityData { groups, entries }
+    ActivityAggregation {
+        groups,
+        entries,
+        any_unknown_role_or_model,
+        any_unfingerprinted,
+    }
+}
+
+pub(super) fn build_activity(
+    snap: &ActivitySnapshot,
+    sessions: &BTreeMap<String, SessionMeta>,
+    filter: &QueryFilter,
+    limitations: &mut Vec<String>,
+) -> ActivityData {
+    let agg = aggregate_activity(snap, sessions, filter, false, true);
+    if agg.any_unknown_role_or_model {
+        limitations.push(
+            "Some governed actions came from sessions whose role or model is unknown.".to_owned(),
+        );
+    }
+    if agg.any_unfingerprinted {
+        limitations.push("Some governed actions carry no eval fingerprint.".to_owned());
+    }
+    ActivityData {
+        groups: agg.groups,
+        entries: agg.entries,
+    }
 }
 
 pub(super) fn build_bypasses(
@@ -423,6 +453,58 @@ fn path_under_workspace(target: &str, ws_path: &Path, ws_path_str: &str, rel_suf
     false
 }
 
+pub(super) fn aggregate_doc_reads(
+    snap: &ActivitySnapshot,
+    sessions: &BTreeMap<String, SessionMeta>,
+    filter: &QueryFilter,
+    projects_only: bool,
+) -> BTreeMap<Option<String>, BTreeMap<String, usize>> {
+    let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> = BTreeMap::new();
+    for row in &snap.governed_actions {
+        if row.action != GovernedAction::DocsGet || row.outcome != ActionOutcome::Completed {
+            continue;
+        }
+        if filter.since.is_some_and(|s| row.occurred_at < s) {
+            continue;
+        }
+        let scope = QueryScope::from_entry(&row.scope);
+        if projects_only && !matches!(scope, QueryScope::Project(_)) {
+            continue;
+        }
+        let model = governed_row_model(row, sessions);
+        if !filter.allows_scope(&scope)
+            || !filter.allows_window(row.eval_fingerprint.as_deref())
+            || !filter.allows_model(&model)
+        {
+            continue;
+        }
+        let Some(subject) = row.subject.as_deref() else {
+            continue;
+        };
+        let window_entry = reads_by_window
+            .entry(row.eval_fingerprint.clone())
+            .or_default();
+        // `docs get` stores comma-separated delivered snippet ids in `subject`.
+        for part in subject.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            *window_entry.entry(part.to_owned()).or_insert(0) += 1;
+        }
+    }
+    reads_by_window
+}
+
+pub(super) fn sorted_doc_reads(counts: BTreeMap<String, usize>) -> Vec<DocReadCount> {
+    let mut reads: Vec<DocReadCount> = counts
+        .into_iter()
+        .map(|(snippet, reads)| DocReadCount { snippet, reads })
+        .collect();
+    reads.sort_by(|a, b| {
+        b.reads
+            .cmp(&a.reads)
+            .then_with(|| a.snippet.cmp(&b.snippet))
+    });
+    reads
+}
+
 pub(super) fn build_docs(
     home: &Home,
     snap: &ActivitySnapshot,
@@ -460,33 +542,7 @@ pub(super) fn build_docs(
         }
     };
 
-    let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> = BTreeMap::new();
-    for row in &snap.governed_actions {
-        if row.action != GovernedAction::DocsGet || row.outcome != ActionOutcome::Completed {
-            continue;
-        }
-        if filter.since.is_some_and(|s| row.occurred_at < s) {
-            continue;
-        }
-        let scope = QueryScope::from_entry(&row.scope);
-        let model = governed_row_model(row, sessions);
-        if !filter.allows_scope(&scope)
-            || !filter.allows_window(row.eval_fingerprint.as_deref())
-            || !filter.allows_model(&model)
-        {
-            continue;
-        }
-        let Some(subject) = row.subject.as_deref() else {
-            continue;
-        };
-        let window_entry = reads_by_window
-            .entry(row.eval_fingerprint.clone())
-            .or_default();
-        // `docs get id1 id2` stores comma-separated snippet ids in `subject`.
-        for part in subject.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            *window_entry.entry(part.to_owned()).or_insert(0) += 1;
-        }
-    }
+    let mut reads_by_window = aggregate_doc_reads(snap, sessions, filter, false);
 
     // Ensure the current window is represented when it matches `--window` and
     // we have a published inventory (so unread snippets are visible even with 0 reads).
@@ -514,19 +570,10 @@ pub(super) fn build_docs(
         } else {
             None
         };
-        let mut reads: Vec<DocReadCount> = counts
-            .into_iter()
-            .map(|(snippet, reads)| DocReadCount { snippet, reads })
-            .collect();
-        reads.sort_by(|a, b| {
-            b.reads
-                .cmp(&a.reads)
-                .then_with(|| a.snippet.cmp(&b.snippet))
-        });
         windows.push(DocsWindow {
             fingerprint: fp,
             is_current,
-            reads,
+            reads: sorted_doc_reads(counts),
             unread,
         });
     }
@@ -545,12 +592,12 @@ pub(super) fn build_docs(
     }
 }
 
-pub(super) fn build_refusals(
+pub(super) fn aggregate_refusals(
     snap: &ActivitySnapshot,
     sessions: &BTreeMap<String, SessionMeta>,
     filter: &QueryFilter,
-    limitations: &mut Vec<String>,
-) -> RefusalsData {
+    projects_only: bool,
+) -> (Vec<RefusalGroupRow>, bool) {
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     struct RefusalKey {
         scope: QueryScope,
@@ -571,6 +618,9 @@ pub(super) fn build_refusals(
             continue;
         }
         let scope = QueryScope::from_entry(&row.scope);
+        if projects_only && !matches!(scope, QueryScope::Project(_)) {
+            continue;
+        }
         let model = governed_row_model(row, sessions);
         if !filter.allows_scope(&scope)
             || !filter.allows_window(row.eval_fingerprint.as_deref())
@@ -599,12 +649,6 @@ pub(super) fn build_refusals(
             .or_insert(0) += 1;
     }
 
-    if any_unknown_role {
-        limitations.push(
-            "Some refused or failed actions came from sessions with unknown role.".to_owned(),
-        );
-    }
-
     let groups = counts
         .into_iter()
         .map(|(key, count)| RefusalGroupRow {
@@ -618,5 +662,20 @@ pub(super) fn build_refusals(
         })
         .collect();
 
+    (groups, any_unknown_role)
+}
+
+pub(super) fn build_refusals(
+    snap: &ActivitySnapshot,
+    sessions: &BTreeMap<String, SessionMeta>,
+    filter: &QueryFilter,
+    limitations: &mut Vec<String>,
+) -> RefusalsData {
+    let (groups, any_unknown_role) = aggregate_refusals(snap, sessions, filter, false);
+    if any_unknown_role {
+        limitations.push(
+            "Some refused or failed actions came from sessions with unknown role.".to_owned(),
+        );
+    }
     RefusalsData { groups }
 }
