@@ -78,6 +78,8 @@ pub fn pool(pooling: Pooling<'_>) -> Report {
             .into_iter()
             .map(|project| pooled_project(&project, pooling.parts))
             .collect(),
+        companies: Vec::new(),
+        global: None,
         limitations,
         computers: pooling
             .parts

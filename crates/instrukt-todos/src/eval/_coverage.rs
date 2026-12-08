@@ -38,8 +38,9 @@ use crate::work::Work;
 pub struct Asked<'a> {
     pub home: &'a Home,
     pub work: &'a Work,
-    /// The project the report is asked from, and its checkout.
-    pub current: (ProjectSlug, PathBuf),
+    /// The project the report is asked from and its checkout, when invoked
+    /// inside a git project checkout.
+    pub current: Option<(ProjectSlug, PathBuf)>,
     /// The computers named; none means the whole computer fleet.
     pub computers: &'a [MachineId],
     pub since: Option<Timestamp>,
@@ -204,8 +205,10 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
     let (own_part, observed) = std::thread::scope(|scope| {
         let own_part = covered.contains(&own).then(|| {
             scope.spawn(|| {
-                let reading = read(asked.home, asked.work, Some(asked.current.clone()));
-                answer_known(&request, &reading, Wording::Local)
+                let reading = read(asked.home, asked.work, asked.current.clone());
+                let answer = answer_known(&request, &reading, Wording::Local);
+                let non_projects = super::local_non_project_sections(&reading, asked.since);
+                (answer, non_projects)
             })
         });
         let observed: BTreeMap<MachineId, Outcome> = match fleet.as_ref().filter(|_| reachable) {
@@ -236,12 +239,17 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
         (own_part, observed)
     });
     let mut parts = Vec::new();
+    let mut local_non_projects: Option<(Vec<super::ProjectReport>, Option<super::ProjectReport>)> =
+        None;
     match own_part {
-        Some(Ok(answer)) => parts.push(Part {
-            computer: own.clone(),
-            this: true,
-            answer,
-        }),
+        Some(Ok((answer, non_projects))) => {
+            parts.push(Part {
+                computer: own.clone(),
+                this: true,
+                answer,
+            });
+            local_non_projects = Some(non_projects);
+        }
         Some(Err(_)) => limitations.push(under(&own, "its own part could not be read.")),
         None => {}
     }
@@ -270,13 +278,18 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
         };
         limitations.push(under(&computer, &format!("{unusable}{last_seen}.")));
     }
-    Ok(pool(Pooling {
+    let mut made = pool(Pooling {
         parts: &parts,
-        current: Some(&asked.current.0),
+        current: asked.current.as_ref().map(|(slug, _)| slug),
         limitations,
         since: asked.since,
         now: asked.now,
-    }))
+    });
+    if let Some((companies, global)) = local_non_projects {
+        made.companies = companies;
+        made.global = global;
+    }
+    Ok(made)
 }
 
 /// Evaluates one lens across this computer and (in operator environments, when
@@ -895,7 +908,7 @@ fn only_this_query(reason: &str) -> String {
 /// order, as [`report`] makes them, with `limitations` of its coverage
 /// added.
 fn single(asked: &Asked<'_>, limitations: Vec<String>) -> Result<Report, Refused> {
-    let reading = read(asked.home, asked.work, Some(asked.current.clone()));
+    let reading = read(asked.home, asked.work, asked.current.clone());
     reading.published.map_err(Refused::Publication)?;
     let fingerprints = reading.fingerprints.map_err(Refused::Fingerprints)?;
     let projects: Vec<ProjectInput<'_>> = reading
@@ -911,12 +924,30 @@ fn single(asked: &Asked<'_>, limitations: Vec<String>) -> Result<Report, Refused
                 .collect(),
         })
         .collect();
+    let (activity, activity_err) = match &reading.activity {
+        Ok(snap) => (Some(snap), None),
+        Err(error) => (
+            None,
+            Some(
+                super::Limitation::ActivityUnreadable {
+                    error: error.clone(),
+                }
+                .local(),
+            ),
+        ),
+    };
     let mut made = report(Inputs {
         projects: &projects,
         fingerprints: &fingerprints,
         since: asked.since,
         now: asked.now,
+        activity,
+        runtime_activity_supported: reading.runtime_activity_supported,
+        home_scope: &asked.home_scope,
     });
+    if let Some(err) = activity_err {
+        made.limitations.push(err);
+    }
     made.limitations.extend(limitations);
     Ok(made)
 }
