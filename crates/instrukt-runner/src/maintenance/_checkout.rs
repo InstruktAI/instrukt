@@ -325,30 +325,6 @@ fn compute_stuck_state(input: &StuckStateInput<'_>) -> String {
     stuck_state_digest(&parts)
 }
 
-/// Computes the checkout `stuck_state` digest from `(refusal_kind, local_head)`
-/// plus refusal-specific clearability facts, explicitly excluding `remote_main`
-/// SHA and free-text `failure`.
-pub fn checkout_stuck_state(
-    refusal: CheckoutRefusal,
-    local_head: Option<&str>,
-    checked_out: Option<&str>,
-    changed_paths: &[String],
-    remote_holds_changes: Option<bool>,
-    clean: Option<bool>,
-    unique_commits: &[String],
-) -> String {
-    compute_stuck_state(&StuckStateInput {
-        refusal,
-        local_head,
-        checked_out,
-        changed_paths,
-        remote_holds_changes,
-        clean,
-        unique_commits,
-        inspection_failed: false,
-    })
-}
-
 /// Returns `Ok(Some(branch))` on a branch, `Ok(None)` on detached HEAD (exit
 /// status 1), or `Err` when git cannot inspect HEAD.
 fn current_branch(root: &Path) -> Result<Option<String>, String> {
@@ -421,18 +397,6 @@ fn sorted_changed_paths(entries: &[StatusEntry]) -> Vec<String> {
         }
     }
     set.into_iter().collect()
-}
-
-/// Read-only byte-equality check proving whether `remote_main` already holds
-/// every local change (absent == absent; regular files compared via read-only
-/// `git hash-object` without `-w` against `git ls-tree` and `git ls-files`;
-/// staged changes also checked against the index blob). Non-regular files,
-/// unmerged index stages, and Git read errors fail closed as `false`.
-pub fn remote_holds_paths(root: &Path, remote_main: &str) -> bool {
-    let Ok(entries) = porcelain_entries(root) else {
-        return false;
-    };
-    !entries.is_empty() && remote_holds_all_changes(root, remote_main, &entries)
 }
 
 fn remote_holds_all_changes(root: &Path, remote_main: &str, entries: &[StatusEntry]) -> bool {
@@ -599,7 +563,7 @@ fn parse_ls_files_stage_blob(stdout: &[u8], expected_path: &str) -> Option<Optio
 /// Returns local commits in `local_head` whose patch is NOT already applied on
 /// `remote_main` (`git cherry <remote_main> <local_head>`, `+ ` entries), or
 /// `Err` if `git cherry` fails.
-pub fn unique_local_commits(
+fn unique_local_commits(
     root: &Path,
     remote_main: &str,
     local_head: &str,
@@ -619,10 +583,31 @@ pub fn unique_local_commits(
 mod tests {
     use super::*;
 
+    fn stuck_state_for(
+        refusal: CheckoutRefusal,
+        local_head: Option<&str>,
+        checked_out: Option<&str>,
+        changed_paths: &[String],
+        remote_holds_changes: Option<bool>,
+        clean: Option<bool>,
+        unique_commits: &[String],
+    ) -> String {
+        compute_stuck_state(&StuckStateInput {
+            refusal,
+            local_head,
+            checked_out,
+            changed_paths,
+            remote_holds_changes,
+            clean,
+            unique_commits,
+            inspection_failed: false,
+        })
+    }
+
     #[test]
     fn checkout_stuck_state_ignores_unrelated_remote_main_and_failure_text() {
         let paths = vec!["instrukt.yaml".to_owned()];
-        let before = checkout_stuck_state(
+        let before = stuck_state_for(
             CheckoutRefusal::LocalChanges,
             Some("aaaa"),
             Some("main"),
@@ -632,7 +617,7 @@ mod tests {
             &[],
         );
         // Same local_head, same paths, same remote_holds_changes -> identical digest
-        let same = checkout_stuck_state(
+        let same = stuck_state_for(
             CheckoutRefusal::LocalChanges,
             Some("aaaa"),
             Some("main"),
@@ -644,7 +629,7 @@ mod tests {
         assert_eq!(before, same);
 
         // Once remote_main supersedes the local diff (remote_holds_changes flips true), digest changes!
-        let superseded = checkout_stuck_state(
+        let superseded = stuck_state_for(
             CheckoutRefusal::LocalChanges,
             Some("aaaa"),
             Some("main"),
@@ -656,7 +641,7 @@ mod tests {
         assert_ne!(before, superseded);
 
         // Diverged digest depends on unique_commits, not remote_main.
-        let div_a = checkout_stuck_state(
+        let div_a = stuck_state_for(
             CheckoutRefusal::Diverged,
             Some("aaaa"),
             Some("main"),
@@ -665,7 +650,7 @@ mod tests {
             None,
             &["1111".into()],
         );
-        let div_cleared_patch = checkout_stuck_state(
+        let div_cleared_patch = stuck_state_for(
             CheckoutRefusal::Diverged,
             Some("aaaa"),
             Some("main"),
@@ -690,7 +675,7 @@ mod tests {
         assert_ne!(div_cleared_patch, div_failed);
 
         // WrongBranch digest changes when dirty/clean flips or checked_out branch changes.
-        let wb_clean = checkout_stuck_state(
+        let wb_clean = stuck_state_for(
             CheckoutRefusal::WrongBranch,
             Some("aaaa"),
             Some("feature/a"),
@@ -699,7 +684,7 @@ mod tests {
             Some(true),
             &[],
         );
-        let wb_dirty = checkout_stuck_state(
+        let wb_dirty = stuck_state_for(
             CheckoutRefusal::WrongBranch,
             Some("aaaa"),
             Some("feature/a"),

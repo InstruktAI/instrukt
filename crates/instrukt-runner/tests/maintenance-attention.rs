@@ -15,8 +15,12 @@ use instrukt_runner::events::{
     EmissionContext, EventEnvelope, EventHomeOwner, EventRef, ReferenceKind,
 };
 use instrukt_runner::maintenance::{
-    AnnouncePolicy, BackupObstructionStanding, BackupStalled, EvalContext, ReviewReadinessStalled,
-    UpkeepArea, UpkeepFact, UpkeepObservation, evaluate, remote_holds_paths, unique_local_commits,
+    AnnouncePolicy, BackupObstructionStanding, BackupStalled, CheckoutRefusal, CheckoutStalled,
+    EvalContext, ReviewReadinessStalled, UpkeepArea, UpkeepFact, UpkeepObservation, evaluate,
+    observe_checkout_sync_error,
+};
+use instrukt_runner::sources::{
+    MainObservation, SourceError, SyncRefusal, observe_main, synchronize_main,
 };
 use instrukt_runner::state::{RunnerState, StateError};
 use jiff::Timestamp;
@@ -377,11 +381,30 @@ fn git_cmd(root: &std::path::Path, args: &[&str]) -> TestResult<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+fn observe_stalled_checkout(
+    slug: &ProjectSlug,
+    local: &std::path::Path,
+) -> TestResult<CheckoutStalled> {
+    let observed = observe_main(local)?;
+    let error = synchronize_main(local, &observed)
+        .err()
+        .ok_or("expected canonical sync refusal")?;
+    let obs = observe_checkout_sync_error(slug, local, &observed, &error)
+        .ok_or("expected checkout stuck observation")?;
+    match obs {
+        UpkeepObservation::Stuck { fact, .. } => match *fact {
+            UpkeepFact::CheckoutStalled(stalled) => Ok(stalled),
+            other => Err(format!("expected CheckoutStalled, got {other:?}").into()),
+        },
+        UpkeepObservation::Clear => Err("expected Stuck observation".into()),
+    }
+}
+
 #[test]
-fn checkout_remote_holds_paths_distinguishes_superseded_unique_absent_and_untracked() -> TestResult
-{
+fn checkout_observation_distinguishes_superseded_unique_absent_and_untracked() -> TestResult {
     let dir = fsx::temp_dir(&tempfile::Builder::new())?;
     let root = dir.path();
+    let slug = ProjectSlug::parse("demo")?;
     git_cmd(
         root,
         &["init", "--bare", "--initial-branch=main", "origin.git"],
@@ -403,33 +426,39 @@ fn checkout_remote_holds_paths_distinguishes_superseded_unique_absent_and_untrac
         &upstream,
         &["commit", "-m", "bump config and drop obsolete"],
     )?;
-    let remote_main = git_cmd(&upstream, &["rev-parse", "HEAD"])?;
     git_cmd(&upstream, &["push", "origin", "main"])?;
-    git_cmd(&local, &["fetch", "origin"])?;
 
-    // 1. Local edit matches origin/main byte-for-byte -> true.
+    // 1. Local edit matches origin/main byte-for-byte -> remote_holds_changes == Some(true).
     fsx::write(local.join("config.yaml"), "version: 2\n")?;
-    assert!(remote_holds_paths(&local, &remote_main));
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.refusal, CheckoutRefusal::LocalChanges);
+    assert_eq!(stalled.remote_holds_changes, Some(true));
+    assert_eq!(stalled.failure, None);
 
-    // 2. Also delete obsolete.txt locally (absent on both) -> still true.
+    // 2. Also delete obsolete.txt locally (absent on both) -> still Some(true).
     fsx::remove_file(local.join("obsolete.txt"))?;
-    assert!(remote_holds_paths(&local, &remote_main));
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.remote_holds_changes, Some(true));
 
-    // 3. Unique local edit differing from origin/main -> false.
+    // 3. Unique local edit differing from origin/main -> Some(false).
     fsx::write(local.join("config.yaml"), "version: 99\n")?;
-    assert!(!remote_holds_paths(&local, &remote_main));
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.remote_holds_changes, Some(false));
 
-    // 4. Restore superseded config.yaml, add untracked file not on origin/main -> false.
+    // 4. Restore superseded config.yaml, add untracked file not on origin/main -> Some(false).
     fsx::write(local.join("config.yaml"), "version: 2\n")?;
     fsx::write(local.join("scratch.txt"), "human notes\n")?;
-    assert!(!remote_holds_paths(&local, &remote_main));
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled.remote_holds_changes, Some(false));
     Ok(())
 }
 
 #[test]
-fn checkout_unique_local_commits_filters_patch_equivalent_commits_via_git_cherry() -> TestResult {
+fn checkout_diverged_observation_reports_unique_commits_and_marks_failed_inspection() -> TestResult
+{
     let dir = fsx::temp_dir(&tempfile::Builder::new())?;
     let root = dir.path();
+    let slug = ProjectSlug::parse("demo")?;
     git_cmd(
         root,
         &["init", "--bare", "--initial-branch=main", "origin.git"],
@@ -445,7 +474,6 @@ fn checkout_unique_local_commits_filters_patch_equivalent_commits_via_git_cherry
     fsx::write(local.join("file.txt"), "shared change\n")?;
     git_cmd(&local, &["add", "file.txt"])?;
     git_cmd(&local, &["commit", "-m", "local copy of change"])?;
-    let local_shared = git_cmd(&local, &["rev-parse", "HEAD"])?;
 
     // Upstream lands the same patch with a different commit message/SHA.
     git_cmd(root, &["clone", "origin.git", "upstream"])?;
@@ -453,21 +481,44 @@ fn checkout_unique_local_commits_filters_patch_equivalent_commits_via_git_cherry
     fsx::write(upstream.join("file.txt"), "shared change\n")?;
     git_cmd(&upstream, &["add", "file.txt"])?;
     git_cmd(&upstream, &["commit", "-m", "upstream PR merge"])?;
-    let remote_main = git_cmd(&upstream, &["rev-parse", "HEAD"])?;
     git_cmd(&upstream, &["push", "origin", "main"])?;
-    git_cmd(&local, &["fetch", "origin"])?;
 
-    // Patch-equivalent commit is filtered out by git cherry (- prefix).
-    assert!(unique_local_commits(&local, &remote_main, &local_shared)?.is_empty());
+    // Verified diverged observation with no unique patch reports empty unique_commits and no failure.
+    let verified_empty = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(verified_empty.refusal, CheckoutRefusal::Diverged);
+    assert!(verified_empty.unique_commits.is_empty());
+    assert_eq!(verified_empty.failure, None);
 
-    // Add a genuinely unique local commit -> reported by git cherry (+ prefix).
+    // Failed inspection (missing remote_main) records diagnostic failure and distinct stuck_state.
+    let failed_obs = observe_checkout_sync_error(
+        &slug,
+        &local,
+        &MainObservation {
+            remote_main: None,
+            candidate: None,
+        },
+        &SourceError::Sync {
+            dir: local.display().to_string(),
+            refusal: SyncRefusal::Diverged,
+        },
+    )
+    .ok_or("expected checkout observation on failed inspection")?;
+    let UpkeepObservation::Stuck { fact, .. } = failed_obs else {
+        return Err("expected Stuck observation".into());
+    };
+    let UpkeepFact::CheckoutStalled(failed) = *fact else {
+        return Err("expected CheckoutStalled".into());
+    };
+    assert!(failed.failure.is_some());
+    assert_ne!(failed.stuck_state, verified_empty.stuck_state);
+
+    // Add a genuinely unique local commit -> reported in unique_commits.
     fsx::write(local.join("unique.txt"), "only local\n")?;
     git_cmd(&local, &["add", "unique.txt"])?;
     git_cmd(&local, &["commit", "-m", "unique local work"])?;
     let local_unique = git_cmd(&local, &["rev-parse", "HEAD"])?;
-    assert_eq!(
-        unique_local_commits(&local, &remote_main, &local_unique)?,
-        vec![local_unique]
-    );
+    let with_unique = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(with_unique.unique_commits, vec![local_unique]);
+    assert_eq!(with_unique.failure, None);
     Ok(())
 }
