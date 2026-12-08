@@ -22,12 +22,14 @@
 use std::path::{Path, PathBuf};
 
 use instrukt_core::fsx::LockGuard;
-use instrukt_core::git::{self, MoveRemoveOutcome, OriginBranchOutcome, WorktreeMoveError};
+use instrukt_core::git::{
+    self, MoveAsideKeep, MoveRemoveOutcome, OriginBranchOutcome, WorktreeMoveError,
+};
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_runner::interfaces::{
-    DeliveredRelease, DeliveredRemains, DeliveredResource, ProjectRef, SectionAdmission,
-    SectionOutcome, TodoWorkspaceOwnership, TodoWorktree, WorkInterfaceError, WorktreeHolder,
-    WorktreeReclamation, WorktreeStanding,
+    DeliveredKeepKind, DeliveredKept, DeliveredRelease, DeliveredRemains, DeliveredResource,
+    ProjectRef, SectionAdmission, SectionOutcome, TodoWorkspaceOwnership, TodoWorktree,
+    WorkInterfaceError, WorktreeHolder, WorktreeReclamation, WorktreeStanding,
 };
 
 use super::_error::WorkError;
@@ -144,12 +146,23 @@ struct Release<'a> {
     /// What git listed of the todo when workflow answered.
     remains: DeliveredRemains,
     released: Vec<DeliveredResource>,
-    kept: Vec<(DeliveredResource, String)>,
+    kept: Vec<(DeliveredResource, DeliveredKept)>,
 }
 
 impl Release<'_> {
-    fn keep(&mut self, resource: DeliveredResource, cause: impl Into<String>) {
-        self.kept.push((resource, cause.into()));
+    fn keep(
+        &mut self,
+        resource: DeliveredResource,
+        kind: DeliveredKeepKind,
+        detail: impl Into<String>,
+    ) {
+        self.kept.push((
+            resource,
+            DeliveredKept {
+                kind,
+                detail: detail.into(),
+            },
+        ));
     }
 
     /// The todo's worktree as git lists it: at the path workflow attributes
@@ -189,28 +202,43 @@ impl Release<'_> {
 
     /// Why `worktree` is no longer the todo's: it does not have the work
     /// branch workflow attributes to the todo checked out.
-    fn not_ours(&self, worktree: &Worktree) -> Option<String> {
-        match (&self.branch, &worktree.branch) {
-            (Some(branch), Some(checked_out)) if branch == checked_out => None,
-            (Some(branch), Some(checked_out)) => Some(format!(
-                "it has {checked_out} checked out, not the work branch {branch}"
-            )),
-            (Some(branch), None) => {
-                Some(format!("it is detached, not on the work branch {branch}"))
+    fn not_ours(&self, worktree: &Worktree) -> Option<DeliveredKept> {
+        let detail = match (&self.branch, &worktree.branch) {
+            (Some(branch), Some(checked_out)) if branch == checked_out => return None,
+            (Some(branch), Some(checked_out)) => {
+                format!("it has {checked_out} checked out, not the work branch {branch}")
             }
-            (None, _) => Some("no work branch is attributed to the todo".to_owned()),
-        }
+            (Some(branch), None) => {
+                format!("it is detached, not on the work branch {branch}")
+            }
+            (None, _) => "no work branch is attributed to the todo".to_owned(),
+        };
+        Some(DeliveredKept {
+            kind: DeliveredKeepKind::NotOurs,
+            detail,
+        })
     }
 
     /// Why the worktree must stay where it is now; `None` when it may go.
-    fn held(&self, worktree: &Worktree) -> Result<Option<String>, WorkError> {
+    fn held(&self, worktree: &Worktree) -> Result<Option<DeliveredKept>, WorkError> {
         match _worktrees::kept(worktree)? {
             Some(Kept::Locked(reason)) if reason.is_empty() => {
-                return Ok(Some("it is locked".to_owned()));
+                return Ok(Some(DeliveredKept {
+                    kind: DeliveredKeepKind::Locked,
+                    detail: "it is locked".to_owned(),
+                }));
             }
-            Some(Kept::Locked(reason)) => return Ok(Some(format!("it is locked ({reason})"))),
+            Some(Kept::Locked(reason)) => {
+                return Ok(Some(DeliveredKept {
+                    kind: DeliveredKeepKind::Locked,
+                    detail: format!("it is locked ({reason})"),
+                }));
+            }
             Some(Kept::Uncommitted) => {
-                return Ok(Some("it holds uncommitted changes".to_owned()));
+                return Ok(Some(DeliveredKept {
+                    kind: DeliveredKeepKind::Uncommitted,
+                    detail: "it holds uncommitted changes".to_owned(),
+                }));
             }
             None => {}
         }
@@ -221,7 +249,10 @@ impl Release<'_> {
                 .find(|binding| binding.is_open_role_attempt())
                 .map(holder)
         });
-        Ok(open.map(|holder| format!("{holder} is open on it")))
+        Ok(open.map(|holder| DeliveredKept {
+            kind: DeliveredKeepKind::OpenAttempt,
+            detail: format!("{holder} is open on it"),
+        }))
     }
 
     /// Releases the worktree, first moving it aside to its staging
@@ -236,17 +267,18 @@ impl Release<'_> {
         else {
             self.keep(
                 resource,
+                DeliveredKeepKind::TransientFailure,
                 "it has no directory beside it to be released from",
             );
             return Ok(false);
         };
         if let Some(cause) = self.not_ours(&found) {
-            self.keep(resource, cause);
+            self.keep(resource, cause.kind, cause.detail);
             return Ok(false);
         }
         let already_staged = found.path != original;
         if !already_staged && let Some(cause) = self.held(&found)? {
-            self.keep(resource, cause);
+            self.keep(resource, cause.kind, cause.detail);
             return Ok(false);
         }
         let outcome =
@@ -254,10 +286,10 @@ impl Release<'_> {
                 if let Some(cause) = self.not_ours(staged) {
                     return Err(cause);
                 }
-                if let Some(cause) = self
-                    .held(staged)
-                    .map_err(|error| format!("it could not be checked again: {error}"))?
-                {
+                if let Some(cause) = self.held(staged).map_err(|error| DeliveredKept {
+                    kind: DeliveredKeepKind::TransientFailure,
+                    detail: format!("it could not be checked again: {error}"),
+                })? {
                     return Err(cause);
                 }
                 Ok(())
@@ -271,8 +303,22 @@ impl Release<'_> {
                 self.released.push(resource);
                 Ok(true)
             }
-            MoveRemoveOutcome::Kept(cause) => {
-                self.keep(resource, cause);
+            MoveRemoveOutcome::Kept {
+                cause,
+                restore_note,
+            } => {
+                let detail = match &restore_note {
+                    Some(note) => format!("{cause}{note}"),
+                    None => cause.to_string(),
+                };
+                let kind = match cause {
+                    MoveAsideKeep::Recheck(kept) => kept.kind,
+                    MoveAsideKeep::StagingOccupied(_)
+                    | MoveAsideKeep::WorktreeListFailed(_)
+                    | MoveAsideKeep::StagingMissing
+                    | MoveAsideKeep::RemoveFailed(_) => DeliveredKeepKind::TransientFailure,
+                };
+                self.keep(resource, kind, detail);
                 Ok(false)
             }
         }
@@ -298,13 +344,21 @@ impl Release<'_> {
             {
                 Some(listed) => {
                     let at = listed.path.display().to_string();
-                    self.keep(local, format!("it is checked out in {at}"));
+                    self.keep(
+                        local,
+                        DeliveredKeepKind::BranchCheckedOut,
+                        format!("it is checked out in {at}"),
+                    );
                 }
                 None => match self.beyond(&tip, handed)? {
-                    Some(cause) => self.keep(local, cause),
+                    Some(cause) => self.keep(local, DeliveredKeepKind::BranchAdvanced, cause),
                     None => match git::delete_local_branch_cas(self.root, &branch, &tip) {
                         Ok(()) => self.released.push(local),
-                        Err(error) => self.keep(local, error.to_string()),
+                        Err(error) => self.keep(
+                            local,
+                            DeliveredKeepKind::TransientFailure,
+                            error.to_string(),
+                        ),
                     },
                 },
             }
@@ -322,7 +376,8 @@ impl Release<'_> {
         let Some(handed) = handed else {
             self.keep(
                 origin,
-                "the record names no head handed to integration".to_owned(),
+                DeliveredKeepKind::BranchAdvanced,
+                "the record names no head handed to integration",
             );
             return Ok(());
         };
@@ -333,10 +388,13 @@ impl Release<'_> {
             OriginBranchOutcome::Advanced => {
                 self.keep(
                     origin,
+                    DeliveredKeepKind::BranchAdvanced,
                     format!("it holds commits beyond {handed}, the head handed to integration"),
                 );
             }
-            OriginBranchOutcome::TransientError(cause) => self.keep(origin, cause),
+            OriginBranchOutcome::TransientError(cause) => {
+                self.keep(origin, DeliveredKeepKind::TransientFailure, cause);
+            }
         }
         Ok(())
     }

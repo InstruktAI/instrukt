@@ -119,10 +119,10 @@ and the repair or manual upgrade door, and lists the active condition in
   releases its own claim and sets no hold; the notification references the
   work item instead of a session.
 
-- For a failed or stale home backup, no agent session or work item exists; the
-  notification passes the non-session home-backup anomaly reference instead of
-  a session reference, once per failed run and once per staleness episode until
-  a subsequent backup succeeds.
+- For a failed or stale home backup or failed self-update stage, `runner.notify`
+  passes a non-session anomaly reference and stays unchanged alongside any
+  standing `installation-inspector` activation under
+  `project/instrukt/spec/feature/runner/maintenance-attention`.
 
 ## See Also
 

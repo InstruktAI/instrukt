@@ -890,16 +890,42 @@ impl std::fmt::Display for DeliveredResource {
     }
 }
 
+/// Structured cause for a delivered todo resource kept during release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveredKeepKind {
+    Uncommitted,
+    Locked,
+    OpenAttempt,
+    NotOurs,
+    BranchCheckedOut,
+    BranchAdvanced,
+    TransientFailure,
+}
+
+/// A delivered todo resource kept during release, with its closed cause kind
+/// and human-readable detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredKept {
+    pub kind: DeliveredKeepKind,
+    pub detail: String,
+}
+
+impl std::fmt::Display for DeliveredKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
 /// What a delivered release did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveredRelease {
     /// Another delivered release runs on this computer: nothing was done
     /// and the cleanup stays owed.
     Busy,
-    /// What was released, and what stays with its cause.
+    /// What was released, and what stays with its structured cause.
     Done {
         released: Vec<DeliveredResource>,
-        kept: Vec<(DeliveredResource, String)>,
+        kept: Vec<(DeliveredResource, DeliveredKept)>,
     },
 }
 
@@ -1789,14 +1815,14 @@ pub trait AutomaticReview: Send + Sync {
         repository: &str,
         head: &instrukt_core::ids::CommitSha,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<bool, String>;
+    ) -> ProposalAnswer<bool>;
     /// Opens the pull request of the knowledge proposal `proposal` under the
     /// proposal credential, unless one is open with its branch as head.
     fn open_proposal(
         &self,
         proposal: &ProposalPull<'_>,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<ProposalOpening, String>;
+    ) -> ProposalAnswer<ProposalOpening>;
     /// Observes pull-request co-review surfaces for `pulls` and returns
     /// coordinates-only wakes plus an in-memory cursor confirmation handle.
     fn observe_coreview(
@@ -1832,6 +1858,16 @@ pub struct ProposalPull<'a> {
     /// from.
     pub canonical: &'a str,
     pub head: &'a instrukt_core::ids::CommitSha,
+}
+
+/// Work's answer on the proposal GitHub boundary, distinguishing a temporary
+/// unavailability ("GitHub cannot be asked") from a refusal
+/// (`project/instrukt/spec/domain/work`, *Answers*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalAnswer<T> {
+    Answered(T),
+    CannotAsk(String),
+    Refused(String),
 }
 
 /// What opening a proposal's pull request did.
