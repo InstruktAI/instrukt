@@ -48,12 +48,9 @@ upgrade through `sdlc/procedure/maintenance/installation/breaking-release-upgrad
    until answered.
 <!-- planned:operator-alerting-via-slack-and-standing-wait -->
    Before pausing for human-only operator input — here or under Recovery below —
-   run `instrukt events alert` with a deterministic episode key for the blocker
-   (for example `release-held:<held_tag>`) and a concise one-line blocker
-   summary so the operator is notified once per distinct waiting episode with a
-   link to this thread; reuse the same episode key while the same blocker
-   remains unresolved and keep the summary free of secrets or raw untrusted
-   payloads.
+   alert the operator with `instrukt events alert` under
+   `general/procedure/event-handling/overview` using an episode key scoped to
+   the blocker (for example `release-held:<held_tag>`).
 <!-- /planned:operator-alerting-via-slack-and-standing-wait -->
 
 ## Outputs
