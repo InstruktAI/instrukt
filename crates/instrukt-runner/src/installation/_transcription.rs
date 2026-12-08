@@ -34,6 +34,10 @@ const MODEL_SIZE: u64 = 574_041_195;
 /// Model label written to `llm.transcription.model` (whisper-server ignores it).
 const MODEL_LABEL: &str = "whisper-large-v3-turbo";
 
+/// OpenAI-compatible audio transcription route passed to `whisper-server` via
+/// `--inference-path` and targeted by the health probe.
+pub(super) const INFERENCE_PATH: &str = "/v1/audio/transcriptions";
+
 /// Bounded wait for `brew install whisper-cpp ffmpeg`.
 const BREW_INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -559,7 +563,7 @@ fn silence_wav() -> Vec<u8> {
 }
 
 fn probe(port: u16) -> anyhow::Result<()> {
-    let url = format!("http://127.0.0.1:{port}/v1/audio/transcriptions");
+    let url = format!("http://127.0.0.1:{port}{INFERENCE_PATH}");
     let wav = silence_wav();
     instrukt_outside::runtime::block_on(async {
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
