@@ -468,6 +468,11 @@ impl RecordContext<'_> {
         outcome: instrukt_todos::activity::ActionOutcome,
         code: Option<instrukt_todos::activity::OutcomeCode>,
     ) {
+        // If an earlier write in this invocation already hit the write fence,
+        // the process is aborting with `FENCE_EXIT` and must attempt no further writes.
+        if instrukt_core::fsx::fence_refused() {
+            return;
+        }
         let machine_id = instrukt_core::machine::existing_machine_id(&self.ctx.home)
             .ok()
             .flatten()
