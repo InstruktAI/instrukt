@@ -737,7 +737,7 @@ impl Configuration {
         match self.str_at(&["runner", "sweep"])? {
             None => Ok(super::_sweep::DEFAULT_SWEEP),
             Some(text) => super::_sweep::parse(text)
-                .map_err(|refusal| invalid(super::_sweep::RUNNER_SWEEP_KEY, refusal.reason())),
+                .map_err(|refusal| invalid(super::_sweep::RUNNER_SWEEP_KEY, &refusal.reason())),
         }
     }
 

@@ -98,15 +98,17 @@ impl WindowRefusal {
     }
 }
 
-/// Shared refusal for the published whole-unit duration grammar (`[1-9][0-9]*[smhdw]`).
+/// Shared refusal for the whole-unit duration grammar shared by
+/// [`WINDOW_PATTERN`] and `runner.sweep`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SpanRefusal {
     Grammar,
     Unrepresentable,
 }
 
-/// Parses a published whole-unit duration span (`[1-9][0-9]*[smhdw]`), enforcing
-/// representability as a [`SignedDuration`] within [`Timestamp`] range.
+/// Parses a whole-unit duration span matching the shared grammar (see
+/// [`WINDOW_PATTERN`]), enforcing representability as a [`SignedDuration`]
+/// within [`Timestamp`] range.
 pub(super) fn parse_whole_unit_span(text: &str) -> Result<SignedDuration, SpanRefusal> {
     let Some(unit) = text.chars().last() else {
         return Err(SpanRefusal::Grammar);
