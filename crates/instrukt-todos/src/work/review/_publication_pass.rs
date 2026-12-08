@@ -1,9 +1,5 @@
-//! Publication pass orchestration and single-owner owed-publication check
+//! Verdict publication pass and pre-readiness owed-destination check
 //! (`github-apps`, Verdict publication).
-//!
-//! Extracted from `work/review.rs` so the runner's pre-readiness gate
-//! (`has_owed_publications`) and the live publication pass (`publish`) share
-//! the exact same destination-matching predicates from `_recognition.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,16 +23,10 @@ fn owes_status(
     wanted_link: Option<&str>,
     trigger: &PublishTrigger,
 ) -> bool {
-    if trigger.sweep || trigger.notice_commits.contains(commit) {
-        return true;
-    }
-    let Some(row) = publications
+    let row = publications
         .get(&PublicationKey::Status(commit.clone()))
-        .and_then(PublicationRecord::as_commit_status)
-    else {
-        return true;
-    };
-    !row.matches(target, wanted_link)
+        .and_then(PublicationRecord::as_commit_status);
+    _publication_store::commit_status_need(row, target, wanted_link, commit, trigger).is_owed()
 }
 
 fn owes_delivery(
@@ -46,28 +36,21 @@ fn owes_delivery(
     pulls: &[u64],
     trigger: &PublishTrigger,
 ) -> bool {
-    if trigger.sweep || trigger.notice_commits.contains(commit) {
-        return true;
-    }
     let mut lowest_link: Option<&str> = None;
     for &pr in pulls {
-        if trigger.notice_pulls.contains(&pr) {
-            return true;
-        }
-        let Some(row) = publications
+        let row = publications
             .get(&PublicationKey::PullReview {
                 commit: commit.clone(),
                 pull_request: pr,
             })
-            .and_then(PublicationRecord::as_pull_review)
-        else {
-            return true;
-        };
-        if !row.matches(&target.published) {
+            .and_then(PublicationRecord::as_pull_review);
+        if _publication_store::pull_review_need(row, &target.published, commit, pr, trigger)
+            .is_owed()
+        {
             return true;
         }
         if lowest_link.is_none() {
-            lowest_link = row.review_url.as_deref();
+            lowest_link = row.and_then(|r| r.review_url.as_deref());
         }
     }
     owes_status(
@@ -87,41 +70,45 @@ fn owes_derived_delivery(
     trigger: &PublishTrigger,
 ) -> bool {
     let status_target = StatusTarget::Verdict(target);
-    let foreign = trigger.sweep || trigger.notice_commits.contains(commit);
-    if foreign {
-        return true;
-    }
-    let Some(status_row) = publications
+    let status_row = publications
         .get(&PublicationKey::Status(commit.clone()))
-        .and_then(PublicationRecord::as_commit_status)
-    else {
+        .and_then(PublicationRecord::as_commit_status);
+    if status_row.is_none() && !trigger.sweep && !trigger.notice_commits.contains(commit) {
         return false;
-    };
-    if !status_row.matches_ignoring_link(&status_target) {
+    }
+    if let Some(row) = status_row
+        && !row.matches_ignoring_link(&status_target)
+        && !trigger.sweep
+        && !trigger.notice_commits.contains(commit)
+    {
         return false;
     }
     let mut lowest_link: Option<&str> = None;
     for &pr in pulls {
-        if trigger.notice_pulls.contains(&pr) {
-            return true;
-        }
-        let Some(row) = publications
+        let row = publications
             .get(&PublicationKey::PullReview {
                 commit: commit.clone(),
                 pull_request: pr,
             })
-            .and_then(PublicationRecord::as_pull_review)
-        else {
-            return true;
-        };
-        if !row.matches(&target.published) {
+            .and_then(PublicationRecord::as_pull_review);
+        if _publication_store::pull_review_need(row, &target.published, commit, pr, trigger)
+            .is_owed()
+        {
             return true;
         }
         if lowest_link.is_none() {
-            lowest_link = row.review_url.as_deref();
+            lowest_link = row.and_then(|r| r.review_url.as_deref());
         }
     }
-    lowest_link.is_some() && !status_row.matches(&status_target, lowest_link)
+    lowest_link.is_some()
+        && _publication_store::commit_status_need(
+            status_row,
+            &status_target,
+            lowest_link,
+            commit,
+            trigger,
+        )
+        .is_owed()
 }
 
 fn pulls_for_commit(eligible: &[(u64, CommitSha)], commit: &CommitSha) -> Vec<u64> {
@@ -171,8 +158,8 @@ fn standing_status_override(
 /// owes any verdict publication write, candidate status write, or triggered
 /// cold-computer recognition on this pass.
 ///
-/// Consumes `_recognition::Publication`'s own owed-destination predicates so the
-/// pre-readiness gate and live pass cannot diverge.
+/// Uses `_publication_store`'s `pull_review_need` and `commit_status_need`
+/// predicates shared with `_recognition::Publication`.
 pub(super) fn has_owed_publications(
     work: &ReviewWork,
     project_ref: &ProjectRef,

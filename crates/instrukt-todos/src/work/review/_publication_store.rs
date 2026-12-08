@@ -13,6 +13,7 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::events::GateHoldCause;
+use instrukt_runner::interfaces::PublishTrigger;
 use jiff::Timestamp;
 
 use super::_publication::Published;
@@ -178,11 +179,66 @@ impl PublicationRecord {
     }
 }
 
-fn parse_gate_hold_cause(raw: &str) -> Option<GateHoldCause> {
-    match raw {
-        "revised_changes_requested" => Some(GateHoldCause::RevisedChangesRequested),
-        "owner_gate" => Some(GateHoldCause::OwnerGate),
-        _ => None,
+/// Single-owner decision for whether a publication destination is up to date,
+/// owed a direct write, or must be read conditionally before writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DestinationNeed {
+    UpToDate,
+    WriteDirectly,
+    ReadFirst,
+}
+
+impl DestinationNeed {
+    pub(super) fn is_owed(self) -> bool {
+        self != Self::UpToDate
+    }
+
+    pub(super) fn read_first(self) -> bool {
+        self == Self::ReadFirst
+    }
+}
+
+/// Decides whether a pull-request review destination is up to date, owed a
+/// direct write (recorded prior version differs and no foreign trigger fired),
+/// or must be read conditionally first (no record — first write or invalidated
+/// after an unknown outcome — or a foreign-change trigger fired).
+pub(super) fn pull_review_need(
+    recorded: Option<&PullReviewRecord>,
+    published: &Published,
+    commit: &CommitSha,
+    pull_request: u64,
+    trigger: &PublishTrigger,
+) -> DestinationNeed {
+    let foreign = trigger.sweep
+        || trigger.notice_commits.contains(commit)
+        || trigger.notice_pulls.contains(&pull_request);
+    let already_matches = recorded.is_some_and(|row| row.matches(published));
+    if already_matches && !foreign {
+        DestinationNeed::UpToDate
+    } else if recorded.is_none() || foreign {
+        DestinationNeed::ReadFirst
+    } else {
+        DestinationNeed::WriteDirectly
+    }
+}
+
+/// Decides whether a commit-status destination is up to date, owed a direct
+/// write, or must be read conditionally first.
+pub(super) fn commit_status_need(
+    recorded: Option<&CommitStatusRecord>,
+    target: &StatusTarget<'_>,
+    wanted_link: Option<&str>,
+    commit: &CommitSha,
+    trigger: &PublishTrigger,
+) -> DestinationNeed {
+    let foreign = trigger.sweep || trigger.notice_commits.contains(commit);
+    let already_matches = recorded.is_some_and(|row| row.matches(target, wanted_link));
+    if already_matches && !foreign {
+        DestinationNeed::UpToDate
+    } else if recorded.is_none() || foreign {
+        DestinationNeed::ReadFirst
+    } else {
+        DestinationNeed::WriteDirectly
     }
 }
 
@@ -269,7 +325,7 @@ pub(super) fn load_project(
                 let Some(description) = status_description else {
                     continue;
                 };
-                let source = if let Some(cause) = parse_gate_hold_cause(&name_str) {
+                let source = if let Some(cause) = GateHoldCause::parse(&name_str) {
                     StatusSource::GateHold(cause)
                 } else {
                     let Some(verdict) = Verdict::parse(&verdict_str) else {
@@ -387,6 +443,29 @@ pub(super) fn upsert(
                 review_url,
                 written_at,
             ],
+        )
+        .map_err(|e| ReviewError::Record(e.to_string()))?;
+        Ok(())
+    })
+}
+
+/// Removes one destination's persisted row when a write fails with an unknown
+/// outcome so the next round reads GitHub conditionally before writing again.
+pub(super) fn delete_destination(
+    home: &Home,
+    project: &ProjectSlug,
+    key: &PublicationKey,
+) -> Result<(), ReviewError> {
+    let (commit_id, kind, pull_request) = key.db_parts();
+    let pr_i64 = i64::try_from(pull_request).map_err(|_| {
+        ReviewError::Record(format!("pull request number out of range: {pull_request}"))
+    })?;
+    let mut db = _store::open(home)?;
+    db.write(|tx| {
+        tx.execute(
+            "DELETE FROM review_publications
+             WHERE project = ?1 AND commit_id = ?2 AND destination_kind = ?3 AND pull_request = ?4",
+            params![project.as_str(), commit_id.as_str(), kind, pr_i64],
         )
         .map_err(|e| ReviewError::Record(e.to_string()))?;
         Ok(())
