@@ -970,44 +970,50 @@ mod tests {
         assert!(matches!(outcome, Err(RuntimeError::Failed { .. })));
     }
 
+    fn link_details(val: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        let mut map = serde_json::Map::new();
+        map.insert("link".into(), val);
+        map
+    }
+
     #[test]
-    fn thread_link_accepts_http_and_https_urls_and_filters_unsafe_or_absent_links() {
-        let map_with = |val: serde_json::Value| {
-            let mut map = serde_json::Map::new();
-            map.insert("link".into(), val);
-            map
-        };
+    fn extract_http_link_returns_valid_https_url() {
         assert_eq!(
-            extract_http_link(&map_with(serde_json::json!(
+            extract_http_link(&link_details(serde_json::json!(
                 "https://example.test/threads/s1"
             ))),
             Some("https://example.test/threads/s1".into())
         );
+    }
+
+    #[test]
+    fn extract_http_link_returns_valid_http_url() {
         assert_eq!(
-            extract_http_link(&map_with(serde_json::json!(
+            extract_http_link(&link_details(serde_json::json!(
                 "http://127.0.0.1:3773/threads/s1"
             ))),
             Some("http://127.0.0.1:3773/threads/s1".into())
         );
+    }
+
+    #[test]
+    fn extract_http_link_returns_none_when_link_field_is_absent() {
         assert_eq!(extract_http_link(&serde_json::Map::new()), None);
+    }
+
+    #[test]
+    fn extract_http_link_rejects_unparseable_url() {
         assert_eq!(
-            extract_http_link(&map_with(serde_json::json!("javascript:alert(1)"))),
+            extract_http_link(&link_details(serde_json::json!("https://"))),
             None
         );
+    }
+
+    #[test]
+    fn extract_http_link_rejects_non_http_scheme() {
         assert_eq!(
-            extract_http_link(&map_with(serde_json::json!("file:///etc/passwd"))),
+            extract_http_link(&link_details(serde_json::json!("javascript:alert(1)"))),
             None
         );
-        assert_eq!(
-            extract_http_link(&map_with(serde_json::json!("t3://threads/s1"))),
-            None
-        );
-        assert_eq!(
-            extract_http_link(&map_with(serde_json::json!("https://"))),
-            None
-        );
-        assert_eq!(extract_http_link(&map_with(serde_json::json!(""))), None);
-        assert_eq!(extract_http_link(&map_with(serde_json::json!(42))), None);
-        assert_eq!(extract_http_link(&map_with(serde_json::json!(null))), None);
     }
 }

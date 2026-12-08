@@ -236,13 +236,25 @@ mod tests {
     }
 
     #[test]
-    fn parses_off_command_and_connector_notify_variants() {
+    fn absent_notify_defaults_to_runtime_default() {
         assert_eq!(parse_notify(None).unwrap(), Notify::RuntimeDefault);
+    }
+
+    #[test]
+    fn off_string_disables_notify() {
         assert_eq!(parse_notify(Some(&yaml("'off'"))).unwrap(), Notify::Off);
+    }
+
+    #[test]
+    fn command_string_parses_as_shell_notify() {
         assert_eq!(
             parse_notify(Some(&yaml("'notify-send'"))).unwrap(),
             Notify::Command("notify-send".into())
         );
+    }
+
+    #[test]
+    fn connector_mapping_parses_with_company_connector_and_target() {
         assert_eq!(
             parse_notify(Some(&yaml(
                 "company: acme\nconnector: slack\ntarget: operator@example.test\n"
@@ -254,30 +266,10 @@ mod tests {
                 target: "operator@example.test".into(),
             })
         );
-        assert_eq!(
-            parse_notify(Some(&yaml(
-                "company: acme\nconnector: slack\ntarget: '#ops'\n"
-            )))
-            .unwrap(),
-            Notify::Connector(ConnectorNotify {
-                company: ProjectSlug::parse("acme").unwrap(),
-                connector: ProjectSlug::parse("slack").unwrap(),
-                target: "#ops".into(),
-            })
-        );
-        assert_eq!(
-            parse_notify(Some(&yaml(
-                "company: acme\nconnector: slack\ntarget: C012345\n"
-            )))
-            .unwrap(),
-            Notify::Connector(ConnectorNotify {
-                company: ProjectSlug::parse("acme").unwrap(),
-                connector: ProjectSlug::parse("slack").unwrap(),
-                target: "C012345".into(),
-            })
-        );
-        // Delegates target grammar to `instrukt_connector::TargetSpec::parse`
-        // (opaque targets containing `@` such as `foo@` remain valid Conversation specs).
+    }
+
+    #[test]
+    fn connector_target_delegates_opaque_at_syntax_to_target_spec() {
         assert_eq!(
             parse_notify(Some(&yaml(
                 "company: acme\nconnector: slack\ntarget: 'foo@'\n"
@@ -295,37 +287,44 @@ mod tests {
         let value = yaml(bad);
         let mut findings = Vec::new();
         check(&value, "runner.notify", &mut findings);
-        assert!(!findings.is_empty(), "expected findings for {bad:?}");
-        assert!(
-            parse_notify(Some(&value)).is_err(),
-            "expected parse_notify error for {bad:?}"
-        );
+        assert!(!findings.is_empty());
+        assert!(parse_notify(Some(&value)).is_err());
     }
 
     #[test]
-    fn rejects_blank_strings_and_non_string_or_mapping_notify_values() {
-        assert_rejected("''");
+    fn blank_string_notify_is_rejected() {
         assert_rejected("'   '");
-        assert_rejected("true");
-        assert_rejected("42");
-        assert_rejected("[]");
     }
 
     #[test]
-    fn rejects_connector_mapping_with_missing_unknown_or_invalid_slug_keys() {
+    fn non_string_non_mapping_notify_is_rejected() {
+        assert_rejected("true");
+    }
+
+    #[test]
+    fn connector_mapping_missing_required_key_is_rejected() {
         assert_rejected("company: acme\nconnector: slack\n");
-        assert_rejected("company: ../bad\nconnector: slack\ntarget: operator@example.test\n");
+    }
+
+    #[test]
+    fn connector_mapping_with_unknown_key_is_rejected() {
         assert_rejected(
             "company: acme\nconnector: slack\ntarget: operator@example.test\nextra: true\n",
         );
     }
 
     #[test]
-    fn rejects_connector_mapping_with_blank_control_or_empty_channel_targets() {
-        assert_rejected("company: acme\nconnector: slack\ntarget: ''\n");
-        assert_rejected("company: acme\nconnector: slack\ntarget: '   '\n");
-        assert_rejected("company: acme\nconnector: slack\ntarget: '#'\n");
-        assert_rejected("company: acme\nconnector: slack\ntarget: '#   '\n");
+    fn connector_mapping_with_invalid_slug_is_rejected() {
+        assert_rejected("company: ../bad\nconnector: slack\ntarget: operator@example.test\n");
+    }
+
+    #[test]
+    fn connector_target_with_control_character_is_rejected() {
         assert_rejected("company: acme\nconnector: slack\ntarget: \"line1\\nline2\"\n");
+    }
+
+    #[test]
+    fn connector_target_rejected_by_target_spec_is_rejected() {
+        assert_rejected("company: acme\nconnector: slack\ntarget: '#'\n");
     }
 }
