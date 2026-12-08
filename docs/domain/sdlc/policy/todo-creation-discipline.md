@@ -42,6 +42,29 @@ Apply these configured action values to the identified assignment and session.
   dependency. Whoever satisfies the condition releases the hold or tells the
   project's coordinator, which releases it once it reads the evidence
   (**Coordinator pauses and retirements**).
+<!-- planned:hold-records-who-it-waits-on -->
+- **State whether the hold waits on a person.** Every hold is placed with
+  `--needs-human true` or `--needs-human false`; there is no default, and the
+  placer decides it from what releases the hold. A hold waits on a person when
+  lifting it takes something only a person can supply: a decision
+  `general/policy/human-contract` leaves with the human, an approval, their
+  own release of work they had parked, or an act on something agents have no
+  access or authority to perform, such as a host operator's installation or a
+  credential. It does not when agents can read the releasing evidence and act
+  on it themselves: a branch merge, a published release, an upstream fix, a
+  completed synchronization, another session's work. A hold that waits on both
+  waits on a person. The holds this policy places for a person's answer wait
+  on a person: a discrepancy returned to an originating conversation, scope
+  waiting on the platform operator's settlement, and a coordinator's pause for
+  a settlement. The work record shows a person the todos that wait on them by
+  this value, so `true` on a hold agents resolve spends that person's
+  attention, and `false` on a person's decision hides it from them.
+- **Correct that statement in place.** When a hold's record shows the value
+  wrong, the session that placed the hold or the project's coordinator changes
+  it with `instrukt todo update <slug> --needs-human <true|false>`. The hold
+  and its reason stay as recorded. The value is never changed by releasing the
+  hold and placing another.
+<!-- /planned:hold-records-who-it-waits-on -->
 - **Bound investigation by an obtainable next observation.** Missing evidence
   can justify a concrete, bounded acquisition step. When the available inquiry
   is exhausted and no such step or admissible unblock condition remains,
@@ -120,6 +143,7 @@ once, deduplicated, while preserving the existing restoration obligation.
 - **A todo enters the lifecycle once its outcome has converged.** Contracts
   still to be written or reviewed are preparation work (above) and never delay
   filing. An outcome still forming does not enter the lifecycle.
+<!-- planned-change:hold-records-who-it-waits-on -->
 - **Place a filing by what it waits on.** Converged work waiting on another
   todo is created with `--after <slugs>`, and leaves the wait on its own when
   they deliver. Converged work waiting on a concrete condition outside the
@@ -127,6 +151,16 @@ once, deduplicated, while preserving the existing restoration obligation.
   contracts included — is created with `--hold --reason <text>`, the reason
   naming that condition under the hold rule above, so it is held from its
   first revision.
+<!-- change:hold-records-who-it-waits-on -->
+- **Place a filing by what it waits on.** Converged work waiting on another
+  todo is created with `--after <slugs>`, and leaves the wait on its own when
+  they deliver. Converged work waiting on a concrete condition outside the
+  project's todos — the merge of a branch carrying its written-ahead
+  contracts included — is created with
+  `--hold --reason <text> --needs-human <true|false>`, the reason naming that
+  condition and the value stating whether it waits on a person under the hold
+  rules above, so it is held from its first revision.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 - **Run the bounded creation check before every `instrukt todo create` and
   before starting ad-hoc work.** Read `instrukt todo list`, which lists the
   live work — the todos a new one could overlap with. For each plausible
@@ -550,6 +584,7 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
 The project's standing coordinator (`sdlc/procedure/lifecycle/coordinate`)
 acts on todos it does not hold, within these bounds alone.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 - **A pause waits for a named settlement.** When work it returned to an origin
   (`general/principle/origin-routing`) must not advance until that origin
   answers, the coordinator sets `hold` on the affected todo with a reason that
@@ -557,6 +592,16 @@ acts on todos it does not hold, within these bounds alone.
   the challenged premise at its next safe point. The coordinator releases the
   hold when the settlement is applied. It pauses only the work the settlement
   concerns and never parks work without its release.
+<!-- change:hold-records-who-it-waits-on -->
+- **A pause waits for a named settlement.** When work it returned to an origin
+  (`general/principle/origin-routing`) must not advance until that origin
+  answers, the coordinator sets `hold` on the affected todo, stated as waiting
+  on a person, with a reason that names what releases it, and tells the live
+  claimant, which stops building on the challenged premise at its next safe
+  point. The coordinator releases the
+  hold when the settlement is applied. It pauses only the work the settlement
+  concerns and never parks work without its release.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 - **A stated unblock condition is released once it is met.** A manual hold
   whose reason names a condition outside the project's todos and the address
   of the evidence that releases it is the coordinator's to release, whoever
@@ -566,6 +611,18 @@ acts on todos it does not hold, within these bounds alone.
   releases none on age, on a message alone, or on its own judgment that the
   condition stopped mattering, and a hold whose evidence it cannot read stays
   as it is.
+<!-- planned:hold-records-who-it-waits-on -->
+- **A hold's statement of who it waits on is corrected once it is wrong.**
+  Whether a hold waits on a person is the coordinator's to correct, whoever
+  placed the hold, under **State whether the hold waits on a person** above.
+  Whenever it is woken, the coordinator reads each hold's reason against that
+  value. It changes a hold stated as waiting on a person to not waiting on one
+  when its reason names only evidence agents read and act on, and a hold
+  stated as not waiting on a person to waiting on one when lifting it takes a
+  person's decision or act. It changes the value in place and leaves the hold
+  and its reason as recorded; a hold whose reason names no readable evidence
+  keeps the value it has.
+<!-- /planned:hold-records-who-it-waits-on -->
 - **A redundant agent filing is retired by the coordinator.** A todo that
   agents filed and that duplicates another carries no person's request. The
   coordinator writes into the surviving todo's `log` what the redundant filing
@@ -723,6 +780,18 @@ one standing reader of every todo's hold, and releasing on the evidence the
 hold itself names applies the condition as recorded rather than judging it, so
 no placer's absence keeps the work waiting.
 
+<!-- planned:hold-records-who-it-waits-on -->
+A hold says that work waits; it does not say on whom. Read as a person's wait
+by default, every pause for an upstream release or a branch merge lands in
+front of a person who can do nothing about it, and the holds that do need them
+are lost among the rest. Read as nobody's wait by default, a decision only
+they can make stops reaching them. So the placer states it, with no default,
+at the moment it knows what releases the hold. The statement is a judgment
+about the reason, and a reason outlives its placer: the coordinator, already
+the standing reader of every hold, corrects it in place, because releasing a
+hold to place a corrected one hands the todo to the runner in between.
+<!-- /planned:hold-records-who-it-waits-on -->
+
 ## Scope
 
 All todo creation and preparation, every kind, every human or agent creator,
@@ -756,6 +825,13 @@ this policy.
   it waits on** to the placement it chose. The project's coordinator, reading a
   hold under `sdlc/concept/coordination-cases`, points a hold whose reason
   names another todo's delivery back to the session that recorded it.
+<!-- planned:hold-records-who-it-waits-on -->
+- Reviewers and peers reading a hold apply **State whether the hold waits on
+  a person** to the value it records. A hold placed as waiting on a person
+  that agents can resolve, or as not waiting on one while lifting it takes a
+  person's decision or act, violates this policy; the project's coordinator
+  corrects the value under `sdlc/concept/coordination-cases`.
+<!-- /planned:hold-records-who-it-waits-on -->
 
 ## Exceptions
 

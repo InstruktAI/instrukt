@@ -331,10 +331,21 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 | `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, irreversibility boolean + reason, `irreversibility_wait` preparation digest, `gate: "irreversibility"` on irreversibility sign-off `approval` stamps, `source_action` `{ issue, action_id, label, event }` on comment-less GitHub label-action sign-offs, and for GitHub comment decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional fields and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward and schema migration v52 normalizes pre-v52 `approval` JSON forward with `"source_action": null`). |
 
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 **`holds`** — the current dispatch hold and the ordered hold audit. Row order
 retains distinct actions even when source timestamps tie. Columns: `todo_id`, `source` (`manual`, `automatic` or `github`),
 `reason`, `set_by`, `set_at`, `released_at`, `released_by`. The current hold
 is the row with `released_at IS NULL`; at most one per todo.
+<!-- change:hold-records-who-it-waits-on -->
+**`holds`** — the current dispatch hold and the ordered hold audit. Row order
+retains distinct actions even when source timestamps tie. Columns: `todo_id`, `source` (`manual`, `automatic` or `github`),
+`reason`, `needs_human` (whether the hold waits on a person), `needs_human_by`
+and `needs_human_at` (who stated that value and when), `set_by`, `set_at`,
+`released_at`, `released_by`. The current hold
+is the row with `released_at IS NULL`; at most one per todo. The migration
+that adds the three columns records every existing row, current and released,
+as waiting on a person, stated by the row's `set_by` at its `set_at`.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 **`session_bindings`** — retained sessions per todo, role and attempt. Key:
 `(todo_id, role, attempt)`; unique `(runtime, semantic_key)`.
