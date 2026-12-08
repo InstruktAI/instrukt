@@ -3269,9 +3269,9 @@ fn signed_return_closes_declined_on_fragment_error_with_zero_exchanges() {
 #[test]
 fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
     let (mut c, cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_replay");
-    // Hold the first `/token` exchange open long enough for a second waiting caller
-    // to claim a replayed return entry while `mcp_sign_ins.state == 'exchanging'`.
-    oauth.set_exchange_delay_ms(800);
+    // Hold the first `/token` response at an explicit barrier so the second waiter
+    // deterministically claims and rejects the replayed return while `state == 'exchanging'`.
+    oauth.hold_next_exchange();
     let db_path = c.env.instrukt_home().join("state/instrukt.db");
     let dm_skip = c.slack.posts().len();
 
@@ -3283,9 +3283,19 @@ fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
         let home_ref = &home;
         let session_ref = &session;
         let db_ref = &db_path;
+        let finished = std::sync::atomic::AtomicUsize::new(0);
+        let finished_ref = &finished;
+
+        struct ReleaseOnDrop<'a>(&'a FakeOAuthMcp);
+        impl Drop for ReleaseOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.release_exchange();
+            }
+        }
+
         std::thread::scope(|s| {
             let caller_1 = s.spawn(|| {
-                mcp_in(
+                let ok = mcp_in(
                     env_ref,
                     home_ref,
                     session_ref,
@@ -3293,12 +3303,14 @@ fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
                 )
                 .get_output()
                 .status
-                .success()
+                .success();
+                finished_ref.fetch_add(1, std::sync::atomic::Ordering::Release);
+                ok
             });
             let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip);
             // Launch a second caller joining the same open sign-in row.
             let caller_2 = s.spawn(|| {
-                mcp_in(
+                let ok = mcp_in(
                     env_ref,
                     home_ref,
                     session_ref,
@@ -3306,8 +3318,13 @@ fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
                 )
                 .get_output()
                 .status
-                .success()
+                .success();
+                finished_ref.fetch_add(1, std::sync::atomic::Ordering::Release);
+                ok
             });
+            // Release the barrier even on panic before the scope joins the caller threads.
+            let release_guard = ReleaseOnDrop(oauth_ref);
+
             wait("both callers registered as waiters on open sign-in", || {
                 let Ok(db) = instrukt_core::state_db::rusqlite::Connection::open(db_ref) else {
                     return false;
@@ -3318,24 +3335,25 @@ fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
                 .is_ok_and(|n| n >= 2)
             });
 
-            // Deliver first return and wait until one caller transitions row to `exchanging`.
+            // Deliver first return and wait until the first caller is held inside `/token`
+            // (so `mcp_sign_ins.state` is provably `exchanging` until we release the gate).
             let (status_1, payload) =
                 oauth_ref.approve_fragment_return(&link, "steven@example.com");
             assert_eq!(status_1, 200);
-            wait("sign-in transitions to exchanging", || {
-                let Ok(db) = instrukt_core::state_db::rusqlite::Connection::open(db_ref) else {
-                    return false;
-                };
-                db.query_row(
+            oauth_ref.wait_for_exchange_held();
+            let row_state: String = instrukt_core::state_db::rusqlite::Connection::open(db_ref)
+                .unwrap()
+                .query_row(
                     "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_replay' ORDER BY rowid DESC LIMIT 1",
                     [COMPANY],
-                    |r| r.get::<_, String>(0),
+                    |r| r.get(0),
                 )
-                .is_ok_and(|st| st == "exchanging")
-            });
+                .unwrap();
+            assert_eq!(row_state, "exchanging");
 
-            // Replay the identical signed return while the first exchange is in flight;
-            // the second waiter claims it from NATS and hits the `AND state = 'open'` guard.
+            // Replay the identical signed return while the first exchange is held in flight;
+            // the second waiter claims it from NATS, hits the `AND state = 'open'` guard,
+            // and exits before we release the first caller's `/token` response.
             let replay_form = form_urlencoded::Serializer::new(String::new())
                 .append_pair("state", &payload.state)
                 .append_pair("code", &payload.code)
@@ -3345,9 +3363,14 @@ fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
                 oauth_ref.post_fragment_form(&payload.redirect_uri, &payload.origin, &replay_form),
                 200
             );
-            wait("replayed entry claimed from INSTRUKT_SIGN_IN", || {
-                sign_in_stream_message_count(cluster_ref) == 0
-            });
+            wait(
+                "replayed entry claimed and second caller finished while first exchange is held",
+                || {
+                    sign_in_stream_message_count(cluster_ref) == 0
+                        && finished_ref.load(std::sync::atomic::Ordering::Acquire) >= 1
+                },
+            );
+            drop(release_guard);
 
             (caller_1.join().unwrap(), caller_2.join().unwrap())
         })
