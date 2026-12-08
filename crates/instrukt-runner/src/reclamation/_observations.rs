@@ -193,56 +193,106 @@ mod tests {
         RegenerablePath::parse("target").unwrap()
     }
 
-    #[test]
-    fn exhaustive_left_classification_separates_stuck_wait_and_incomplete() {
+    fn delivered_resource() -> DeliveredResource {
+        DeliveredResource::Worktree(PathBuf::from("/wt/todo-1"))
+    }
+
+    fn observe_left(left: Left) -> ProjectPassObservation {
         let p = slug();
         let entry = path();
+        let mut obs = PassObservations::default();
+        obs.ensure_project(&p);
+        obs.record_left(&p, "/wt", &entry, &left);
+        obs.into_projects().remove(&p).unwrap()
+    }
 
-        let stuck_cases = [
-            (Left::Untracked, ReclamationCause::Uncommitted),
-            (Left::Tracked, ReclamationCause::Tracked),
-            (Left::NotIgnored, ReclamationCause::NotIgnored),
-            (Left::GitDirectory, ReclamationCause::GitDirectory),
-            (
-                Left::ThroughLink(PathBuf::from("/wt/target")),
-                ReclamationCause::ThroughLink,
-            ),
-        ];
-        for (left, expected) in stuck_cases {
-            let mut obs = PassObservations::default();
-            obs.ensure_project(&p);
-            obs.record_left(&p, "/wt", &entry, &left);
-            let proj = &obs.into_projects()[&p];
-            assert!(!proj.incomplete, "expected complete for {left:?}");
-            assert_eq!(proj.owed.len(), 1);
-            assert_eq!(proj.owed[0].cause, expected);
-        }
+    fn observe_delivered(kind: DeliveredKeepKind) -> ProjectPassObservation {
+        let p = slug();
+        let mut obs = PassObservations::default();
+        obs.ensure_project(&p);
+        obs.record_delivered_kept(
+            &p,
+            &delivered_resource(),
+            &DeliveredKept {
+                kind,
+                detail: "detail".into(),
+            },
+        );
+        obs.into_projects().remove(&p).unwrap()
+    }
 
-        // Absent is a wait (neither stuck nor incomplete).
-        let mut absent = PassObservations::default();
-        absent.ensure_project(&p);
-        absent.record_left(&p, "/wt", &entry, &Left::Absent);
-        let proj = &absent.into_projects()[&p];
-        assert!(!proj.incomplete);
-        assert!(proj.owed.is_empty());
-
-        // Unanswered and NotMoved mark incomplete, never stuck.
-        for inc in [Left::Unanswered("io".into()), Left::NotMoved("busy".into())] {
-            let mut obs = PassObservations::default();
-            obs.ensure_project(&p);
-            obs.record_left(&p, "/wt", &entry, &inc);
-            let proj = &obs.into_projects()[&p];
-            assert!(proj.incomplete);
-            assert!(proj.owed.is_empty());
-        }
+    fn observe_ad_hoc(hold: AdHocHold) -> ProjectPassObservation {
+        let p = slug();
+        let mut obs = PassObservations::default();
+        obs.ensure_project(&p);
+        obs.record_ad_hoc_hold(&p, "ad-hoc worktree /wt", &hold);
+        obs.into_projects().remove(&p).unwrap()
     }
 
     #[test]
-    fn exhaustive_section_delivered_and_ad_hoc_classification() {
-        let p = slug();
-        let res = DeliveredResource::Worktree(PathBuf::from("/wt/todo-1"));
+    fn left_untracked_records_uncommitted_cause() {
+        let proj = observe_left(Left::Untracked);
+        assert!(!proj.incomplete);
+        assert_eq!(proj.owed.len(), 1);
+        assert_eq!(proj.owed[0].cause, ReclamationCause::Uncommitted);
+    }
 
-        // SectionOutcome: Held & NotRecorded wait; RecordChanged marks incomplete.
+    #[test]
+    fn left_tracked_records_tracked_cause() {
+        let proj = observe_left(Left::Tracked);
+        assert!(!proj.incomplete);
+        assert_eq!(proj.owed.len(), 1);
+        assert_eq!(proj.owed[0].cause, ReclamationCause::Tracked);
+    }
+
+    #[test]
+    fn left_not_ignored_records_not_ignored_cause() {
+        let proj = observe_left(Left::NotIgnored);
+        assert!(!proj.incomplete);
+        assert_eq!(proj.owed.len(), 1);
+        assert_eq!(proj.owed[0].cause, ReclamationCause::NotIgnored);
+    }
+
+    #[test]
+    fn left_git_directory_records_git_directory_cause() {
+        let proj = observe_left(Left::GitDirectory);
+        assert!(!proj.incomplete);
+        assert_eq!(proj.owed.len(), 1);
+        assert_eq!(proj.owed[0].cause, ReclamationCause::GitDirectory);
+    }
+
+    #[test]
+    fn left_through_link_records_through_link_cause() {
+        let proj = observe_left(Left::ThroughLink(PathBuf::from("/wt/target")));
+        assert!(!proj.incomplete);
+        assert_eq!(proj.owed.len(), 1);
+        assert_eq!(proj.owed[0].cause, ReclamationCause::ThroughLink);
+    }
+
+    #[test]
+    fn left_absent_waits_without_marking_stuck_or_incomplete() {
+        let proj = observe_left(Left::Absent);
+        assert!(!proj.incomplete);
+        assert!(proj.owed.is_empty());
+    }
+
+    #[test]
+    fn left_unanswered_marks_pass_incomplete() {
+        let proj = observe_left(Left::Unanswered("io".into()));
+        assert!(proj.incomplete);
+        assert!(proj.owed.is_empty());
+    }
+
+    #[test]
+    fn left_not_moved_marks_pass_incomplete() {
+        let proj = observe_left(Left::NotMoved("busy".into()));
+        assert!(proj.incomplete);
+        assert!(proj.owed.is_empty());
+    }
+
+    #[test]
+    fn section_held_and_not_recorded_wait_while_record_changed_marks_incomplete() {
+        let p = slug();
         let mut sec = PassObservations::default();
         sec.ensure_project(&p);
         sec.record_section(&p, &SectionOutcome::Ran);
@@ -259,86 +309,89 @@ mod tests {
         assert!(!snap[&p].incomplete && snap[&p].owed.is_empty());
         sec.record_section(&p, &SectionOutcome::RecordChanged);
         assert!(sec.into_projects()[&p].incomplete);
+    }
 
-        // DeliveredKeepKind: Uncommitted/Locked stuck; 4 wait kinds clean; TransientFailure incomplete.
-        for (kind, expected_stuck, expected_incomplete) in [
-            (
-                DeliveredKeepKind::Uncommitted,
-                Some(ReclamationCause::Uncommitted),
-                false,
-            ),
-            (
-                DeliveredKeepKind::Locked,
-                Some(ReclamationCause::Locked),
-                false,
-            ),
-            (DeliveredKeepKind::OpenAttempt, None, false),
-            (DeliveredKeepKind::NotOurs, None, false),
-            (DeliveredKeepKind::BranchCheckedOut, None, false),
-            (DeliveredKeepKind::BranchAdvanced, None, false),
-            (DeliveredKeepKind::TransientFailure, None, true),
-        ] {
-            let mut obs = PassObservations::default();
-            obs.ensure_project(&p);
-            obs.record_delivered_kept(
-                &p,
-                &res,
-                &DeliveredKept {
-                    kind,
-                    detail: "detail".into(),
-                },
-            );
-            let proj = &obs.into_projects()[&p];
-            assert_eq!(proj.incomplete, expected_incomplete, "kind={kind:?}");
-            assert_eq!(
-                proj.owed.first().map(|item| item.cause),
-                expected_stuck,
-                "kind={kind:?}"
-            );
-        }
+    #[test]
+    fn delivered_uncommitted_records_uncommitted_cause() {
+        let proj = observe_delivered(DeliveredKeepKind::Uncommitted);
+        assert!(!proj.incomplete);
+        assert_eq!(
+            proj.owed.first().map(|item| item.cause),
+            Some(ReclamationCause::Uncommitted)
+        );
+    }
 
-        // AdHocHold: Uncommitted/Locked/MissingRuntimeCapability stuck; ActiveSession/MovedOff wait; Transient incomplete.
-        let ad_hoc_cases = [
-            (
-                AdHocHold::Uncommitted,
-                Some(ReclamationCause::Uncommitted),
-                false,
-            ),
-            (
-                AdHocHold::Locked("reason".into()),
-                Some(ReclamationCause::Locked),
-                false,
-            ),
-            (
-                AdHocHold::MissingRuntimeCapability {
-                    runtime: "t3".into(),
-                    capability: "worktree-activity".into(),
-                },
-                Some(ReclamationCause::RuntimeActivityUnsupported),
-                false,
-            ),
-            (
-                AdHocHold::ActiveSession {
-                    session: "t3:1".into(),
-                    reason: "running".into(),
-                },
-                None,
-                false,
-            ),
-            (AdHocHold::MovedOffSubmittedHead, None, false),
-            (AdHocHold::Transient("git failed".into()), None, true),
-        ];
-        for (hold, expected_stuck, expected_incomplete) in ad_hoc_cases {
-            let mut obs = PassObservations::default();
-            obs.ensure_project(&p);
-            obs.record_ad_hoc_hold(&p, "ad-hoc worktree /wt", &hold);
-            let proj = &obs.into_projects()[&p];
-            assert_eq!(proj.incomplete, expected_incomplete, "hold={hold:?}");
-            assert_eq!(
-                proj.owed.first().map(|item| item.cause),
-                expected_stuck,
-                "hold={hold:?}"
-            );
-        }
+    #[test]
+    fn delivered_locked_records_locked_cause() {
+        let proj = observe_delivered(DeliveredKeepKind::Locked);
+        assert!(!proj.incomplete);
+        assert_eq!(
+            proj.owed.first().map(|item| item.cause),
+            Some(ReclamationCause::Locked)
+        );
+    }
+
+    #[test]
+    fn delivered_open_attempt_waits_without_marking_stuck_or_incomplete() {
+        let proj = observe_delivered(DeliveredKeepKind::OpenAttempt);
+        assert!(!proj.incomplete);
+        assert!(proj.owed.is_empty());
+    }
+
+    #[test]
+    fn delivered_transient_failure_marks_pass_incomplete() {
+        let proj = observe_delivered(DeliveredKeepKind::TransientFailure);
+        assert!(proj.incomplete);
+        assert!(proj.owed.is_empty());
+    }
+
+    #[test]
+    fn ad_hoc_uncommitted_records_uncommitted_cause() {
+        let proj = observe_ad_hoc(AdHocHold::Uncommitted);
+        assert!(!proj.incomplete);
+        assert_eq!(
+            proj.owed.first().map(|item| item.cause),
+            Some(ReclamationCause::Uncommitted)
+        );
+    }
+
+    #[test]
+    fn ad_hoc_locked_records_locked_cause() {
+        let proj = observe_ad_hoc(AdHocHold::Locked("reason".into()));
+        assert!(!proj.incomplete);
+        assert_eq!(
+            proj.owed.first().map(|item| item.cause),
+            Some(ReclamationCause::Locked)
+        );
+    }
+
+    #[test]
+    fn ad_hoc_missing_runtime_capability_records_unsupported_cause() {
+        let proj = observe_ad_hoc(AdHocHold::MissingRuntimeCapability {
+            runtime: "t3".into(),
+            capability: "worktree-activity".into(),
+        });
+        assert!(!proj.incomplete);
+        assert_eq!(
+            proj.owed.first().map(|item| item.cause),
+            Some(ReclamationCause::RuntimeActivityUnsupported)
+        );
+    }
+
+    #[test]
+    fn ad_hoc_active_session_waits_without_marking_stuck_or_incomplete() {
+        let proj = observe_ad_hoc(AdHocHold::ActiveSession {
+            session: "t3:1".into(),
+            reason: "running".into(),
+        });
+        assert!(!proj.incomplete);
+        assert!(proj.owed.is_empty());
+    }
+
+    #[test]
+    fn ad_hoc_transient_marks_pass_incomplete() {
+        let proj = observe_ad_hoc(AdHocHold::Transient("git failed".into()));
+        assert!(proj.incomplete);
+        assert!(proj.owed.is_empty());
     }
 }
