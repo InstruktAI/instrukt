@@ -322,7 +322,11 @@ on a computer that is not macOS is a validation finding at `llm` naming the
 bring-your-own door: `config validate --global` reports it and `config patch`
 refuses a write introducing it. Whether a company's connector still needs a
 choice is a prerequisite finding of its company home
-(`project/instrukt/spec/feature/configuration/company-homes`).
+(`project/instrukt/spec/feature/configuration/company-homes`); while it stands,
+`config validate --global` also reports it at `llm`, naming each company on
+this computer whose connector relies on it, as `TodosNeedScreening` reports
+at the global layer across published projects. Neither finding refuses a
+write.
 <!-- /planned:local-transcription-server -->
 
 ### Machine release channel configuration
