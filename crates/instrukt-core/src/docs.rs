@@ -117,7 +117,9 @@ pub use _position::{
 pub use _refs::{RefTarget, Reference};
 pub(crate) use _render::render_unit_body;
 pub use _render::{ConfigRefusal, RenderContext, Rendered, Values, fenced, render};
-pub use _retrieval::{DomainRequest, GetRequest, IndexRequest, Reading, get, get_domain, index};
+pub use _retrieval::{
+    DomainRequest, GetRequest, IndexRequest, ReadAccess, Reading, get, get_domain, index,
+};
 pub use _schema::{
     EffectiveSchema, FolderSchema, Imposer, REQUIRED_READS, SEE_ALSO, SchemaSection, schema,
 };

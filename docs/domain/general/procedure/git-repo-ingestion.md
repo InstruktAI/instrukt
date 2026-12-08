@@ -1,7 +1,7 @@
 ---
 activation_trigger: External repository source is needed locally for analysis, or an existing cached checkout needs reuse or updating.
 description: Find and reuse external source in the fixed plain-git clone cache, with durable notes in a living workspace only when warranted.
-visibility: public
+visibility: internal
 ---
 
 # Git Repo Ingestion — Procedure

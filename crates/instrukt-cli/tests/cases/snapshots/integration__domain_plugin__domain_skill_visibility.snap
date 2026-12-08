@@ -1,0 +1,65 @@
+---
+source: crates/instrukt-cli/tests/cases/domain-plugin.rs
+assertion_line: 393
+expression: "&skill_text"
+---
+---
+name: shop
+description: How the shop works.
+---
+
+# shop
+
+Documents expanded here in full prose are already loaded. Read listed or triggered knowledge when it applies. Use the document locations shown in this output to find each document and the full prose of any compressed source. Canonical document identities distinguish sources that share a relative path.
+
+- `shop/policy/internal-expanded`: `SKILL.md`
+- `shop/policy/public-expanded`: `SKILL.md`
+- `shop/concept/internal-listed`: `references/concept/internal-listed.md`
+- `shop/concept/public-listed`: `references/concept/public-listed.md`
+
+# InternalExpanded — Policy
+
+## Rules
+
+Text.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+# PublicExpanded — Policy
+
+## Rules
+
+Text.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+- references/concept/internal-listed.md: The InternalListed concept.
+- references/concept/public-listed.md: The PublicListed concept.

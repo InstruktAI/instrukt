@@ -2,7 +2,7 @@
 eval: true
 activation_trigger: Use when asked to orchestrate a todo, drive instrukt todo work for a slug, or learn how the prose-routed lifecycle works.
 description: 'Unified prose-routed todo orchestrator playbook. Inspect factual ledger, route composable primitives by scope and blast radius, enforce three hard integrity invariants, and hand verified candidates to integrate.'
-visibility: public
+visibility: internal
 role: todo-orchestrator
 parameters:
   - name: slug
@@ -516,11 +516,20 @@ When invoking a peer role or exchanging messages across sessions (for example
            - Exceeding this todo's frozen scope, file a tracked prerequisite
              substrate todo, preserve existing prerequisites with `--after`,
              and unclaim (`--unclaim`, without `--hold`) as above.
+         <!-- planned-change:hold-records-who-it-waits-on -->
          - If blocked by external host tooling, missing private raw-evidence
            storage for a public-repo workflow edit/bootstrap, or a brand-new
            external paid/legal third-party credential, place an explicit hold
            (`instrukt todo update {slug} --hold --reason "..."`) naming the
            prerequisite or credential-pool request.
+         <!-- change:hold-records-who-it-waits-on -->
+         - If blocked by external host tooling, missing private raw-evidence
+           storage for a public-repo workflow edit/bootstrap, or a brand-new
+           external paid/legal third-party credential, place an explicit hold
+           with `instrukt todo update`, naming the prerequisite or
+           credential-pool request and stating whether the hold waits on a
+           person (`sdlc/policy/todo-creation-discipline`).
+         <!-- /planned-change:hold-records-who-it-waits-on -->
 5. **Finalize and hand off to `integrate`.** Confirm the worktree is clean,
    no workspace attempt is active, `origin/<slug>/work` matches the exact
    independently approved HEAD commit SHA, the ledger's handoff gate admits

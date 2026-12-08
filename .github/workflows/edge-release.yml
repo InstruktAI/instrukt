@@ -6,32 +6,30 @@
 # multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
 # when a second Rust binary repository needs it.
 #
-# Refreshes the rolling edge release from a green main commit, one on which
-# the latest ci push run and the latest macos run both succeeded
-# (project/instrukt/policy/testing decides which checks run and when). Either
-# suite may finish last, so a successful completion of either triggers the
-# decision, and prepare reads both suites' latest runs for the commit. It runs
-# after those suites, so contributors wait only on ci and contents: write
-# never reaches the pull-request workflow.
+# Refreshes the rolling edge release from a green main commit
+# (project/instrukt/policy/testing decides which checks run and when). A
+# successful ci push run on main starts the refresh: prepare (--require-head)
+# confirms ci succeeded and the commit is still the head of main, macos runs
+# the full macOS suite on that commit, confirm re-checks ci, main ancestry and
+# edge-tag order without requiring head equality so a commit superseded while
+# macos ran still builds, and build + publish refresh edge. It runs after ci,
+# so contributors wait only on ci and contents: write stays on publish alone.
 #
-# It depends on the workflow names ci (ci.yml) and macos (macos.yml): renaming
-# either stops edge refreshes without any error.
+# It depends on the workflow name ci (ci.yml): renaming it stops edge refreshes
+# without any error.
 #
-# Eligible completions (a successful ci push run, or a successful scheduled or
-# manual macos run, on main of this repository) share the edge-release group
-# and wait in arrival order; none replaces another, and a stale or not-yet-
-# green one skips in prepare. Every other completion gets a group of its own,
-# so it never waits among or evicts them. queue: max holds at most 100 pending
-# runs. Every ci push completion on main enters the queue and most end in
-# prepare; ci's own per-ref cancel-in-progress coalesces main pushes, so the
-# queue holds about one run per merge during one edge build. When GitHub
-# cancels an arrival into a full queue, the next eligible newer commit still
-# publishes; only an intermediate build is skipped.
+# Eligible completions (a successful ci push run on main of this repository)
+# share the edge-release group and wait in arrival order; none replaces another,
+# and a superseded or non-green commit skips in prepare before macos runs. Every
+# other completion gets a group of its own, so it never waits among or evicts
+# them. queue: max holds at most 100 pending runs. ci's own per-ref
+# cancel-in-progress coalesces main pushes, and when GitHub cancels an arrival
+# into a full queue, the next eligible newer commit still publishes.
 name: edge-release
 
 on:
   workflow_run:
-    workflows: [ci, macos]
+    workflows: [ci]
     types: [completed]
 
 permissions:
@@ -39,16 +37,16 @@ permissions:
 
 concurrency:
   # Twin of the prepare job's if: below; the two predicates stay byte-identical.
-  group: ${{ (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && ((github.event.workflow_run.name == 'ci' && github.event.workflow_run.event == 'push') || (github.event.workflow_run.name == 'macos' && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))) && 'edge-release' || format('edge-release-ineligible-{0}', github.run_id) }}
+  group: ${{ (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success') && 'edge-release' || format('edge-release-ineligible-{0}', github.run_id) }}
   cancel-in-progress: false
   queue: max
 
 jobs:
   prepare:
     # Twin of the concurrency group's predicate above; the two stay byte-identical.
-    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && ((github.event.workflow_run.name == 'ci' && github.event.workflow_run.event == 'push') || (github.event.workflow_run.name == 'macos' && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))) }}
+    if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
-    # actions: read lets prepare read the suites' runs; no other job holds it.
+    # actions: read lets prepare and confirm read ci runs; no other job holds it.
     permissions:
       contents: read
       actions: read
@@ -66,34 +64,63 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
+        run: scripts/prepare-edge-release.sh --require-head
+
+  macos:
+    needs: prepare
+    if: needs.prepare.outputs.should_publish == 'true'
+    uses: ./.github/workflows/macos.yml
+    with:
+      ref: ${{ needs.prepare.outputs.head_sha }}
+
+  confirm:
+    needs: [prepare, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      should_publish: ${{ steps.decide.outputs.should_publish }}
+      head_sha: ${{ steps.decide.outputs.head_sha }}
+      tag_sha: ${{ steps.decide.outputs.tag_sha }}
+      release_label: ${{ steps.decide.outputs.release_label }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        name: decide
+        env:
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: scripts/prepare-edge-release.sh
 
   build:
-    needs: prepare
-    if: needs.prepare.outputs.should_publish == 'true'
+    needs: confirm
+    if: needs.confirm.outputs.should_publish == 'true'
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ needs.prepare.outputs.head_sha }}
-      release_label: ${{ needs.prepare.outputs.release_label }}
-      edge_sha: ${{ needs.prepare.outputs.head_sha }}
+      ref: ${{ needs.confirm.outputs.head_sha }}
+      release_label: ${{ needs.confirm.outputs.release_label }}
+      edge_sha: ${{ needs.confirm.outputs.head_sha }}
 
   publish:
-    needs: [prepare, build]
+    needs: [confirm, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.prepare.outputs.head_sha }}
+          ref: ${{ needs.confirm.outputs.head_sha }}
           fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
       - name: publish
         env:
-          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-          TAG_SHA: ${{ needs.prepare.outputs.tag_sha }}
-          RELEASE_LABEL: ${{ needs.prepare.outputs.release_label }}
+          HEAD_SHA: ${{ needs.confirm.outputs.head_sha }}
+          TAG_SHA: ${{ needs.confirm.outputs.tag_sha }}
+          RELEASE_LABEL: ${{ needs.confirm.outputs.release_label }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/publish-edge-release.sh

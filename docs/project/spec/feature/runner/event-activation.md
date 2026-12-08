@@ -1,6 +1,6 @@
 ---
 description: Runtime-independent procedure subscriptions, external event sources and the fork-upstream response example.
-visibility: public
+visibility: internal
 ---
 # Event Activation — Spec
 
@@ -53,7 +53,7 @@ origin and typed subject; external source payloads remain open domain facts.
 
 | Origin | Source | Runner-facing meaning |
 | --- | --- | --- |
-| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
+| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; persistent sync refusals, remote defects, and post-merge or maintenance obstructions become maintenance-attention events (`project/instrukt/spec/feature/runner/maintenance-attention`), with no main-ahead event. |
 | Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
 | Repositories | `git ls-remote` for configured watched upstream refs on each tick | A changed upstream produces `runner.upstream_changed`. |
 | Candidate CI | Conditional requests for the active integrate candidate's CI status per SHA, respecting the source poll interval | A completed result produces `runner.ci_completed` and wakes the integrator. When nothing has reported for the candidate and the canonical head carries no status and no check run, the result is `no_ci`. |

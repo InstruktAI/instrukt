@@ -1,6 +1,6 @@
 ---
 description: Project prerequisites, structural group holders, item-level execution claims and auditable dispatch holds.
-visibility: public
+visibility: internal
 ---
 # Dependencies and Holds — Spec
 
@@ -84,6 +84,7 @@ can reopen that binding and take up a local unassigned claim. New placement
 requires native placement evidence. A claim held by a different session or
 computer refuses entry.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 `instrukt todo update <slug> --hold --reason <reason>` sets a hold with its
 source, causal reason, time and recording session. A missing or blank reason
 is refused. Placing a second hold on an already-held todo is refused without
@@ -108,7 +109,48 @@ releases the todo's active execution claim so work stops cleanly; releasing that
 hold (via `--release` or removing the GitHub `on-hold` label) records release
 evidence for that preparation so build may proceed. `instrukt todo show` exposes
 the hold's reason and source.
+<!-- change:hold-records-who-it-waits-on -->
+`instrukt todo update <slug> --hold --reason <reason> --needs-human <true|false>`
+sets a hold with its source, causal reason, whether it waits on a person, time
+and recording session. A missing or blank reason is refused, and so is a hold
+that does not state whether it waits on a person; the refusal names what is
+missing and records nothing. Placing a second hold on an already-held todo is
+refused without pointing callers at release and leaves the recorded hold intact
+(hold reasons stay immutable under `sdlc/policy/todo-creation-discipline`).
+An automatic hold records the cause that produced it, such as a
+failed task, unresolved diagnosis, or completed preparation with
+`runner.autostart.work` disabled for the todo's kind (`project/instrukt/spec/feature/runner/work-dispatch`).
+An automatic build-entry hold is placed only when required human preparation
+approvals (PRD approval and, when enabled and classified irreversible,
+irreversibility sign-off) are already satisfied, so a todo waiting on a human
+approval gate is not prematurely placed on `on-hold`. When a todo already
+ready for build (approved `implementation-plan` or current
+`irreversibility_wait`, with PRD approval satisfied and not yet in active build
+or previously build-entry released) receives its irreversibility sign-off
+through any door or clears its irreversible classification while
+`runner.autostart.work` is disabled for its kind, the same transaction places
+the automatic build-entry hold (`work_gate_held` + `on-hold`) and releases the
+execution claim. An automatic build-entry
+hold also records a build-entry hold stamp bound to the current preparation and
+releases the todo's active execution claim so work stops cleanly; releasing that
+hold (via `--release` or removing the GitHub `on-hold` label) records release
+evidence for that preparation so build may proceed. `instrukt todo show` exposes
+the hold's reason, its source and whether it waits on a person.
 
+Whether a hold waits on a person is a fact of the hold, separate from its
+reason. The session that places a manual hold states it
+(`sdlc/policy/todo-creation-discipline`). A hold from GitHub waits on a person.
+An automatic hold takes it from its cause: the build-entry hold and a failed
+task's hold wait on a person, and an unresolved diagnosis's hold does not.
+
+`instrukt todo update <slug> --needs-human <true|false>` on a held todo changes
+that fact alone. The hold, its source, its reason and its time stay as
+recorded, and the record keeps who stated the current value and when. It is
+refused on a todo that is not held, and stating the value the hold already
+carries records nothing. It places and releases no hold.
+<!-- /planned-change:hold-records-who-it-waits-on -->
+
+<!-- planned-change:hold-records-who-it-waits-on -->
 `instrukt todo create <slug> <content> --kind <kind> --hold --reason <reason>`
 places the same manual hold as the todo is created, in the creation's one
 transaction: the first revision of the record already carries the hold, so no
@@ -118,6 +160,17 @@ attention any placed hold raises
 (`project/instrukt/spec/feature/runner/fleet-attention`). `--hold` and
 `--reason` require each other, a blank reason is refused, and a hold is
 refused together with `--icebox`; a refused creation records nothing.
+<!-- change:hold-records-who-it-waits-on -->
+`instrukt todo create <slug> <content> --kind <kind> --hold --reason <reason> --needs-human <true|false>`
+places the same manual hold as the todo is created, in the creation's one
+transaction: the first revision of the record already carries the hold, so no
+reader of the record, the runner included, ever finds the todo unheld. The
+hold carries its source, reason, whether it waits on a person, time and
+recording session and raises the attention any placed hold raises
+(`project/instrukt/spec/feature/runner/fleet-attention`). `--hold`, `--reason`
+and `--needs-human` require one another, a blank reason is refused, and a hold
+is refused together with `--icebox`; a refused creation records nothing.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 Prerequisites block automatic pickup until they deliver. Iceboxed status and
 a dispatch hold each exclude a todo from automatic pickup.
@@ -131,6 +184,7 @@ holders carry no dispatch hold; each child carries its own.
 
 ### Holds from GitHub
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 An attributable `on-hold` label addition by a collaborator with write access
 sets the dispatch hold with source `github`, reason `held from GitHub by <login>`,
 GitHub actor and time when the todo is not already held. An authorized removal
@@ -142,6 +196,20 @@ including preservation of work, claims and running sessions. There is one
 current hold per todo, with its audit retained. Inbound action authorization,
 bot-action filtering, replay accounting and output-label reflection belong to
 `project/instrukt/spec/feature/work/github-record` (UC-GR9).
+<!-- change:hold-records-who-it-waits-on -->
+An attributable `on-hold` label addition by a collaborator with write access
+sets the dispatch hold with source `github`, reason `held from GitHub by <login>`,
+waiting on a person, with its GitHub actor and time, when the todo is not
+already held. An authorized removal
+of `on-hold` releases the current hold (including an automatic build-entry hold,
+recording build-entry release evidence) and retains the releasing GitHub login.
+Both arrive and take effect when the runner's reflection pass reads the todo's
+issue, using the same item-level hold and release semantics as the CLI,
+including preservation of work, claims and running sessions. There is one
+current hold per todo, with its audit retained. Inbound action authorization,
+bot-action filtering, replay accounting and output-label reflection belong to
+`project/instrukt/spec/feature/work/github-record` (UC-GR9).
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 ## Use cases
 

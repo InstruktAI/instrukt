@@ -18,6 +18,7 @@ class Definition(TypedDict, total=False):
     Label: str
     ProgramArguments: list[str]
     EnvironmentVariables: dict[str, str]
+    WorkingDirectory: str
     Sockets: dict[str, dict[str, str | int]]
     RunAtLoad: bool
     KeepAlive: bool
@@ -133,6 +134,9 @@ def launch(job: Job) -> None:
             os.set_inheritable(3, True)
             environment.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS="1", LISTEN_FDNAMES="instrukt")
         # Native cached argv/env are deliberately never re-read from disk.
+        working_dir = definition.get("WorkingDirectory")
+        if working_dir:
+            os.chdir(working_dir)
         argv = definition["ProgramArguments"]
         os.execve(argv[0], argv, environment)
     job.pid = pid

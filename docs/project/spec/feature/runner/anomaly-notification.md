@@ -1,6 +1,6 @@
 ---
 description: Runner reporting for anomalies outside waiting threads, with human decisions kept in agent conversations.
-visibility: public
+visibility: internal
 ---
 # Anomaly Notification — Spec
 
@@ -64,12 +64,21 @@ listed in `instrukt events status` with its real cause and door, whether or not
 a notification command is configured, so the operator sees what automation
 cannot resolve even when the runtime offers no notification.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 For a stopped execution, `instrukt events status` lists its work item,
 session, workflow state and whether a notification command is configured.
 A recovery input that ends unconfirmed raises the stopped-execution anomaly,
 except while its todo waits on a person
 (`project/instrukt/spec/feature/runner/session-continuity`).
 The finding persists until the workflow advances or the execution is released.
+<!-- change:hold-records-who-it-waits-on -->
+For a stopped execution, `instrukt events status` lists its work item,
+session, workflow state and whether a notification command is configured.
+A recovery input that ends unconfirmed raises the stopped-execution anomaly,
+except while its todo is held or waits on a person
+(`project/instrukt/spec/feature/runner/session-continuity`).
+The finding persists until the workflow advances or the execution is released.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 When a home backup run fails (`project/instrukt/spec/feature/runner/home-backup`),
 `instrukt backup run` invokes `runner.notify` directly on every host (including
@@ -119,10 +128,10 @@ and the repair or manual upgrade door, and lists the active condition in
   releases its own claim and sets no hold; the notification references the
   work item instead of a session.
 
-- For a failed or stale home backup, no agent session or work item exists; the
-  notification passes the non-session home-backup anomaly reference instead of
-  a session reference, once per failed run and once per staleness episode until
-  a subsequent backup succeeds.
+- For a failed or stale home backup or failed self-update stage, `runner.notify`
+  passes a non-session anomaly reference and stays unchanged alongside any
+  standing `installation-inspector` activation under
+  `project/instrukt/spec/feature/runner/maintenance-attention`.
 
 ## See Also
 

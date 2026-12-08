@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use super::super::_corpus::View;
 use super::super::_identity::Taxonomy;
 use super::super::_position::SYSTEM;
 use super::super::DocsError;
@@ -35,6 +36,16 @@ pub(super) fn closure<'i>(
         )));
     };
     let root = reader.load(entry)?;
+    if let View::Visible { version, .. } = root.snippet.view(reader.lens)
+        && !reader
+            .access
+            .admits_version(entry, version.frontmatter().visibility)
+    {
+        return Err(DocsError::UnknownIds {
+            ids: vec![entry.id.as_str().to_owned()],
+            nothing_published: false,
+        });
+    }
     if root.snippet.is_pending() {
         return Err(refuse(format!(
             "it is pending, delivered by: {}",
@@ -104,7 +115,9 @@ pub(super) fn closure<'i>(
     let mut any_compressed = false;
     let mut unit_findings = BTreeSet::new();
     let mut blocks = Vec::with_capacity(to_render.len() + 1);
+    let mut delivered_ids = Vec::with_capacity(to_render.len() + 1);
     for loaded in to_render.into_iter().chain(std::iter::once(&root)) {
+        delivered_ids.push(loaded.entry.id.as_str().to_owned());
         let (block, failed) = match units.read_closure(&loaded.entry.id).map_err(unit_error)? {
             DomainUnit::Held(framed) => {
                 any_compressed = true;
@@ -162,5 +175,6 @@ pub(super) fn closure<'i>(
     Ok(Reading {
         text: finish(out),
         unresolved,
+        delivered_ids,
     })
 }

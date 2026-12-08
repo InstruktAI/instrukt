@@ -23,6 +23,7 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "runner.lock",
     "writer.lock",
     "history.lock",
+    "activity.lock",
     "reflection.lock",
     "withdrawal.lock",
     "delivered-release.lock",

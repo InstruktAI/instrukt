@@ -812,6 +812,18 @@ company skill separately composes the explicit release-base and project inputs
 through the docs-owned skill verdict and packaged full-prose map. The same docs
 model serves both surfaces without making their selected bodies identical.
 
+### Visibility across publication targets
+
+Publication persists each snippet's `visibility` (`local`, `internal`, or
+`public`) verbatim in `GlobalIndex` (`~/.instrukt/state/index.yaml`) and copies
+all three levels into the local home store for computer-side retrieval. Global
+agent files and committed repository or company-home `AGENTS.md` target
+computer agents and admit `local`, `internal`, and `public`. Standalone skills
+(`instrukt docs skills`, both company and domain skills) target members' own AI
+clients and exclude `visibility: local` by construction through docs'
+standalone-admission verdict (`project/instrukt/spec/domain/docs`), without
+duplicating a visibility filter in publication.
+
 Publication supplies ordinary company knowledge-source classification to
 company proposals: company-owned taxonomy sources, project index and optional
 schema. The company owner separately admits its explicit root rendered

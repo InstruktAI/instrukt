@@ -1,7 +1,7 @@
 ---
 activation_trigger: 'Human explores an unconverged idea with implementation ahead.'
 description: 'Converge an exploratory idea into a grounded design and route forming material.'
-visibility: public
+visibility: internal
 ---
 
 # Brainstorming — Procedure

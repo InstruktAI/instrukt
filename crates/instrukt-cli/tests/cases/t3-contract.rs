@@ -65,9 +65,11 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     release::worktree_activity_contract(root, &root.join("project"))?;
                 let worktree_activity_controls =
                     release::fake_worktree_activity_controls(root, &root.join("project"))?;
+                let behavioral_activity =
+                    release::behavioral_activity(&root.join("project"), "contract-thread")?;
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -354,6 +356,36 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         );
         manifest["fake_operations"]["settle/pin/open"] = json!(
             "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the production purge boundary"
+        );
+        manifest["operation"] = json!(
+            "behavioral activity source read, purge revision parity, settledness and cursor advancement"
+        );
+        assert_eq!(real["behavioral_activity"], emulated["behavioral_activity"]);
+        assert_eq!(real["behavioral_activity"]["supports"], json!(true));
+        assert_eq!(real["behavioral_activity"]["observed_thread"], json!(true));
+        assert_eq!(
+            real["behavioral_activity"]["observed_idle_thread"],
+            json!(true)
+        );
+        assert_eq!(
+            real["behavioral_activity"]["observed_active_thread"],
+            json!(true)
+        );
+        assert_eq!(real["behavioral_activity"]["idle_settled"], json!(true));
+        assert_eq!(real["behavioral_activity"]["unchanged_empty"], json!(true));
+        if real["retention"]["purge_qualified"] == json!(true) {
+            assert_eq!(
+                real["behavioral_activity"]["execution_revision_matches_purge"],
+                json!(true)
+            );
+            assert_eq!(
+                real["behavioral_activity"]["idle_execution_revision_matches_purge"],
+                json!(true)
+            );
+        }
+        manifest["behavioral_activity"] = real["behavioral_activity"].clone();
+        manifest["fake_operations"]["behavioral_activity"] = json!(
+            "compared capability advertisement, read-only projection observation across contract/idle/active threads, exact execution_revision parity against ThreadPurge::observe, idle/active settledness, empty provider-free acts shape, and idempotent cursor advancement on both boundaries; provider-generated turn_items (command_execution, file_change, file_search, web_search, mcp_tool_call) require live provider execution and are explicitly excluded here and covered by SQLite projection tests"
         );
         let mut observed = real["adapter"].clone();
         let mut fake_observed = emulated["adapter"].clone();

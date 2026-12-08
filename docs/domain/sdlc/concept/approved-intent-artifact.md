@@ -1,6 +1,6 @@
 ---
 description: "The input artifact carries authoritative intent for every todo kind; human approval gates approve derived outcomes."
-visibility: 'public'
+visibility: internal
 ---
 
 # Approved Intent Artifact — Concept

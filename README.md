@@ -16,7 +16,7 @@ npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
 Or tell any coding agent **"install instrukt"**. It runs those two commands, then the cockpit skill ([`skills/instrukt/SKILL.md`](skills/instrukt/SKILL.md)) inspects your machine and asks only what it cannot discover itself.
 
 - The installer verifies `SHA256SUMS` and writes only the `instrukt` binary, to `$INSTRUKT_INSTALL_DIR`, `$XDG_BIN_HOME` or `~/.local/bin`. A `stable` or pinned (`--version <tag>`) install ends by printing the pinned skill command for the release it installed; an `edge` install prints `instrukt -h` only.
-- Releases come on two channels: `stable` (SemVer releases, the default) and `edge`, a rolling build of the latest green `main` commit (one every check has passed on, macOS included), refreshed about once a night:
+- Releases come on two channels: `stable` (SemVer releases, the default) and `edge`, a rolling build refreshed on each green `main` head commit once Linux and macOS checks pass:
 
   ```sh
   curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
@@ -319,6 +319,7 @@ The same flow handles bookkeeping and finance: *"The bank kept a €12 fee on th
 ### What else a company gets
 
 - **Multiple named roles in chat.** Declare more than one named connector in the same company — for example, a general `@agent` for everyday team work alongside a dedicated `@coder` (`kind: slack`) acting as the company's in-house technical builder and coordinator. Each has its own admission policy and session scope (`conversation` or shared `company`), and every role communicates over a unified explicit frontstage (`instrukt company reply`, plus optional curated active-turn progress via `instrukt company status`), so raw turn output and internal reasoning never leak into customer or team channels.
+- **Voice messages transcribed.** On macOS, `instrukt install` automatically installs and keeps running a free local speech-to-text server for company voice messages. On Linux and in isolated company guests, company onboarding asks whether to bring a public speech-to-text endpoint (noting that voice messages then leave the computer).
 - **Connect new tools by asking.** A workspace admin can DM the assistant *"connect our CRM"*. The agent probes the MCP endpoint live with `instrukt mcp discover <url>`, reads its OAuth/OIDC metadata, and wires it into the company's config — restricted strictly to admins, in direct messages, for that company alone.
 - **Full visibility for admins.** Every company conversation and standing agent is a real T3 thread you can inspect, guide, or jump into directly.
 

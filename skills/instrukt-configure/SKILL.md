@@ -186,17 +186,17 @@ model with no built-in search or browsing; instrukt performs no runtime check
 on which model is configured.
 
 For voice-message transcription (`llm.transcription` in the global layer of
-`~/.instrukt/instrukt.yaml`), record `url` (`https://...` or loopback
-`http://...` with no embedded credentials, query, or fragment), `model`,
-optional `${NAME}` `api_key` stored in `~/.instrukt/secrets.env` via `instrukt
-secrets set <NAME>` (omitted for local speech servers that need no key), and
-optional `timeout` (see `instrukt config schema --global llm.transcription` for
-its bounds and default). When `instrukt` runs inside an isolated company guest
-and the speech server runs on the host machine, configure an `https` endpoint
-reachable from the guest rather than loopback `http`. Inform the operator that
-cloud transcription endpoints receive raw spoken audio, so environments with
-strict voice-privacy requirements should use a local self-hosted
-OpenAI-compatible speech server.
+`~/.instrukt/instrukt.yaml`), macOS needs no manual recording: `instrukt
+install` places the local speech-to-text server and writes `llm.transcription`
+itself while a company home declares a connector. On Linux and in isolated
+company guests, record the public OpenAI-compatible speech-to-text endpoint the
+person brings (`url`, `model`, optional `${NAME}` `api_key` stored in
+`~/.instrukt/secrets.env` via `instrukt secrets set <NAME>`, and optional
+`timeout`; see `instrukt config schema --global llm.transcription` for its
+bounds and default). Tell them that pointing `llm.transcription` at a public
+endpoint sends members' voice messages off the computer, and when `instrukt`
+runs inside an isolated company guest that a speech server on the host machine
+is not on the guest's loopback and is reached only at an `https` address.
 
 ## Converge and verify locally
 
@@ -214,10 +214,10 @@ in the report.
 2. Apply each difference with
    `instrukt config patch --revision <rev> [--global] --from-file <file>`.
    On a revision conflict, reread and recompute the intended difference so
-   concurrent settings survive. Validate the global layer with
-   `instrukt config validate --global` and each addressed project with
-   `instrukt config validate`; read back effective values. Keep already matching
-   documents as they are.
+   concurrent settings survive. After every configuration or secret write, run
+   `instrukt config validate --global` (or `instrukt config validate` for a
+   project layer), ask again about what is still needed, and read back
+   effective values. Keep already matching documents as they are.
 3. For active modules and runner setup, use `instrukt install` to converge
    demand across adopted projects. `--module todos` (including implicit
    blueprint `graphifyy`), `--module events`, `--module history`, or

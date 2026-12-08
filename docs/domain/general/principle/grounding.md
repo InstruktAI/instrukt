@@ -1,6 +1,6 @@
 ---
 description: 'Re-ground in sources of truth before reasoning. Memory is incomplete; conclusions require evidence.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Grounding — Principle

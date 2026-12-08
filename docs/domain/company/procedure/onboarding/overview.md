@@ -1,7 +1,7 @@
 ---
 description: 'Onboard a company end-to-end (repo, home, docs, chat, services, proof).'
 activation_trigger: 'Onboarding/aligning a company, connecting services, or enabling software building.'
-visibility: public
+visibility: internal
 ---
 
 # Company Onboarding — Procedure
@@ -51,6 +51,9 @@ this procedure names none.
   answers uses the AI subscription or usage configured on this computer. Make
   no other claim about the computer, its isolation or how many companies it
   holds.
+- After every configuration or secret write, run `instrukt config validate`
+  (for the global or company layer you wrote) and ask again about what is still
+  needed.
 
 ## Preconditions
 
@@ -82,6 +85,8 @@ onboarded company runs step 11, then step 7, then step 10.
    - Where do its people talk to each other: which messaging app, and which
      workspace there?
    - Which services do you use?
+   - Where is the company's public line — what information can be shared with
+     outsiders (such as on a website or help desk), and what stays internal?
    - Who looks after the company's GitHub account, and what is their GitHub
      username?
 
@@ -139,10 +144,13 @@ onboarded company runs step 11, then step 7, then step 10.
    business operations, HR, accounts, and platform administration — so the
    company's agent routes requests and escalations directly to the right person
    without duplicating the directory or relying on first names.
-   Author company-owned facts and instructions
-   for the local project selection; do not copy shared manuals into it. Apply
-   `general/policy/snippet-value-contract`, validate the documents,
-   render/check the root entrypoint and commit the reviewed source.
+   Record the company's public line from step 1 in its knowledge, and classify
+   each authored snippet's `visibility` under `general/policy/artifact-scope`
+   (`internal` default; `local` for computer-only operational notes; `public`
+   only for snippets written to be read by outsiders). Author company-owned
+   facts and instructions for the local project selection; do not copy shared
+   manuals into it. Apply `general/policy/snippet-value-contract`, validate the
+   documents, render/check the root entrypoint and commit the reviewed source.
    For an existing flat company corpus, retain its current outputs while its
    owner prepares and independently reviews the ordinary sources and compatible
    binary/workflow pins. Follow the shipping release's upgrade guide; no
@@ -176,6 +184,17 @@ onboarded company runs step 11, then step 7, then step 10.
      again. Once valid, commit `company.yaml` (with `pre-commit`-rendered
      `AGENTS.md`) and push `main` via normal `git` so the serving checkout
      returns to clean and CI updates `SKILL.md` on push.
+   - On Linux and in company guests (not on macOS, where `instrukt install`
+     places a local speech-to-text server without asking), ask the operator
+     whether they want to bring a public OpenAI-compatible speech-to-text
+     endpoint (such as OpenAI's) so that voice messages from the company's
+     messaging can be handled, and tell them that a voice message then leaves
+     the computer. When they bring one, store any API key through the private
+     secret entry (`instrukt secrets set <NAME> --from-file <file>`), record
+     `llm.transcription` in the global layer with `instrukt config patch
+     --global --revision <rev>`, and run `instrukt config validate --global`,
+     asking again about anything still missing. When they decline, leave
+     `llm.transcription` unset and continue.
 
    When the company's messaging app has no kind there, the company cannot be
    reached in its messaging yet: report that as unfinished and continue with
@@ -226,7 +245,10 @@ onboarded company runs step 11, then step 7, then step 10.
    have them address the agent where they talk, and read:
    - the answer arrives in the same conversation and nowhere else;
    - asked what it can do, the agent names the company's connected services
-     and that it keeps the company's knowledge, and nothing else;
+     and explains in plain business language that it keeps and updates the
+     company's knowledge as their source of truth (helping them use and build
+     on it across channels), while claiming no unconnected tools or services
+     and exposing nothing of instrukt's internals;
    - for each service declared with a person's sign-in, a request that needs
      it is answered by one of these, each a success: the person already holds
      a login there and is answered; or a sign-in link reaches them in a

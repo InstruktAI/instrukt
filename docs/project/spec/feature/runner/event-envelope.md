@@ -73,6 +73,7 @@ readers retain unfamiliar kinds and identities unchanged.
 | Kind | Identity |
 | --- | --- |
 | `pull_request` | Project and pull-request number, e.g. `acme/108` |
+| `project` | Registered project slug, e.g. `acme` |
 
 Vocabulary support creates no subsystem for signals, companies, people,
 operations, channels or memory. A relayed subject names its declaring source,
@@ -148,6 +149,14 @@ project, submission_id)` so a deliberate re-submission of the same `head`
 after review approval produces a fresh occurrence while transport retries of
 one submission retain the same ID
 (`project/instrukt/spec/feature/runner/worktree-submission`).
+
+The `instrukt.upkeep.<area>.stalled` and `instrukt.upkeep.<area>.recovered`
+types of `project/instrukt/spec/feature/runner/maintenance-attention` are
+state. A project area names `project:<slug>` as subject in that project's
+origin; an installation area names `install:<computer>/instrukt` with origin
+none. A newer undelivered `stalled` for the same subject replaces an older one,
+and a `recovered` never replaces a `stalled`. Their occurrence identities are
+declared in `project/instrukt/spec/domain/runner`.
 
 ### Platform lifecycle states
 

@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Live behavioral verification architecture: three-layer model (persistent substrate, pruned incident triggers, todo-scoped plan), system-archetype oracle routing, CI-first portable execution host, black-box driver and anti-cheat checker separation, publication boundary, and escape-driven tightening.'
-visibility: public
+visibility: internal
 ---
 
 # Live Verification — Policy

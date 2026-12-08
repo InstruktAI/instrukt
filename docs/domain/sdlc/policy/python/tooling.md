@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Python project tool invocation policy for uv-managed repositories. Standardizes pytest, mypy, pyright, hooks, and project quality commands.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Python Tooling — Policy

@@ -342,3 +342,141 @@ fn an_operator_publishes_a_domain_skill_with_compressed_baseline_units_and_opt_o
         )
     );
 }
+
+// spec: project/instrukt/spec/feature/publication/domain-plugin UC-DP6
+#[test]
+fn domain_skill_excludes_local_snippets_and_refuses_dependencies_on_local_snippets() {
+    let env = TestEnv::new();
+    let repo = repository(&env);
+    repo.write(
+        "docs/domain/shop/index.yaml",
+        "description: How the shop works.\nexpanded:\n  - shop/policy/local-expanded\n  - shop/policy/internal-expanded\n  - shop/policy/public-expanded\nlisted:\n  - shop/concept/local-listed\n  - shop/concept/internal-listed\n  - shop/concept/public-listed\n",
+    )
+    .write(
+        "docs/domain/shop/policy/local-expanded.md",
+        &snippet(Taxonomy::Policy, "LocalExpanded", "visibility: local\n", "", ""),
+    )
+    .write(
+        "docs/domain/shop/policy/internal-expanded.md",
+        &snippet(Taxonomy::Policy, "InternalExpanded", "visibility: internal\n", "", ""),
+    )
+    .write(
+        "docs/domain/shop/policy/public-expanded.md",
+        &snippet(Taxonomy::Policy, "PublicExpanded", "visibility: public\n", "", ""),
+    )
+    .write(
+        "docs/domain/shop/concept/local-listed.md",
+        &snippet(Taxonomy::Concept, "LocalListed", "visibility: local\n", "", ""),
+    )
+    .write(
+        "docs/domain/shop/concept/internal-listed.md",
+        &snippet(Taxonomy::Concept, "InternalListed", "", "", ""),
+    )
+    .write(
+        "docs/domain/shop/concept/public-listed.md",
+        &snippet(Taxonomy::Concept, "PublicListed", "visibility: public\n", "", ""),
+    )
+    .write(
+        "docs/domain/shop/procedure/local-trigger.md",
+        &snippet(
+            Taxonomy::Procedure,
+            "LocalTrigger",
+            "visibility: local\nactivation_trigger: When on host.\n",
+            "",
+            "",
+        ),
+    );
+
+    skills(&env, &repo, &[]).success();
+    let skill_text = repo.read("skills/shop/SKILL.md");
+    let catalog_text = repo.read(CATALOG);
+    insta::assert_snapshot!("domain_skill_visibility", &skill_text);
+
+    assert!(
+        !repo
+            .path()
+            .join("skills/shop/references/policy/local-expanded.md")
+            .exists()
+    );
+    assert!(
+        !repo
+            .path()
+            .join("skills/shop/references/concept/local-listed.md")
+            .exists()
+    );
+    assert!(
+        !repo
+            .path()
+            .join("skills/shop/references/procedure/local-trigger.md")
+            .exists()
+    );
+    assert!(
+        repo.path()
+            .join("skills/shop/references/concept/internal-listed.md")
+            .is_file()
+    );
+    assert!(
+        repo.path()
+            .join("skills/shop/references/concept/public-listed.md")
+            .is_file()
+    );
+
+    // Public document requiring a local document fails with untouched outputs.
+    repo.write(
+        "docs/domain/shop/policy/public-expanded.md",
+        &snippet(
+            Taxonomy::Policy,
+            "PublicExpanded",
+            "visibility: public\n",
+            "- shop/policy/local-expanded\n",
+            "",
+        ),
+    );
+    let before = untouched(&repo);
+    let req_refused = skills(&env, &repo, &[]).code(1);
+    let req_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&req_refused.get_output().stdout),
+        String::from_utf8_lossy(&req_refused.get_output().stderr)
+    );
+    assert_eq!(before.changed(), Vec::<PathBuf>::new());
+    assert_eq!(repo.read("skills/shop/SKILL.md"), skill_text);
+    assert_eq!(repo.read(CATALOG), catalog_text);
+
+    // Internal document citing a local document in See Also fails with untouched outputs.
+    repo.write(
+        "docs/domain/shop/policy/public-expanded.md",
+        &snippet(
+            Taxonomy::Policy,
+            "PublicExpanded",
+            "visibility: public\n",
+            "",
+            "",
+        ),
+    )
+    .write(
+        "docs/domain/shop/policy/internal-expanded.md",
+        &snippet(
+            Taxonomy::Policy,
+            "InternalExpanded",
+            "visibility: internal\n",
+            "",
+            "\n## See Also\n\n- shop/concept/local-listed\n",
+        ),
+    );
+    let before = untouched(&repo);
+    let see_also_refused = skills(&env, &repo, &[]).code(1);
+    let see_also_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&see_also_refused.get_output().stdout),
+        String::from_utf8_lossy(&see_also_refused.get_output().stderr)
+    );
+    assert_eq!(before.changed(), Vec::<PathBuf>::new());
+    assert_eq!(repo.read("skills/shop/SKILL.md"), skill_text);
+    assert_eq!(repo.read(CATALOG), catalog_text);
+
+    insta::assert_snapshot!(
+        "domain_skill_visibility_refusals",
+        format!("REQUIRED_READ\n{req_out}\nSEE_ALSO\n{see_also_out}")
+    );
+}
