@@ -5,16 +5,20 @@
 # suite and the doctests. The way back is ci.yml's.
 #
 # The full macOS suite (project/instrukt/policy/testing). No pull request and
-# no push to main runs it. A scheduled run checks out the head of main, so its
-# result is that commit's: a red run marks main as failing.
+# no push to main runs it: edge-release.yml calls it on a green head of main,
+# release.yml calls it on a tagged revision, and workflow_dispatch runs it by hand.
 name: macos
 
 on:
-  schedule:
-    - cron: '41 2 * * *'
   workflow_dispatch:
-  # A release runs it on the tagged revision before it builds.
+  # edge-release.yml passes ref for a green main head; release.yml omits it.
   workflow_call:
+    inputs:
+      ref:
+        description: The revision to check; empty checks github.sha.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -25,6 +29,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: clippy
