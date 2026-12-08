@@ -104,6 +104,14 @@ The wait a part receives renders as the operator sees it: the service, the
 reason and the moment of the next try. A part that records a cause records
 that rendering.
 
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+The wait also says whether it has persisted past backing off: a try made
+after the longest pause of its backoff still found the scope or key
+unavailable. A part that reacts to an outage only once it outlasts backing off
+reads that, and keeps no count of its own.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
+
+
 ### The HTTP adapter
 
 For a client speaking HTTP, the gate's adapter classifies a response or a
