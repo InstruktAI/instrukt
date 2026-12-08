@@ -496,6 +496,7 @@ fn a_report_shows_behavior_measures_beside_delivery_outcomes_across_windows_and_
     )
     .write("README.md", "# demo\n");
     demo.commit("init demo");
+    env.set_env("INSTRUKT_NOW", "2030-01-05T09:30:00Z");
     documented::sync(&env, &demo);
 
     let t3 = FakeT3::create(&env);
@@ -645,13 +646,19 @@ fn a_report_shows_behavior_measures_beside_delivery_outcomes_across_windows_and_
     env.run(env.home(), ["tick", "--activity-capture"])
         .success();
 
+    let base = env.home().parent().unwrap().to_path_buf();
+    let resolved = base.canonicalize().unwrap();
+    let normalize = move |text: &str| {
+        let stripped = text
+            .replace(&resolved.display().to_string(), "[TMP]")
+            .replace(&base.display().to_string(), "[TMP]");
+        redact(&stripped)
+    };
+
     // Outside a git checkout without `--out` must refuse with a clear error.
     let no_out = env.run(env.home(), ["eval", "report"]).failure();
     let stderr = String::from_utf8_lossy(&no_out.get_output().stderr);
-    assert!(
-        stderr.contains("--out"),
-        "expected `--out` guidance outside checkout, got: {stderr}"
-    );
+    insta::assert_snapshot!("outside-checkout-no-out-stderr", normalize(stderr.trim()));
 
     // Outside a git checkout WITH `--out` succeeds and renders both windows.
     env.set_env("INSTRUKT_NOW", "2030-01-15T09:00:00Z");
@@ -663,28 +670,7 @@ fn a_report_shows_behavior_measures_beside_delivery_outcomes_across_windows_and_
     .success();
 
     let page = std::fs::read_to_string(&html).unwrap();
-    assert!(page.contains("<th>Governed actions</th><th>Ungoverned-first share</th><th>Refusal rate</th><th>Failure rate</th>"));
-    assert!(page.contains(&fp1), "window 1 fingerprint missing");
-    assert!(
-        page.contains(&fp2),
-        "window 2 stamp-less fingerprint missing"
-    );
-    assert!(
-        page.contains("Process change: the eval set differs from the previous window's."),
-        "expected process change annotation"
-    );
-    assert!(
-        page.contains("Model change: the models used differ from the previous window's."),
-        "expected model change annotation"
-    );
-    assert!(
-        page.contains("<tr><td>anthropic</td><td>claude-opus</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>2</td><td>50.0%</td><td>50.0%</td><td>0.0%</td></tr>"),
-        "expected window 1 anthropic/claude-opus behavior row in:\n{page}"
-    );
-    assert!(
-        page.contains("<tr><td>anthropic</td><td>claude-sonnet</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>0.0%</td><td>0.0%</td><td>0.0%</td></tr>"),
-        "expected window 2 anthropic/claude-sonnet behavior row in:\n{page}"
-    );
+    insta::assert_snapshot!("uc-er3-report", normalize(&page));
 }
 
 #[test]
@@ -725,12 +711,5 @@ fn unsupported_runtime_report_states_limitation_and_renders_dashes_not_zeros() {
     .success();
 
     let page = std::fs::read_to_string(&html).unwrap();
-    assert!(
-        page.contains("Runtime activity is unavailable on this computer"),
-        "expected runtime-unavailable limitation in:\n{page}"
-    );
-    assert!(
-        page.contains("<td>1</td><td>—</td><td>0.0%</td><td>0.0%</td></tr>"),
-        "ungoverned-first share must render em-dash (never fabricated 0.0%) in:\n{page}"
-    );
+    insta::assert_snapshot!("unsupported-runtime-report", redact(&page));
 }

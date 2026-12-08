@@ -77,6 +77,13 @@ fn write_free_commands_and_wrapped_version_refusals_do_not_create_activity_store
     );
 
     // Wrapped version refusal via older/newer state/instrukt.db must remain write-free.
+    let normalize = |text: &str| {
+        let base = env.home().parent().unwrap().to_path_buf();
+        let resolved = base.canonicalize().unwrap();
+        text.trim()
+            .replace(&resolved.display().to_string(), "[TMP]")
+            .replace(&base.display().to_string(), "[TMP]")
+    };
     let state_db = state.join("instrukt.db");
     {
         let conn = Connection::open(&state_db).unwrap();
@@ -84,10 +91,7 @@ fn write_free_commands_and_wrapped_version_refusals_do_not_create_activity_store
     }
     let db_refused = env.run(repo.path(), ["todo", "list"]).failure();
     let db_err = String::from_utf8_lossy(&db_refused.get_output().stderr);
-    assert!(
-        db_err.contains("schema version 999"),
-        "expected StateDbError::Newer refusal, got: {db_err}"
-    );
+    insta::assert_snapshot!("wrapped-state-db-newer-stderr", normalize(&db_err));
     assert!(
         !state.join("activity.db").exists(),
         "wrapped StateDbError::Newer must not create state/activity.db"
@@ -108,10 +112,7 @@ fn write_free_commands_and_wrapped_version_refusals_do_not_create_activity_store
         .run(repo.path(), ["docs", "get", "ideas/concept/idea"])
         .failure();
     let cfg_err = String::from_utf8_lossy(&cfg_refused.get_output().stderr);
-    assert!(
-        cfg_err.contains("schema_version 9"),
-        "expected ConfigError::OlderSchema refusal, got: {cfg_err}"
-    );
+    insta::assert_snapshot!("wrapped-config-older-stderr", normalize(&cfg_err));
     assert!(
         !state.join("activity.db").exists(),
         "wrapped ConfigError::OlderSchema must not create state/activity.db"
@@ -224,39 +225,46 @@ fn governed_recording_keeps_pointers_not_payloads() {
 
     let home = Home::at_user_home(env.home().to_path_buf());
     let snap = ActivityStore::read_all(&home).unwrap();
-    let serialized = format!("{:?}", snap.governed_actions);
-    assert!(
-        !serialized.contains("SECRET_SNIPPET_BODY_TEXT"),
-        "snippet body leaked into activity store: {serialized}"
-    );
-    assert!(
-        !serialized.contains("SECRET_WORKSPACE_TITLE"),
-        "workspace title leaked into activity store: {serialized}"
-    );
-    assert!(
-        !serialized.contains("SECRET_WORKSPACE_SUMMARY_PAYLOAD"),
-        "workspace summary leaked into activity store: {serialized}"
-    );
-    assert!(
-        !serialized.contains("SUPER_SECRET_MCP_ARG"),
-        "MCP argument leaked into activity store: {serialized}"
-    );
-
     use instrukt_todos::activity::{ActionOutcome, GovernedAction};
-    assert!(snap.governed_actions.iter().any(|row| {
-        row.action == GovernedAction::DocsGet
-            && row.subject.as_deref() == Some("ideas/concept/idea")
-            && row.outcome == ActionOutcome::Completed
-    }));
-    assert!(snap.governed_actions.iter().any(|row| {
-        row.action == GovernedAction::WorkspaceInit
-            && row.subject.as_deref() == Some("research-ws")
-            && row.outcome == ActionOutcome::Completed
-    }));
-    assert!(snap.governed_actions.iter().any(|row| {
-        row.action == GovernedAction::McpCall
-            && row.subject.as_deref() == Some("erp/create_invoice")
-    }));
+    let observed: Vec<_> = snap
+        .governed_actions
+        .iter()
+        .filter(|r| r.action != GovernedAction::Sync)
+        .map(|r| {
+            (
+                r.action,
+                r.subject.as_deref(),
+                r.outcome,
+                r.result_ref.as_deref(),
+            )
+        })
+        .collect();
+    // Exact structural comparison proves every recorded field holds only
+    // pointer-level identities and zero snippet bodies, workspace titles/summaries,
+    // or MCP arguments.
+    assert_eq!(
+        observed,
+        vec![
+            (
+                GovernedAction::DocsGet,
+                Some("ideas/concept/idea"),
+                ActionOutcome::Completed,
+                None,
+            ),
+            (
+                GovernedAction::WorkspaceInit,
+                Some("research-ws"),
+                ActionOutcome::Completed,
+                Some("project/demo/research-ws"),
+            ),
+            (
+                GovernedAction::McpCall,
+                Some("erp/create_invoice"),
+                ActionOutcome::Failed,
+                None,
+            ),
+        ]
+    );
 }
 
 // spec: project/instrukt/spec/feature/work/governed-activity UC-GA1
@@ -332,10 +340,7 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
-    assert!(
-        stderr.contains("company `acme`"),
-        "expected company confinement refusal, got: {stderr}"
-    );
+    insta::assert_snapshot!("company-eval-report-confinement-stderr", stderr.trim());
 
     // Examine the company's governed activity through `instrukt eval query activity --company acme --json`.
     let queried = env

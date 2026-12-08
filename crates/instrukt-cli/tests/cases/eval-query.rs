@@ -439,8 +439,7 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
         )
         .success();
     let text = String::from_utf8_lossy(&text_out.get_output().stdout);
-    assert!(text.contains("[process change]"));
-    assert!(text.contains("[model change]"));
+    insta::assert_snapshot!("uc-eq1-summary-text", support::redact(&text));
 }
 
 // spec: project/instrukt/spec/feature/work/eval-query UC-EQ2
@@ -981,11 +980,11 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
         .success();
     let earlier_json: Value = serde_json::from_slice(&earlier.get_output().stdout).unwrap();
     assert!(earlier_json["data"]["windows"][0].get("unread").is_none());
-    let lims = earlier_json["limitations"].as_array().unwrap();
-    assert!(
-        lims.iter()
-            .any(|l| l.as_str().unwrap_or("").contains("Unread snippets")),
-        "earlier window must state unread-snippet limitation: {lims:?}"
+    assert_eq!(
+        earlier_json["limitations"],
+        serde_json::json!([
+            "Unread snippets cannot be listed for earlier or unfingerprinted doctrine windows because per-window snippet inventories are not kept."
+        ])
     );
 }
 
@@ -1094,22 +1093,25 @@ fn unsupported_runtime_states_limitation_and_never_fabricates_zero() {
     let row = &summary["data"]["scopes"][0]["windows"][0]["models"][0];
     assert!(row["behavior"].get("runtime_sessions").is_none());
     assert!(row["ungoverned_first_share"].is_null());
-    assert!(summary["limitations"].as_array().unwrap().iter().any(|l| {
-        l.as_str()
-            .unwrap_or("")
-            .contains("Runtime activity is unavailable")
-    }));
+    assert_eq!(
+        summary["limitations"],
+        serde_json::json!([
+            "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted.",
+            "Some evidence came from sessions whose model was not reported; those rows appear under `unknown`."
+        ])
+    );
 
     let bypasses_out = env
         .run(env.home(), ["eval", "query", "bypasses", "--json"])
         .success();
     let bypasses: Value = serde_json::from_slice(&bypasses_out.get_output().stdout).unwrap();
     assert_eq!(bypasses["data"]["runtime_activity_available"], false);
-    assert!(bypasses["limitations"].as_array().unwrap().iter().any(|l| {
-        l.as_str()
-            .unwrap_or("")
-            .contains("Runtime activity is unavailable")
-    }));
+    assert_eq!(
+        bypasses["limitations"],
+        serde_json::json!([
+            "Runtime activity is unavailable on this computer's selected runtime; sessions acting outside instrukt cannot be observed."
+        ])
+    );
 }
 
 #[test]
@@ -1167,17 +1169,11 @@ fn company_environment_never_contacts_fleet_and_confines_to_own_company() {
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0]["scope"]["kind"], "company");
     assert_eq!(groups[0]["scope"]["slug"], "acme");
-    let lims: Vec<&str> = json["limitations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        !lims
-            .iter()
-            .any(|l| l.contains("fleet could not be reached")),
-        "company home must never contact fleet: {lims:?}"
+    assert_eq!(
+        json["limitations"],
+        serde_json::json!([
+            "Some governed actions came from sessions whose role or model is unknown."
+        ])
     );
 
     let named_out = env
@@ -1194,17 +1190,12 @@ fn company_environment_never_contacts_fleet_and_confines_to_own_company() {
         )
         .success();
     let named_json: Value = serde_json::from_slice(&named_out.get_output().stdout).unwrap();
-    let named_lims: Vec<&str> = named_json["limitations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        named_lims
-            .iter()
-            .any(|l| l.contains("company environment asks no other computer")),
-        "expected company-environment non-pooling limitation, got {named_lims:?}"
+    assert_eq!(
+        named_json["limitations"],
+        serde_json::json!([
+            "Some governed actions came from sessions whose role or model is unknown.",
+            "A company environment asks no other computer, so this answer covers only this computer."
+        ])
     );
 }
 
@@ -1212,6 +1203,7 @@ fn company_environment_never_contacts_fleet_and_confines_to_own_company() {
 fn summary_lens_surfaces_missing_checkout_and_unreadable_publication_limitations() {
     let env = TestEnv::new();
     let repo = documented::project(&env, "demo", &[]);
+    let repo_display = repo.path().canonicalize().unwrap().display().to_string();
     documented::sync(&env, &repo);
 
     // Remove the synced project checkout so the work reader reports CheckoutMissing.
@@ -1224,17 +1216,14 @@ fn summary_lens_surfaces_missing_checkout_and_unreadable_publication_limitations
         )
         .success();
     let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    let lims: Vec<&str> = json["limitations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        lims.iter()
-            .any(|l| l.starts_with("Project demo: Its checkout at ")
-                && l.contains("is not available.")),
-        "expected missing checkout limitation for demo, got {lims:?}"
+    assert_eq!(
+        json["limitations"],
+        serde_json::json!([
+            "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted.",
+            format!(
+                "Project demo: Its checkout at {repo_display} is not available. Only its record on this computer is shown; work reflected only to GitHub is not read."
+            )
+        ])
     );
 
     // Filtering to another project omits demo's project limitation.
@@ -1245,38 +1234,41 @@ fn summary_lens_surfaces_missing_checkout_and_unreadable_publication_limitations
         )
         .success();
     let other_json: Value = serde_json::from_slice(&other_out.get_output().stdout).unwrap();
-    let other_lims: Vec<&str> = other_json["limitations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        !other_lims.iter().any(|l| l.starts_with("Project demo:")),
-        "filtered project should omit unrelated demo limitation: {other_lims:?}"
+    assert_eq!(
+        other_json["limitations"],
+        serde_json::json!([
+            "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted."
+        ])
     );
 
     // Corrupting publication state surfaces PublicationUnreadable in summary limitations.
     let home = Home::at_user_home(env.home().to_path_buf());
-    std::fs::write(
-        home.publication_state_dir().join("demo.yaml"),
-        "not: [valid: yaml",
-    )
-    .unwrap();
+    let pub_file = home.publication_state_dir().join("demo.yaml");
+    std::fs::write(&pub_file, "not: [valid: yaml").unwrap();
     let corrupt_out = env
         .run(env.home(), ["eval", "query", "summary", "--json"])
         .success();
     let corrupt_json: Value = serde_json::from_slice(&corrupt_out.get_output().stdout).unwrap();
-    let corrupt_lims: Vec<&str> = corrupt_json["limitations"]
+    let corrupt_lims: Vec<String> = corrupt_json["limitations"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(Value::as_str)
+        .map(|v| {
+            v.as_str()
+                .unwrap()
+                .replace(&pub_file.display().to_string(), "[PUB_FILE]")
+        })
         .collect();
+    assert_eq!(corrupt_lims.len(), 2);
+    assert_eq!(
+        corrupt_lims[0],
+        "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted."
+    );
     assert!(
-        corrupt_lims
-            .iter()
-            .any(|l| l.starts_with("Which projects this home publishes cannot be read:")),
-        "expected unreadable publication limitation, got {corrupt_lims:?}"
+        corrupt_lims[1].starts_with(
+            "Which projects this home publishes cannot be read: [PUB_FILE] is not a valid publication record:"
+        ),
+        "unexpected publication limitation: {:?}",
+        corrupt_lims[1]
     );
 }
