@@ -143,6 +143,19 @@ pub(crate) async fn read_bounded_body(
         .map_err(|error| error.to_string())
 }
 
+/// Extracts origin-only (`scheme://host[:port]`) scope from a URL so
+/// path-embedded tokens can never appear in outside-call status standing.
+pub(crate) fn origin_scope(url: &str) -> String {
+    let redacted = redact_url(url);
+    match redacted.parse::<http::Uri>() {
+        Ok(uri) => match (uri.scheme_str(), uri.authority()) {
+            (Some(scheme), Some(authority)) => format!("{scheme}://{authority}"),
+            _ => redacted.trim_end_matches('/').to_owned(),
+        },
+        Err(_) => redacted.trim_end_matches('/').to_owned(),
+    }
+}
+
 async fn send_bounded_text(
     url: &str,
     meter: Option<&instrukt_outside::CallMeter>,
@@ -155,11 +168,7 @@ async fn send_bounded_text(
     let request = build();
     let response = match meter {
         Some(meter) => {
-            let key = instrukt_outside::CallKey::new(
-                "mcp",
-                redact_url(url).trim_end_matches('/').to_owned(),
-                caller,
-            );
+            let key = instrukt_outside::CallKey::new("mcp", origin_scope(url), caller);
             instrukt_outside::http::send_metered(
                 request,
                 meter,
@@ -256,11 +265,7 @@ impl AdmittedOAuthHttpClient {
             .map_err(|error| Box::new(error.without_url()) as OAuthHttpClientError)?;
         let response = match &self.meter {
             Some(meter) => {
-                let key = instrukt_outside::CallKey::new(
-                    "mcp",
-                    redact_url(&url).trim_end_matches('/').to_owned(),
-                    "mcp.oauth",
-                );
+                let key = instrukt_outside::CallKey::new("mcp", origin_scope(&url), "mcp.oauth");
                 instrukt_outside::http::execute_metered(
                     &self.client,
                     req,

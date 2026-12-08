@@ -16,4 +16,5 @@ pub type BuildKind =
         &dyn Fn(&str) -> Option<String>,
         instrukt_outside::Gate,
         instrukt_outside::CallMeter,
+        &str,
     ) -> Result<Box<dyn instrukt_connector::Kind>, instrukt_connector::ConnectorError>;

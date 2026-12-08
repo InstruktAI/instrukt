@@ -466,6 +466,7 @@ pub struct Target<'a> {
     pub url: &'a str,
     pub authorization: Option<&'a str>,
     pub meter: Option<&'a instrukt_outside::CallMeter>,
+    pub caller: &'a str,
 }
 
 /// The server's tool catalog.

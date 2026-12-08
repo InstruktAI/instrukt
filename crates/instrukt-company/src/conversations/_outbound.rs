@@ -137,6 +137,7 @@ fn open_connector_for_binding(
     builders: &[BuildKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
+    meter_caller: &str,
     now: Timestamp,
 ) -> Result<Box<dyn Connector>, ConversationError> {
     let cfg = Configuration::load_company(home, &binding.company)?;
@@ -157,7 +158,7 @@ fn open_connector_for_binding(
     );
     let mut matching_kind = None;
     for build in builders {
-        let kind = build(env_lookup, gate.clone(), meter.clone())?;
+        let kind = build(env_lookup, gate.clone(), meter.clone(), meter_caller)?;
         if kind.declaration().key == declared.kind {
             matching_kind = Some(kind);
             break;
@@ -188,6 +189,7 @@ fn open_bound_connector(
     builders: &[BuildKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
+    meter_caller: &str,
     now: Timestamp,
 ) -> Result<(ConversationBinding, Box<dyn Connector>), ConversationError> {
     let Some(binding) = conversation_binding(home, caller).map_err(StateError::from)? else {
@@ -195,7 +197,15 @@ fn open_bound_connector(
             "this session is not bound to an active company conversation".into(),
         ));
     };
-    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, meter, now)?;
+    let connector = open_connector_for_binding(
+        home,
+        &binding,
+        builders,
+        env_lookup,
+        meter,
+        meter_caller,
+        now,
+    )?;
     Ok((binding, connector))
 }
 
@@ -324,7 +334,15 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     }
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
     let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
-    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, meter, now)?;
+    let connector = open_connector_for_binding(
+        home,
+        &binding,
+        builders,
+        env_lookup,
+        meter,
+        "company.reply",
+        now,
+    )?;
     let parts = split(text, connector.limits().message_chars);
     if parts.is_empty() {
         return Err(ConversationError::Refused(
@@ -360,8 +378,15 @@ pub fn list_targets(
     meter: &instrukt_outside::CallMeter,
     now: Timestamp,
 ) -> Result<ReachableTargets, ConversationError> {
-    let (_binding, connector) =
-        open_bound_connector(home, caller, builders, env_lookup, meter, now)?;
+    let (_binding, connector) = open_bound_connector(
+        home,
+        caller,
+        builders,
+        env_lookup,
+        meter,
+        "company.targets",
+        now,
+    )?;
     let result = instrukt_outside::runtime::block_on(connector.list_targets())
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
     Ok(result?)
@@ -393,8 +418,15 @@ pub fn send_outreach(
     }
     let spec =
         TargetSpec::parse(request.to).map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let (binding, connector) =
-        open_bound_connector(home, caller, builders, env_lookup, meter, now)?;
+    let (binding, connector) = open_bound_connector(
+        home,
+        caller,
+        builders,
+        env_lookup,
+        meter,
+        "company.message",
+        now,
+    )?;
     let resolved = instrukt_outside::runtime::block_on(connector.resolve_target(&spec))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.to_string()))?;

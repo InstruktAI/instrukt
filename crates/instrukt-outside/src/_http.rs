@@ -149,7 +149,8 @@ pub fn shared_no_redirect_client() -> io::Result<reqwest::Client> {
 }
 
 /// Sends a `reqwest::RequestBuilder` and records the HTTP response (or
-/// transport failure after sending) into `meter`.
+/// post-send transport failure) into `meter`. Request-building and pre-wire
+/// connection errors are not counted.
 pub async fn send_metered(
     request: reqwest::RequestBuilder,
     meter: &CallMeter,
@@ -168,14 +169,17 @@ pub async fn send_metered(
             Ok(response)
         }
         Err(error) => {
-            meter.record_transport_failure(key, meter.now());
+            if !error.is_builder() && !error.is_connect() {
+                meter.record_transport_failure(key, meter.now());
+            }
             Err(error)
         }
     }
 }
 
 /// Executes a `reqwest::Request` through `client` and records the HTTP
-/// response (or transport failure after sending) into `meter`.
+/// response (or post-send transport failure) into `meter`. Request-building and
+/// pre-wire connection errors are not counted.
 pub async fn execute_metered(
     client: &reqwest::Client,
     request: reqwest::Request,
@@ -195,7 +199,9 @@ pub async fn execute_metered(
             Ok(response)
         }
         Err(error) => {
-            meter.record_transport_failure(key, meter.now());
+            if !error.is_builder() && !error.is_connect() {
+                meter.record_transport_failure(key, meter.now());
+            }
             Err(error)
         }
     }

@@ -1,7 +1,8 @@
 //! Host-made outside-call meter (`project/instrukt/design/architecture/outside-gate`,
 //! Counting calls): counts every request sent to an outside service per hour,
 //! service, scope, resource, caller, and charged-or-not, and records
-//! service-reported allowance marks when a fifth or less remains.
+//! service-reported allowance marks once remaining capacity falls within
+//! [`ALLOWANCE_ALERT_DIVISOR`].
 //!
 //! Counting never holds a call: state is locked only for nanosecond in-memory
 //! updates after a response or transport failure returns, never across I/O.
@@ -13,6 +14,9 @@ use std::sync::{Arc, Mutex};
 use http::HeaderMap;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+
+/// Denominator for the remaining-allowance alert threshold (`remaining * N <= limit`).
+const ALLOWANCE_ALERT_DIVISOR: u64 = 5;
 
 /// What a call spent and which part of instrukt decided to make it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,16 +49,20 @@ impl CallKey {
 pub enum ChargeRule {
     /// Every request (including 304 or transport failure after sending) counts as charged.
     AllCharged,
-    /// GitHub REST/GraphQL: an authorized conditional `304 Not Modified` answer
-    /// is uncharged; every other status or transport failure after sending is charged.
+    /// Authorized GitHub REST/GraphQL: an authorized conditional `304 Not Modified`
+    /// answer is uncharged; every other status or transport failure after sending is charged.
     GitHub,
+    /// Unauthenticated GitHub REST: parses `x-ratelimit-*` allowance headers,
+    /// while counting every status (including `304 Not Modified`) as charged per
+    /// GitHub's conditional-request documentation.
+    GitHubUnauthenticated,
 }
 
 impl ChargeRule {
     /// Whether an HTTP response with `status` is charged under this rule.
     pub const fn is_charged(self, status: u16) -> bool {
         match self {
-            Self::AllCharged => true,
+            Self::AllCharged | Self::GitHubUnauthenticated => true,
             Self::GitHub => status != 304,
         }
     }
@@ -72,7 +80,7 @@ pub struct CallBucket {
     pub count: u64,
 }
 
-/// One service-reported allowance window observed at `<= 20%` remaining.
+/// One service-reported allowance window observed within the alert threshold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowanceMark {
     pub service: String,
@@ -196,7 +204,9 @@ impl CallMeter {
     ) {
         let charged = rule.is_charged(status);
         let (resource, allowance) = match rule {
-            ChargeRule::GitHub => parse_github_allowance(headers, &key.caller, now),
+            ChargeRule::GitHub | ChargeRule::GitHubUnauthenticated => {
+                parse_github_allowance(headers, &key.caller, now)
+            }
             ChargeRule::AllCharged => (String::new(), None),
         };
         let hour_utc = format_hour_utc(now);
@@ -324,8 +334,8 @@ fn header_i64(headers: &HeaderMap, name: &str) -> Option<i64> {
     header_str(headers, name)?.parse::<i64>().ok()
 }
 
-/// Extracts GitHub's `x-ratelimit-*` headers. Returns `(resource, Some((reset_at, value)))`
-/// when `limit_total > 0` and `remaining <= 20%` of `limit_total` (`remaining * 5 <= limit_total`).
+/// Extracts GitHub's `x-ratelimit-*` headers and marks the allowance window
+/// when remaining capacity meets [`ALLOWANCE_ALERT_DIVISOR`].
 fn parse_github_allowance(
     headers: &HeaderMap,
     caller: &str,
@@ -346,7 +356,7 @@ fn parse_github_allowance(
     let Ok(reset_ts) = Timestamp::from_second(reset_secs) else {
         return (resource, None);
     };
-    if limit_total == 0 || remaining.saturating_mul(5) > limit_total {
+    if limit_total == 0 || remaining.saturating_mul(ALLOWANCE_ALERT_DIVISOR) > limit_total {
         return (resource, None);
     }
     let mark = AllowanceValue {
@@ -459,6 +469,23 @@ mod tests {
             ]
         );
         assert!(meter.drain().is_empty());
+    }
+
+    #[test]
+    fn unauthenticated_github_304_counts_as_charged_and_parses_allowance() {
+        let meter = CallMeter::new();
+        let key = CallKey::new("github", "https://api.github.com", "runner.self_update");
+        let now = ts("2026-12-08T14:05:00Z");
+        let headers = gh_headers(60, 10, 1_796_744_400, "core");
+
+        meter.record_http_response(&key, ChargeRule::GitHubUnauthenticated, 304, &headers, now);
+
+        let snap = meter.drain();
+        assert_eq!(snap.counts.len(), 1);
+        assert!(snap.counts[0].charged);
+        assert_eq!(snap.counts[0].resource, "core");
+        assert_eq!(snap.allowances.len(), 1);
+        assert_eq!(snap.allowances[0].remaining, 10);
     }
 
     #[test]

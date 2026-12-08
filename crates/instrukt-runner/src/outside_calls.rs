@@ -20,13 +20,15 @@ use jiff::{SignedDuration, Timestamp};
 /// Retention horizon for hourly outside-call buckets and ended allowance marks.
 const RETENTION_WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 
-/// Maximum top callers surfaced per `(service, scope)` in standing output and
-/// allowance anomaly references.
-const TOP_CALLERS_LIMIT: usize = 5;
+/// Maximum top spenders included in a single allowance-anomaly notification reference.
+const ANOMALY_TOP_SPENDERS_LIMIT: usize = 5;
+
+/// Allowance window duration assumed when summing window spenders ending at `reset_at`.
+const ALLOWANCE_WINDOW: SignedDuration = SignedDuration::from_hours(1);
 
 /// Hands a drained [`MeterSnapshot`] over to this home's authoritative
 /// `state/instrukt.db` in one short `state/writer.lock` transaction, pruning
-/// buckets and ended allowance marks older than 7 days.
+/// buckets and ended allowance marks older than [`RETENTION_WINDOW`].
 ///
 /// Honors `outside-gate`'s invariant ("Counting never holds a call"): on any
 /// database, lock, or behind-schema failure, logs a structured warning with
@@ -233,7 +235,6 @@ fn load_unnotified_allowances(
         return Ok(Vec::new());
     }
 
-    let current_hour = format_hour_utc(now);
     let mut top_stmt = read
         .conn()
         .prepare(
@@ -242,24 +243,35 @@ fn load_unnotified_allowances(
              WHERE service = ?1
                AND scope = ?2
                AND resource = ?3
-               AND hour_utc = ?4
+               AND hour_utc >= ?4
+               AND hour_utc <= ?5
                AND charged = 1
              GROUP BY caller
              ORDER BY total DESC, caller ASC
-             LIMIT ?5",
+             LIMIT ?6",
         )
         .map_err(sql)?;
 
     let mut out = Vec::with_capacity(rows.len());
     for (service, scope, resource, reset_at, limit_total, remaining, trigger_caller) in rows {
+        // Sum callers across the allowance's window ending at `reset_at` (which
+        // normally spans two UTC clock-hour buckets), falling back to `now`'s
+        // window only if `reset_at` cannot be parsed.
+        let window_end = reset_at.parse::<Timestamp>().unwrap_or(now);
+        let window_start = window_end
+            .checked_sub(ALLOWANCE_WINDOW)
+            .unwrap_or(window_end);
+        let start_hour = format_hour_utc(window_start);
+        let end_hour = format_hour_utc(window_end);
         let top_spenders = top_stmt
             .query_map(
                 params![
                     service,
                     scope,
                     resource,
-                    current_hour,
-                    TOP_CALLERS_LIMIT as i64
+                    start_hour,
+                    end_hour,
+                    ANOMALY_TOP_SPENDERS_LIMIT as i64
                 ],
                 |row| {
                     Ok((
@@ -361,9 +373,6 @@ fn format_anomaly_reference(item: &PendingAllowanceNotification) -> String {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Standing;
 
-/// Alias for [`Standing`] matching the architecture/plan name.
-pub type RunnerOutsideCallsStanding = Standing;
-
 impl OutsideCallsStanding for Standing {
     fn standing(
         &self,
@@ -464,7 +473,6 @@ impl OutsideCallsStanding for Standing {
                         .then_with(|| b.uncharged.cmp(&a.uncharged))
                         .then_with(|| a.caller.cmp(&b.caller))
                 });
-                callers.truncate(TOP_CALLERS_LIMIT);
                 OutsideServiceStanding {
                     service,
                     scope,

@@ -271,13 +271,7 @@ fn prepare_transport(
     let client = MeteredStreamableClient {
         inner,
         meter: target.meter.cloned(),
-        key: instrukt_outside::CallKey::new(
-            "mcp",
-            _http::redact_url(target.url)
-                .trim_end_matches('/')
-                .to_owned(),
-            "mcp.client",
-        ),
+        key: instrukt_outside::CallKey::new("mcp", _http::origin_scope(target.url), target.caller),
     };
     let mut config = StreamableHttpClientTransportConfig::with_uri(target.url)
         .max_json_response_size(MOST_REPLY_BYTES)

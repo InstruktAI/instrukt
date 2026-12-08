@@ -286,7 +286,9 @@ fn fetch_once(
             "runner.self_update",
         );
         let response = match match meter {
-            Some(meter) => send_metered(req, meter, &meta_key, ChargeRule::GitHub).await,
+            Some(meter) => {
+                send_metered(req, meter, &meta_key, ChargeRule::GitHubUnauthenticated).await
+            }
             None => req.send().await,
         } {
             Ok(resp) => resp,

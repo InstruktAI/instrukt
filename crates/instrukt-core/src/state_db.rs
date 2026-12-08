@@ -2076,8 +2076,7 @@ mod tests {
         .unwrap();
     }
 
-    /// A database brought cleanly to version 53, ready for v53 -> v54 golden
-    /// fixture migration tests (`TQ-11`).
+    /// A database brought cleanly to version 53 for v53 -> v54 migration tests.
     fn at_version_53() -> Connection {
         let mut conn = at_version_52();
         {
