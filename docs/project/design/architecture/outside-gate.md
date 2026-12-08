@@ -1,5 +1,5 @@
 ---
-description: The outside gate — internal daemon utility (`instrukt-outside`) through which long-lived retrying loops share in-process cooldowns, judge outages versus defects, and report waits once per episode while keeping each service's established client.
+description: The outside gate — internal daemon utility (`instrukt-outside`) through which long-lived retrying loops share in-process cooldowns, judge outages versus defects, and report waits once per episode, and through which every process counts outside-service requests per caller and reads service allowance headers while keeping each service's established client.
 ---
 
 # Outside Gate — Design
