@@ -1114,3 +1114,264 @@ fn docs_get_reports_why_a_requested_published_entry_was_dropped() {
         .failure();
     insta::assert_snapshot!("requested-dropped-and-unknown-entry", stderr(&env, &shown));
 }
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR15
+#[test]
+fn retrieval_gates_snippets_by_visibility_and_caller_relationship() {
+    let mut env = TestEnv::new();
+    machine(&env);
+    let platform = project(
+        &env,
+        "platform",
+        &[
+            (
+                "docs/domain/ops/index.yaml",
+                "description: Ops.\ncompression: off\nskill: false\nexpanded:\n  - ops/policy/loc\n  - ops/policy/int\n  - ops/policy/pub\n".to_owned(),
+            ),
+            (
+                "docs/domain/ops/policy/loc.md",
+                snippet("policy", "Loc", "Local ops.", "visibility: local\n", &[], "Ops local.\n"),
+            ),
+            (
+                "docs/domain/ops/policy/int.md",
+                snippet("policy", "Int", "Internal ops.", "visibility: internal\n", &[], "Ops internal.\n"),
+            ),
+            (
+                "docs/domain/ops/policy/pub.md",
+                snippet("policy", "Pub", "Public ops.", "visibility: public\n", &[], "Ops public.\n"),
+            ),
+            (
+                "docs/domain/ops/procedure/run-loc.md",
+                snippet(
+                    "procedure",
+                    "RunLoc",
+                    "Local ops run.",
+                    "visibility: local\n",
+                    &["- ops/policy/int"],
+                    "Run local ops.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &platform);
+
+    let company_repo = |name: &str, files: &[(&str, String)]| {
+        let slug = format!("company-{name}");
+        let repo = env.git_repo(&slug);
+        repo.write(
+            "instrukt.yaml",
+            &format!(
+                "schema_version: 6\nproject: {slug}\ncompany_repository: true\ncompany_name: {name}\n"
+            ),
+        )
+        .write(
+            "company.yaml",
+            &format!("schema_version: 8\ncompany: {name}\n"),
+        );
+        for (path, body) in files {
+            repo.write(path, body);
+        }
+        repo.commit("company docs");
+        repo
+    };
+
+    let acme = company_repo(
+        "acme",
+        &[
+            (
+                "docs/project/concept/loc.md",
+                snippet(
+                    "concept",
+                    "AcmeLoc",
+                    "Acme local.",
+                    "visibility: local\n",
+                    &["- project/company-acme/concept/int"],
+                    "Acme local body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/int.md",
+                snippet(
+                    "concept",
+                    "AcmeInt",
+                    "Acme internal.",
+                    "visibility: internal\n",
+                    &["- project/company-acme/concept/pub"],
+                    "Acme internal body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/pub.md",
+                snippet(
+                    "concept",
+                    "AcmePub",
+                    "Acme public.",
+                    "visibility: public\n",
+                    &[],
+                    "Acme public body.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &acme);
+
+    let beta = company_repo(
+        "beta",
+        &[
+            (
+                "docs/project/concept/loc.md",
+                snippet(
+                    "concept",
+                    "BetaLoc",
+                    "Beta local.",
+                    "visibility: local\n",
+                    &[],
+                    "Beta local body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/int.md",
+                snippet(
+                    "concept",
+                    "BetaInt",
+                    "Beta internal.",
+                    "visibility: internal\n",
+                    &[],
+                    "Beta internal body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/pub.md",
+                snippet(
+                    "concept",
+                    "BetaPub",
+                    "Beta public.",
+                    "visibility: public\n",
+                    &[],
+                    "Beta public body.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &beta);
+
+    let gamma = company_repo(
+        "gamma",
+        &[(
+            "docs/project/concept/int.md",
+            snippet(
+                "concept",
+                "GammaInt",
+                "Gamma internal.",
+                "visibility: internal\n",
+                &[],
+                "Gamma internal body.\n",
+            ),
+        )],
+    );
+    sync(&env, &gamma);
+
+    // 1. Unrestricted caller (Full): sees local, internal, and public across
+    //    the global domain and both companies.
+    let full_ops_index = env
+        .run(env.home(), ["docs", "index", "--domain", "ops"])
+        .success();
+    let full_beta_index = env
+        .run(env.home(), ["docs", "index", "--project", "company-beta"])
+        .success();
+    let full_get_all = env
+        .run(
+            env.home(),
+            [
+                "docs",
+                "get",
+                "ops/policy/loc",
+                "project/company-acme/concept/loc",
+                "project/company-beta/concept/loc",
+                "project/company-beta/concept/int",
+                "project/company-beta/concept/pub",
+            ],
+        )
+        .success();
+
+    // 2. Record a company-bound conversation session (`company: acme`) in state/instrukt.db.
+    {
+        let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:acme-conv','company-agent')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+    env.set_env("T3CODE_THREAD_ID", "acme-conv");
+
+    let acme_own_index = env.run(acme.path(), ["docs", "index"]).success();
+    let acme_ops_domain = env
+        .run(acme.path(), ["docs", "get", "--domain", "ops"])
+        .success();
+    let acme_own_closure = env
+        .run(
+            acme.path(),
+            [
+                "docs",
+                "get",
+                "--closure",
+                "project/company-acme/concept/loc",
+            ],
+        )
+        .success();
+    let acme_ops_closure = env
+        .run(
+            acme.path(),
+            ["docs", "get", "--closure", "ops/procedure/run-loc"],
+        )
+        .success();
+    let acme_beta_index = env
+        .run(acme.path(), ["docs", "index", "--project", "company-beta"])
+        .success();
+    let acme_beta_pub = env
+        .run(
+            acme.path(),
+            ["docs", "get", "project/company-beta/concept/pub"],
+        )
+        .success();
+    let acme_beta_loc = env
+        .run(
+            acme.path(),
+            ["docs", "get", "project/company-beta/concept/loc"],
+        )
+        .failure();
+    let acme_beta_int = env
+        .run(
+            acme.path(),
+            ["docs", "get", "project/company-beta/concept/int"],
+        )
+        .failure();
+    let acme_gamma_index = env
+        .run(acme.path(), ["docs", "index", "--project", "company-gamma"])
+        .success();
+
+    insta::assert_snapshot!(
+        "visibility-gating-by-caller-relationship",
+        format!(
+            "=== FULL_OPS_INDEX ===\n{}\n=== FULL_BETA_INDEX ===\n{}\n=== FULL_GET_ALL ===\n{}\n=== ACME_OWN_INDEX ===\n{}\n=== ACME_OPS_DOMAIN ===\n{}\n=== ACME_OWN_CLOSURE ===\n{}\n=== ACME_OPS_CLOSURE ===\n{}\n=== ACME_BETA_INDEX ===\n{}\n=== ACME_BETA_PUB ===\n{}\n=== ACME_BETA_LOC_ERR ===\n{}\n=== ACME_BETA_INT_ERR ===\n{}\n=== ACME_GAMMA_INDEX ===\n{}",
+            stdout(&env, &full_ops_index),
+            stdout(&env, &full_beta_index),
+            stdout(&env, &full_get_all),
+            stdout(&env, &acme_own_index),
+            stdout(&env, &acme_ops_domain),
+            stdout(&env, &acme_own_closure),
+            stdout(&env, &acme_ops_closure),
+            stdout(&env, &acme_beta_index),
+            stdout(&env, &acme_beta_pub),
+            stderr(&env, &acme_beta_loc),
+            stderr(&env, &acme_beta_int),
+            stdout(&env, &acme_gamma_index),
+        )
+    );
+}

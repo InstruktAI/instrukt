@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use super::super::_corpus::View;
 use super::super::_identity::Taxonomy;
 use super::super::_position::GENERAL;
 use super::super::DocsError;
@@ -35,6 +36,16 @@ pub(super) fn closure<'i>(
         )));
     };
     let root = reader.load(entry)?;
+    if let View::Visible { version, .. } = root.snippet.view(reader.lens)
+        && !reader
+            .access
+            .admits_version(entry, version.frontmatter().visibility)
+    {
+        return Err(DocsError::UnknownIds {
+            ids: vec![entry.id.as_str().to_owned()],
+            nothing_published: false,
+        });
+    }
     if root.snippet.is_pending() {
         return Err(refuse(format!(
             "it is pending, delivered by: {}",

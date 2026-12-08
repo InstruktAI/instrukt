@@ -19,6 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use super::_corpus::{Corpus, Lens, Snippet, SourceFile, View};
+use super::_frontmatter::Visibility;
 use super::_identity::{Scope, Taxonomy, companion_shape, published_source};
 use super::_position::{INDEX_FILE, Position, PositionIndex};
 use super::_refs::{RefTarget, Reference};
@@ -32,9 +33,55 @@ use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
 use crate::index::{DroppedEntry, GlobalIndex, IndexEntry, IndexScope};
 use crate::publication::{PublishedRecord, position_owners};
 
+/// Caller relationship governing snippet visibility admission across
+/// retrieval (`project/instrukt/spec/feature/docs/progressive-retrieval`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ReadAccess {
+    /// Unrestricted operator, platform, or non-company session on the computer.
+    #[default]
+    Full,
+    /// Company-bound session: full access to global/domain positions and its
+    /// own `company-<key>` project, `public`-only across other projects/companies.
+    Company(ProjectSlug),
+}
+
+impl ReadAccess {
+    /// Whether this caller may read `entry` at its indexed visibility level.
+    pub fn admits(&self, entry: &IndexEntry) -> bool {
+        self.admits_version(entry, entry.visibility_level())
+    }
+
+    /// Whether this caller may read `entry` at an explicit `visibility`
+    /// (used for targeted companion views whose frontmatter may differ from
+    /// the published index).
+    pub fn admits_version(&self, entry: &IndexEntry, visibility: Visibility) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Company(own_company) => match entry.scope {
+                IndexScope::Global => true,
+                IndexScope::Local => {
+                    crate::config::company_key_from_repository(&entry.source_project).as_ref()
+                        == Some(own_company)
+                        || visibility == Visibility::Public
+                }
+            },
+        }
+    }
+
+    /// Whether this caller may see `project`'s local checkout source path.
+    pub fn may_see_project_source(&self, project: &ProjectSlug) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Company(own_company) => {
+                crate::config::company_key_from_repository(project).as_ref() == Some(own_company)
+            }
+        }
+    }
+}
+
 /// What `docs index` lists. Every filter only narrows; an empty list is no
 /// filter.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct IndexRequest<'a> {
     pub home: &'a Home,
     /// The caller's working directory: the project it stands in.
@@ -45,10 +92,11 @@ pub struct IndexRequest<'a> {
     pub areas: &'a [Taxonomy],
     pub target: Option<&'a TodoSlug>,
     pub project: Option<&'a ProjectSlug>,
+    pub access: ReadAccess,
 }
 
 /// What `docs get` reads.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct GetRequest<'a> {
     pub env: &'a crate::config::Env,
     pub home: &'a Home,
@@ -58,10 +106,11 @@ pub struct GetRequest<'a> {
     pub ids: &'a [String],
     pub closure: bool,
     pub target: Option<&'a TodoSlug>,
+    pub access: ReadAccess,
 }
 
 /// What `docs get --domain` reads.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DomainRequest<'a> {
     pub env: &'a crate::config::Env,
     pub home: &'a Home,
@@ -69,6 +118,7 @@ pub struct DomainRequest<'a> {
     pub cwd: &'a Path,
     /// The domain name as given (`general` included).
     pub domain: &'a str,
+    pub access: ReadAccess,
 }
 
 /// The text `docs get` prints, and whether a configured value in it could
@@ -307,19 +357,33 @@ pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
             )?);
         }
     }
-    out.extend(behind_warning(req.home, &caller)?);
+    if caller
+        .project
+        .as_ref()
+        .is_none_or(|p| req.access.may_see_project_source(p))
+    {
+        out.extend(behind_warning(req.home, &caller)?);
+    }
 
     let local_project = req.project.or(caller.project.as_ref());
-    if let Some(project) = req.project
-        && !index.snippets.iter().any(|e| &e.source_project == project)
-        && PublishedRecord::load(req.home, project)?.is_none()
-    {
-        out.push(String::new());
-        out.push(format!("# No project `{project}` has published."));
-        return Ok(finish(out));
+    if let Some(project) = req.project {
+        let missing = if req.access.may_see_project_source(project) {
+            !index.snippets.iter().any(|e| &e.source_project == project)
+                && PublishedRecord::load(req.home, project)?.is_none()
+        } else {
+            !index.snippets.iter().any(|e| {
+                &e.source_project == project && e.scope == IndexScope::Local && req.access.admits(e)
+            })
+        };
+        if missing {
+            out.push(String::new());
+            out.push(format!("# No project `{project}` has published."));
+            return Ok(finish(out));
+        }
     }
     if domains.is_empty()
         && let Some(project) = local_project
+        && req.access.may_see_project_source(project)
     {
         out.extend(source_line(
             req.home,
@@ -332,6 +396,7 @@ pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
     let mut entries: Vec<&IndexEntry> = index
         .snippets
         .iter()
+        .filter(|e| req.access.admits(e))
         .filter(|e| match e.scope {
             IndexScope::Global => {
                 req.project.is_none()
@@ -491,7 +556,11 @@ pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
     let mut requested: Vec<&IndexEntry> = Vec::new();
     let mut unknown = Vec::new();
     for id in dedup(req.ids) {
-        if let Some(entry) = index.snippets.iter().find(|e| e.id.as_str() == id) {
+        if let Some(entry) = index
+            .snippets
+            .iter()
+            .find(|e| e.id.as_str() == id && req.access.admits(e))
+        {
             requested.push(entry);
         } else {
             unknown.push(id.to_owned());
@@ -527,8 +596,17 @@ pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
         values: Values::read(&configuration, req.env),
         lens: req.target.map_or(Lens::Current, Lens::Target),
         target: target.as_ref(),
+        access: &req.access,
     };
-    let warning = behind_warning(req.home, &caller)?;
+    let warning = if caller
+        .project
+        .as_ref()
+        .is_none_or(|p| req.access.may_see_project_source(p))
+    {
+        behind_warning(req.home, &caller)?
+    } else {
+        None
+    };
     let mut reading = if req.closure {
         _closure::closure(&reader, req, &requested, warning)?
     } else {
@@ -565,6 +643,24 @@ fn plain<'i>(
         .iter()
         .map(|e| reader.load(e))
         .collect::<Result<_, _>>()?;
+    let denied: Vec<String> = roots
+        .iter()
+        .filter_map(|loaded| {
+            let View::Visible { version, .. } = loaded.snippet.view(reader.lens) else {
+                return None;
+            };
+            (!reader
+                .access
+                .admits_version(loaded.entry, version.frontmatter().visibility))
+            .then(|| loaded.entry.id.as_str().to_owned())
+        })
+        .collect();
+    if !denied.is_empty() {
+        return Err(DocsError::UnknownIds {
+            ids: denied,
+            nothing_published: false,
+        });
+    }
     let graph = reader.follow(&roots, Strictness::List)?;
     let lens = req
         .target
@@ -618,16 +714,26 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
         values: Values::read(&configuration, req.env),
         lens: Lens::Current,
         target: None,
+        access: &req.access,
     };
     let mut out = vec![format!("# instrukt docs get --domain {domain}")];
     out.extend(entry_warnings(&dropped));
+    let warning = if caller
+        .project
+        .as_ref()
+        .is_none_or(|p| req.access.may_see_project_source(p))
+    {
+        behind_warning(req.home, &caller)?
+    } else {
+        None
+    };
     let units = crate::publication::HomeUnitResolver::new(req.home, &index);
     let Some(selection) = units.index(&domain).map_err(unit_error)? else {
         out.push(format!(
             "# The domain `{domain}` has no {INDEX_FILE}: list its snippets with \
              `instrukt docs index --domain {domain}`."
         ));
-        out.extend(behind_warning(req.home, &caller)?);
+        out.extend(warning);
         return Ok(Reading {
             text: finish(out),
             unresolved: false,
@@ -667,6 +773,7 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     let mut listed = Vec::new();
     for id in selection.listed() {
         match index.snippets.iter().find(|e| &e.id == id) {
+            Some(entry) if !req.access.admits(entry) => {}
             Some(entry) if entry.delivered_by.is_empty() => listed.push(listing(entry)),
             Some(_) => expansion.left_out.push(format!("{id} (pending)")),
             None => expansion
@@ -681,6 +788,7 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
             e.scope == IndexScope::Global
                 && e.domain == domain.as_str()
                 && e.delivered_by.is_empty()
+                && req.access.admits(e)
                 && trigger_of(e).is_some()
         })
         .map(listing)
@@ -692,7 +800,7 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
             expansion.left_out.join(", ")
         ));
     }
-    out.extend(behind_warning(req.home, &caller)?);
+    out.extend(warning);
     out.extend(
         unit_findings
             .into_iter()
@@ -718,12 +826,13 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     }
     .render();
     out.push(section.trim_end().to_owned());
-    if let Some(configured) = super::_selection::responsibilities(
-        index
-            .snippets
-            .iter()
-            .filter(|entry| entry.scope == IndexScope::Global && entry.domain == domain.as_str()),
-    ) {
+    if let Some(configured) =
+        super::_selection::responsibilities(index.snippets.iter().filter(|entry| {
+            entry.scope == IndexScope::Global
+                && entry.domain == domain.as_str()
+                && req.access.admits(entry)
+        }))
+    {
         out.push(String::new());
         out.push(configured);
     }
@@ -853,6 +962,7 @@ struct Reader<'i> {
     values: Values<'i>,
     lens: Lens<'i>,
     target: Option<&'i TargetWorkspace>,
+    access: &'i ReadAccess,
 }
 
 impl<'i> Reader<'i> {
@@ -1010,6 +1120,10 @@ impl<'i> Reader<'i> {
                         cannot("names no published snippet", items)?;
                         continue;
                     };
+                    if !self.access.admits(entry) {
+                        walk.snippets.insert(id.clone());
+                        continue;
+                    }
                     walk.snippets.insert(id.clone());
                     let loaded = match self.load(entry) {
                         Ok(loaded) => loaded,
@@ -1024,6 +1138,13 @@ impl<'i> Reader<'i> {
                         }
                         Err(err) => return Err(err),
                     };
+                    if let View::Visible { version, .. } = loaded.snippet.view(self.lens)
+                        && !self
+                            .access
+                            .admits_version(entry, version.frontmatter().visibility)
+                    {
+                        continue;
+                    }
                     if loaded.snippet.is_pending() && strictness != Strictness::List {
                         cannot("is still pending", items)?;
                         continue;
@@ -1083,6 +1204,9 @@ impl<'i> Reader<'i> {
                     .push(format!("{id} (names no published snippet)"));
                 continue;
             };
+            if !self.access.admits(entry) {
+                continue;
+            }
             let loaded = match self.load(entry) {
                 Ok(loaded) => loaded,
                 Err(
@@ -1094,6 +1218,13 @@ impl<'i> Reader<'i> {
                 }
                 Err(err) => return Err(err),
             };
+            if let View::Visible { version, .. } = loaded.snippet.view(self.lens)
+                && !self
+                    .access
+                    .admits_version(entry, version.frontmatter().visibility)
+            {
+                continue;
+            }
             if loaded.snippet.is_pending() {
                 into.left_out.push(format!("{id} (pending)"));
                 continue;
@@ -1134,6 +1265,11 @@ impl<'i> Reader<'i> {
     /// Where `entry`'s snippet is authored: its file in the checkout its
     /// owner published from, or in its project.
     fn source(&self, entry: &IndexEntry) -> Result<String, DocsError> {
+        if entry.scope == IndexScope::Local
+            && !self.access.may_see_project_source(&entry.source_project)
+        {
+            return Ok(NOT_RECORDED.to_owned());
+        }
         if let Some(target) = self.target
             && target.project == entry.source_project
         {
