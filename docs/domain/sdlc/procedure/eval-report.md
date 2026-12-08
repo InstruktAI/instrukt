@@ -85,20 +85,17 @@ any change.
 <!-- planned:domain-event-ledger-and-behavioral-evals -->
 5. When the human asks to diagnose agent behavior, inspect doctrine adoption,
    find workspace extraction candidates, or review opportunities to improve
-   doctrine, query the named lenses through `instrukt eval query <lens>`
-   (`summary`, `activity`, `bypasses`, `workspaces`, `docs`, `refusals`),
-   narrowed by `--since`, `--window`, `--project` or `--company`, `--model`,
-   and `--computer` as needed (`--json` when processing structured counts).
-   Never query evaluation stores directly.
-6. Interpret lens facts by intelligence against the doctrine of the window in
-   question (`general/principle/intelligence-boundaries`): inspect bypass
-   precedence patterns (`bypasses`), refusal hot spots (`refusals`), unread
-   published snippets in the current window (`docs`), and high-reuse
-   unextracted workspaces (`workspaces`). Present bounded, specific proposals
-   (targeted doctrine refinements or workspace snippet extractions) with the
-   lens evidence and limitations behind each proposal for the human to decide.
-   Never edit doctrine or promote workspace material automatically without the
-   human's decision (`general/policy/human-contract`).
+   doctrine, read the relevant lenses through `instrukt eval query` (see
+   `instrukt eval query -h` for the available lenses, narrowing options, and
+   machine-readable output).
+6. Interpret the recorded lens facts by intelligence against the doctrine of
+   the window in question (`general/principle/intelligence-boundaries`): examine
+   precedence before runtime acts, refusal hot spots, unread current-window
+   snippets, and high-reuse unextracted workspaces. Present bounded, specific
+   proposals (targeted doctrine refinements or workspace snippet extractions)
+   with the supporting evidence and stated limitations for the human to decide
+   (`general/policy/human-contract`); leave doctrine and workspace promotions
+   unchanged until the human decides.
 <!-- /planned:domain-event-ledger-and-behavioral-evals -->
 
 ## Outputs
