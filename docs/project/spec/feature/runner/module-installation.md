@@ -1,6 +1,6 @@
 ---
 description: Enabled adopted projects and company homes determine the shared wake-up, local NATS server, ingress receiver and runner service infrastructure installed, checked and repaired on each computer.
-visibility: public
+visibility: internal
 ---
 # Module Installation — Spec
 

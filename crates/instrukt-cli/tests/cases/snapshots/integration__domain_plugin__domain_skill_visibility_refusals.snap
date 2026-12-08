@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/domain-plugin.rs
+assertion_line: 478
+expression: "format!(\"REQUIRED_READ\\n{req_out}\\nSEE_ALSO\\n{see_also_out}\")"
+---
+REQUIRED_READ
+docs/domain/shop/policy/public-expanded.md: reference-visibility-invalid: public cannot require shop/policy/local-expanded (local)
+instrukt: the findings above left every skill and the catalog as they were; fix them and run `instrukt docs skills` again
+
+SEE_ALSO
+docs/domain/shop/policy/internal-expanded.md: skill-reference-invalid: shop/concept/local-listed: See Also target is outside or uncarried
+instrukt: the findings above left every skill and the catalog as they were; fix them and run `instrukt docs skills` again

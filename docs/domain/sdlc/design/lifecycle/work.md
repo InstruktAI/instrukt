@@ -1,6 +1,6 @@
 ---
 description: 'Work phase design: build-review-fix loops, artifact consumption rules, and role focus for realizing prepared changes.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Work — Design

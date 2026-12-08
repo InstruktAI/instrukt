@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::Context as _;
 use instrukt_core::docs::{
-    self, DomainRequest, GetRequest, IndexRequest, Taxonomy, ValidationRequest,
+    self, DomainRequest, GetRequest, IndexRequest, ReadAccess, Taxonomy, ValidationRequest,
 };
 use instrukt_core::git;
 use instrukt_core::ids::{ProjectSlug, TodoSlug};
@@ -551,6 +551,16 @@ fn check_lines<'a>(
     lines
 }
 
+fn read_access(ctx: &Ctx) -> anyhow::Result<ReadAccess> {
+    Ok(match crate::authorization::caller(ctx)? {
+        Some((assignment, _)) => match assignment.company {
+            Some(company) => ReadAccess::Company(company),
+            None => ReadAccess::Full,
+        },
+        None => ReadAccess::Full,
+    })
+}
+
 fn index(args: IndexArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let listing = docs::index(&IndexRequest {
         home: &ctx.home,
@@ -559,18 +569,21 @@ fn index(args: IndexArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         areas: &args.areas,
         target: args.target.as_ref(),
         project: args.project.as_ref(),
+        access: read_access(ctx)?,
     })?;
     ctx.out.text(&listing)?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let access = read_access(ctx)?;
     let reading = match &args.domain {
         Some(domain) => docs::get_domain(&DomainRequest {
             env: &crate::wiring::environment(ctx)?,
             home: &ctx.home,
             cwd: &ctx.cwd,
             domain,
+            access,
         })?,
         None => docs::get(&GetRequest {
             env: &crate::wiring::environment(ctx)?,
@@ -579,6 +592,7 @@ fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             ids: &args.ids,
             closure: args.closure,
             target: args.target.as_ref(),
+            access,
         })?,
     };
     if !reading.delivered_ids.is_empty() {

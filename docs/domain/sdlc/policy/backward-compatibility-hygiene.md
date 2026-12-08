@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Backward compatibility hygiene rules for shipping stable releases without breaking consumers.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Backward Compatibility Hygiene — Policy

@@ -1,5 +1,5 @@
 ---
-source_sha256: 86a98b29674fb013dcfbe9b68b83994f8b17748e3fff78f0e8c7d4fa642bb549
+source_sha256: c324100dda781209cf7e9c8c8d4a5ca8460c93d90eb7b7019ca1f9679f8d29e3
 model: gemini-4-neon
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
@@ -19,7 +19,7 @@ model: gemini-4-neon
 - connecting/repairing onboarded company's services = step 6 -> 7 -> 8 -> 9 for touched services -> 10.
 - enabling software building for onboarded company = step 11 -> 7 -> 10.
 
-1. MUST tell operator once in one plain sentence every message company assistant answers uses AI subscription or usage configured on this computer; then ask and take answers as company facts: company name; what it does/how people work; owners, work organizers, operational area owners (business operations, HR, accounts, platform administration) with each canonical email; messaging app and workspace; services used; GitHub account caretaker and username.
+1. MUST tell operator once in one plain sentence every message company assistant answers uses AI subscription or usage configured on this computer; then ask and take answers as company facts: company name; what it does/how people work; owners, work organizers, operational area owners (business operations, HR, accounts, platform administration) with each canonical email; messaging app and workspace; services used; company's public line (what information can be shared with outsiders such as on a website or help desk vs what stays internal); GitHub account caretaker and username.
 - MUST choose key from company name (short lowercase letters, digits, dashes naming company on computer), state to operator so correctable; repository = `company-<key>`, not key; key/name -> step 2, work/leadership -> 3, messaging -> 5, services -> 6.
 2. MUST run `instrukt init --company <key> --name "<name>" --admin <github-username>` with `--human-involved` per `general/policy/human-involvement-recording`.
 - absent repository -> instrukt creates private `company-<key>` in declared company-home GitHub organisation with common skeleton, makes named GitHub admin repository admin, checks out as home/adopted project; existing repository -> checkout only, no GitHub change, name/username unused.
@@ -30,7 +30,7 @@ model: gemini-4-neon
 - automatic review withheld = report names missing prerequisite on computer; correct via platform onboarding | carry open to step 10.
 - MUST if repository created and GitHub admin not owning organisation member lead them to accept GitHub invitation (one action from email or GitHub notifications for `company-<key>`), done when repo opens for them; run `instrukt config validate --company <key>`.
 3. MUST write company knowledge on branch in separate worktree, serving home stays reviewed default branch (`general/policy/commits`); ordinary project position, index, optional schema per `general/spec/snippet-authoring-schema`; record purpose, work, each person's business function and area ownership, documented service routes and access rules; people's names and canonical emails come automatically from computed Company Capabilities directory in committed `company.yaml`; identify every area owner in company knowledge by canonical email, record business operations, HR, accounts and platform administration owners -- route/escalate directly without duplicating directory or relying on first names.
-- MUST author company-owned facts/instructions for local project selection, NEVER copy shared manuals; apply `general/policy/snippet-value-contract`, validate documents, render/check root entrypoint, commit reviewed source.
+- MUST record company's public line from step 1 in knowledge and classify each authored snippet's `visibility` under `general/policy/artifact-scope` (`internal` default; `local` computer-only operational notes; `public` only snippets written for outsiders); author company-owned facts/instructions for local project selection, NEVER copy shared manuals; apply `general/policy/snippet-value-contract`, validate documents, render/check root entrypoint, commit reviewed source.
 - MUST for existing flat corpus retain current outputs while owner prepares and independently reviews ordinary sources and compatible binary/workflow pins; follow shipping release upgrade guide; no automatic semantic converter or permission change.
 4. MUST when company needs profiles other than computer's declare `profiles` as `instrukt config schema --company <key> profiles` shows, names from `instrukt agents list`; otherwise omit.
 5. MUST run `instrukt config schema --company <key> connectors` (connector kinds/declaration fields); `instrukt config schema --company <key> connectors.<kind>` gives provider setup and app installed.
@@ -50,7 +50,7 @@ model: gemini-4-neon
 - NEVER write other company's repository under this authority; no all-company release gate.
 9. MUST with company person present have them address agent where they talk and inspect proof:
 - answer arrives same conversation nowhere else.
-- capability answer names company's connected services and keeps company knowledge, nothing else.
+- capability answer names company's connected services and explains in plain business language it keeps and updates company knowledge as source of truth (helping them use and build on it across channels), claiming no unconnected tools/services and exposing nothing of instrukt's internals.
 - each service with person's sign-in: request needing service answered via existing login | DM sign-in link, person signs in, same turn answers | pending sign-in answer, person signs in then asks again and answered; each = success.
 - each stored-login service: request under person's login answered.
 - person hears only own world/words: unreachable or refusing service, sign-in to complete; no instrukt commands, settings, references or diagnostics.

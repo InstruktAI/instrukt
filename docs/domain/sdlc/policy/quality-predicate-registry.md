@@ -1,7 +1,7 @@
 ---
 eval: true
 description: Atomic quality rejection predicates shared by planning, building, and review, with stable evidence IDs and explicit enforcement placement.
-visibility: public
+visibility: internal
 ---
 
 # Quality Predicate Registry — Policy

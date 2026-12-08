@@ -1,6 +1,6 @@
 ---
 description: Durable project work, evidence, approvals and dependencies within the todos module, and evaluation on every home.
-visibility: public
+visibility: internal
 ---
 # Work — Spec
 

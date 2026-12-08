@@ -1,6 +1,6 @@
 ---
 description: 'Node.js/CLI scaffolding guidance: framework-neutral services and command-line tools with native ESM.'
-visibility: 'public'
+visibility: internal
 ---
 
 # TypeScript Node.js Scaffolding — Procedure

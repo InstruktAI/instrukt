@@ -1,6 +1,6 @@
 ---
 description: Compose launch-root procedures by unique role, event subscriptions, and on-demand sub-procedures without bloating entry Required reads.
-visibility: public
+visibility: internal
 ---
 
 # Procedure Composition — Procedure

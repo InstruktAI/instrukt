@@ -1,7 +1,7 @@
 ---
 description: 'Provision a host box and isolated per-company Linux guest.'
 activation_trigger: 'Preparing a host box or provisioning a company guest/VM.'
-visibility: public
+visibility: internal
 ---
 
 # Company Hosting — Procedure

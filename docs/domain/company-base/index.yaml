@@ -2,5 +2,6 @@
 description: Shared reading, routing and knowledge-authoring instructions for company knowledge using ordinary project sources.
 skill: false
 expanded:
+  - company-base/principle/knowledge-as-source-of-truth
   - company-base/procedure/read-knowledge
   - company-base/procedure/route-work

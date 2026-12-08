@@ -1,6 +1,6 @@
 ---
 description: 'Preserve intent, boundaries, and durable reasoning in documentation.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Intent First Documentation — Principle

@@ -1,6 +1,6 @@
 ---
 description: 'The rhythm of divergence, hold, and convergence that underlies all creative and engineering work.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Breath — Principle

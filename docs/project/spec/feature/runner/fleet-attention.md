@@ -1,6 +1,6 @@
 ---
 description: The conditions of a project's active work that need attention from outside one todo, made events in that project's origin so a subscribed standing procedure answers them without watching.
-visibility: public
+visibility: internal
 ---
 # Fleet Attention — Spec
 

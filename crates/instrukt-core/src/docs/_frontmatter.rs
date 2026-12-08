@@ -9,13 +9,34 @@ use super::_identity::Taxonomy;
 use crate::ids::TodoSlug;
 use crate::subscription::{SubscriptionAttendance, SubscriptionHome, SubscriptionIdentity};
 
-/// `visibility`: recorded metadata that filters nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+/// `visibility`: audience classification enforced across validation,
+/// standalone skill publication, and retrieval (`local` < `internal` < `public`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Visibility {
-    Public,
+    Local,
     #[default]
     Internal,
+    Public,
+}
+
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Internal => "internal",
+            Self::Public => "public",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "local" => Some(Self::Local),
+            "internal" => Some(Self::Internal),
+            "public" => Some(Self::Public),
+            _ => None,
+        }
+    }
 }
 
 /// One launch argument a procedure declares.
@@ -107,10 +128,10 @@ impl Frontmatter {
     /// a procedure.
     pub(super) fn read(raw: Mapping, taxonomy: Option<Taxonomy>) -> Self {
         let description = non_empty_str(get(&raw, "description"));
-        let visibility = match get(&raw, "visibility").and_then(Value::as_str) {
-            Some("public") => Visibility::Public,
-            _ => Visibility::Internal,
-        };
+        let visibility = get(&raw, "visibility")
+            .and_then(Value::as_str)
+            .and_then(Visibility::parse)
+            .unwrap_or_default();
         let eval = get(&raw, "eval").and_then(Value::as_bool).unwrap_or(false);
         let delivered_by = get(&raw, "delivered_by")
             .and_then(Value::as_sequence)
@@ -260,7 +281,7 @@ pub(super) fn check(
         issues.push((FindingCode::DescriptionMissing, None));
     }
     if let Some(value) = get(raw, "visibility")
-        && !matches!(value.as_str(), Some("public" | "internal"))
+        && value.as_str().and_then(Visibility::parse).is_none()
     {
         issues.push((FindingCode::VisibilityInvalid, Some(yaml_text(value))));
     }
@@ -665,5 +686,42 @@ mod tests {
         for bad in ["", "a.", "a*", "*.a", "a..b", "a b"] {
             assert!(!is_type_pattern(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn visibility_parses_orders_and_validates_all_three_levels() {
+        assert_eq!(Visibility::default(), Visibility::Internal);
+        assert!(Visibility::Local < Visibility::Internal);
+        assert!(Visibility::Internal < Visibility::Public);
+        for (raw, expected) in [
+            ("local", Visibility::Local),
+            ("internal", Visibility::Internal),
+            ("public", Visibility::Public),
+        ] {
+            assert_eq!(Visibility::parse(raw), Some(expected));
+            assert_eq!(expected.as_str(), raw);
+            let fm = Frontmatter::read(
+                map(&format!("description: d\nvisibility: {raw}\n")),
+                Some(Taxonomy::Policy),
+            );
+            assert_eq!(fm.visibility, expected);
+            assert!(
+                codes(
+                    &format!("description: d\nvisibility: {raw}\n"),
+                    Taxonomy::Policy
+                )
+                .is_empty(),
+                "{raw}"
+            );
+        }
+        assert_eq!(Visibility::parse("secret"), None);
+        assert_eq!(
+            Frontmatter::read(map("description: d\n"), Some(Taxonomy::Policy)).visibility,
+            Visibility::Internal
+        );
+        assert_eq!(
+            codes("description: d\nvisibility: secret\n", Taxonomy::Policy),
+            [FindingCode::VisibilityInvalid]
+        );
     }
 }

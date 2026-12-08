@@ -1,6 +1,6 @@
 ---
 description: "What every bounded context's canonical domain spec holds — ubiquitous language, ownership boundary, model, events, use-case index, governing designs, context map position. Its section shape comes from sdlc's schema."
-visibility: 'public'
+visibility: internal
 ---
 
 # Domain Spec — Spec
