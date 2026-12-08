@@ -2058,7 +2058,7 @@ concern this computer's installation, `install:<computer>/instrukt`, with
   and the CLI's execution shape.
 
 <!-- planned:verified-mcp-issuer-profiles -->
-- `project/instrukt/adr/0007-signed-return-on-jsonwebtoken-and-direct-dynamic-registration`
+- `project/instrukt/adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration`
   — why the MCP sign-in's signed return is verified on `jsonwebtoken` with a
   runner-owned OpenID Connect claim layer and its dynamic registration is a
   direct RFC 7591 request, rather than adopting `openidconnect`.
