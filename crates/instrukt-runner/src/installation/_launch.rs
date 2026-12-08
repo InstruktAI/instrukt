@@ -231,8 +231,8 @@ pub(super) enum ReceiverProbe {
     SignedWebhook { route: String },
     /// The reserved sign-in return route on a sign-in-only ingress with no
     /// declared webhook source: `PUT` must receive the sign-in handler's own
-    /// `405` refusal (`GET or POST required`) and privacy headers (`no-store`,
-    /// `no-referrer`).
+    /// `405` refusal ([`crate::webhooks::SIGN_IN_METHOD_NOT_ALLOWED_BODY`]) and
+    /// privacy headers (`no-store`, `no-referrer`).
     SignInReturn,
 }
 
