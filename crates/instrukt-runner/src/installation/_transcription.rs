@@ -183,8 +183,15 @@ fn ensure(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyhow
     let cache_dir = request.home.root().join("cache/transcription");
     let model_path = cache_dir.join(MODEL_FILE);
     let work_dir = cache_dir.join("work");
+    let model_started = Instant::now();
     let placed_model = ensure_model(request, &cache_dir, &model_path, &pin)?;
+    tracing::debug!(
+        event = "transcription_model_checked",
+        placed = placed_model,
+        duration_ms = elapsed_ms(model_started),
+    );
 
+    let port_started = Instant::now();
     let existing_port = _services::transcription_port(request)?;
     let port = match existing_port {
         Some(port) => port,
@@ -195,6 +202,12 @@ fn ensure(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyhow
             .local_addr()?
             .port(),
     };
+    tracing::debug!(
+        event = "transcription_port_selected",
+        port,
+        reused = existing_port.is_some(),
+        duration_ms = elapsed_ms(port_started),
+    );
 
     let recreated_work_dir = if request.check {
         false
@@ -244,7 +257,26 @@ fn ensure(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyhow
 
     let pre_probe_failed =
         if !placed_program && !placed_model && !recreated_work_dir && existing_port.is_some() {
-            probe(port).is_err()
+            let pre_probe_started = Instant::now();
+            match probe(port) {
+                Ok(()) => {
+                    tracing::debug!(
+                        event = "transcription_pre_probe_succeeded",
+                        port,
+                        duration_ms = elapsed_ms(pre_probe_started),
+                    );
+                    false
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        event = "transcription_pre_probe_failed",
+                        port,
+                        duration_ms = elapsed_ms(pre_probe_started),
+                        %error,
+                    );
+                    true
+                }
+            }
         } else {
             false
         };
@@ -255,6 +287,7 @@ fn ensure(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyhow
     } else {
         ReconcileAdjustment::Normal
     };
+    let reconcile_started = Instant::now();
     let started = _services::reconcile_with(
         request,
         &desired,
@@ -263,6 +296,12 @@ fn ensure(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyhow
         adjustment,
         report,
     )?;
+    tracing::debug!(
+        event = "transcription_reconciled",
+        port,
+        started,
+        duration_ms = elapsed_ms(reconcile_started),
+    );
 
     if started {
         wait_for_probe(port)?;
@@ -617,16 +656,47 @@ fn probe(port: u16) -> anyhow::Result<()> {
     })?
 }
 
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 fn wait_for_probe(port: u16) -> anyhow::Result<()> {
     let started = Instant::now();
+    let mut attempt: u32 = 0;
     loop {
+        attempt = attempt.saturating_add(1);
+        let attempt_started = Instant::now();
         match probe(port) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                tracing::debug!(
+                    event = "transcription_probe_succeeded",
+                    port,
+                    attempt,
+                    attempt_ms = elapsed_ms(attempt_started),
+                    total_ms = elapsed_ms(started),
+                );
+                return Ok(());
+            }
             Err(error) if started.elapsed() < START_WAIT => {
-                let _ = error;
+                tracing::debug!(
+                    event = "transcription_probe_retry",
+                    port,
+                    attempt,
+                    attempt_ms = elapsed_ms(attempt_started),
+                    elapsed_ms = elapsed_ms(started),
+                    %error,
+                );
                 std::thread::sleep(PROBE_POLL_INTERVAL);
             }
             Err(error) => {
+                tracing::debug!(
+                    event = "transcription_probe_failed",
+                    port,
+                    attempt,
+                    attempt_ms = elapsed_ms(attempt_started),
+                    elapsed_ms = elapsed_ms(started),
+                    %error,
+                );
                 anyhow::bail!(
                     "local speech-to-text server did not answer on 127.0.0.1:{port} within {}s ({error}); run `brew upgrade whisper-cpp`, then `instrukt install`",
                     START_WAIT.as_secs()
