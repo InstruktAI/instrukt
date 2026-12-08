@@ -1022,16 +1022,25 @@ impl ProjectOwedSources {
 }
 
 /// Process-local owed GitHub reads keyed by project.
+///
+/// Reflection numbers are held in their own lock because `dispatch_project`
+/// runs concurrently with `EventWake` in `wake`.
 #[derive(Debug, Default)]
-struct OwedSources(
-    std::sync::Mutex<
+struct OwedSources {
+    github: std::sync::Mutex<
         std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, ProjectOwedSources>,
     >,
-);
+    reflection: std::sync::Mutex<
+        std::collections::BTreeMap<
+            instrukt_core::ids::ProjectSlug,
+            std::collections::BTreeSet<u64>,
+        >,
+    >,
+}
 
 impl OwedSources {
     fn take_project(&self, project: &instrukt_core::ids::ProjectSlug) -> ProjectOwedSources {
-        self.0
+        self.github
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(project)
@@ -1042,10 +1051,37 @@ impl OwedSources {
         if owed.is_empty() {
             return;
         }
-        self.0
+        self.github
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(project, owed);
+    }
+
+    fn take_reflection(
+        &self,
+        project: &instrukt_core::ids::ProjectSlug,
+    ) -> std::collections::BTreeSet<u64> {
+        self.reflection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(project)
+            .unwrap_or_default()
+    }
+
+    fn put_reflection(
+        &self,
+        project: instrukt_core::ids::ProjectSlug,
+        numbers: std::collections::BTreeSet<u64>,
+    ) {
+        if numbers.is_empty() {
+            return;
+        }
+        self.reflection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(project)
+            .or_default()
+            .extend(numbers);
     }
 }
 
@@ -1221,12 +1257,27 @@ fn wake(
         for considered in considered {
             let project = &considered.project;
             if considered.todos && code_on_github(cx.home, considered) {
+                let mut noticed = owed.take_reflection(&project.slug);
+                if let Some(project_notices) = round_notices.get(&project.slug) {
+                    noticed.extend(project_notices.issues.iter().copied());
+                    noticed.extend(project_notices.pull_requests.iter().copied());
+                    noticed.extend(project_notices.review_pulls.iter().copied());
+                }
+                let scope = if sweep {
+                    crate::interfaces::ReflectionScope::Sweep
+                } else {
+                    crate::interfaces::ReflectionScope::Notices(noticed.clone())
+                };
                 let outcome = dispatch::dispatch_project(
                     &dispatch_cx,
                     &considered.config,
                     cx.wiring,
                     project,
+                    &scope,
                 );
+                if outcome.reflection_incomplete {
+                    owed.put_reflection(project.slug.clone(), noticed);
+                }
                 todo_events_appended |= outcome.events_appended > 0;
             }
         }

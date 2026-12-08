@@ -892,8 +892,9 @@ impl ReflectionPass for ReflectionSession<'_> {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &instrukt_runner::interfaces::ReflectionScope,
     ) -> Result<instrukt_runner::interfaces::InboundPull, WorkInterfaceError> {
-        Ok(ReflectionSession::pull_inbound(self, standing)?)
+        Ok(ReflectionSession::pull_inbound(self, standing, scope)?)
     }
 
     fn confirm_mention_handovers(

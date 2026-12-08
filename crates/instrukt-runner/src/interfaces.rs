@@ -501,11 +501,26 @@ pub struct ConfirmedCoreviewWake {
     pub comment_key: String,
 }
 
+/// Which reflected GitHub issues/PRs an inbound reflection pass should inspect
+/// (`github-record`, Reading GitHub).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReflectionScope {
+    /// Safety sweep: inspect every live reflected todo in the project.
+    Sweep,
+    /// Between sweeps: inspect only live reflected todos whose issue or pull
+    /// request number is named here.
+    Notices(std::collections::BTreeSet<u64>),
+}
+
 /// What one tick's inbound reflection pass discovered on GitHub.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InboundPull {
     pub mentions: Vec<PendingGitHubMention>,
     pub coreview: Vec<PendingCoreviewWake>,
+    /// True when the inbound pull could not complete (e.g. `reflection.lock`
+    /// busy or GitHub unreachable/rate-limited) so the caller should retain
+    /// any noticed issue/PR numbers for retry on the next round.
+    pub incomplete: bool,
 }
 
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
@@ -516,6 +531,7 @@ pub trait ReflectionPass {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &ReflectionScope,
     ) -> Result<InboundPull, WorkInterfaceError>;
     fn confirm_mention_handovers(
         &mut self,

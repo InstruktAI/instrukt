@@ -119,16 +119,31 @@ impl<'w> ReflectionSession<'w> {
     pub(super) fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &instrukt_runner::interfaces::ReflectionScope,
     ) -> Result<InboundPull, WorkError> {
         self.session.reload()?;
         let live: Vec<usize> = (0..self.session.items.len())
             .filter(|&index| {
                 let item = &self.session.items[index];
-                item.reflection.issue.is_some()
-                    && !matches!(
-                        item.record.status,
-                        TodoStatus::Delivered | TodoStatus::Removed
-                    )
+                let Some(issue) = &item.reflection.issue else {
+                    return false;
+                };
+                if matches!(
+                    item.record.status,
+                    TodoStatus::Delivered | TodoStatus::Removed
+                ) {
+                    return false;
+                }
+                match scope {
+                    instrukt_runner::interfaces::ReflectionScope::Sweep => true,
+                    instrukt_runner::interfaces::ReflectionScope::Notices(numbers) => {
+                        numbers.contains(&issue.number)
+                            || item
+                                .reflection
+                                .pull
+                                .is_some_and(|pull| numbers.contains(&pull))
+                    }
+                }
             })
             .collect();
         if live.is_empty() {
@@ -143,7 +158,10 @@ impl<'w> ReflectionSession<'w> {
                     error = %busy,
                     "another reflection holds the reflection lock; skipping inbound pull for this tick"
                 );
-                return Ok(InboundPull::default());
+                return Ok(InboundPull {
+                    incomplete: true,
+                    ..InboundPull::default()
+                });
             }
             Err(error) => return Err(error),
         };
@@ -157,11 +175,13 @@ impl<'w> ReflectionSession<'w> {
         let phase1 =
             super::_github_mentions::collect_and_handle_phase1(self, &lock, &live, standing)?;
         let coreview = self.pull_coreview_inbound(&live);
+        let incomplete = self.down_reason().is_some();
         drop(lock);
         if phase1.is_empty() {
             return Ok(InboundPull {
                 mentions: Vec::new(),
                 coreview,
+                incomplete,
             });
         }
         let screened = super::_github_mentions::screen_waking_candidates(
@@ -182,6 +202,7 @@ impl<'w> ReflectionSession<'w> {
                 return Ok(InboundPull {
                     mentions: Vec::new(),
                     coreview,
+                    incomplete: true,
                 });
             }
             Err(error) => return Err(error),
@@ -191,6 +212,7 @@ impl<'w> ReflectionSession<'w> {
         Ok(InboundPull {
             mentions: ready,
             coreview,
+            incomplete,
         })
     }
 

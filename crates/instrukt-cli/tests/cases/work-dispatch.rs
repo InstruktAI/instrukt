@@ -1640,7 +1640,7 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
         "@instruktai-author status check?",
     );
 
-    project.tick();
+    project.tick_sweep();
 
     // feat-wait and task-wait each started/rolled over an orchestrator (total 4 starts: s1, s2, s3, s4),
     // while done-item did NOT wake any session!
