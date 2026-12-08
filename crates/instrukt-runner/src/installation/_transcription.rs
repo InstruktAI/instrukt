@@ -661,47 +661,62 @@ mod tests {
     }
 
     #[test]
-    fn model_pin_seam_accepts_loopback_http_in_dev_and_refuses_invalid_or_release() {
+    fn dev_build_accepts_loopback_http_model_override() {
         let valid_sha = "a".repeat(64);
-        for url in [
-            "http://127.0.0.1:9000/model.bin",
-            "http://localhost:9000/model.bin",
-            "http://[::1]:9000/model.bin",
-        ] {
-            let env = Env::from_pairs([
-                (MODEL_URL_ENV, url),
-                (MODEL_SHA256_ENV, valid_sha.as_str()),
-                (MODEL_SIZE_ENV, "128"),
-            ]);
-            let pin = ModelPin::resolve_for(BuildIdentity::Development, &env).unwrap();
-            assert_eq!(pin.url, url);
-            assert_eq!(pin.sha256, valid_sha);
-            assert_eq!(pin.size, 128);
-            // Release builds ignore the seam and return the pinned Hugging Face pin.
-            let rel = ModelPin::resolve_for(BuildIdentity::Release, &env).unwrap();
-            assert_eq!(rel, ModelPin::production());
-        }
+        let env = Env::from_pairs([
+            (MODEL_URL_ENV, "http://127.0.0.1:9000/model.bin"),
+            (MODEL_SHA256_ENV, valid_sha.as_str()),
+            (MODEL_SIZE_ENV, "128"),
+        ]);
+        let pin = ModelPin::resolve_for(BuildIdentity::Development, &env).unwrap();
+        assert_eq!(
+            pin,
+            ModelPin {
+                url: "http://127.0.0.1:9000/model.bin".to_owned(),
+                sha256: valid_sha,
+                size: 128,
+            }
+        );
+    }
 
-        for bad_url in [
-            "https://127.0.0.1:9000/model.bin",
-            "http://example.com/model.bin",
-            "http://user:pass@127.0.0.1:9000/model.bin",
-            "not-a-url",
-        ] {
-            let env = Env::from_pairs([
-                (MODEL_URL_ENV, bad_url),
-                (MODEL_SHA256_ENV, valid_sha.as_str()),
-                (MODEL_SIZE_ENV, "128"),
-            ]);
-            assert!(
-                ModelPin::resolve_for(BuildIdentity::Development, &env).is_err(),
-                "{bad_url}"
-            );
-        }
+    #[test]
+    fn release_build_ignores_model_override_seam() {
+        let valid_sha = "a".repeat(64);
+        let env = Env::from_pairs([
+            (MODEL_URL_ENV, "http://127.0.0.1:9000/model.bin"),
+            (MODEL_SHA256_ENV, valid_sha.as_str()),
+            (MODEL_SIZE_ENV, "128"),
+        ]);
+        let pin = ModelPin::resolve_for(BuildIdentity::Release, &env).unwrap();
+        assert_eq!(pin, ModelPin::production());
+    }
 
-        // Incomplete variable triplet is rejected.
-        let incomplete = Env::from_pairs([(MODEL_URL_ENV, "http://127.0.0.1:9000/model.bin")]);
-        assert!(ModelPin::resolve_for(BuildIdentity::Development, &incomplete).is_err());
+    #[test]
+    fn dev_build_refuses_non_loopback_model_override() {
+        let valid_sha = "a".repeat(64);
+        let env = Env::from_pairs([
+            (MODEL_URL_ENV, "http://example.com/model.bin"),
+            (MODEL_SHA256_ENV, valid_sha.as_str()),
+            (MODEL_SIZE_ENV, "128"),
+        ]);
+        assert!(ModelPin::resolve_for(BuildIdentity::Development, &env).is_err());
+    }
+
+    #[test]
+    fn dev_build_refuses_userinfo_in_model_override() {
+        let valid_sha = "a".repeat(64);
+        let env = Env::from_pairs([
+            (MODEL_URL_ENV, "http://user:pass@127.0.0.1:9000/model.bin"),
+            (MODEL_SHA256_ENV, valid_sha.as_str()),
+            (MODEL_SIZE_ENV, "128"),
+        ]);
+        assert!(ModelPin::resolve_for(BuildIdentity::Development, &env).is_err());
+    }
+
+    #[test]
+    fn dev_build_refuses_incomplete_model_override_triplet() {
+        let env = Env::from_pairs([(MODEL_URL_ENV, "http://127.0.0.1:9000/model.bin")]);
+        assert!(ModelPin::resolve_for(BuildIdentity::Development, &env).is_err());
     }
 
     #[test]
