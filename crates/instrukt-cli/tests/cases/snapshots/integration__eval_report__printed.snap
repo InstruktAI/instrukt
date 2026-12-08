@@ -3,5 +3,6 @@ source: crates/instrukt-cli/tests/cases/eval-report.rs
 expression: printed
 ---
 demo: 2 evaluation windows
-lists: 1 evaluation window
+lists: 2 evaluation windows
+flows: 3 evaluation windows
 report: [TMP]/demo/.instrukt/eval/index.html

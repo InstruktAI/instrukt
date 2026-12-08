@@ -180,6 +180,7 @@ pub fn run(args: ReviewArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 fn export(args: &ExportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let (project, _) = standing_project(ctx)?;
     let exported = review::export(&ctx.home, &project, &args.to, ctx.clock.now())?;
+    ctx.activity_ref = Some(exported.digest.to_string());
     ctx.out.line(&format!(
         "exported {} verdicts, {} exemptions and {} derived approvals to {} ({}); they are handed off from this computer",
         exported.verdicts,
@@ -309,6 +310,7 @@ fn reply(args: &ReplyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         &presence,
         &|| clock.now(),
     )?;
+    ctx.activity_ref = Some(outcome.comment_key.clone());
     ctx.out.line(&format!(
         "replied on pull #{}: {} ({}){}",
         args.pull,
@@ -361,6 +363,7 @@ fn owner_approve(args: &OwnerApproveArgs, ctx: &mut Ctx) -> anyhow::Result<ExitC
         &presence,
         &|| clock.now(),
     )?;
+    ctx.activity_ref = Some(format!("{}#{}", approval.head_commit, approval.source_ref));
     ctx.out.line(&format!(
         "recorded owner approval on pull #{} head {} ({}, source {})",
         approval.pull_request,
@@ -443,6 +446,7 @@ fn record(args: RecordArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     );
     let clock = ctx.clock.clone();
     let recorded = review::record(&ctx.home, &project, &request, &presence, &|| clock.now())?;
+    ctx.activity_ref = Some(format!("{}@v{}", recorded.head, recorded.version));
     ctx.out.line(&format!(
         "recorded {} version {}: {} {} {}",
         recorded.head,
@@ -463,6 +467,7 @@ fn exempt(args: ExemptArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     };
     let clock = ctx.clock.clone();
     let exemption = review::exempt(&ctx.home, &project, &request, &|| clock.now())?;
+    ctx.activity_ref = Some(exemption.commit.as_str().to_owned());
     ctx.out.line(&format!(
         "exempted {}: {}",
         exemption.commit, exemption.basis

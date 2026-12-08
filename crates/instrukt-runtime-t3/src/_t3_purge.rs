@@ -2,6 +2,8 @@
 mod _native;
 mod _realization;
 
+pub(crate) use _native::execution;
+
 use instrukt_core::ids::SessionRef;
 use instrukt_runtime::purge::{
     LossSet, Purge, PurgeCleanup, PurgeCommandId, PurgeInventory, PurgeObservation, PurgeOutcome,

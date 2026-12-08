@@ -363,9 +363,11 @@ fn an_agent_discovers_and_inspects_exactly_one_workspace_scope() -> anyhow::Resu
         env.run(env.home(), ["workspace", "list"]).failure(),
     );
     assert!(
-        before.changed().is_empty(),
+        before
+            .changed_excluding_activity(&env.instrukt_home())
+            .is_empty(),
         "inspection changed {:?}",
-        before.changed()
+        before.changed_excluding_activity(&env.instrukt_home())
     );
     insta::assert_snapshot!("scoped-discovery", transcript);
     Ok(())

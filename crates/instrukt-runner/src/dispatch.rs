@@ -489,6 +489,15 @@ fn dispatch_one(
         tracing::warn!(event="dispatch_result_pending",todo=%todo,error=%err);
         return Some(Dispatched::StartUncertain { todo: todo.clone() });
     }
+    crate::interfaces::record_session_attribution(
+        cx.invocation.attribution(),
+        cx.home,
+        started.session.clone(),
+        bind_role.clone(),
+        started.selection.as_ref(),
+        crate::interfaces::AttributionScope::Project(project.slug.clone()),
+        cx.now,
+    );
     let observed_state = match workflow.assignment(project, todo) {
         Ok(Some(current)) => current.state,
         Ok(None) => return Some(Dispatched::Started { todo: todo.clone() }),

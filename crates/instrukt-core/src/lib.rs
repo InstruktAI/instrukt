@@ -58,3 +58,24 @@ pub const BUILD_VERSION: &str = env!("INSTRUKT_BUILD_VERSION");
 /// The installer command printed when stored state requires a newer release.
 pub const INSTALLER_COMMAND: &str =
     "curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh";
+
+/// Zero-sized error-chain marker returned by `std::error::Error::source()` on
+/// schema/store version-refusal variants (`ConfigError::{NewerSchema,
+/// OlderSchema, UnsupportedSchema}`, `StoreError::{Newer, Older, Behind}`,
+/// `StateDbError::{Newer, Older, Behind}`).
+///
+/// Its `Display` output is empty so one-line CLI error formatting skips it
+/// unchanged while `anyhow::Error::chain()` detects it through arbitrary
+/// transparent and context wrappers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VersionRefusal;
+
+pub(crate) static VERSION_REFUSAL: VersionRefusal = VersionRefusal;
+
+impl std::fmt::Display for VersionRefusal {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+impl std::error::Error for VersionRefusal {}
