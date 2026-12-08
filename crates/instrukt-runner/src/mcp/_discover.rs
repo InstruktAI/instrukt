@@ -249,7 +249,7 @@ async fn probe_post_initialize_challenge(
         Some(meter) => {
             let key = instrukt_outside::CallKey::new(
                 "mcp",
-                safe_url.trim_end_matches('/').to_owned(),
+                super::_http::origin_scope(url),
                 "mcp.discover",
             );
             instrukt_outside::http::send_metered(

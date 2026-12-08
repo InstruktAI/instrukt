@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use aws_sdk_s3::Client;
-use aws_sdk_s3::config::interceptors::BeforeTransmitInterceptorContextRef;
+use aws_sdk_s3::config::interceptors::FinalizerInterceptorContextRef;
 use aws_sdk_s3::config::retry::RetryConfig;
 use aws_sdk_s3::config::timeout::TimeoutConfig;
 use aws_sdk_s3::config::{
@@ -130,14 +130,25 @@ impl Intercept for MeterInterceptor {
         "instrukt-outside-call-meter"
     }
 
-    fn read_before_transmit(
+    fn read_after_attempt(
         &self,
-        _context: &BeforeTransmitInterceptorContextRef<'_>,
+        context: &FinalizerInterceptorContextRef<'_>,
         _runtime_components: &RuntimeComponents,
         _cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
-        self.meter
-            .record_call(&self.key, "", true, self.meter.now());
+        // Count every attempt that received a wire response or timed out after
+        // transmitting; skip pre-wire request-build or connection failures.
+        let reached_wire = context.response().is_some()
+            || context.output_or_error().is_some_and(|outcome| {
+                outcome
+                    .err()
+                    .and_then(|err| err.as_connector_error())
+                    .is_some_and(|err| err.is_timeout())
+            });
+        if reached_wire {
+            self.meter
+                .record_call(&self.key, "", true, self.meter.now());
+        }
         Ok(())
     }
 }

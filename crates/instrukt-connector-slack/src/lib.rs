@@ -195,6 +195,7 @@ pub struct SlackEndpoint {
     gate: Gate,
     /// Host-made outside-call meter counting Slack Web API, file download, and Socket Mode opens.
     meter: CallMeter,
+    caller: String,
     api: String,
     local: bool,
 }
@@ -207,14 +208,16 @@ impl SlackEndpoint {
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
     ) -> Result<Self, SlackError> {
-        Self::from_lookup_metered(lookup, gate, CallMeter::new())
+        Self::from_lookup_metered(lookup, gate, CallMeter::new(), "connector.slack")
     }
 
-    /// Like [`Self::from_lookup`], attaching the host-made outside-call `meter`.
+    /// Like [`Self::from_lookup`], attaching the host-made outside-call `meter`
+    /// and caller identity.
     pub fn from_lookup_metered(
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
         meter: CallMeter,
+        caller: &str,
     ) -> Result<Self, SlackError> {
         match lookup(API_URL_SETTING)
             .as_deref()
@@ -223,6 +226,7 @@ impl SlackEndpoint {
             None => Ok(Self {
                 gate,
                 meter,
+                caller: caller.to_owned(),
                 api: SLACK_API.into(),
                 local: false,
             }),
@@ -234,6 +238,7 @@ impl SlackEndpoint {
                 Ok(Self {
                     gate,
                     meter,
+                    caller: caller.to_owned(),
                     api: url.trim_end_matches('/').to_owned(),
                     local: true,
                 })
@@ -537,8 +542,9 @@ impl SlackKind {
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
         meter: CallMeter,
+        caller: &str,
     ) -> Result<Box<dyn Kind>, ConnectorError> {
-        SlackEndpoint::from_lookup_metered(lookup, gate, meter)
+        SlackEndpoint::from_lookup_metered(lookup, gate, meter, caller)
             .map(|endpoint| Box::new(Self::new(endpoint)) as Box<dyn Kind>)
             .map_err(|error| ConnectorError::new(error.to_string()))
     }

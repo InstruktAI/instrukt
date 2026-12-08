@@ -650,7 +650,7 @@ pub trait SelfUpdateStanding: Send + Sync {
     fn standing(&self, home: &crate::home::Home) -> Result<UpdateStanding, UpdateStandingError>;
 }
 
-/// One caller's outside-service request totals over the 24-hour standing window.
+/// One caller's outside-service request totals over the standing day window.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OutsideCallerCount {
     pub caller: String,
@@ -658,7 +658,7 @@ pub struct OutsideCallerCount {
     pub uncharged: u64,
 }
 
-/// Outside-call totals and top spenders for one `(service, scope)`.
+/// Outside-call totals and per-caller breakdown (most spent first) for one `(service, scope)`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OutsideServiceStanding {
     pub service: String,
@@ -670,7 +670,7 @@ pub struct OutsideServiceStanding {
     pub top_callers: Vec<OutsideCallerCount>,
 }
 
-/// One active outside-service allowance nearing its end (`remaining <= 20%`).
+/// One active outside-service allowance marked as nearing its end.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AllowanceStanding {
     pub service: String,

@@ -173,7 +173,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             .iter()
             .map(|build| {
                 let lookup = |name: &str| start.env.get(name).map(str::to_owned);
-                build(&lookup, gate.clone(), self.meter.clone())
+                build(&lookup, gate.clone(), self.meter.clone(), "connector.slack")
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| CompanyError(error.cause))?;

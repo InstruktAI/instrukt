@@ -285,7 +285,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &visible,
                 target_speaker,
                 sign_in_mode,
-                |auth| mcp::list_tools(&target(&visible, auth, &meter)),
+                |auth| mcp::list_tools(&target(&visible, auth, &meter, "mcp.list-tools")),
             ) {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -368,7 +368,13 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &visible,
                 target_speaker,
                 sign_in_mode,
-                |auth| mcp::call(&target(&visible, auth, &meter), &tool, arguments.clone()),
+                |auth| {
+                    mcp::call(
+                        &target(&visible, auth, &meter, "mcp.call"),
+                        &tool,
+                        arguments.clone(),
+                    )
+                },
             ) {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -712,12 +718,14 @@ fn target<'a>(
     visible: &'a Visible,
     authorization: Option<&'a str>,
     meter: &'a instrukt_outside::CallMeter,
+    caller: &'a str,
 ) -> Target<'a> {
     Target {
         name: visible.server.name.as_str(),
         url: &visible.server.url,
         authorization,
         meter: Some(meter),
+        caller,
     }
 }
 

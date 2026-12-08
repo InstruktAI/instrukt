@@ -127,7 +127,7 @@ impl SlackApi {
         CallKey::new(
             "slack",
             format!("{}/{}", self.company, self.connector),
-            "connector.slack",
+            self.endpoint.caller.as_str(),
         )
     }
 
