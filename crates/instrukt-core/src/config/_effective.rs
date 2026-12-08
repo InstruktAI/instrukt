@@ -732,7 +732,7 @@ impl Configuration {
         })
     }
 
-    /// `runner.sweep` safety-sweep cadence (`30m` default, `>= 1m`).
+    /// `runner.sweep` safety-sweep cadence (defaults to [`super::_sweep::DEFAULT_SWEEP`]).
     pub fn runner_sweep(&self) -> Result<std::time::Duration, ConfigError> {
         match self.str_at(&["runner", "sweep"])? {
             None => Ok(super::_sweep::DEFAULT_SWEEP),

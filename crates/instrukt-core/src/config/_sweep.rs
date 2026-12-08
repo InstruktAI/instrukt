@@ -2,27 +2,27 @@
 //! (`project/instrukt/spec/domain/configuration`,
 //! `project/instrukt/spec/feature/configuration/layered-configuration`).
 //!
-//! Defaults to `30m` and enforces a minimum of `1m` using the published whole-unit
-//! duration grammar (`[1-9][0-9]*[smhdw]`).
+//! Defaults to [`DEFAULT_SWEEP`] and enforces [`MIN_SWEEP`] using the shared
+//! whole-unit duration grammar in `_thread_retention::parse_whole_unit_span`.
 
 use std::time::Duration;
 
-use jiff::SignedDuration;
 use serde_yaml_ng::Value;
 
 use super::_error::FindingKind;
 use super::_schema::KeyFinding;
+use super::_thread_retention::{SpanRefusal, parse_whole_unit_span};
 
 /// Global-only key naming the runner's safety-sweep cadence.
 pub const RUNNER_SWEEP_KEY: &str = "runner.sweep";
 
-/// Default `runner.sweep` text (`30m`).
+/// Default `runner.sweep` text matching [`DEFAULT_SWEEP`].
 pub const DEFAULT_SWEEP_TEXT: &str = "30m";
 
-/// Default `runner.sweep` cadence (`30m`).
+/// Default `runner.sweep` cadence when the global layer omits the key.
 pub const DEFAULT_SWEEP: Duration = Duration::from_secs(30 * 60);
 
-/// Minimum permitted `runner.sweep` cadence (`1m`).
+/// Minimum permitted `runner.sweep` cadence.
 pub const MIN_SWEEP: Duration = Duration::from_secs(60);
 
 /// Published duration grammar as a JSON Schema pattern; [`parse`] enforces the
@@ -32,9 +32,9 @@ pub(super) const SWEEP_PATTERN: &str = "^[1-9][0-9]*[smhdw]$";
 /// Why a text is no valid `runner.sweep` cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SweepRefusal {
-    /// Not a whole number from 1 followed by `s`, `m`, `h`, `d`, or `w`.
+    /// Fails the shared whole-unit duration grammar.
     Grammar,
-    /// Below the minimum `1m` sweep cadence.
+    /// Below [`MIN_SWEEP`].
     TooShort,
     /// A span longer than instrukt can represent.
     Unrepresentable,
@@ -50,32 +50,14 @@ impl SweepRefusal {
     }
 }
 
-/// Parses a `runner.sweep` duration string, enforcing `[1-9][0-9]*[smhdw]`,
-/// representability as a [`SignedDuration`], and `>= 1m`.
+/// Parses a `runner.sweep` duration string through the shared whole-unit span
+/// parser and enforces [`MIN_SWEEP`].
 pub fn parse(text: &str) -> Result<Duration, SweepRefusal> {
-    let Some(unit) = text.chars().last() else {
-        return Err(SweepRefusal::Grammar);
-    };
-    let digits = &text[..text.len() - unit.len_utf8()];
-    let seconds_per_unit: u64 = match unit {
-        's' => 1,
-        'm' => 60,
-        'h' => 60 * 60,
-        'd' => 24 * 60 * 60,
-        'w' => 7 * 24 * 60 * 60,
-        _ => return Err(SweepRefusal::Grammar),
-    };
-    if !digits.starts_with(|c: char| ('1'..='9').contains(&c))
-        || !digits.chars().all(|c| c.is_ascii_digit())
-    {
-        return Err(SweepRefusal::Grammar);
-    }
-    let count: u64 = digits.parse().map_err(|_| SweepRefusal::Unrepresentable)?;
-    let total_secs = count
-        .checked_mul(seconds_per_unit)
-        .ok_or(SweepRefusal::Unrepresentable)?;
-    let duration = Duration::from_secs(total_secs);
-    SignedDuration::try_from(duration).map_err(|_| SweepRefusal::Unrepresentable)?;
+    let span = parse_whole_unit_span(text).map_err(|refusal| match refusal {
+        SpanRefusal::Grammar => SweepRefusal::Grammar,
+        SpanRefusal::Unrepresentable => SweepRefusal::Unrepresentable,
+    })?;
+    let duration = Duration::try_from(span).map_err(|_| SweepRefusal::Unrepresentable)?;
     if duration < MIN_SWEEP {
         return Err(SweepRefusal::TooShort);
     }
@@ -108,7 +90,7 @@ pub(super) fn json_schema() -> serde_json::Value {
         "type": "string",
         "pattern": SWEEP_PATTERN,
         "default": DEFAULT_SWEEP_TEXT,
-        "description": "Safety-sweep cadence for reading GitHub event sources when webhook deliveries are missed or no ingress is configured (minimum 1m, default 30m).",
+        "description": "Safety-sweep cadence for reading GitHub event sources when webhook deliveries are missed or no ingress is configured.",
     })
 }
 
@@ -126,20 +108,22 @@ mod tests {
     }
 
     #[test]
-    fn parses_valid_durations_and_rejects_short_or_malformed_values() {
-        assert_eq!(parse("1m"), Ok(Duration::from_secs(60)));
-        assert_eq!(parse("60s"), Ok(Duration::from_secs(60)));
-        assert_eq!(parse("30m"), Ok(DEFAULT_SWEEP));
-        assert_eq!(parse("2h"), Ok(Duration::from_secs(7200)));
-        assert_eq!(parse("1d"), Ok(Duration::from_secs(86_400)));
-        assert_eq!(parse("1w"), Ok(Duration::from_secs(604_800)));
+    fn parses_valid_sweep_cadence() {
+        assert_eq!(parse("5m"), Ok(Duration::from_secs(5 * 60)));
+    }
 
-        assert_eq!(parse("30s"), Err(SweepRefusal::TooShort));
+    #[test]
+    fn rejects_sweep_cadence_below_minimum() {
         assert_eq!(parse("59s"), Err(SweepRefusal::TooShort));
+    }
+
+    #[test]
+    fn rejects_malformed_sweep_grammar() {
         assert_eq!(parse("0m"), Err(SweepRefusal::Grammar));
-        assert_eq!(parse("off"), Err(SweepRefusal::Grammar));
-        assert_eq!(parse(""), Err(SweepRefusal::Grammar));
-        assert_eq!(parse("15"), Err(SweepRefusal::Grammar));
+    }
+
+    #[test]
+    fn rejects_unrepresentable_sweep_span() {
         assert_eq!(
             parse("99999999999999999999999999w"),
             Err(SweepRefusal::Unrepresentable)

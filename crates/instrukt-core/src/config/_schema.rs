@@ -196,7 +196,7 @@ enum Shape {
     Regenerable,
     /// `off` or a retention window (`runner.purge_finished_after`).
     RetentionWindow,
-    /// Safety-sweep cadence (`runner.sweep`: `[1-9][0-9]*[smhdw]`, `>= 1m`).
+    /// Safety-sweep cadence (`runner.sweep`), parsed by `_sweep::parse`.
     SweepCadence,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,

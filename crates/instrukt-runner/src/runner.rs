@@ -1120,10 +1120,7 @@ fn wake(
         owed,
     } = mode;
     let previous = ticks::last_wakeup(state)?;
-    let cadence = admitted
-        .global()
-        .runner_sweep()
-        .unwrap_or(instrukt_core::config::DEFAULT_SWEEP);
+    let cadence = admitted.global().runner_sweep()?;
     let sweep = ticks::sweep_due(ticks::last_sweep(state)?, now, cadence, service_start);
     ticks::record_wakeup(state, now)?;
     let dispatch_cx = DispatchContext {
