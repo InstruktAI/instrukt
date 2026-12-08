@@ -177,6 +177,22 @@ pub(crate) async fn get_json_text(
     .await
 }
 
+/// Performs a bounded POST `Content-Type: application/json` / `Accept: application/json`
+/// request to an admitted URL.
+pub(crate) async fn post_json_text(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+) -> Result<(u16, String), String> {
+    send_bounded_text(url, || {
+        client
+            .post(url)
+            .header(ACCEPT, "application/json")
+            .json(body)
+    })
+    .await
+}
+
 /// Protected resource metadata fields observed while `rmcp`'s
 /// `AuthorizationManager` runs RFC 9728 discovery.
 #[derive(Debug, Clone, Default)]
