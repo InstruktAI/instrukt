@@ -41,12 +41,24 @@ pub enum SweepRefusal {
 }
 
 impl SweepRefusal {
-    pub(super) fn reason(self) -> &'static str {
+    pub(super) fn reason(self) -> String {
         match self {
-            Self::Grammar => "expected a whole number from 1 followed by s, m, h, d or w",
-            Self::TooShort => "runner.sweep must be at least 1m",
-            Self::Unrepresentable => "expected a span instrukt can represent",
+            Self::Grammar => "expected a whole number from 1 followed by s, m, h, d or w".into(),
+            Self::TooShort => format!(
+                "runner.sweep must be at least {}",
+                format_duration(MIN_SWEEP)
+            ),
+            Self::Unrepresentable => "expected a span instrukt can represent".into(),
         }
+    }
+}
+
+fn format_duration(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs >= 60 && secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
     }
 }
 
@@ -131,8 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_validation_rejects_invalid_and_non_global_placement()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn schema_validation_rejects_sweep_below_minimum() -> Result<(), Box<dyn std::error::Error>> {
         let short = yaml(&format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{sweep: 30s}}\n"
         ))?;
@@ -140,30 +151,46 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].key, RUNNER_SWEEP_KEY);
         assert_eq!(findings[0].kind, FindingKind::InvalidValue);
-
-        let project = yaml("schema_version: 9\nproject: demo\nrunner: {sweep: 5m}\n")?;
-        let proj_findings = crate::config::_schema::check(&project, LayerKind::Project);
-        assert!(
-            proj_findings
-                .iter()
-                .any(|f| f.key == RUNNER_SWEEP_KEY && f.kind == FindingKind::NotPermittedInLayer),
-            "expected NotPermittedInLayer at runner.sweep: {proj_findings:?}"
-        );
-
-        let company = yaml("schema_version: 8\ncompany: acme\nrunner: {sweep: 5m}\n")?;
-        let comp_findings = crate::config::_schema::check(&company, LayerKind::Company);
-        assert!(
-            comp_findings
-                .iter()
-                .any(|f| f.key == RUNNER_SWEEP_KEY && f.kind == FindingKind::NotPermittedInLayer),
-            "expected NotPermittedInLayer at runner.sweep in company layer: {comp_findings:?}"
+        assert_eq!(
+            findings[0].message,
+            format!(
+                "runner.sweep must be at least {}",
+                format_duration(MIN_SWEEP)
+            )
         );
         Ok(())
     }
 
     #[test]
-    fn effective_config_defaults_to_30m_and_global_schema_publishes_default()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn schema_validation_rejects_sweep_in_project_layer() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let project = yaml("schema_version: 9\nproject: demo\nrunner: {sweep: 5m}\n")?;
+        let findings = crate::config::_schema::check(&project, LayerKind::Project);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == RUNNER_SWEEP_KEY && f.kind == FindingKind::NotPermittedInLayer),
+            "expected NotPermittedInLayer at runner.sweep: {findings:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn schema_validation_rejects_sweep_in_company_layer() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let company = yaml("schema_version: 8\ncompany: acme\nrunner: {sweep: 5m}\n")?;
+        let findings = crate::config::_schema::check(&company, LayerKind::Company);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == RUNNER_SWEEP_KEY && f.kind == FindingKind::NotPermittedInLayer),
+            "expected NotPermittedInLayer at runner.sweep in company layer: {findings:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn effective_config_defaults_to_default_sweep() -> Result<(), Box<dyn std::error::Error>> {
         let home = Home::at_user_home("/unused".into());
         let defaulted = Configuration::from_layers(
             &home,
@@ -171,7 +198,12 @@ mod tests {
             None,
         )?;
         assert_eq!(defaulted.runner_sweep()?, DEFAULT_SWEEP);
+        Ok(())
+    }
 
+    #[test]
+    fn effective_config_reads_custom_global_sweep() -> Result<(), Box<dyn std::error::Error>> {
+        let home = Home::at_user_home("/unused".into());
         let custom = Configuration::from_layers(
             &home,
             Some(yaml(&format!(
@@ -180,12 +212,19 @@ mod tests {
             None,
         )?;
         assert_eq!(custom.runner_sweep()?, Duration::from_secs(120));
+        Ok(())
+    }
 
+    #[test]
+    fn global_schema_publishes_sweep_default_and_pattern() {
         let global_schema = layer_json_schema(LayerKind::Global);
         let sweep_schema = &global_schema["properties"]["runner"]["properties"]["sweep"];
         assert_eq!(sweep_schema["default"], DEFAULT_SWEEP_TEXT);
         assert_eq!(sweep_schema["pattern"], SWEEP_PATTERN);
+    }
 
+    #[test]
+    fn project_and_editor_schemas_omit_runner_sweep() {
         let project_schema = layer_json_schema(LayerKind::Project);
         assert!(
             project_schema["properties"]["runner"]["properties"]
@@ -198,6 +237,5 @@ mod tests {
                 .get("sweep")
                 .is_none()
         );
-        Ok(())
     }
 }
