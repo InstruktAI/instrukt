@@ -169,9 +169,9 @@ send function that every request of that client goes through:
   functions. That builder offers no per-request layer; `with_layer` exists
   only on a builder that drops octocrab's default configuration. The send
   functions call octocrab's raw request methods (`_get`, `_post`, `_patch`,
-  `_put`) and read the `http::Response`, GraphQL included. A part whose send
-  uses octocrab's typed helpers moves to the raw methods, so the answer's
-  status and headers (`304`, `x-ratelimit-*`) reach the meter.
+  `_put`) and read the `http::Response`, GraphQL included, so the answer's
+  status and headers (`304`, `x-ratelimit-*`) reach the meter. No part sends
+  through octocrab's typed helpers, which do not return them.
 - **`slack-morphism`**: counted in the part's `sdk_call`, which every Web API
   method call passes through. One method call is one request.
 - **`rmcp`'s streamable HTTP transport**: counted in the part's
