@@ -1,5 +1,5 @@
 ---
-source_sha256: 64e89278bfdecb0188f4cfe52ca7c001d5a7f6c835e58cc4fd658a0d3b59502e
+source_sha256: 9108dbaa9a0c10766fc4b2dbc0532040ccdf79f2495efbca8283a529faa0b8e6
 model: gemini-4-neon
 ---
 ## Required reads
@@ -22,7 +22,7 @@ model: gemini-4-neon
 - MUST test consumer restatement by deleting every `Then` clause or sentence whose outcome another context's spec owns; actor/surface/transport/location words (operator, view, row, pane, command, adapter, computer, relay) not predicate; if nothing remains remove use case, cite owner once in prose; if own gesture/request contents/display remains, use case only if falsifiable without owner's outcome in `Then` clauses, else at most one sentence + owner id (`general/policy/referencing-doc-snippets`); deciding context from `sdlc/policy/domain-ownership`; pending owner's rule discover via `instrukt docs index` slug suffix, render `instrukt docs get <id> --target <slug>`.
 - NEVER layer bleed: principle owns disposition/reasons/tensions not enforcement-grade rules; operational policy owns rules not procedure mechanics; procedure owns steps.
 - MUST ambient `index.yaml` `expanded` + closure (every session position reaches) | `agents` (every session of CLI) hold dispositions and universally acted-on rules only; declaration schemas, catalogs, role mechanics, lookup tables on demand, named by always-on rule when applicable.
-- MUST earn ambient `listed` line or procedure `activation_trigger` by knowledge agents need to know exists before task names it; never ADRs, feature specs, subsystem designs, position-wide catalog (discover via `instrukt docs index`) -- each ambient character costs all reached sessions (`docs/general/` every adopting computer session; domain every loading session; `docs/project/` every repo session).
+- MUST earn ambient `listed` line or procedure `activation_trigger` by knowledge agents need to know exists before task names it; never ADRs, feature specs, subsystem designs, position-wide catalog (discover via `instrukt docs index`) -- each ambient character costs all reached sessions (`docs/system/` every adopting computer session; domain incl. `docs/domain/general/` every loading session; `docs/project/` every repo session).
 - NEVER generic language/framework facts already covered by global language policy.
 - NEVER vendor restatement as own contract; third-party behavior conditional on vendor version/config/state, cite vendor source in one depending bounded context, never universalize one observation.
 - NEVER fill taxonomy slots for coverage; discovery-to-taxonomy = shapes worth considering not checklist.

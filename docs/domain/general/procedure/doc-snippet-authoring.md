@@ -1,5 +1,5 @@
 ---
-activation_trigger: 'Creating, changing, or retiring a snippet under `docs/general/`, `docs/domain/`, or `docs/project/` (incl. companions); not README/website prose.'
+activation_trigger: 'Creating, changing, or retiring a snippet under `docs/system/`, `docs/domain/`, or `docs/project/` (incl. companions); not README/website prose.'
 description: 'Check readiness/authority, then author or retire snippets.'
 visibility: public
 ---
@@ -58,7 +58,11 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     from the scratchpad: it removes or relaxes a control, redirects what many
     agents do, or rests on a design nobody outside the conversation has tested.
     A change to the process layer (`sdlc/policy/process-change-authority`),
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
     directive text in `docs/general/` or `docs/domain/`, and promotion into an
+<!-- change:system-bootstrap-and-on-demand-general -->
+    directive text in `docs/system/` or `docs/domain/`, and promotion into an
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
     always-on set (`general/policy/documentation-discipline`) are where that
     is likely. A correction, a clarification, a rewording that keeps the rule,
     and a design that has already converged with an independent peer need no
@@ -79,7 +83,11 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     fresh session from coordinates only. Dispatched sessions never invoke a peer
     (`sdlc/policy/peer-invocation`).
 
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 1.  **Place the file at the correct path.** The path determines `id`/`type`/`scope`/`domain` (publication derives them; never author them in frontmatter). Choose the position first (`general/policy/artifact-scope`): `docs/general/` for what every agent on every computer needs, `docs/domain/<x>/` for one domain's body of knowledge, `docs/project/` for this project's own knowledge. Choose the folder whose overview the snippet belongs under. When creating a new domain, read `general/spec/snippet-authoring-schema` first (name it after what it is about, never `general` or `project`). In a project whose domain specs follow `sdlc/spec/domain-spec`, list a new design snippet in the owning domain spec or cross-cutting context map in the same change.
+<!-- change:system-bootstrap-and-on-demand-general -->
+1.  **Place the file at the correct path.** The path determines `id`/`type`/`scope`/`domain` (publication derives them; never author them in frontmatter). Choose the position first (`general/policy/artifact-scope`): `docs/system/` for minimal always-on bootstrap policies every session must hold before loading any domain, `docs/domain/<x>/` for an on-demand domain's body of knowledge (including `docs/domain/general/` for shared operating doctrine), `docs/project/` for this project's own knowledge. Choose the folder whose overview the snippet belongs under. When creating a new domain, read `general/spec/snippet-authoring-schema` first (name it after what it is about, never `system` or `project`). In a project whose domain specs follow `sdlc/spec/domain-spec`, list a new design snippet in the owning domain spec or cross-cutting context map in the same change.
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 2.  **Author top-down for the reader's role.** Broader context points to narrower details, not the reverse. Name the role of the reader this snippet's load path reaches, and write the reality wanted from that role (`general/policy/agent-facing-text`). When writing an onboarding procedure, require `general/policy/onboarding` under `## Required reads` and name the result that returns each human handoff to the agent.
 3.  **Add frontmatter.** Author `description` (required, one line) and `visibility` (when needed); never author `id`/`type`/`scope`/`domain`. Embed no repository-local identity: use semantic placeholders for computer, user, host, path, and topology values and direct readers to runtime discovery. Repository privacy is reviewed semantically, never by a prose scanner. Read `general/spec/snippet-authoring-schema` when adding specialized frontmatter (ADR fields, `delivered_by` for a brand-new pending snippet, `binding_reservations`, or launch-root fields).
 4.  **Write H1 title with the taxonomy's type suffix.**

@@ -1,10 +1,10 @@
 ---
-source_sha256: a91b78fa9916688ed0eeb1d5f710e16a47f70ac8e57c6d201e28ee347f36f919
+source_sha256: 33e9f60d614b14f27f71f93a2682b8f61e70d1902571d6b140163b2f8d4d9615
 model: gpt-6.2-sol
 ---
 - snippet = atomic markdown file, one principle | concept | policy | procedure | design | spec | ADR; type/scope from path, section shape from folder schema, MAY declare hard snippet dependencies.
-- General = `docs/general/`, published from committed main, rendered into every agent CLI user-scope instruction file, always on.
-- Domain = `docs/domain/<x>/`, published from committed main, one line in every global agent file; complete rendering on demand via `instrukt docs get --domain <x>`.
+- System = `docs/system/`, minimal bootstrap policies and per-runtime `agents` entries published from committed main, rendered into every agent CLI user-scope instruction file, always on.
+- Domain = `docs/domain/<x>/`, published from committed main (incl. shared operating doctrine in `docs/domain/general/`), one line in every global agent file; complete rendering on demand via `instrukt docs get --domain <x>`.
 - Project = `docs/project/`, beside what it describes, committed main published to `~/.instrukt/docs/project/<slug>/...`, rendered into root `AGENTS.md`; retrieval reads published copy.
 - position's `index.yaml` = rendering selection.
 - identity = one qualified identity per snippet, same everywhere; reachable from anywhere by project or identity.

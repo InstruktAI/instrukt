@@ -99,9 +99,16 @@ The default is **skip unless justified**, not "produce when applicable."
   those agents need to know exists before a task names it — never by ADRs,
   feature specs, subsystem designs, or a catalog of every snippet in a position
   (all of which `instrukt docs index` already discovers on demand). Each ambient
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
   character is paid by every session that loads its position — for
   `docs/general/`, every session on every computer that adopts it; for a domain,
   every session that loads that domain; for `docs/project/`, every session
+<!-- change:system-bootstrap-and-on-demand-general -->
+  character is paid by every session that loads its position — for
+  `docs/system/`, every session on every computer that adopts it; for a domain
+  (including `docs/domain/general/`), every session that loads that domain; for
+  `docs/project/`, every session
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   landing in that repository — and dilutes the attention every other rule
   receives.
 - **Genericity.** Asserting things true of every repository in the same
