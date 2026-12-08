@@ -253,6 +253,15 @@ index or schema file, and never a finding of validation.
     names only `general`, a domain snippet only its own domain and `general`,
     a project snippet its own project, `general` and any domain
     (`general/policy/referencing-doc-snippets`).
+
+<!-- planned:restore-snippet-visibility-gating -->
+  - `visibility` is `local`, `internal` (default), or `public`, ordered
+    `local` < `internal` < `public` (`general/spec/snippet-authoring-schema`).
+    Every `Required reads` entry (directly or through a bare-domain read's
+    `expanded` closure) must have `target.visibility >= source.visibility`;
+    `public` snippets require only `public` snippets, and `internal` snippets
+    never require `local` snippets.
+<!-- /planned:restore-snippet-visibility-gating -->
   - A companion shares its parent's identity and never appears in a listing.
   - `delivered_by` is the only pending frontmatter field; pending material for
     a live snippet lives only in companions and planned blocks.
@@ -357,6 +366,30 @@ documents or an admitted baseline; they add neither a layer nor selection.
 Missing generic keys are findings from the same pass. These checks precede
 section removal or reference rewriting. Render, check, validate and pre-merge
 checks consume the same verdict.
+
+<!-- planned:restore-snippet-visibility-gating -->
+Standalone skill admission excludes `visibility: local` sources by construction
+across `expanded`, `listed`, and `activation_trigger` selection (leaving
+computer-target selection in `index.yaml` valid for `AGENTS.md`). Any
+`internal` or `public` snippet whose `Required reads` reach a `local` snippet
+fails visibility closure (`reference-visibility-invalid`), and any `See Also`
+or inline reference to an excluded `local` snippet fails standalone reference
+admission.
+
+### Caller-scoped retrieval access
+
+`docs::index`, `docs::get`, and `docs::get_domain` accept a typed `ReadAccess`
+boundary (`Full`, `Company(own_company)`, or `PublicOnly`) supplied by the CLI
+from the caller's recorded session assignment
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`), never
+from a caller-supplied CLI flag. `Full` admits all three levels across all
+positions; `Company(own_company)` admits `local`, `internal`, and `public` for
+the caller's own company repository (`company-<key>`), `internal` and `public`
+for global/domain positions, and `public` only for other projects; `PublicOnly`
+admits `public` only across every position. Non-admitted snippets are omitted
+from listings, domain reads, and closures without disclosing their existence or
+foreign checkout paths (`project/instrukt/spec/feature/docs/progressive-retrieval`).
+<!-- /planned:restore-snippet-visibility-gating -->
 
 Docs supplies current bodies and section/reference spans to publication, which
 provides destinations for transforming structured slots. Free prose is preserved;

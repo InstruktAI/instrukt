@@ -1,6 +1,6 @@
 ---
-source_sha256: 81b771284ef22c300ba7d819361c36b8d08037295b2c9ed60e03234915f86ff0
-model: gpt-6.2-sol
+source_sha256: 614846835a6bb2822c7ddab43be3b6239dfb6152cc1069f07d2b06829407a2e2
+model: gemini-4-neon
 ---
 - Required reads = [general/policy/adr-discipline](../policy/adr-discipline.md).
 - ADR = atomic discoverable frozen decision timeline report: one non-trivial contestable decision, context/forces at time, choice, consequences; no reasoning logs in primary artifacts.
@@ -10,7 +10,7 @@ model: gpt-6.2-sol
 ## Steps
 1. MUST list `docs/project/adr/`, highest `NNNN-` -> `NNNN+1` zero-padded 4 digits.
 2. MUST choose short action-oriented decision kebab-case title.
-3. MUST create `docs/project/adr/NNNN-kebab-case-title.md` with only frontmatter `visibility: public`, `number: NNNN`, `date: YYYY-MM-DD`, `description: <one-line summary of the decision>`; NEVER author `id`, `type`, `domain`, `scope` (path-derived).
+3. MUST create `docs/project/adr/NNNN-kebab-case-title.md` with only frontmatter `visibility: internal`, `number: NNNN`, `date: YYYY-MM-DD`, `description: <one-line summary of the decision>`; NEVER author `id`, `type`, `domain`, `scope` (path-derived).
 4. MUST write H2 in order: `## Context` brief factual situation/goal/constraints/forces not conversation history; `## Decision` active voice choice, one paragraph or tight list, reflected in justified artifact; `## Consequences` positive/negative, easier/harder/precluded/invariants; PREFER `## Alternatives Considered` honest paths and reasons rejected, never retroactive justification; omit fresh `## Status` (absence live accepted).
 5. MUST sanity-check decision reevaluable, negative consequences included, filename/path-derived id and `number` match, correct date ISO-8601; if project domain specs follow `sdlc/spec/domain-spec`, same commit list ADR in governing context domain spec | context map if cross-cutting.
 6. MUST reversal/narrowing = new ADR; NEVER delete prior ADR or change its body; only set older `## Status` to `Superseded by ADR-NNNN` | `Superseded in part by ADR-NNNN` (one clause naming part) | `Deprecated`; relationship reasoning in new ADR backward reference.

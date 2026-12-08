@@ -1,6 +1,6 @@
 ---
-source_sha256: 942ff85fac98bbafd47705578608944b0562164e26a5fa4f9184732defa2ff3d
-model: gpt-6.2-astra
+source_sha256: 763c456d5c1a31c757c0ecde3f7fb2d109fc9c0468e177606b8854d2daf81585
+model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
 ## Positions and identity
@@ -28,7 +28,7 @@ model: gpt-6.2-astra
 ## Frontmatter
 - task MAY carry agent/model dispatch preference.
 - `description` = short purpose summary, only universally required authored field.
-- `visibility` = public | internal (default), index metadata only, no behavior/classification/filter, every reader reads full.
+- `visibility` = optional audience gate: `local` < `internal` (default) < `public`, enforced by construction across publication and retrieval (`general/policy/artifact-scope`): `local` computer agents only (home, global files, committed `AGENTS.md`, NEVER standalone skills via `instrukt docs skills` or sessions outside owning computer/company); `internal` company members/admins on computer and standalone skills; `public` outsiders too (only level outsider-facing sessions read); mechanical visibility closure: `Required reads` (direct or bare-domain `expanded` closure) MUST satisfy `target.visibility >= source.visibility` (`public` requires only `public`, `internal` never requires `local`); validation and standalone skill admission reject violations.
 - `eval` = optional bool; `true` evaluated doctrine; eval fingerprint every stamp covers raw committed published `docs/general/` and `docs/domain/*/` with `eval: true`, always-on global doctrine and its compressed units.
 - `activation_trigger` = procedure-only nonempty activation description; list id/description/trigger with `instrukt docs get <id> --closure` on line or heading: general section all global files, domain `instrukt docs get --domain <x>`, project root `AGENTS.md`; eligibility per `general/procedure/index-curation`; reject non-procedure.
 - `subscriptions` = procedure-only nonempty event type patterns activating via runner's frontmatter resolution; exact name | whole-segment prefix followed by `.*` | `*`; reject others; never both subscriptions and activation_trigger -- startup responsibility; supporting knowledge neither; subscribed never listed triggered; reject non-procedure/both.

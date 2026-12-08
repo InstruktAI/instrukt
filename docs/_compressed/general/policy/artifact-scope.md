@@ -1,13 +1,26 @@
 ---
-source_sha256: 955bfe4c3617ff8cfd0fe5b9442c42a59f8954ed88156a6f4ce36a050277e9b7
-model: gpt-6.2-sol
+source_sha256: bda7bbdfc85e7eb17986e259ecc20741db7be28053af390660fe70ff1bcdbb09
+model: gemini-4-neon
 ---
 - MUST determine scope before creating any doc snippet; exactly one position.
 - General = `docs/general/`, every agent on every adopting computer in every project needs it.
 - Domain = `docs/domain/<x>/`, one body of knowledge with one authoritative publisher, read on domain entry.
 - Project = `docs/project/`, project-specific knowledge; committed main published to and served from `~/.instrukt/docs/project/<slug>/...`.
-- position = serving location and identity prefix (`project/<slug>/` | `general/` | domain name); project identity reachable anywhere.
-- NEVER let position or `visibility` decide readership; every reader reads every snippet.
+- position = serving location and identity prefix (`project/<slug>/` | `general/` | domain name); project identity reachable anywhere; position never decides readership.
+- `visibility` = audience gate (`general/spec/snippet-authoring-schema`), ordered `local` < `internal` (default) < `public`, enforced by construction across publication targets and retrieval, NEVER by asking an agent to hide text -- keeps identity stable while preventing leaks:
+  - `local` = computer agents only (host/company computer), never published in standalone skills.
+  - `internal` (default) = company members & admins, both on computer and in published standalone skills.
+  - `public` = outsiders too (e.g. help desk visitors); only level an outsider-facing session reads.
+- MUST classify `visibility` by semantic judgment (author + reviewer, NEVER a type validator, `general/principle/intelligence-boundaries`):
+  1. voice decides `public` (written to be read by an outsider, not taxonomy type).
+  2. source test: already externally published (e.g. public website) -> `public` once rewritten as clean reference prose for outsiders; privately/internally arrived -> `internal` | `local`.
+  3. NEVER `public`: people directories/private contacts, internal pricing/margins, customer data, internal tooling/host operations, escalation paths, governance rules, draft/unannounced plans, secrets.
+  4. mixed snippets -> split; until split, stricter level governs whole snippet.
+  5. `local` vs `internal`: `local` when dependent on host/company computer resources (host virtualization, local paths, operator-only runbooks) or not meant for members' own AI clients; `internal` default for members and published skills.
+  6. ambiguous -> choose more private level.
+  7. visibility closure (mechanical): `public` requires only `public`; `internal` never requires `local`.
+  8. no staleness rule: visibility governs audience, never freshness.
+- classification authority = authors set `visibility` directly, independent review confirms (`general/policy/commits`); raising to `public` needs no separate human approval once company's public line is established; human involved only to establish company's public line once and for first outward commitment to a channel.
 - MUST determine scope in order, NEVER infer or assume:
 1. Project-specific code/architecture/configuration/knowledge -> Project.
 2. Every agent in any project needs unchanged -> General.

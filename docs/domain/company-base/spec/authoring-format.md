@@ -88,3 +88,42 @@ including every transitive prerequisite; never reference external documentation
 sets or other companies. Use a canonical id for a prose citation,
 `## Required reads` for an actual prerequisite, and `## See Also` for mere
 related reading.
+
+<!-- planned:restore-snippet-visibility-gating -->
+### Visibility
+
+Every document carries an optional `visibility` frontmatter field naming the
+audience allowed to read it, ordered from narrowest to widest:
+
+| Value | Audience |
+| --- | --- |
+| `local` | Agents running on the company computer only; excluded from the published company skill |
+| `internal` (default) | Company members and administrators, both on the company computer and in the published company skill |
+| `public` | Outsiders too (such as help desk visitors); the only level an outsider-facing session reads |
+
+Visibility is enforced by construction, never by asking an agent to hide text:
+
+- **Visibility closure.** A document may require (`## Required reads`) only
+  documents at its own visibility level or a more public one. A `public`
+  document may require only `public` documents; an `internal` document may not
+  require a `local` document.
+- **Voice decides `public`.** A document is `public` when it is written to be
+  read by an outsider, not because of its document type.
+- **Source test.** What is already published externally (such as on the company
+  website) is `public` when rewritten as clean reference prose for outsiders;
+  what arrived privately or internally stays `internal` or `local`.
+- **Never `public`.** People directories and private contact details, internal
+  pricing or margins, customer data, internal tooling and host details,
+  escalation paths, governance rules, draft or unannounced plans, and secrets
+  are never `public`.
+- **Mixed documents split.** When a document mixes public and internal
+  material, split it into separate documents; until split, the stricter
+  visibility level applies to the whole document.
+- **`local` vs `internal`.** Use `local` for material that depends on resources
+  present only on the company computer or operational details not meant for
+  members' own AI clients; use `internal` (the default) for everything company
+  members and their published company skill should read.
+- **Default private when unsure.** When a document's classification is unclear,
+  choose the more private level.
+- **No staleness rule.** Visibility classifies audience, not freshness.
+<!-- /planned:restore-snippet-visibility-gating -->
