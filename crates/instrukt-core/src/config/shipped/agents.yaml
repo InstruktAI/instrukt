@@ -17,14 +17,14 @@ roles:
   diagnosis-driver: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
   task-preparer: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
   task-runner: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
-  integrator: {github_app: project, class: standing, can: [read, record, orchestrate, integrate], order: [claude, antigravity, codex], tier: strong}
-  sdlc-coordinator: {github_app: project, class: standing, can: [read, record, orchestrate, report], order: [antigravity, claude], tier: strong}
+  integrator: {github_app: project, class: standing, can: [read, record, orchestrate, integrate, alert], order: [claude, antigravity, codex], tier: strong}
+  sdlc-coordinator: {github_app: project, class: standing, can: [read, record, orchestrate, report, alert], order: [antigravity, claude], tier: strong}
   bug-hunter: {github_app: project, class: standing, can: [read, record], order: [claude, antigravity, codex], tier: strong}
   upstream-watcher: {github_app: project, class: standing, can: [read, record], order: [claude, antigravity, codex], tier: strong}
   event-handler: {github_app: project, class: standing, can: [all], order: [claude, antigravity, codex], tier: strong}
   company-agent: {github_app: project, class: standing, can: [read, tools, report], order: [claude, antigravity, codex], tier: strong}
   technical-coordinator: {github_app: project, class: standing, can: [read, worker, record, report, tools], order: [antigravity, claude], tier: strong}
-  installation-inspector: {github_app: project, class: standing, can: [read, configure, report], order: [claude, antigravity, codex], tier: strong}
+  installation-inspector: {github_app: project, class: standing, can: [read, configure, report, alert], order: [claude, antigravity, codex], tier: strong}
   prd-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [antigravity, claude, codex], tier: strong}
   architecture-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [antigravity, claude, codex], tier: strong}
   plan-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [claude, antigravity, codex], tier: strong}
@@ -80,6 +80,8 @@ bundles:
   tools:
     - {action: mcp-access, scope: own}
     - {action: company-reply, scope: own}
+  alert:
+    - {action: operator-alert, scope: own}
   all:
     - {action: docs-read, scope: any}
     - {action: docs-write, scope: any}
@@ -115,6 +117,7 @@ bundles:
     - {action: mcp-access, scope: any}
     - {action: company-reply, scope: any}
     - {action: attention-raise, scope: any}
+    - {action: operator-alert, scope: any}
     - {action: safety-check, scope: any}
 profiles:
   codex:

@@ -34,6 +34,7 @@ mod _merge;
 mod _migrate;
 mod _module;
 mod _nats;
+mod _notify;
 mod _regenerable;
 mod _render;
 mod _review;
@@ -75,7 +76,7 @@ pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
-pub use _effective::{BoardRef, Configuration, Notify, OfflineDefaults, Tier, WatchedRef};
+pub use _effective::{BoardRef, Configuration, OfflineDefaults, Tier, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _generation::{
@@ -112,6 +113,7 @@ pub use _nats::{
     NATS_KEY, NATS_LOOPBACK_PREFIX, NatsClusterEndpoint, NatsDeclaration, NatsSettings,
     NatsTransport, nats_loopback_port, parse_nats_cluster_url,
 };
+pub use _notify::{ConnectorNotify, Notify};
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
 pub use _review::{
