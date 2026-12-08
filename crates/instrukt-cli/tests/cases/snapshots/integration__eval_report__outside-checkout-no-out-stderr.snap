@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-report.rs
+expression: normalize(stderr.trim())
+---
+instrukt: clock overridden to <time>
+instrukt: outside a project checkout, `instrukt eval report` requires `--out <path>`
