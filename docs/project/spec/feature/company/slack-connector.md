@@ -51,7 +51,11 @@ Each company's workspace has its own Slack app, created from this manifest and
 installed to the workspace. Its name is `agent`: Slack shows that name as the
 sender of every answer and in front of the status line.
 
+<!-- planned-change:restore-company-analysis -->
 `crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading member voice attachments.
+<!-- change:restore-company-analysis -->
+`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading the files members send.
+<!-- /planned-change:restore-company-analysis -->
 
 The app token is generated in the app's settings as an app-level token with
 the scope `connections:write`. The bot token is issued when the app is
