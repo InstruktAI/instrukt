@@ -51,6 +51,7 @@ The source names and canonical envelopes follow the runner domain's explicit nam
 map. Their canonical envelopes carry a stable occurrence ID, project
 origin and typed subject; external source payloads remain open domain facts.
 
+<!-- planned-change:route-automation-anomalies-to-standing-owners -->
 | Origin | Source | Runner-facing meaning |
 | --- | --- | --- |
 | Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
@@ -58,6 +59,15 @@ origin and typed subject; external source payloads remain open domain facts.
 | Repositories | `git ls-remote` for configured watched upstream refs on each tick | A changed upstream produces `runner.upstream_changed`. |
 | Candidate CI | Conditional requests for the active integrate candidate's CI status per SHA, respecting the source poll interval | A completed result produces `runner.ci_completed` and wakes the integrator. When nothing has reported for the candidate and the canonical head carries no status and no check run, the result is `no_ci`. |
 | Dependency-update CI | Remote branch heads whose names start with a configured project dependency-update prefix, using the same conditional CI requests | Each failed check run produces `runner.dependency_failing` with its exact branch, head, run identity, name and conclusion. It reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
+<!-- change:route-automation-anomalies-to-standing-owners -->
+| Origin | Source | Runner-facing meaning |
+| --- | --- | --- |
+| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; persistent sync refusals, remote defects, and post-merge or maintenance obstructions become maintenance-attention events (`project/instrukt/spec/feature/runner/maintenance-attention`), with no main-ahead event. |
+| Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
+| Repositories | `git ls-remote` for configured watched upstream refs on each tick | A changed upstream produces `runner.upstream_changed`. |
+| Candidate CI | Conditional requests for the active integrate candidate's CI status per SHA, respecting the source poll interval | A completed result produces `runner.ci_completed` and wakes the integrator. When nothing has reported for the candidate and the canonical head carries no status and no check run, the result is `no_ci`. |
+| Dependency-update CI | Remote branch heads whose names start with a configured project dependency-update prefix, using the same conditional CI requests | Each failed check run produces `runner.dependency_failing` with its exact branch, head, run identity, name and conclusion. It reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
+<!-- /planned-change:route-automation-anomalies-to-standing-owners -->
 | Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, respecting the source poll interval | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
 
 The active candidate SHA is the fetched `origin/integrate` head not yet
