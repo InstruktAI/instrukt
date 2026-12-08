@@ -33,6 +33,7 @@ pub(super) struct Canned {
     pub(super) method: String,
     pub(super) path_suffix: String,
     pub(super) response: CannedResponse,
+    pub(super) apply_first: bool,
 }
 
 pub(super) struct PausedRequest {

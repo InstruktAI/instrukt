@@ -374,7 +374,7 @@ fn readiness_error(error: super::GitHubError) -> AppError {
         super::GitHubError::App(error) => error,
         super::GitHubError::OperationApp(error) => error.into(),
         super::GitHubError::RateLimited { until } => AppError::RateLimited { until },
-        super::GitHubError::Unreachable(_) => AppError::Unreachable,
+        error if error.is_transport() => AppError::Unreachable,
         error => setup(&error.to_string()),
     }
 }
