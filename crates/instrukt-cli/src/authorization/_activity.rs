@@ -30,9 +30,13 @@ pub(super) fn is_excluded_path(path: &[&str], install_check: bool) -> bool {
             | ["ticks", "status"]
             | ["config", "validate"]
             | ["fleet", "members" | "check-removal"]
-            | ["docs", "validate" | "schema" | "units" | "budget"]
+            | [
+                "docs",
+                "validate" | "schema" | "units" | "budget" | "render"
+            ]
             | ["company", "list"]
             | ["history", "search" | "show" | "maintain"]
+            | ["is-safe"]
             | ["dev-seed"]
             | ["run"]
             | ["tick"]
@@ -61,7 +65,6 @@ pub(super) fn governed_action_for_path(
         ["docs", "index"] => DocsIndex,
         ["docs", "get"] => DocsGet,
         ["docs", "fold"] => DocsFold,
-        ["docs", "render"] => DocsRender,
         ["docs", "skills"] => DocsSkills,
         ["workspace", "list"] => WorkspaceList,
         ["workspace", "show"] => WorkspaceShow,
@@ -141,7 +144,6 @@ pub(super) fn governed_action_for_path(
         ["mcp", "discover"] => McpDiscover,
         ["mcp", "check-ingress"] => McpCheckIngress,
         ["mcp", "sign-out"] => McpSignOut,
-        ["is-safe"] => IsSafe,
         ["backup", "list"] => BackupList,
         ["backup", "run"] => BackupRun,
         ["backup", "restore"] => BackupRestore,

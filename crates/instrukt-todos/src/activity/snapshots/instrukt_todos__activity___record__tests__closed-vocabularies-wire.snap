@@ -8,7 +8,7 @@ expression: "serde_json::json!({\n    \"actions\": actions, \"outcomes\":\n    [
     "repo.commit",
     "todo.artifacts.write",
     "eval.query",
-    "is-safe"
+    "sync"
   ],
   "outcomes": [
     "completed",
