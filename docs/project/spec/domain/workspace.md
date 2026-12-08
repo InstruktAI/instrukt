@@ -204,6 +204,12 @@ Configuration supplies project identity and admitted caller/scope facts.
 Runner consumes the storage-root and mutation-lock contracts for backup and
 live-home restore. Workspace defines neither archive nor restore policy.
 
+Work is a customer of workspace's typed listing: its `workspaces` lens reads
+each living workspace's recorded extractions and storage location through the
+published `list` and `show` operations, never `.meta.yaml`
+(`project/instrukt/spec/feature/work/eval-query`). Workspace publishes those
+facts read-only and decides nothing about what the lens reports.
+
 ## Known caveats
 
 The lock serializes CLI envelope changes, not native edits. Renames supply

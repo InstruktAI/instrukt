@@ -724,6 +724,7 @@ impl Session<'_> {
             }
             TodoCommand::Deliver(args) => {
                 let outcome = work.deliver(project, &args.slug, &args.commit)?;
+                ctx.activity_ref = Some(args.commit.as_str().to_owned());
                 ctx.out.line(&format!(
                     "delivered {} in {}",
                     outcome.value.slug, args.commit
@@ -793,6 +794,8 @@ impl Session<'_> {
                             brief: &message,
                         },
                     )?;
+                    ctx.activity_ref =
+                        Some(format!("{}:{}", args.role, reserved.assignment.attempt));
                     let mut reply = serde_json::to_value(&reserved)?;
                     if let Some(reply) = reply.as_object_mut() {
                         reply.insert("dispatch_instruction".into(), dispatch.into());
@@ -861,6 +864,7 @@ impl Session<'_> {
         }
         let outcome = self.work.create(self.project, request)?;
         let record = &outcome.value;
+        ctx.activity_ref = Some(record.id.to_string());
         ctx.out.line(&format!(
             "created {} ({}{}) with identity {}",
             record.slug,
@@ -929,6 +933,7 @@ impl Session<'_> {
             let outcome =
                 self.work
                     .stamp_from_github_comment(self.project, &args.slug, &gh_request)?;
+            ctx.activity_ref = Some(format!("stamp:{}:{}", args.slug, outcome.value.sequence));
             ctx.out.line(&format!(
                 "stamped {}: {}",
                 args.slug,
@@ -950,6 +955,7 @@ impl Session<'_> {
                 presence: None,
             },
         )?;
+        ctx.activity_ref = Some(format!("stamp:{}:{}", args.slug, outcome.value.sequence));
         ctx.out.line(&format!(
             "stamped {}: {}",
             args.slug,
@@ -983,6 +989,7 @@ impl Session<'_> {
                 content,
             } => {
                 let outcome = work.write_artifact(project, &slug, &name, &content)?;
+                ctx.activity_ref = Some(format!("{name}@{}", outcome.value.digest));
                 ctx.out
                     .line(&format!("wrote {name} of {slug}: {}", outcome.value.digest))?;
                 return reflection(ctx, &outcome);

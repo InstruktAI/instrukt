@@ -2,13 +2,14 @@
 source: crates/instrukt-cli/tests/cases/harness.rs
 expression: help
 ---
-Evaluation reports from the work record
+Evaluation reports and read-only queries over recorded evidence
 
 Usage: instrukt eval <COMMAND>
 
 Commands:
-  report  Write an HTML report of delivery outcomes from the work record, by project and evaluation
-          window, with the model a separate dimension
+  report  Write an HTML report of delivery outcomes and behavior measures, by project or company and
+          evaluation window, with the model a separate dimension
+  query   Query recorded evaluation evidence through a named read-only lens
   help    Print this message or the help of the given subcommand(s)
 
 Options:

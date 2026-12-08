@@ -402,7 +402,7 @@ fn quiet(db: &Connection, id: &str, thread: &Thread, now: Timestamp) -> Result<b
         )?)
 }
 
-fn execution(
+pub(crate) fn execution(
     db: &Connection,
     id: &str,
     deadline: Instant,

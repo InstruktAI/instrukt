@@ -42,6 +42,8 @@ mod docs_repositories;
 mod domain_plugin;
 #[path = "cases/editor-schemas.rs"]
 mod editor_schemas;
+#[path = "cases/eval-query.rs"]
+mod eval_query;
 #[path = "cases/eval-report.rs"]
 mod eval_report;
 #[path = "cases/event-activation.rs"]
@@ -60,6 +62,8 @@ mod github_apps;
 mod github_record;
 #[path = "cases/github-webhook-normalization.rs"]
 mod github_webhook_normalization;
+#[path = "cases/governed-activity.rs"]
+mod governed_activity;
 #[path = "cases/graph-engine.rs"]
 mod graph_engine;
 #[path = "cases/graph-generation.rs"]
@@ -128,6 +132,8 @@ mod review_conversation;
 mod roles_and_capabilities;
 #[path = "cases/runner-readiness.rs"]
 mod runner_readiness;
+#[path = "cases/runtime-activity.rs"]
+mod runtime_activity;
 #[path = "cases/screening.rs"]
 mod screening;
 #[path = "cases/self-update.rs"]

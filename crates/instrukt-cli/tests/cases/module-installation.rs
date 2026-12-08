@@ -4073,3 +4073,55 @@ fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sour
         .collect();
     assert!(!resources.contains(&ResourceKind::Receiver));
 }
+
+#[test]
+fn upgrade_boundary_includes_activity_store_via_module_stores() {
+    let env = TestEnv::new();
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+
+    // Seed state/activity.db at a newer schema version than this build knows.
+    let activity_db = env.instrukt_home().join("state/activity.db");
+    {
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&activity_db).unwrap();
+        conn.pragma_update(None, "user_version", 99_u32).unwrap();
+    }
+
+    // `install --check` surfaces the newer activity store as a finding.
+    let checked = env
+        .run(env.home(), ["install", "--check", "--json"])
+        .failure();
+    let report: serde_json::Value = serde_json::from_slice(&checked.get_output().stdout).unwrap();
+    let activity_db_display = activity_db.display().to_string();
+    let home_display = env.instrukt_home().display().to_string();
+    let findings: Vec<String> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .unwrap()
+                .replace(&activity_db_display, "[ACTIVITY_DB]")
+                .replace(&home_display, "[INSTRUKT_HOME]")
+        })
+        .collect();
+    insta::assert_json_snapshot!("activity-store-newer-install-check-findings", findings);
+
+    // Replace with a current v1 activity store and confirm both `--check` and `install` succeed.
+    std::fs::remove_file(&activity_db).unwrap();
+    {
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&activity_db).unwrap();
+        conn.pragma_update(None, "user_version", 1_u32).unwrap();
+    }
+    let ok = json(&env, &["install", "--check", "--json"]);
+    assert_eq!(ok["findings"], serde_json::json!([]), "{ok}");
+    let installed = json(&env, &["install", "--json"]);
+    assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
+}

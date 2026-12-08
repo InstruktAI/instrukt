@@ -5,6 +5,7 @@ mod _error;
 mod _lifecycle;
 mod _registry;
 mod _types;
+pub mod behavioral;
 pub mod cold_text;
 pub mod purge;
 

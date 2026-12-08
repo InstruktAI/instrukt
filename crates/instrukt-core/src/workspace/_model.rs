@@ -388,4 +388,7 @@ impl Metadata {
     pub fn repos(&self) -> &[Repository] {
         &self.repos
     }
+    pub fn promoted(&self) -> &[SnippetId] {
+        &self.promoted
+    }
 }

@@ -446,6 +446,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             env: Env::default(),
             runtimes,
             clock,
+            session_attribution: None,
         })
         .unwrap();
 

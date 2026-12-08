@@ -16,6 +16,7 @@ use instrukt_core::publication::{
     EvalFingerprint, PublicationError, PublicationStateError, PublishedRecord,
 };
 
+use crate::activity::{ActivitySnapshot, ActivityStore};
 use crate::work::{TodoRecord, Work};
 
 /// Why a project's record, or part of it, could not be read through work's
@@ -59,6 +60,10 @@ pub enum Limitation {
     /// `count` published commits recorded an eval fingerprint without its
     /// time.
     UntimedFingerprints { count: usize },
+    /// The local activity store `state/activity.db` cannot be read.
+    ActivityUnreadable { error: String },
+    /// This computer's selected runtime provides no runtime-activity capture.
+    RuntimeActivityUnavailable,
     /// The request asked for a format this computer does not know.
     UnknownRequestFormat,
 }
@@ -82,6 +87,8 @@ impl Limitation {
             Self::PublicationUnreadable { .. } => "publication_unreadable",
             Self::FingerprintsUnreadable { .. } => "fingerprints_unreadable",
             Self::UntimedFingerprints { .. } => "untimed_fingerprints",
+            Self::ActivityUnreadable { .. } => "activity_unreadable",
+            Self::RuntimeActivityUnavailable => "runtime_activity_unavailable",
             Self::UnknownRequestFormat => "unknown_request_format",
         }
     }
@@ -121,7 +128,12 @@ impl Limitation {
             Self::FingerprintsUnreadable { error } => {
                 format!("The recorded eval fingerprints cannot be read: {error}.")
             }
-            Self::UntimedFingerprints { .. } | Self::UnknownRequestFormat => self.public(),
+            Self::ActivityUnreadable { error } => {
+                format!("The activity store cannot be read: {error}.")
+            }
+            Self::UntimedFingerprints { .. }
+            | Self::RuntimeActivityUnavailable
+            | Self::UnknownRequestFormat => self.public(),
         }
     }
 
@@ -167,6 +179,13 @@ impl Limitation {
                 "This computer's recorded eval fingerprints cannot be read, so it names no commit setting an eval set.{INSPECT}"
             ),
             Self::UntimedFingerprints { count } => untimed(*count),
+            Self::ActivityUnreadable { .. } => format!(
+                "This computer's activity store cannot be read, so its behavior measures are omitted.{INSPECT}"
+            ),
+            Self::RuntimeActivityUnavailable => {
+                "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted."
+                    .into()
+            }
             Self::UnknownRequestFormat => {
                 "The request asked for a format this computer does not know.".into()
             }
@@ -238,6 +257,11 @@ pub struct Reading {
     pub published: Result<(), PublicationStateError>,
     /// The fingerprint each published commit was recorded with.
     pub fingerprints: Result<Vec<EvalFingerprint>, PublicationError>,
+    /// Lock-free snapshot of `state/activity.db`.
+    pub activity: Result<ActivitySnapshot, String>,
+    /// Whether runtime activity is available on this computer's selected runtime
+    /// (or already captured locally).
+    pub runtime_activity_supported: bool,
 }
 
 /// Reads this computer's part of a report: `current`, when given, is the
@@ -263,10 +287,19 @@ pub fn read(home: &Home, work: &Work, current: Option<(ProjectSlug, PathBuf)>) -
             })
         })
         .collect();
+    let activity = ActivityStore::read_all(home).map_err(|err| err.to_string());
+    let runtime_activity_supported = match &activity {
+        Ok(snap) => {
+            super::_query::runtime_activity_supported(home, work.env(), work.runtimes(), snap)
+        }
+        Err(_) => false,
+    };
     Reading {
         projects,
         published,
         fingerprints: EvalFingerprint::recorded(home),
+        activity,
+        runtime_activity_supported,
     }
 }
 
@@ -379,6 +412,10 @@ mod tests {
                 error: error.into(),
             },
             Limitation::UntimedFingerprints { count: 2 },
+            Limitation::ActivityUnreadable {
+                error: error.into(),
+            },
+            Limitation::RuntimeActivityUnavailable,
             Limitation::UnknownRequestFormat,
         ]);
         causes
