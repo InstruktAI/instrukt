@@ -1,6 +1,6 @@
 ---
 description: 'What execution discovers returns to people through the agent that originated the work: execution resolves operations and returns intent with a recommendation, the origin advises in its person''s register, only the shared surface crosses between origins, and one authorized settlement applies at once with a closure notice and no residue.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Origin Routing — Principle

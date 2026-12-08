@@ -226,6 +226,15 @@ pub fn run(args: WorkspaceArgs, scope: &Scope, ctx: &mut Ctx) -> anyhow::Result<
     };
     let mutation = store.mutate(&slug, change, ctx.clock.now())?;
     tracing::info!(event = "workspace_mutated", %slug, %scope);
+    if matches!(
+        mutation.transition,
+        Transition::Created(_)
+            | Transition::Joined(_)
+            | Transition::Updated(_)
+            | Transition::Restored(_)
+    ) {
+        ctx.activity_ref = Some(format!("{scope}/{slug}"));
+    }
     let clean = match &mutation.transition {
         Transition::Created(inspection) => {
             ctx.out.line("created")?;

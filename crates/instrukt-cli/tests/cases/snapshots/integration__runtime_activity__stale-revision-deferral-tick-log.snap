@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/runtime-activity.rs
+expression: redacted_log
+---
+level=INFO logger=instrukt_runner::runner msg="" acts=1 event=runtime_activity_captured sessions=1
+level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: ExtractionPending }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"s1\") })"
+level=INFO logger=instrukt_runner::thread_retention msg="" counts="Some((0, true, 0, 0))" event=thread_retention_cleanup

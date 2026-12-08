@@ -1,6 +1,6 @@
 ---
 description: 'Make structural software context explicit so humans and AI reason from shared truth instead of implicit assumptions.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Externalized Structural Context — Principle

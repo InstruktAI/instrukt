@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Drift analysis phase. Classify each pending prepare-artifact drift across every applicable drift class as cosmetic or substantive and stamp the verdict so the lifecycle can continue or re-derive the affected layer.'
-visibility: 'public'
+visibility: internal
 role: drift-analyzer
 parameters:
   - name: slug

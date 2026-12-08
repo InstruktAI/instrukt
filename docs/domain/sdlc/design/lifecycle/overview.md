@@ -1,6 +1,6 @@
 ---
 description: 'Top-level software development lifecycle design: shared artifact authority, role lenses, rigor model, and phase boundaries.'
-visibility: 'public'
+visibility: internal
 ---
 
 # SDLC Overview — Design

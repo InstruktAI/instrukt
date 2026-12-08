@@ -18,11 +18,19 @@ use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::history as fleet;
 use crate::fixtures::runtime;
+use crate::fixtures::t3::FakeT3;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow;
 use std::path::{Path, PathBuf};
 
-use instrukt_core::config::PROJECT_SCHEMA_VERSION;
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+use instrukt_core::home::Home;
+use instrukt_core::ids::ProjectSlug;
+use instrukt_core::publication::EvalFingerprint;
+use instrukt_todos::activity::{
+    ActionOutcome, ActivityStore, EntryScope, GovernedAction, GovernedActionRow, OutcomeCode,
+    SessionAttributionRow,
+};
 use support::{Project, redact, stdout};
 
 /// The review policy the flows project publishes into the eval set.
@@ -455,4 +463,253 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
     )));
     insta::assert_snapshot!("fleet-printed", printed);
     insta::assert_snapshot!("fleet-report", page);
+}
+
+// spec: project/instrukt/spec/feature/work/eval-report UC-ER3
+#[test]
+fn a_report_shows_behavior_measures_beside_delivery_outcomes_across_windows_and_outside_checkout() {
+    let mut env = common::TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2030-01-05T08:00:00Z");
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  notify: 'off'\n"
+        ),
+    )
+    .unwrap();
+
+    let flavor = workflow::Flavor::publish(&env);
+    env.set_env("INSTRUKT_NOW", "2030-01-05T09:00:00Z");
+    flavor.repo.write(
+        "docs/domain/crew/policy/review.md",
+        &review_policy("Review every change against its requirements."),
+    );
+    flavor.republish(&env, "publish eval set 1");
+
+    let demo = env.git_repo("demo");
+    demo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\nworkflow:\n  domain: crew\n"
+        ),
+    )
+    .write("README.md", "# demo\n");
+    demo.commit("init demo");
+    env.set_env("INSTRUKT_NOW", "2030-01-05T09:30:00Z");
+    documented::sync(&env, &demo);
+
+    let t3 = FakeT3::create(&env);
+    t3.migrate_projection();
+    common::t3_readiness::update(&env, |snapshot| {
+        snapshot["environment"] = serde_json::json!({
+            "environmentId": "eval-report-uc-er3",
+            "serverVersion": include_str!("../../../instrukt-runtime-t3/t3.version").trim(),
+            "orchestrationProtocolVersion": 2,
+            "platform": {"os": "darwin", "arch": "arm64"},
+        });
+    });
+
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let fp1 = EvalFingerprint::current(&home)
+        .unwrap()
+        .expect("fp1")
+        .fingerprint;
+
+    // Window 1 (fp1, anthropic/claude-opus):
+    // - Session t1 runs governed docs.get BEFORE a FakeT3 command_execution,
+    //   and also has one refused governed action (refusal rate = 50.0%).
+    // - Session t2 runs a FakeT3 web_search with ZERO governed actions
+    //   (ungoverned-first share = 1 / 2 = 50.0%).
+    let t1 = t3.developer_starts_in(demo.path());
+    let t2 = t3.developer_starts_in(demo.path());
+    let sid1 = format!("t3:{t1}");
+    let sid2 = format!("t3:{t2}");
+    for sid in [&sid1, &sid2] {
+        ActivityStore::record_attribution(
+            &home,
+            &SessionAttributionRow {
+                session_id: sid.clone(),
+                attributed_at: "2030-01-06T08:59:00Z".parse().unwrap(),
+                role: "builder".into(),
+                provider: Some("anthropic".into()),
+                model: Some("claude-opus".into()),
+                model_version: None,
+                scope: EntryScope::Project(ProjectSlug::parse("demo").unwrap()),
+                eval_fingerprint: Some(fp1.clone()),
+            },
+        )
+        .unwrap();
+    }
+    env.set_env("INSTRUKT_NOW", "2030-01-06T09:00:00Z");
+    env.instrukt(demo.path())
+        .env("T3CODE_THREAD_ID", &t1)
+        .args(["docs", "get", "crew/policy/review"])
+        .assert()
+        .success();
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: "2030-01-06T09:01:00Z".parse().unwrap(),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some(sid1.clone()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(ProjectSlug::parse("demo").unwrap()),
+            eval_fingerprint: Some(fp1.clone()),
+            action: GovernedAction::TodoDeliver,
+            subject: Some("demo".into()),
+            outcome: ActionOutcome::Refused,
+            code: Some(OutcomeCode::RoleScopeRefused),
+            result_ref: None,
+        },
+    )
+    .unwrap();
+    t3.add_turn_item(
+        &t1,
+        "item-t1-cmd",
+        1,
+        "completed",
+        "2030-01-06T09:02:00Z",
+        serde_json::json!({
+            "type": "command_execution",
+            "input": "cargo test",
+            "output": "ok",
+            "exitCode": 0
+        }),
+    );
+    t3.add_turn_item(
+        &t2,
+        "item-t2-web",
+        1,
+        "completed",
+        "2030-01-06T09:05:00Z",
+        serde_json::json!({
+            "type": "web_search",
+            "patterns": ["query"],
+            "results": []
+        }),
+    );
+
+    env.set_env("INSTRUKT_NOW", "2030-01-06T09:10:00Z");
+    env.run(env.home(), ["tick", "--activity-capture"])
+        .success();
+
+    // Window 2 (fp2, anthropic/claude-sonnet): stamp-less activity-only window.
+    env.set_env("INSTRUKT_NOW", "2030-01-12T09:00:00Z");
+    flavor.repo.write(
+        "docs/domain/crew/policy/review.md",
+        &review_policy("Review every change against its requirements and its tests."),
+    );
+    flavor.republish(&env, "publish eval set 2");
+    let fp2 = EvalFingerprint::current(&home)
+        .unwrap()
+        .expect("fp2")
+        .fingerprint;
+    assert_ne!(fp1, fp2);
+
+    let t3_s = t3.developer_starts_in(demo.path());
+    let sid3 = format!("t3:{t3_s}");
+    ActivityStore::record_attribution(
+        &home,
+        &SessionAttributionRow {
+            session_id: sid3.clone(),
+            attributed_at: "2030-01-13T08:59:00Z".parse().unwrap(),
+            role: "builder".into(),
+            provider: Some("anthropic".into()),
+            model: Some("claude-sonnet".into()),
+            model_version: None,
+            scope: EntryScope::Project(ProjectSlug::parse("demo").unwrap()),
+            eval_fingerprint: Some(fp2.clone()),
+        },
+    )
+    .unwrap();
+    env.set_env("INSTRUKT_NOW", "2030-01-13T09:00:00Z");
+    env.instrukt(demo.path())
+        .env("T3CODE_THREAD_ID", &t3_s)
+        .args(["docs", "get", "crew/policy/review"])
+        .assert()
+        .success();
+    t3.add_turn_item(
+        &t3_s,
+        "item-t3-file",
+        1,
+        "completed",
+        "2030-01-13T09:01:00Z",
+        serde_json::json!({
+            "type": "file_change",
+            "fileName": "README.md",
+            "diffStr": "+line"
+        }),
+    );
+    env.set_env("INSTRUKT_NOW", "2030-01-13T09:10:00Z");
+    env.run(env.home(), ["tick", "--activity-capture"])
+        .success();
+
+    let base = env.home().parent().unwrap().to_path_buf();
+    let resolved = base.canonicalize().unwrap();
+    let normalize = move |text: &str| {
+        let stripped = text
+            .replace(&resolved.display().to_string(), "[TMP]")
+            .replace(&base.display().to_string(), "[TMP]");
+        redact(&stripped)
+    };
+
+    // Outside a git checkout without `--out` must refuse with a clear error.
+    let no_out = env.run(env.home(), ["eval", "report"]).failure();
+    let stderr = String::from_utf8_lossy(&no_out.get_output().stderr);
+    insta::assert_snapshot!("outside-checkout-no-out-stderr", normalize(stderr.trim()));
+
+    // Outside a git checkout WITH `--out` succeeds and renders both windows.
+    env.set_env("INSTRUKT_NOW", "2030-01-15T09:00:00Z");
+    let html = env.path("outside/report.html");
+    env.run(
+        env.home(),
+        ["eval", "report", "--out", html.to_str().unwrap()],
+    )
+    .success();
+
+    let page = std::fs::read_to_string(&html).unwrap();
+    insta::assert_snapshot!("uc-er3-report", normalize(&page));
+}
+
+#[test]
+fn unsupported_runtime_report_states_limitation_and_renders_dashes_not_zeros() {
+    let mut env = common::TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2030-01-15T09:00:00Z");
+    let home = Home::at_user_home(env.home().to_path_buf());
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+    )
+    .unwrap();
+    ActivityStore::append_governed(
+        &home,
+        &GovernedActionRow {
+            occurred_at: "2030-01-14T10:00:00Z".parse().unwrap(),
+            machine_id: "aaaaaaaaaaaaaaaa".into(),
+            session_id: Some("herdr:s1".into()),
+            role: Some("builder".into()),
+            human_involved: Some(false),
+            scope: EntryScope::Project(ProjectSlug::parse("demo").unwrap()),
+            eval_fingerprint: Some("sha256:fp-herdr".into()),
+            action: GovernedAction::DocsGet,
+            subject: Some("general/principle/grounding".into()),
+            outcome: ActionOutcome::Completed,
+            code: None,
+            result_ref: None,
+        },
+    )
+    .unwrap();
+
+    let html = env.path("outside/unsupported.html");
+    env.run(
+        env.home(),
+        ["eval", "report", "--out", html.to_str().unwrap()],
+    )
+    .success();
+
+    let page = std::fs::read_to_string(&html).unwrap();
+    insta::assert_snapshot!("unsupported-runtime-report", redact(&page));
 }

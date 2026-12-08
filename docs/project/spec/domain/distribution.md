@@ -100,9 +100,9 @@ command installs.
   installer compares with the identity the release names; publication's
   `instrukt status` report and the CLI's `-h`, which the cockpit names;
   configuration's, repository's and runner's commands, which the cockpit runs;
-  the `ci` and `macos` workflows, which a release calls on its tagged revision
-  and whose completed runs on a `main` commit decide whether `edge` is
-  refreshed from it; GitHub Releases; GitHub Actions' workflow runs; the Agent
+  the `ci` workflow, whose completed push run on a `main` commit starts an
+  `edge` refresh from it, and the `macos` workflow, which a release calls on its
+  tagged revision and an `edge` refresh calls on its commit; GitHub Releases; GitHub Actions' workflow runs; the Agent
   Skills format and the `skills` command.
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
@@ -141,11 +141,18 @@ command installs.
     and GitHub's latest release, only with all its assets, and is never changed
     once published.
   - The `edge` release is a prerelease and never GitHub's latest release. Only a
-    green `main` commit refreshes it. The refresh starts when the second of the
-    commit's two checks, the Linux checks of its push and the macOS suite,
-    completes successfully, and confirms that the latest run of each on that
-    commit succeeded. Distribution adds no schedule and runs no check of its
-    own: `edge` is refreshed as often as `main` gets a green commit. Refreshes
+    green `main` commit refreshes it. The refresh starts when the commit's
+    Linux checks, the `ci` run of its push, complete successfully, and
+    confirms that the latest such run on that commit succeeded. It then runs
+    the macOS suite on that commit through the `macos` workflow and builds
+    only after the suite passes. The refresh stops, running nothing, when the
+    commit is no longer the head of `main` at its start: the newer head's own
+    refresh carries `edge` forward. Once the suite has passed, the refresh
+    builds the commit while it is still on `main` and ahead of the `edge`
+    tag, even if newer commits have landed meanwhile, so a sustained burst of
+    merges never holds `edge` back. Distribution adds no schedule and runs no
+    check of its own: `edge` is refreshed as often as `main` gets a green head
+    commit. Refreshes
     run one at a time in the order they arrive and never displace one another.
     A completed run that did not succeed, or did not come from this repository's
     `main`, never waits among them.
@@ -230,8 +237,9 @@ This context emits no events.
   the installer use GitHub's release asset URLs, prerelease status and latest
   release as they are.
 - **GitHub Actions → distribution — Conformist:** the `edge` refresh starts from
-  GitHub's completed-run event of the `ci` and `macos` workflows and reads their
-  runs' conclusions on a commit as GitHub reports them.
+  GitHub's completed-run event of the `ci` workflow and reads that run's
+  conclusion on a commit as GitHub reports it; it takes the macOS suite's
+  conclusion from its own call of the `macos` workflow.
 
 ## Known caveats
 

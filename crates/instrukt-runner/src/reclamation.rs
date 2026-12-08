@@ -28,6 +28,7 @@
 //! is kept: what is owed is read again on every invocation.
 
 mod _ad_hoc;
+mod _observations;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -39,12 +40,15 @@ use instrukt_core::fsx;
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef, TodoId};
+use jiff::Timestamp;
 
 use crate::interfaces::{
     DeliveredRelease, ProjectRef, RunnerWiring, SectionAdmission, SectionOutcome, TodoWorktree,
     WorkInterfaceError, WorktreeHolder, WorktreeReclamation, WorktreeStanding,
 };
 use crate::runner::Considered;
+
+pub use _observations::{PassObservations, ProjectPassObservation};
 
 /// The prefix of a staging location holding output moved out of a todo
 /// worktree; the todo's identity and a fresh suffix follow it.
@@ -356,7 +360,11 @@ pub fn read_standings(
     considered: &[Considered],
     wiring: &RunnerWiring,
     reported: &mut Reported,
+    observations: &mut PassObservations,
 ) -> Standings {
+    for project in considered {
+        observations.ensure_project(&project.project.slug);
+    }
     let Some(standings) = &wiring.standings else {
         return Standings::default();
     };
@@ -368,7 +376,10 @@ pub fn read_standings(
                 reported.settled(slug, "worktree standing");
                 read.push((project.project.clone(), worktrees));
             }
-            Err(error) => reported.owed(slug, "worktree standing", &error.to_string()),
+            Err(error) => {
+                reported.owed(slug, "worktree standing", &error.to_string());
+                observations.mark_incomplete(slug);
+            }
         }
     }
     Standings(read)
@@ -385,6 +396,7 @@ pub fn stage_idle(
     standings: &Standings,
     wiring: &RunnerWiring,
     reported: &mut Reported,
+    observations: &mut PassObservations,
 ) {
     let Some(work) = &wiring.work else {
         return;
@@ -417,8 +429,19 @@ pub fn stage_idle(
             };
             let staged = stage(&target, &project.regenerable, work.reclamation.as_ref());
             match staged {
-                Ok(staged) => report_staged(reported, slug, &what, &staged),
-                Err(error) => reported.owed(slug, &what, &error.to_string()),
+                Ok(staged) => {
+                    if let Some(section) = &staged.section {
+                        observations.record_section(slug, section);
+                    }
+                    for (entry, why) in &staged.left {
+                        observations.record_left(slug, &what, entry, why);
+                    }
+                    report_staged(reported, slug, &what, &staged);
+                }
+                Err(error) => {
+                    reported.owed(slug, &what, &error.to_string());
+                    observations.mark_incomplete(slug);
+                }
             }
         }
     }
@@ -485,6 +508,9 @@ fn kept_key(worktree: &str) -> String {
 /// and branches, and performs waiting and post-merge reclamation for active
 /// ad-hoc worktree submissions.
 pub struct Deferred {
+    home: Home,
+    runtime_active: bool,
+    observations: PassObservations,
     todo_projects: Vec<(ProjectRef, Vec<TodoWorktree>)>,
     reclamation: Option<Arc<dyn WorktreeReclamation>>,
     ad_hoc: _ad_hoc::AdHocContext,
@@ -501,6 +527,7 @@ impl Deferred {
         considered: &[Considered],
         standings: Standings,
         wiring: &RunnerWiring,
+        observations: PassObservations,
     ) -> Option<Self> {
         let reclamation = wiring.work.as_ref().map(|work| work.reclamation.clone());
         let has_todo_work = !standings.0.is_empty() && reclamation.is_some();
@@ -515,12 +542,16 @@ impl Deferred {
         if !has_todo_work && ad_hoc_projects.is_empty() {
             return None;
         }
+        let runtime_active = crate::maintenance::runtime_gate(admitted.global());
         let runtime_name = admitted
             .global()
             .runner_runtime()
             .ok()
             .map(|runtime| runtime.name().to_owned());
         Some(Self {
+            home: home.clone(),
+            runtime_active,
+            observations,
             todo_projects: standings.0,
             reclamation,
             ad_hoc: _ad_hoc::AdHocContext {
@@ -533,17 +564,33 @@ impl Deferred {
         })
     }
 
-    /// Runs it, holding no lock of the runner's.
-    pub fn run(self, reported: &mut Reported) {
-        if let Some(reclamation) = &self.reclamation {
-            for (project, worktrees) in &self.todo_projects {
+    /// Runs it, holding no lock of the runner's, then evaluates `reclamation`
+    /// maintenance attention once per complete non-incomplete considered project.
+    pub fn run(self, reported: &mut Reported, now: Timestamp) {
+        let Self {
+            home,
+            runtime_active,
+            mut observations,
+            todo_projects,
+            reclamation,
+            ad_hoc,
+        } = self;
+        if let Some(reclamation) = &reclamation {
+            for (project, worktrees) in &todo_projects {
                 let beside: BTreeSet<PathBuf> = worktrees
                     .iter()
                     .filter_map(|todo| todo.worktree.as_ref()?.parent().map(Path::to_path_buf))
                     .collect();
                 let mut swept = Swept::default();
                 for dir in beside {
-                    sweep_todo(reclamation.as_ref(), project, &dir, reported, &mut swept);
+                    sweep_todo(
+                        reclamation.as_ref(),
+                        project,
+                        &dir,
+                        reported,
+                        &mut swept,
+                        &mut observations,
+                    );
                 }
                 for todo in worktrees {
                     let WorktreeStanding::Delivered(remains) = todo.standing else {
@@ -560,14 +607,18 @@ impl Deferred {
                             &what,
                             "output moved out of its worktree is not deleted yet; the worktree stays until it is",
                         );
+                        observations.mark_incomplete(&project.slug);
                         continue;
                     }
                     match reclamation.release_delivered(project, todo) {
-                        Ok(DeliveredRelease::Busy) => reported.owed(
-                            &project.slug,
-                            &what,
-                            "another delivered release runs on this computer; it is asked again on a later invocation",
-                        ),
+                        Ok(DeliveredRelease::Busy) => {
+                            reported.owed(
+                                &project.slug,
+                                &what,
+                                "another delivered release runs on this computer; it is asked again on a later invocation",
+                            );
+                            observations.mark_incomplete(&project.slug);
+                        }
                         Ok(DeliveredRelease::Done { released, kept }) => {
                             for resource in &released {
                                 tracing::info!(event = "delivered_worktree_released", project = %project.slug, todo = %todo.todo, released = %resource);
@@ -575,6 +626,13 @@ impl Deferred {
                             if kept.is_empty() {
                                 reported.settled(&project.slug, &what);
                             } else {
+                                for (resource, cause) in &kept {
+                                    observations.record_delivered_kept(
+                                        &project.slug,
+                                        resource,
+                                        cause,
+                                    );
+                                }
                                 let causes: Vec<String> = kept
                                     .iter()
                                     .map(|(resource, cause)| format!("{resource}: {cause}"))
@@ -582,12 +640,29 @@ impl Deferred {
                                 reported.owed(&project.slug, &what, &causes.join("; "));
                             }
                         }
-                        Err(error) => reported.owed(&project.slug, &what, &error.to_string()),
+                        Err(error) => {
+                            reported.owed(&project.slug, &what, &error.to_string());
+                            observations.mark_incomplete(&project.slug);
+                        }
                     }
                 }
             }
         }
-        self.ad_hoc.run(reported);
+        ad_hoc.run(reported, &mut observations);
+
+        if runtime_active {
+            let state = crate::state::RunnerState::new(&home);
+            let cx = crate::maintenance::EvalContext {
+                home: &home,
+                state: &state,
+                runtime_active,
+                now,
+                announce: crate::maintenance::AnnouncePolicy::AnnounceNow,
+            };
+            for (slug, obs) in observations.into_projects() {
+                crate::maintenance::observe_reclamation(&cx, &slug, obs.owed, obs.incomplete);
+            }
+        }
     }
 }
 
@@ -600,6 +675,7 @@ fn sweep_todo(
     dir: &Path,
     reported: &mut Reported,
     swept: &mut Swept,
+    observations: &mut PassObservations,
 ) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -610,6 +686,7 @@ fn sweep_todo(
                 &error.to_string(),
             );
             swept.unread.insert(dir.to_path_buf());
+            observations.mark_incomplete(&project.slug);
             return;
         }
     };
@@ -620,6 +697,7 @@ fn sweep_todo(
             Err(error) => {
                 complete = false;
                 swept.unread.insert(dir.to_path_buf());
+                observations.mark_incomplete(&project.slug);
                 // The rest of the directory may still be read.
                 reported.owed(
                     &project.slug,
@@ -638,6 +716,7 @@ fn sweep_todo(
             Err(error) => {
                 reported.owed(&project.slug, "staging locations", &error.to_string());
                 swept.remaining.insert(todo);
+                observations.mark_incomplete(&project.slug);
                 continue;
             }
         }
@@ -648,6 +727,7 @@ fn sweep_todo(
             Err(error) => {
                 reported.owed(&project.slug, &what, &error.to_string());
                 swept.remaining.insert(todo);
+                observations.mark_incomplete(&project.slug);
             }
         }
     }

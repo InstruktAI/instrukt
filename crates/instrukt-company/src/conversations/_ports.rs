@@ -213,6 +213,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             env: cx.env,
             runtimes: Arc::new(cx.runtimes),
             clock: cx.clock,
+            session_attribution: cx.session_attribution,
         })))
     }
 

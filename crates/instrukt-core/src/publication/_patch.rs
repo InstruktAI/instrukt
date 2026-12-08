@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use super::_source::Committed;
 use super::_units::{RepositoryUnits, source_digest};
-use crate::docs::{Corpus, DocDomain, Scope, Snippet, Visibility, published_destination};
+use crate::docs::{Corpus, DocDomain, Scope, Snippet, published_destination};
 use crate::ids::{DomainName, ProjectSlug};
 use crate::index::{GlobalIndex, IndexEntry, IndexParameter, IndexScope};
 
@@ -124,13 +124,7 @@ fn entry(project: &ProjectSlug, snippet: &Snippet, domains: &[DomainName]) -> Op
         domain: snippet.domain().to_string(),
         path,
         source_project: project.clone(),
-        visibility: Some(
-            match frontmatter.visibility {
-                Visibility::Public => "public",
-                Visibility::Internal => "internal",
-            }
-            .to_owned(),
-        ),
+        visibility: Some(frontmatter.visibility.as_str().to_owned()),
         delivered_by: snippet.delivered_by().to_vec(),
         superseded_by: snippet.superseded_by().into_iter().collect(),
         activation_trigger: procedure.activation_trigger.clone(),

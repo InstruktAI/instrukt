@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Refuse code that grades, classifies, scores, or auto-edits agent free-text output. Mechanical lookups and schema parsing are allowed.'
-visibility: 'public'
+visibility: internal
 ---
 
 # No Semantic Validators — Policy

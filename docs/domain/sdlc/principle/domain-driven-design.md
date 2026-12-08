@@ -1,6 +1,6 @@
 ---
 description: 'Organize systems around bounded contexts, aggregates, ubiquitous language, and domain events. The domain — not the technology — drives structure.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Domain-Driven Design — Principle

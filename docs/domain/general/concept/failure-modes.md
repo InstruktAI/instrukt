@@ -1,6 +1,6 @@
 ---
 description: 'Five failure modes to refuse: comment over-trust, surface validation, bug denial, speed bias, pattern projection.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Failure Modes — Concept

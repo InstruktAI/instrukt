@@ -1,7 +1,7 @@
 ---
 description: Find, join and maintain scoped living workspaces with native documents and intelligence-owned selective extraction.
 activation_trigger: Durable evolving research, a brainstorm, design or handoff needs a workspace, or joining, resuming or extracting from an existing living workspace.
-visibility: public
+visibility: internal
 ---
 
 # Living Workspace — Procedure

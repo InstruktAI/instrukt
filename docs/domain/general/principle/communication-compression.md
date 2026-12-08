@@ -1,6 +1,6 @@
 ---
 description: 'Transparency is the default; compression is a deliberate opt-in the human authorizes for a specific exchange.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Communication Compression — Principle

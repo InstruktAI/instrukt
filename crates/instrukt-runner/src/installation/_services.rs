@@ -346,6 +346,7 @@ pub(super) fn report_unknown(request: &Request<'_>, report: &mut Report) -> anyh
         ResourceKind::BackupTimer,
         ResourceKind::Runner,
         ResourceKind::Receiver,
+        ResourceKind::Transcription,
     ] {
         // A crontab line names its home itself; only a manager's report of a
         // registration can be unreadable.
@@ -404,7 +405,14 @@ fn discover_under(
             ResourceKind::WakeUp => vec![tick(&request)],
             ResourceKind::BackupTimer => vec![super::_backup::identity(&request)],
             ResourceKind::Runner => vec![runner(&request)],
-            ResourceKind::Nats => vec![native(&request, NATS, &[], None)],
+            ResourceKind::Nats => vec![native(&request, NATS, &[], None, None)],
+            ResourceKind::Transcription => {
+                if scheduler == Scheduler::Launchd {
+                    vec![native(&request, TRANSCRIPTION, &[], None, None)]
+                } else {
+                    vec![]
+                }
+            }
             ResourceKind::Receiver => receiver_ports(&request)?
                 .into_iter()
                 .map(|port| receiver_unit(&request, port))
@@ -516,6 +524,26 @@ fn replace_others(
     Ok(())
 }
 
+/// Caller-provided health or repair signal folded into [`reconcile_with`] so
+/// `_services` stays the single owner of unit check/write/restart/report
+/// mechanics without exposing its private lifecycle helpers.
+pub(super) enum ReconcileAdjustment {
+    /// Default reconciliation: restart only when the definition changed or the
+    /// service is not running.
+    Normal,
+    /// Under writing `install`, restart the unit even when its definition is
+    /// unchanged and already loaded (e.g. program, model, or work directory was
+    /// placed/recreated, or the pre-probe failed).
+    RestartRequired,
+    /// Under writing `install`, keep an unchanged active unit running while
+    /// reporting `Disposition::Repaired` because an external dependency (such
+    /// as global `llm.transcription`) was repaired in this run.
+    ExternalRepair,
+    /// Under `install --check`, mark the single resource row `Unmet` and emit
+    /// this finding even when the unit file and manager registration look intact.
+    Unmet(String),
+}
+
 /// Reconciles one service: its definition files are written and the service
 /// registered or restarted when a file or its registration is missing or
 /// differs. `--check` reports what an installation would repair.
@@ -533,6 +561,38 @@ pub(super) fn reconcile(
     if desired.name == ResourceKind::Receiver {
         return receiver_resource(request, desired, complete, projects, report);
     }
+    reconcile_unit(
+        request,
+        desired,
+        complete,
+        projects,
+        ReconcileAdjustment::Normal,
+        report,
+    )?;
+    Ok(())
+}
+
+/// Reconciles a required unit with caller-supplied health or repair context.
+/// Returns `true` when the unit was started or restarted.
+pub(super) fn reconcile_with(
+    request: &Request<'_>,
+    desired: &Definition,
+    complete: bool,
+    projects: &[String],
+    adjustment: ReconcileAdjustment,
+    report: &mut Report,
+) -> anyhow::Result<bool> {
+    reconcile_unit(request, desired, complete, projects, adjustment, report)
+}
+
+fn reconcile_unit(
+    request: &Request<'_>,
+    desired: &Definition,
+    complete: bool,
+    projects: &[String],
+    adjustment: ReconcileAdjustment,
+    report: &mut Report,
+) -> anyhow::Result<bool> {
     let others = withdraw_others(request, desired)?;
     let changed = desired.changed()?;
     let active = running(desired)?;
@@ -567,15 +627,23 @@ pub(super) fn reconcile(
             projects,
             "file_only: not registered",
         );
-        return Ok(());
+        return Ok(false);
     }
     if request.check {
-        let unmet = changed || !active || !others.is_empty();
-        if unmet {
+        let unit_unmet = changed || !active || !others.is_empty();
+        let extra_unmet = match &adjustment {
+            ReconcileAdjustment::Unmet(cause) => Some(cause.as_str()),
+            _ => None,
+        };
+        let unmet = unit_unmet || extra_unmet.is_some();
+        if unit_unmet {
             report.finding(
                 desired.name,
                 "missing/broken registration; run instrukt install after resolving prerequisites",
             );
+        }
+        if let Some(cause) = extra_unmet {
+            report.finding(desired.name, cause);
         }
         report.resource(
             desired.name,
@@ -591,18 +659,26 @@ pub(super) fn reconcile(
                 desired.label()
             ),
         );
-        return Ok(());
+        return Ok(false);
     }
     replace_others(&others, complete, report)?;
-    if !changed && active {
-        report.resource(
-            desired.name,
-            Disposition::Reused,
-            paths,
-            projects,
-            format!("{}: working registration unchanged", desired.label()),
-        );
-        return Ok(());
+    let force_restart = matches!(adjustment, ReconcileAdjustment::RestartRequired);
+    if !changed && active && !force_restart {
+        let (disposition, detail) = match adjustment {
+            ReconcileAdjustment::ExternalRepair => (
+                Disposition::Repaired,
+                format!(
+                    "{}: registration unchanged; configuration repaired",
+                    desired.label()
+                ),
+            ),
+            _ => (
+                Disposition::Reused,
+                format!("{}: working registration unchanged", desired.label()),
+            ),
+        };
+        report.resource(desired.name, disposition, paths, projects, detail);
+        return Ok(false);
     }
     let existed = desired.present()?;
     desired.write(request.home)?;
@@ -611,8 +687,8 @@ pub(super) fn reconcile(
     } else if desired.name == ResourceKind::BackupTimer && desired.scheduler == Scheduler::Crontab {
         crate::install::register_crontab_line(None, marker(&desired.unit), &desired.unit)?;
     } else {
-        // A changed NATS server, runner, or backup timer registration reloads so
-        // the written configuration is the one active.
+        // A changed NATS server, speech-to-text server, runner, or backup timer
+        // registration reloads so the written configuration is the one active.
         if active {
             stop(desired)?;
         }
@@ -629,7 +705,7 @@ pub(super) fn reconcile(
         projects,
         format!("{}: registered with the service manager", desired.label()),
     );
-    Ok(())
+    Ok(true)
 }
 
 /// The receiver's definition at `port`: its socket and service, and the
@@ -659,6 +735,7 @@ fn receiver_unit(request: &Request<'_>, port: u16) -> Definition {
             "--socket-activation".into(),
         ],
         Some(port),
+        None,
     );
     // The invocation is part of the receiver: withdrawn with it, and written
     // with its content by `receiver_definition`.
@@ -1257,7 +1334,13 @@ fn quote(s: &str) -> String {
             .replace('%', "%%")
     )
 }
-fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16>) -> Definition {
+fn native(
+    request: &Request<'_>,
+    name: &str,
+    args: &[String],
+    socket: Option<u16>,
+    working_dir: Option<&Path>,
+) -> Definition {
     let label = crate::install::launchd_label(&format!("ai.instrukt.{name}"), request.home);
     let mut files = BTreeMap::new();
     let unit;
@@ -1276,8 +1359,31 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
         } else {
             "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>".into()
         };
-        let sockets=socket.map_or(keep,|port|format!("<key>Sockets</key><dict><key>instrukt</key><dict><key>SockNodeName</key><string>127.0.0.1</string><key>SockServiceName</key><string>{port}</string><key>SockType</key><string>stream</string></dict></dict>"));
-        files.insert(request.wake.locations.launch_agents.join(format!("{label}.plist")),format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{program}</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>{}</string><key>INSTRUKT_HOME</key><string>{}</string><key>INSTRUKT_DEVELOPMENT</key><string>{}</string><key>PATH</key><string>{}</string></dict><key>Umask</key><integer>63</integer>{sockets}</dict></plist>\n",xml(&request.home.machine_user_home().display().to_string()),xml(&request.home.root().display().to_string()),u8::from(request.home.is_development()),xml(request.wake.path_env)));
+        let work_dir = working_dir.map_or_else(String::new, |dir| {
+            format!(
+                "<key>WorkingDirectory</key><string>{}</string>",
+                xml(&dir.display().to_string())
+            )
+        });
+        let sockets = socket.map_or(keep, |port| {
+            format!(
+                "<key>Sockets</key><dict><key>instrukt</key><dict><key>SockNodeName</key><string>127.0.0.1</string><key>SockServiceName</key><string>{port}</string><key>SockType</key><string>stream</string></dict></dict>"
+            )
+        });
+        files.insert(
+            request
+                .wake
+                .locations
+                .launch_agents
+                .join(format!("{label}.plist")),
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{program}</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>{}</string><key>INSTRUKT_HOME</key><string>{}</string><key>INSTRUKT_DEVELOPMENT</key><string>{}</string><key>PATH</key><string>{}</string></dict><key>Umask</key><integer>63</integer>{work_dir}{sockets}</dict></plist>\n",
+                xml(&request.home.machine_user_home().display().to_string()),
+                xml(&request.home.root().display().to_string()),
+                u8::from(request.home.is_development()),
+                xml(request.wake.path_env)
+            ),
+        );
     } else {
         let stem = crate::install::systemd_stem(&format!("instrukt-{name}"), request.home);
         let dir = &request.wake.locations.systemd;
@@ -1331,6 +1437,8 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
             ResourceKind::Receiver
         } else if name == RUNNER {
             ResourceKind::Runner
+        } else if name == TRANSCRIPTION {
+            ResourceKind::Transcription
         } else {
             ResourceKind::Nats
         },
@@ -1350,6 +1458,11 @@ const RUNNER: &str = "runner";
 /// The local NATS server's name in its unit: `ai.instrukt.nats` under
 /// launchd, `instrukt-nats.service` under systemd, with the home's suffix.
 const NATS: &str = "nats";
+
+/// The local speech-to-text server's name in its unit:
+/// `ai.instrukt.transcription` under launchd, with the home's suffix for a
+/// home other than `~/.instrukt`.
+const TRANSCRIPTION: &str = "transcription";
 
 /// The seconds between two starts of a runner service that exited.
 const RETRY_SECONDS: u32 = 5;
@@ -1440,6 +1553,7 @@ pub(super) fn runner(request: &Request<'_>) -> Definition {
             crate::runner::SERVICE_FLAG.into(),
         ],
         None,
+        None,
     )
 }
 
@@ -1454,7 +1568,99 @@ pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> D
             config.display().to_string(),
         ],
         None,
+        None,
     )
+}
+
+/// The local speech-to-text server running `executable` on loopback `port`
+/// with `model` and owned writable `work_dir`. `WorkingDirectory` ensures
+/// whisper-server's default `.` temp directory for `--convert` is writable
+/// under launchd, whose default working directory is `/`.
+pub(super) fn transcription(
+    request: &Request<'_>,
+    executable: &Path,
+    port: u16,
+    model: &Path,
+    work_dir: &Path,
+) -> Definition {
+    native(
+        request,
+        TRANSCRIPTION,
+        &[
+            executable.display().to_string(),
+            "--host".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+            "-m".into(),
+            model.display().to_string(),
+            "-l".into(),
+            "auto".into(),
+            "--convert".into(),
+            "--inference-path".into(),
+            super::_transcription::INFERENCE_PATH.into(),
+        ],
+        None,
+        Some(work_dir),
+    )
+}
+
+/// The loopback port the owned launchd speech-to-text unit runs on, read
+/// strictly from that unit's own plist (never from `llm.transcription`),
+/// refusing plists owned by another home or symlinks.
+pub(super) fn transcription_port(request: &Request<'_>) -> anyhow::Result<Option<u16>> {
+    if request.scheduler != Scheduler::Launchd {
+        return Ok(None);
+    }
+    let unit = native(request, TRANSCRIPTION, &[], None, None);
+    let Some(file) = unit.files.keys().next() else {
+        return Ok(None);
+    };
+    let Some(contents) = read(file)? else {
+        return Ok(None);
+    };
+    match unit.owner(request.home)? {
+        Owner::This => {}
+        Owner::Other(other) => anyhow::bail!(
+            "{} runs the instrukt home {other}; nothing was changed. Install from that home moves it to that home's own name",
+            unit.label()
+        ),
+        Owner::Unknown(why) => anyhow::bail!(
+            "{} is left in place: {why}, so whose it is cannot be established; nothing was changed",
+            unit.label()
+        ),
+    }
+    parse_plist_port(&contents)
+}
+
+#[derive(serde::Deserialize)]
+struct PlistProgramArguments {
+    #[serde(rename = "ProgramArguments", default)]
+    program_arguments: Vec<String>,
+}
+
+/// Parses an Apple property list through macOS's conforming `/usr/bin/plutil`
+/// into JSON decoded by `serde_json`, avoiding hand-written XML parsing
+/// without adding a Cargo dependency.
+fn parse_plist_port(contents: &str) -> anyhow::Result<Option<u16>> {
+    let done = Invocation::program(
+        "/usr/bin/plutil",
+        &["-convert", "json", "-o", "-", "--", "-"],
+    )
+    .input(contents.as_bytes())
+    .run(Duration::from_secs(10))?;
+    if !done.success {
+        return Ok(None);
+    }
+    let parsed: PlistProgramArguments = serde_json::from_str(&done.stdout)?;
+    Ok(program_args_port(&parsed.program_arguments))
+}
+
+fn program_args_port(args: &[String]) -> Option<u16> {
+    args.windows(2)
+        .find(|pair| pair[0] == "--port")
+        .and_then(|pair| pair[1].parse::<u16>().ok())
+        .filter(|&port| port != 0)
 }
 
 /// The receiver's invocation file as the receiver reads it at its boundary:
@@ -1564,5 +1770,120 @@ mod tests {
         );
         assert_eq!(unmet.resources[0].disposition, Disposition::Unmet);
         assert_eq!(unmet.findings.len(), 1);
+    }
+
+    struct NoGitHub;
+
+    impl instrukt_core::interfaces::AutomaticReviewReadiness for NoGitHub {
+        fn review_readiness(
+            &self,
+            _: &str,
+            _: jiff::Timestamp,
+        ) -> instrukt_core::interfaces::ReviewReadiness {
+            instrukt_core::interfaces::ReviewReadiness::CannotAsk("test fixture".into())
+        }
+    }
+
+    impl instrukt_core::interfaces::ProposalReadiness for NoGitHub {
+        fn proposal_readiness(
+            &self,
+            _: &str,
+            _: jiff::Timestamp,
+        ) -> instrukt_core::interfaces::ReviewReadiness {
+            instrukt_core::interfaces::ReviewReadiness::CannotAsk("test fixture".into())
+        }
+    }
+
+    impl crate::interfaces::GitHubReadiness for NoGitHub {
+        fn reflection_ready(
+            &self,
+            _: &str,
+            _: Option<&instrukt_core::config::BoardRef>,
+            _: jiff::Timestamp,
+        ) -> Result<(), instrukt_core::github::AppError> {
+            Err(instrukt_core::github::AppError::Unreachable)
+        }
+    }
+
+    #[test]
+    fn native_launchd_emits_working_directory_only_when_requested_and_maps_transcription_kind() {
+        use super::*;
+        let root = Path::new("/tmp/instrukt-unit-fixture");
+        let home = Home::at_user_home(root.to_path_buf());
+        let env = instrukt_core::config::Env::from_pairs::<[(&str, &str); 0], _, _>([]);
+        let runtimes = crate::runtime::RuntimeRegistry::new();
+        let github = NoGitHub;
+        let exe = root.join("instrukt");
+        let wake = crate::install::WakeUp {
+            home: &home,
+            executable: &exe,
+            path_env: "/usr/bin:/bin",
+            locations: crate::install::SchedulerLocations {
+                launch_agents: root.join("LaunchAgents"),
+                systemd: root.join("systemd"),
+                crontab_file: None,
+                environment: BTreeMap::new(),
+            },
+        };
+        let request = Request {
+            home: &home,
+            cwd: root,
+            env: &env,
+            runtimes: &runtimes,
+            scheduler: Scheduler::Launchd,
+            wake,
+            check: false,
+            scope: super::super::InstallScope::All,
+            github: &github,
+            now: jiff::Timestamp::UNIX_EPOCH,
+            company: None,
+            module_stores: vec![],
+            migrated: false,
+            defer_runner_restart: false,
+        };
+        let work_dir = root.join("work&dir");
+        let stt = transcription(
+            &request,
+            Path::new("/opt/homebrew/bin/whisper-server"),
+            8178,
+            Path::new("/tmp/model.bin"),
+            &work_dir,
+        );
+        assert_eq!(stt.name, ResourceKind::Transcription);
+        let stt_plist = stt.files.values().next().unwrap();
+        insta::assert_snapshot!(
+            stt_plist,
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.transcription</string><key>ProgramArguments</key><array><string>/opt/homebrew/bin/whisper-server</string><string>--host</string><string>127.0.0.1</string><string>--port</string><string>8178</string><string>-m</string><string>/tmp/model.bin</string><string>-l</string><string>auto</string><string>--convert</string><string>--inference-path</string><string>/v1/audio/transcriptions</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>WorkingDirectory</key><string>/tmp/instrukt-unit-fixture/work&amp;dir</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>"#
+        );
+
+        let nats_def = nats(
+            &request,
+            Path::new("/bin/nats-server"),
+            Path::new("/tmp/n.conf"),
+        );
+        assert_eq!(nats_def.name, ResourceKind::Nats);
+        insta::assert_snapshot!(
+            nats_def.files.values().next().unwrap(),
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.nats</string><key>ProgramArguments</key><array><string>/bin/nats-server</string><string>-c</string><string>/tmp/n.conf</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>"#
+        );
+
+        let runner_def = runner(&request);
+        assert_eq!(runner_def.name, ResourceKind::Runner);
+        insta::assert_snapshot!(
+            runner_def.files.values().next().unwrap(),
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.runner</string><key>ProgramArguments</key><array><string>/tmp/instrukt-unit-fixture/instrukt</string><string>run</string><string>--service</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>"#
+        );
+    }
+
+    #[test]
+    fn program_args_port_extracts_nonzero_port_and_refuses_missing_or_invalid() {
+        use super::program_args_port;
+        assert_eq!(
+            program_args_port(&["--port".into(), "8178".into()]),
+            Some(8178)
+        );
+        assert_eq!(program_args_port(&["--host".into()]), None);
+        assert_eq!(program_args_port(&["--port".into(), "abc".into()]), None);
+        assert_eq!(program_args_port(&["--port".into(), "0".into()]), None);
     }
 }

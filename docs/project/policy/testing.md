@@ -88,13 +88,20 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
     parallel runners). `main` requires these pull-request checks: a failing
     Linux test blocks a pull request, not a commit. No macOS job runs on a
     pull request or on a `main` push.
-  - Every night, on the head of `main`, and on every tagged release, macOS
-    runs workspace clippy across all targets, the full workspace test suite
-    and doctests. A failure that shows only on macOS is detected by that
-    job: a red nightly run marks `main` as failing, and a red run on a tagged
-    revision blocks that release's publication. Neither blocks a pull
-    request. A nightly run that was cancelled before its job ran, for want
-    of a hosted runner, says nothing about `main`: it is started again.
+  - After a `main` commit's Linux checks pass, and on every tagged release,
+    macOS runs workspace clippy across all targets, the full workspace test
+    suite and doctests. For `main` the `edge` refresh starts it
+    (`project/instrukt/spec/domain/distribution`), on that commit, only while
+    the commit is still the head of `main`: a commit that a newer push has
+    superseded runs no macOS job, and its newer successor carries the
+    suite; a commit superseded while its suite runs still refreshes `edge`
+    when it passes. No schedule runs it. A failure that shows only on macOS is
+    detected by that job: a red run on a `main` commit ends that commit's
+    `edge` refresh before any build and is a failed `edge-release` run, and
+    a red run on a tagged revision blocks that release's publication.
+    Neither blocks a pull request. A run that was cancelled before its job
+    ran, for want of a hosted runner, says nothing about the commit: the
+    failed `edge-release` run is run again.
   - A pull request runs, of the Linux checks above, only those its changed
     files reach, as `scripts/ci-changes.sh` classifies them; a `main` push or
     tagged release runs all of them. A shipped document or configuration file a
@@ -127,10 +134,10 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
     skipping its steps rather than itself. CI runs for a branch only through
     its pull request.
 - A version tag produces `stable` release binaries for macOS arm64 and Linux
-  x86_64/arm64, and a green `main` commit, one on which every check above has
-  passed, macOS suite included, refreshes the `edge` release binaries for the
-  same targets (`project/instrukt/spec/domain/distribution`). No release
-  binary is built from a revision that did not pass those checks.
+  x86_64/arm64, and a green `main` commit, one whose Linux checks have passed
+  and on which the macOS suite then passed, refreshes the `edge` release
+  binaries for the same targets (`project/instrukt/spec/domain/distribution`).
+  No release binary is built from a revision that did not pass those checks.
 - Code is synchronous by default; a crate that needs concurrent network I/O
   keeps it behind its own interface. Clippy runs with `-D warnings`, denying
   `dbg_macro` and `print_stdout` outside the command output writer.
@@ -202,9 +209,14 @@ the platform no author runs locally, so pull requests are gated there. The
 commit checks run the colocated unit tests on the author's own computer,
 which is macOS, so a macOS job on every pull request mostly repeats them and
 makes landing depend on a hosted macOS runner being available. Running the
-full macOS suite every night and on every tagged release keeps
-cross-platform verification: a failure that shows only on macOS is found
-within a day, among that day's merges, and never reaches a release.
+full macOS suite once for each head of `main` that passed the Linux checks,
+inside its `edge` refresh, and on every tagged release keeps cross-platform
+verification: a failure that shows only on macOS is found at the commit that
+carries it, before that commit becomes the `edge` build, and never reaches a
+release. Starting it only while the commit is the head of `main` spends hosted
+macOS time once for a burst of merges rather than once for each, and building
+a commit that passed it even after newer pushes keeps `edge` moving through a
+sustained burst and from stalling until a nightly run.
 Running, of those checks, only the ones a pull request's files reach spares a
 change to documents no test reads the workspace test suite and every
 check its files do not reach. A document a test reads is that test's input:

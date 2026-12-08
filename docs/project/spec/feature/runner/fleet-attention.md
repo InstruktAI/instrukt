@@ -1,6 +1,6 @@
 ---
 description: The conditions of a project's active work that need attention from outside one todo, made events in that project's origin so a subscribed standing procedure answers them without watching.
-visibility: public
+visibility: internal
 ---
 # Fleet Attention — Spec
 
@@ -24,6 +24,7 @@ underlying fact is established by its owner; fleet attention reads it through
 that owner's contract and decides none of it again
 (`sdlc/policy/domain-ownership`).
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 | Condition | Underlying facts and their owner | Event, and where it is appended |
 | --- | --- | --- |
 | The session holding a todo's execution claim stopped, failed or is gone and the recovery its contract provides did not move the work, or no session could be started for the todo from the model order available. | The runner's observation of the executions it owns and of its own starts (`project/instrukt/spec/feature/runner/session-continuity`). | `runner.attention.execution_stalled`, by the runner: for a stopped execution in the transaction that records the unrecovered stop, for a start that found no model in a transaction of its own. |
@@ -35,6 +36,19 @@ that owner's contract and decides none of it again
 | The work of two or more live todos of the project converges, overlaps or conflicts. | The agent that meets it, by raising it. | `runner.attention.raised`. |
 | An agent working a live todo finds that a solution existing outside the project already provides what the todo is building. | That agent, by raising it. | `runner.attention.raised`. |
 | An agent meets a decision owned by a person and has no conversation with that person to ask it in. | That agent, by raising it. | `runner.attention.raised`. |
+<!-- change:hold-records-who-it-waits-on -->
+| Condition | Underlying facts and their owner | Event, and where it is appended |
+| --- | --- | --- |
+| The session holding a todo's execution claim stopped, failed or is gone and the recovery its contract provides did not move the work, or no session could be started for the todo from the model order available. | The runner's observation of the executions it owns and of its own starts (`project/instrukt/spec/feature/runner/session-continuity`). | `runner.attention.execution_stalled`, by the runner: for a stopped execution in the transaction that records the unrecovered stop, for a start that found no model in a transaction of its own. |
+| The session holding a todo's execution claim waits for input while the todo is neither held nor waiting on a person. | The runner's observation of that execution (`project/instrukt/spec/feature/runner/session-continuity`) and the hold and person wait work decides and workflow's assignment carries (`project/instrukt/spec/domain/workflow`). | `runner.attention.input_waiting`, by the runner, in the transaction that records the observed wait. |
+| A dispatch hold is placed on a todo, or released from it, by a change made on this computer. | Work, for every source of a hold (`project/instrukt/spec/feature/work/dependencies-and-holds`). | `runner.attention.hold_placed` or `runner.attention.hold_released`, through the fleet-attention contract, in the record change's own transaction. |
+| A role's attempts on one todo fail repeatedly: an attempt fails where an earlier attempt of that role on that todo already failed. | Work's record of each failed attempt (`project/instrukt/spec/feature/work/todos`). | `runner.attention.attempts_failing`, through the fleet-attention contract, in the transaction that records the failure. |
+| An attention episode ends: while one is open, the project's last active todo that is unheld and not a structural holder leaves active work or is held. | Work's record of the todo's status and hold (`project/instrukt/spec/feature/work/todos`). | `runner.attention.fleet_quiet`, through the fleet-attention contract, in the record change's own transaction. |
+| A worker waits for input its orchestrator cannot supply. | That orchestrator, by raising it. | `runner.attention.raised`, when the raise is admitted. |
+| The work of two or more live todos of the project converges, overlaps or conflicts. | The agent that meets it, by raising it. | `runner.attention.raised`. |
+| An agent working a live todo finds that a solution existing outside the project already provides what the todo is building. | That agent, by raising it. | `runner.attention.raised`. |
+| An agent meets a decision owned by a person and has no conversation with that person to ask it in. | That agent, by raising it. | `runner.attention.raised`. |
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 Each event is appended together with the fact that establishes it, so a
 condition is never recorded without its event or published without its fact;
@@ -117,11 +131,21 @@ follow `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 
 ### What produces no attention event
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 - A running session (one parked on work it delegated included), a turn that
   ended with its evidence recorded, a todo
   waiting on a person's approval as work decides that wait
   (`project/instrukt/spec/feature/work/github-record`), and an execution whose
   claim was released or transferred.
+<!-- change:hold-records-who-it-waits-on -->
+- A running session (one parked on work it delegated included), a turn that
+  ended with its evidence recorded, a todo
+  that is held, beyond the placement of its hold, or waits on a person's
+  approval, as work decides both
+  (`project/instrukt/spec/feature/work/dependencies-and-holds`,
+  `project/instrukt/spec/feature/work/github-record`), and an execution whose
+  claim was released or transferred.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 - A todo delivered, iceboxed or withdrawn while its project has no attention
   episode open.
 - A project with no active todo. Every condition concerns an active todo, so a

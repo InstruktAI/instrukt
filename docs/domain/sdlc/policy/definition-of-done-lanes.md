@@ -3,7 +3,7 @@ eval: true
 description: The review lanes — the review-time enforcement of the Definition of Done.
   Defined once here; referenced by the build reviewer, the commit reviewer, and anticipated
   by the planner.
-visibility: public
+visibility: internal
 ---
 
 # Review Lanes — Policy
@@ -603,6 +603,19 @@ A breach of the company/platform wall or a directive steering an agent past its
 role or permission boundary is **Critical**; other boundary drift in company
 home knowledge is **Important**. When the diff touches neither company home
 knowledge nor company-facing shared doctrine, record this check as `N/A`.
+
+**Visibility classification check.** When the diff adds or changes any snippet
+under `docs/**` (including company home knowledge), confirm its `visibility`
+(`local`, `internal` default, or `public`) against `general/policy/artifact-scope`
+(voice decides `public`, source test, never-public list, split mixed snippets
+with stricter level winning until split, `local` vs `internal`, more private
+when unsure, and visibility closure). Raising a snippet to `public` is confirmed
+by independent review here and requires no separate human approval once a
+company's public line is established. A snippet exposing never-public or internal
+material as `public`, or computer-only operational material to published skills
+as `internal`, is **Critical**; an ambiguous or unsplit mixed snippet is
+**Important**. This is semantic reviewer judgment, never a type validator
+(`general/principle/intelligence-boundaries`).
 
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder

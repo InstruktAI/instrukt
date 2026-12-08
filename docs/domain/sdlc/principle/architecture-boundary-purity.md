@@ -1,6 +1,6 @@
 ---
 description: 'Preserve domain intent by isolating transport and UI concerns from core logic.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Boundary Purity — Principle

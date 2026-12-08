@@ -1,7 +1,7 @@
 ---
 description: 'Place, commit via instrukt, review, and (when `modules.todos` is `true`) hand repository work to the integrator.'
 activation_trigger: 'Before first write (edit, branch, worktree, commit) in a git repo when no brief or assignment names the workspace.'
-visibility: public
+visibility: internal
 ---
 
 # Repository Authoring — Procedure

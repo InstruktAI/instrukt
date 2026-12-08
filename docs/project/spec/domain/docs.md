@@ -256,6 +256,13 @@ index or schema file, and never a finding of validation.
     any other domain snippet only its own domain, `general` and `system`,
     and a project snippet its own project, `system` and any domain
     (`general/policy/referencing-doc-snippets`).
+
+  - `visibility` is `local`, `internal` (default), or `public`, ordered
+    `local` < `internal` < `public` (`general/spec/snippet-authoring-schema`).
+    Every `Required reads` entry (directly or through a bare-domain read's
+    `expanded` closure) must have `target.visibility >= source.visibility`;
+    `public` snippets require only `public` snippets, and `internal` snippets
+    never require `local` snippets.
   - A companion shares its parent's identity and never appears in a listing.
   - `delivered_by` is the only pending frontmatter field; pending material for
     a live snippet lives only in companions and planned blocks.
@@ -360,6 +367,28 @@ documents or an admitted baseline; they add neither a layer nor selection.
 Missing generic keys are findings from the same pass. These checks precede
 section removal or reference rewriting. Render, check, validate and pre-merge
 checks consume the same verdict.
+
+Standalone skill admission excludes `visibility: local` sources by construction
+across `expanded`, `listed`, and `activation_trigger` selection (leaving
+computer-target selection in `index.yaml` valid for `AGENTS.md`). Any
+`internal` or `public` snippet whose `Required reads` reach a `local` snippet
+fails visibility closure (`reference-visibility-invalid`), and any `See Also`
+entry naming an excluded `local` snippet fails standalone reference admission.
+
+### Caller-scoped retrieval access
+
+`docs::index`, `docs::get`, and `docs::get_domain` accept a typed `ReadAccess`
+boundary (`Full` or `Company(own_company)`) supplied by the CLI from the
+caller's recorded session assignment
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`), never
+from a caller-supplied CLI flag. `Full` admits all three levels across all
+positions. `Company(own_company)` admits `local`, `internal`, and `public` for
+the caller's own company repository (`company-<key>`) and for global/domain
+positions (every agent on the computer reads `local`, with no gate exceptions),
+and admits `public` only for other projects or companies. Non-admitted snippets
+are omitted from listings, domain reads, and closures without disclosing their
+existence or foreign checkout paths
+(`project/instrukt/spec/feature/docs/progressive-retrieval`).
 
 Docs supplies current bodies and section/reference spans to publication, which
 provides destinations for transforming structured slots. Free prose is preserved;

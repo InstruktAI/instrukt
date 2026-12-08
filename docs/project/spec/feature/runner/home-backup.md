@@ -208,6 +208,10 @@ symlink entries (`sdlc/policy/security-awareness`).
   The fixed live-home restore lock set includes `state/self-update.lock` so a
   live-home restore never races an active self-update pass
   (`project/instrukt/spec/feature/runner/self-update`).
+  The fixed live-home restore lock set also includes `state/activity.lock`, so
+  no governed command, session
+  attribution or capture writes the activity store during the swap
+  (`project/instrukt/spec/domain/work`, Activity store).
 - **Rollback-preserving swap:** During swap, replaced destination files are
   moved into same-filesystem rollback staging before renaming staged files into
   place, and pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`) are
@@ -262,6 +266,12 @@ symlink entries (`sdlc/policy/security-awareness`).
   every host via `instrukt status` and `instrukt events status`, and actively
   notifies through `runner.notify` whenever `instrukt tick` or `instrukt run`
   runs on the host, clearing once a subsequent backup succeeds.
+
+- **Standing maintenance response:** On a host with `runner.runtime` configured,
+  failed, stale, or unreadable backup standing also wakes this computer's
+  standing `installation-inspector` through
+  `project/instrukt/spec/feature/runner/maintenance-attention`, alongside
+  `project/instrukt/spec/feature/runner/anomaly-notification`.
 - **Daily scheduling:** Convergence, inspection, and withdrawal of the owned
   daily OS timer that invokes `instrukt backup run` without starting an agent
   session belong to `project/instrukt/spec/feature/runner/module-installation`.

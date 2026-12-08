@@ -1,6 +1,6 @@
 ---
 description: Runtime-neutral adapter facade — universal live spine for unattended start, send, live state and turn observation, execution roots, listing, and caller identity, plus declared optional progressive capabilities with zero live runtime-database reads.
-visibility: public
+visibility: internal
 ---
 # Runtime Adapter — Spec
 
@@ -63,9 +63,9 @@ adapter spine and instrukt-owned durable state. No live operational path opens
 or reads a runtime's internal database.
 
 Any read-only access to a runtime's internal storage is strictly confined to
-declared optional non-live capabilities (cold text source and periodic thread
-retention) inside a concrete runtime adapter, never invoked on live
-operational paths.
+declared optional non-live capabilities (cold text source, periodic thread
+retention and behavioral activity) inside a concrete runtime adapter, never
+invoked on live operational paths.
 
 ### Declared optional progressive capabilities
 
@@ -93,6 +93,10 @@ its features require.
 | Capability | Neutral contract |
 | --- | --- |
 | Worktree activity observation (`worktree_activity`) | Optional live capability (`Capability::WorktreeActivity`, explicitly declared via `supports`; default `RuntimeAdapter::worktree_activity` returns `Err(RuntimeError::MissingCapability)`). Takes a project's registered primary checkout, a canonicalized linked worktree path, and an optional hint session reference (such as a recorded submitting session), and returns typed neutral `WorktreeActivity::Idle` (no present session of the project — including delegated subagent children — holds an active turn, pending input/approval request, or pending background work in that worktree), `WorktreeActivity::Active` (identifying the active session and reason), or `Err(RuntimeError)` distinguishing unsupported capability (`MissingCapability`, naming the runtime and missing capability) from transient observation failures (unreachable runtime, unrecognized status or shape, or command/RPC error). Confirmed `archived` or `absent` sessions (`gone`, including threads deleted by guarded thread purge) are non-active, never an observation error. Operates strictly over live runtime interfaces with zero internal runtime-database reads; consumers call only this typed capability (`project/instrukt/spec/feature/runner/worktree-reclamation`). |
+
+| Capability | Neutral contract |
+| --- | --- |
+| Behavioral activity (non-live) | Optional non-live read-only source of compact runtime acts. Takes the checkouts of this home's registered projects and companies and an opaque incremental position; returns, for each session of those checkouts whose execution content changed since that position, its session reference, which of the given checkouts it belongs to, the source incarnation, the provider and model the runtime reports for that session, the execution revision it examined — the same revision the purge observation reports for that session — and whether every act in that revision has settled, with each act's native identity, neutral kind (command execution, file change, file search, web search or tool call), compact target, status, a command's exit code and its time; and the next position. A compact target is a command's program, followed by its first argument only when that is a plain word; the paths a file act touched or searched; a tool call's server and tool name; nothing for a web search. No argument text, output, diff, file content, search query, tool input or result, or conversation text crosses this boundary. Which acts are kept, and completion for retention, belong to the consumer (`project/instrukt/spec/feature/work/runtime-activity`). |
 
 ## Use cases
 

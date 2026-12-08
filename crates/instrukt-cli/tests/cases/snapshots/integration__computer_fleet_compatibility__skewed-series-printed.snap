@@ -1,7 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/computer-fleet-compatibility.rs
-assertion_line: 264
 expression: "printed(&a, asking).unwrap()"
 ---
-no recorded work: there is nothing to compare yet
+no recorded evidence: there is nothing to compare yet
 report: [TMP]/elsewhere/report.html

@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: missing_checkout_lims
+---
+[
+  "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted.",
+  "Project demo: Its checkout at [REPO] is not available. Only its record on this computer is shown; work reflected only to GitHub is not read."
+]

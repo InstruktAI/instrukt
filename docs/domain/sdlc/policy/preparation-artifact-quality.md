@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Quality rules for preparation artifacts (PRD, architecture, and plans). Shared by creators and reviewers.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Preparation Artifact Quality — Policy

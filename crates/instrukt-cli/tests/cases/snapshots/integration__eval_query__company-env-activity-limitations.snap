@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: "json[\"limitations\"]"
+---
+[
+  "Some governed actions came from sessions whose role or model is unknown."
+]

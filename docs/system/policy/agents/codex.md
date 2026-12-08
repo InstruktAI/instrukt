@@ -1,6 +1,6 @@
 ---
 description: "Corrections for Codex's observed defaults: keep the user's distinctions, read the source when challenged, investigate a silent worker before acting on it, let a command finish its own durable operation, give a todo its kind, leave out-of-scope changes as found, quote prose safely in a shell, establish authority before acting on presented material."
-visibility: 'public'
+visibility: internal
 ---
 
 # Codex — Policy

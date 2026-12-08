@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Definition of Ready gates for work items before they enter implementation. Establishes required inputs, scope clarity, and verification readiness.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Definition Of Ready — Policy

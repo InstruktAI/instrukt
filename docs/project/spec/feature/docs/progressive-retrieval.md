@@ -255,6 +255,31 @@ When the caller stands in a project whose canonical main is ahead of the
 commit publication last published for it, `index` and `get` print a warning
 naming both commits alongside their normal output. They publish nothing.
 
+### Visibility gating
+
+Retrieval enforces each snippet's `visibility` (`local` < `internal` < `public`)
+by construction from the caller's recorded session assignment
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`), never
+from a caller-supplied CLI flag. `local` means on the computer only — readable
+by every agent running on that computer across global, domain, and own
+project/company-home positions with no per-session exceptions:
+
+| Caller relationship (`ReadAccess`) | Own company project (`company-<key>`) | Global / domain positions | Other projects / companies |
+| --- | --- | --- | --- |
+| `Full` (no company-scoped assignment) | `local`, `internal`, `public` | `local`, `internal`, `public` | `local`, `internal`, `public` |
+| `Company(key)` (assignment names `company: key`) | `local`, `internal`, `public` | `local`, `internal`, `public` | `public` only |
+
+- **`docs index`:** omits non-admitted snippets from listings and suppresses
+  `# Source of project <slug>:` checkout paths for projects outside the
+  caller's relationship (`Company(key)` requesting another project).
+- **`docs get` (plain and `--closure`):** treats any non-admitted requested id
+  identically to an unknown id (preventing existence disclosure), omits
+  non-admitted targets from transitive required reads, and suppresses the
+  checkout path in `source:` for foreign projects outside the caller's
+  relationship.
+- **`docs get --domain <x>`:** admits all three levels for every agent on the
+  computer (`Full` and `Company(key)` alike).
+
 ## Use cases
 
 ### UC-DR1: An agent loads the documentation a task needs
@@ -368,6 +393,18 @@ When the agent reads a system procedure as a closure that requires an ambient sy
 Then the ambient system baseline snippet is included (held compressed) rather than omitted
 When the agent reads the compressed domain baseline snippet directly without `--closure`
 Then it receives the snippet's full authoritative prose with no notation legend
+```
+
+### UC-DR15: Retrieval gates snippets by visibility and the caller's relationship to each position
+
+```gherkin
+Given a computer publishes a global domain containing `local`, `internal`, and `public` snippets alongside two company repositories (`company-acme` and `company-beta`), each holding `local`, `internal`, and `public` snippets
+When an unrestricted operator or non-company session lists and reads across all positions
+Then it receives `local`, `internal`, and `public` snippets across the domain and both companies
+When a session whose recorded assignment binds it to `company: acme` lists and reads documentation
+Then it receives `local`, `internal`, and `public` snippets from `company-acme` and from the global domain (via `index`, `get`, `--closure`, and `get --domain`)
+And it receives only `public` snippets from `company-beta` (with `company-beta`'s checkout path suppressed in `index` and `get`)
+And requesting a `local` or `internal` snippet of `company-beta` directly fails as an unknown id without disclosing its existence
 ```
 
 ## Known caveats

@@ -1,6 +1,6 @@
 ---
 description: 'Hono scaffolding guidance: the public API/functions flavor, Workers-native, deployed on the Cloudflare free tier.'
-visibility: 'public'
+visibility: internal
 ---
 
 # TypeScript Hono Scaffolding — Procedure

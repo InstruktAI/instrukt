@@ -1,6 +1,6 @@
 ---
 description: Index of service-specific onboarding guides for connecting company services over MCP alongside `company/procedure/onboarding/service-connection`.
-visibility: public
+visibility: internal
 ---
 
 # Company Onboarding Service Guides — Procedure
