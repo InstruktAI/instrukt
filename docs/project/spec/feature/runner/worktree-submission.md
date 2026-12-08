@@ -154,5 +154,5 @@ And no submission is recorded or published
 - [project/instrukt/spec/feature/configuration/roles-and-capabilities](../configuration/roles-and-capabilities.md)
 - [project/instrukt/spec/feature/runner/event-envelope](event-envelope.md)
 - [project/instrukt/spec/feature/runner/event-transport](event-transport.md)
-- [general/policy/commits](../../../../general/policy/commits.md)
-- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
+- [general/policy/commits](../../../../domain/general/policy/commits.md)
+- [general/principle/trust-and-guardrails](../../../../domain/general/principle/trust-and-guardrails.md)

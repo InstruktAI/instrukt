@@ -1,8 +1,8 @@
 ---
-source_sha256: e08c20890b59a750810856559ba28a3cb0c06a530fc7c2e74507862a893de517
+source_sha256: 953e4163b15dc9dab63933342551da23022e872da5e33eff13f9f1b3655cf67a
 model: gemini-4-neon
 ---
-- Required reads = [general/policy/onboarding](../../../general/policy/onboarding.md).
+- Required reads = [general/policy/onboarding](../../general/policy/onboarding.md).
 - goal = move one hosted company cleanly between host boxes across one single quiesced cutover boundary preserving acknowledged `instrukt` state, conversations, runtime threads, provider logins, and git work with zero dual-active connector overlap.
 - preconditions = operator access on source and destination host boxes; source guest running | storage readable; destination host box satisfies `company/procedure/hosting` (incl. verified filesystem and egress isolation); secrets/backup credentials/age private identity move only via owner-only storage | private secret entry (`general/policy/onboarding`), NEVER chat or committed files.
 ## Steps

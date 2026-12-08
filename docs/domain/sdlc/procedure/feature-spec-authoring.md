@@ -192,4 +192,4 @@ if not this one, the clause goes and the owner is cited.
 ## See Also
 
 - [sdlc/principle/documentation-first-development](../principle/documentation-first-development.md) — hub-and-spoke placement and concept naming.
-- [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md) — planned-marker mechanics for pending scenarios.
+- [general/procedure/doc-snippet-authoring](../../general/procedure/doc-snippet-authoring.md) — planned-marker mechanics for pending scenarios.

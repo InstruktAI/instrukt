@@ -80,5 +80,5 @@ And the configuration remains unchanged
 ## See Also
 
 - [sdlc/principle/design-fundamentals](../../../../domain/sdlc/principle/design-fundamentals.md)
-- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md)
+- [general/principle/intelligence-boundaries](../../../../domain/general/principle/intelligence-boundaries.md)
 - [project/instrukt/spec/domain/workflow](../../domain/workflow.md)

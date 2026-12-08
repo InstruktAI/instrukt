@@ -1,5 +1,5 @@
 ---
-source_sha256: 075af4b26b12fea692a4b6aa3705fb4a5b40a1ca9ded84c7cfbd92ec447be100
+source_sha256: e2891653c25f2378a84022c34bd8cc91cda31f7e8c0498b71b104291b3714c36
 model: gemini-4-neon
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.

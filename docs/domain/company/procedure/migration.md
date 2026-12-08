@@ -8,7 +8,7 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/onboarding](../../../general/policy/onboarding.md)
+- [general/policy/onboarding](../../general/policy/onboarding.md)
 
 ## Goal
 

@@ -8,8 +8,9 @@ role: company-agent
 
 ## Required reads
 
-- [general/policy/message-identity-headers](../../../general/policy/message-identity-headers.md)
-- [general/procedure/mcp-server-tools](../../../general/procedure/mcp-server-tools.md)
+- general
+- [system/policy/message-identity-headers](../../../system/policy/message-identity-headers.md)
+- [general/procedure/mcp-server-tools](../../general/procedure/mcp-server-tools.md)
 
 ## Goal
 

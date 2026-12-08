@@ -1,5 +1,5 @@
 ---
-source_sha256: 61fdaaf0af34d5075e24d31b77336e4ced7ce1db44b4457f44e30e8e3765cb30
+source_sha256: 262b7953c9845ab2a250ab82fdd10dc01ebf3fd9c0c3b560a2073437595e80a3
 model: gemini-4-neon
 ---
 - goal = end-to-end single `todo-orchestrator`, one `<slug>/work` (repository work), facts-only ledger `instrukt todo show <slug>` / `instrukt todo work <slug>`; intelligence routes composable primitives by scope/blast radius/risk, not rigid transition table.

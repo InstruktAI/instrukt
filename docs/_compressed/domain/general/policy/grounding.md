@@ -1,5 +1,5 @@
 ---
-source_sha256: 5bc1aff58cddf635aeffab1981fe0f5df8e980fb12afae4badc72ae7e4e7e893
+source_sha256: e8758b9b604382acb72910d3708de0584644ec0d1a613a2eab346e411ccc8944
 model: gemini-4-neon
 ---
 - consequential claim = assertion steering next action | entering durable record (artifact, commit message, todo, stamp, snippet, session directive).

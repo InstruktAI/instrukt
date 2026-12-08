@@ -1,8 +1,8 @@
 ---
-source_sha256: 67c10153aa1f191793cd46aea861b6f54a5e6033de9b6dbc86593242f7672bed
+source_sha256: 5e88331e538fd13c99e4036af7ca4bb7f7017f3923b87ae2821ad89b407514cd
 model: gemini-4-neon
 ---
-- Required reads = [general/policy/onboarding](../../../general/policy/onboarding.md).
+- Required reads = [general/policy/onboarding](../../general/policy/onboarding.md).
 - goal = stand up one isolated Linux guest for a single company on a host box (standard Linux, systemd, native Docker, `instrukt`, local NATS, agent runtime, private remote access) with verified filesystem and network isolation, ready for `company/procedure/onboarding/overview`; uniform `Host Box -> 1 Linux guest per company` across operator workstation, company owner machine, and cloud host.
 - preconditions = operator access on target host box (Apple Silicon macOS | bare-metal/nested-KVM Linux | Linux cloud VPS); unique company slug `<key>` (lowercase letters, digits, dashes); private overlay network (e.g. Tailscale) when remote or shared.
 ## Steps

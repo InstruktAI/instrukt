@@ -14,11 +14,11 @@ subscription_home: project
 <!-- planned:system-bootstrap-and-on-demand-general -->
 - general
 <!-- /planned:system-bootstrap-and-on-demand-general -->
-- [general/procedure/event-handling/interruptible](../../../../general/procedure/event-handling/interruptible.md)
-- [general/principle/origin-routing](../../../../general/principle/origin-routing.md)
-- [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)
+- [general/procedure/event-handling/interruptible](../../../general/procedure/event-handling/interruptible.md)
+- [general/principle/origin-routing](../../../general/principle/origin-routing.md)
+- [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [general/policy/conflict-resolution](../../../../general/policy/conflict-resolution.md)
+- [general/policy/conflict-resolution](../../../general/policy/conflict-resolution.md)
 
 ## Goal
 

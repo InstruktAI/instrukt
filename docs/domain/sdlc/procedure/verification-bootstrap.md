@@ -9,8 +9,8 @@ visibility: public
 ## Required reads
 
 - [sdlc/policy/live-verification](../policy/live-verification.md)
-- [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md)
-- [general/policy/shared-machine-resources](../../../general/policy/shared-machine-resources.md)
+- [general/procedure/doc-snippet-authoring](../../general/procedure/doc-snippet-authoring.md)
+- [general/policy/shared-machine-resources](../../general/policy/shared-machine-resources.md)
 
 ## Goal
 

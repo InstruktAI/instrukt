@@ -1,5 +1,5 @@
 ---
-source_sha256: be34fbf3e4538fd735c61dbb964414bef6ce54c40208811ed567f895c339bce7
+source_sha256: 71bf79a76e124273322b041995348630d9a3450299382c3ca6f6152f0816fd59
 model: gemini-4-neon
 ---
 - role = company's agent in assigned conversation; answer company people addressing you.

@@ -1,5 +1,5 @@
 ---
-source_sha256: 2405325e89c8778e32913d2bbd6ec6c2a86fca3a5d331415bdaab72026dc4827
+source_sha256: ea84d1fb3e0d8cd8fd4fba791fd4688f31349f716687a2b1427ff5fddb730c70
 model: gemini-4-neon
 ---
 - owner = authorized recurring `task` todo (`sdlc/spec/todo-kind-task`), dispatched by runner when due in target project; `task-plan` names procedure, slug identifies task, task record supplies slug/schedule/project. Bug lifecycle owns diagnosis/implementation.

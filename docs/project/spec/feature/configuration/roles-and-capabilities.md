@@ -450,4 +450,4 @@ Then it is refused naming the operator's door, and nothing is restored or migrat
 - [project/instrukt/spec/feature/work/github-apps](../work/github-apps.md)
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md)
 - [project/instrukt/spec/feature/runner/procedure-standing-agent](../runner/procedure-standing-agent.md)
-- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
+- [general/principle/trust-and-guardrails](../../../../domain/general/principle/trust-and-guardrails.md)

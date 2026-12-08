@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../.instrukt/schemas/system-index.schema.json
+compression: everything
+expanded:
+  - system/policy/context-retrieval
+  - system/policy/message-identity-headers
+agents:
+  claude:
+    - system/policy/agents/claude
+  codex:
+    - system/policy/agents/codex
+  antigravity:
+    - system/policy/agents/antigravity

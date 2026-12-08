@@ -14,9 +14,9 @@ role: project-analyst
 <!-- /planned:system-bootstrap-and-on-demand-general -->
 - [sdlc/procedure/feature-spec-authoring](feature-spec-authoring.md)
 - [sdlc/principle/domain-driven-design](../principle/domain-driven-design.md)
-- [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md)
+- [general/procedure/doc-snippet-authoring](../../general/procedure/doc-snippet-authoring.md)
 - [sdlc/policy/linting-requirements](../policy/linting-requirements.md)
-- [general/policy/agent-artifact-governance](../../../general/policy/agent-artifact-governance.md)
+- [general/policy/agent-artifact-governance](../../general/policy/agent-artifact-governance.md)
 - [sdlc/spec/domain-spec](../spec/domain-spec.md)
 
 ## Goal
