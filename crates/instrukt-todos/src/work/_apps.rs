@@ -52,10 +52,11 @@ pub(super) enum Method {
 
 /// One invocation's work-owned GitHub capabilities. The CLI shares this object
 /// between work, repository and runner; no credential or key is persisted.
+#[derive(Clone)]
 pub struct GitHubAccess {
     pub(super) home: Home,
     meter: instrukt_outside::CallMeter,
-    state: Mutex<Option<Apps>>,
+    state: Arc<Mutex<Option<Apps>>>,
 }
 impl GitHubAccess {
     pub fn new(home: Home) -> Self {
@@ -65,7 +66,7 @@ impl GitHubAccess {
         Self {
             home,
             meter,
-            state: Mutex::new(None),
+            state: Arc::new(Mutex::new(None)),
         }
     }
     pub fn meter(&self) -> instrukt_outside::CallMeter {
@@ -98,23 +99,21 @@ impl GitHubAccess {
     pub(crate) fn gate(&self) -> Result<instrukt_outside::Gate, AppError> {
         self.with_apps(|apps| Ok(apps.gate.clone()))
     }
-    pub(crate) fn begin_pass(&self) -> Result<(), AppError> {
-        // Cached installations and credentials stay live until near expiry
-        // (`<= 30s`), configuration change (checked in `with_apps`), or
-        // targeted eviction on a `401`/`403` auth failure (`github-apps`,
-        // Installation credentials).
-        Ok(())
-    }
 
-    /// Evicts the cached credential and installation entry for
-    /// `(repository, role, operation)` after a `401` or non-rate-limit `403`
-    /// GitHub response so the next request re-issues cleanly.
-    pub(crate) fn evict_credential(
+    /// Work's single rule for whether an HTTP status ends a live cached
+    /// credential: only a non-rate-limit `401` or `403` discards it
+    /// (`github-apps`, Installation credentials).
+    pub(crate) fn observe_http_status(
         &self,
         repository: &str,
         role: Option<&str>,
         operation: Operation,
+        status: u16,
+        rate_limited: bool,
     ) {
+        if rate_limited || !matches!(status, 401 | 403) {
+            return;
+        }
         if let Ok(mut state) = self.state.lock()
             && let Some(apps) = state.as_mut()
         {
@@ -195,23 +194,34 @@ impl GitHubAccess {
             clock,
         )
     }
+    fn token_client(
+        &self,
+        repository: &str,
+        role: Option<&str>,
+        operation: Operation,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        let clock = Clock::starting(clock());
+        let (api, token, gate, meter) = self.with_apps(|apps| {
+            let credential = apps.issue(repository, role, operation, clock)?;
+            Ok((
+                apps.api.clone(),
+                credential.token().to_owned(),
+                apps.gate.clone(),
+                apps.meter.clone(),
+            ))
+        })?;
+        Ok(super::_github::GitHub::new(&api, repository, token)
+            .with_gate(gate)
+            .with_meter(meter, super::_github::operation_caller(operation))
+            .with_eviction(self.clone(), role, operation))
+    }
     pub(crate) fn record_client(
         &self,
         repository: &str,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<super::_github::GitHub, AppError> {
-        let clock = Clock::starting(clock());
-        self.with_apps(|apps| {
-            let credential = apps.issue(repository, None, Operation::Record, clock)?;
-            Ok(
-                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone())
-                    .with_meter(
-                        apps.meter.clone(),
-                        super::_github::operation_caller(Operation::Record),
-                    ),
-            )
-        })
+        self.token_client(repository, None, Operation::Record, clock)
     }
     pub(crate) fn review_client(
         &self,
@@ -230,36 +240,14 @@ impl GitHubAccess {
         repository: &str,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<super::_github::GitHub, AppError> {
-        let clock = Clock::starting(clock());
-        self.with_apps(|apps| {
-            let credential = apps.issue(repository, None, Operation::ReviewObserve, clock)?;
-            Ok(
-                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone())
-                    .with_meter(
-                        apps.meter.clone(),
-                        super::_github::operation_caller(Operation::ReviewObserve),
-                    ),
-            )
-        })
+        self.token_client(repository, None, Operation::ReviewObserve, clock)
     }
     pub(crate) fn review_read_client(
         &self,
         repository: &str,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<super::_github::GitHub, AppError> {
-        let clock = Clock::starting(clock());
-        self.with_apps(|apps| {
-            let credential = apps.issue(repository, None, Operation::ReviewRead, clock)?;
-            Ok(
-                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone())
-                    .with_meter(
-                        apps.meter.clone(),
-                        super::_github::operation_caller(Operation::ReviewRead),
-                    ),
-            )
-        })
+        self.token_client(repository, None, Operation::ReviewRead, clock)
     }
     pub(crate) fn review_reply_client(
         &self,
@@ -298,18 +286,7 @@ impl GitHubAccess {
         operation: Operation,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<super::_github::GitHub, AppError> {
-        let clock = Clock::starting(clock());
-        self.with_apps(|apps| {
-            let credential = apps.issue(repository, Some(role), operation, clock)?;
-            Ok(
-                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone())
-                    .with_meter(
-                        apps.meter.clone(),
-                        super::_github::operation_caller(operation),
-                    ),
-            )
-        })
+        self.token_client(repository, Some(role), operation, clock)
     }
 }
 impl instrukt_core::interfaces::GitHubActors for GitHubAccess {
@@ -333,8 +310,14 @@ impl instrukt_runner::interfaces::GitHubCredentials for GitHubAccess {
         self.with_apps(|apps| apps.issue(repository, None, operation, clock))
     }
 
-    fn evict_credential(&self, repository: &str, operation: Operation) {
-        GitHubAccess::evict_credential(self, repository, None, operation);
+    fn observe_http_status(
+        &self,
+        repository: &str,
+        operation: Operation,
+        status: u16,
+        rate_limited: bool,
+    ) {
+        GitHubAccess::observe_http_status(self, repository, None, operation, status, rate_limited);
     }
 }
 impl instrukt_runner::interfaces::GitHubReadiness for GitHubAccess {
@@ -345,33 +328,44 @@ impl instrukt_runner::interfaces::GitHubReadiness for GitHubAccess {
         now: Timestamp,
     ) -> Result<(), AppError> {
         let clock = Clock::starting(now);
-        self.with_apps(|apps| {
+        let (api, record_token, gate, meter) = self.with_apps(|apps| {
             let record = apps.issue(repository, None, Operation::Record, clock)?;
             apps.verified_bots(repository, clock)?;
-            let gh = super::_github::GitHub::new(&apps.api, repository, record.token().into())
-                .with_gate(apps.gate.clone())
-                .with_meter(apps.meter.clone(), "work.readiness");
-            let inspect = || -> Result<(), super::GitHubError> {
-                if gh.read("")?["has_issues"] == false {
-                    return Err(setup("repository issues are disabled").into());
-                }
-                let issues = gh.list("/issues?state=all")?;
-                if let Some(number) = issues
-                    .iter()
-                    .find(|issue| issue.get("pull_request").is_none())
-                    .and_then(|issue| issue["number"].as_u64())
-                {
-                    gh.list(&format!("/issues/{number}/artifacts"))?;
-                }
-                Ok(())
-            };
-            inspect().map_err(readiness_error)?;
+            Ok((
+                apps.api.clone(),
+                record.token().to_owned(),
+                apps.gate.clone(),
+                apps.meter.clone(),
+            ))
+        })?;
+        let gh = super::_github::GitHub::new(&api, repository, record_token)
+            .with_gate(gate.clone())
+            .with_meter(meter.clone(), "work.readiness")
+            .with_eviction(self.clone(), None, Operation::Record);
+        let inspect = || -> Result<(), super::GitHubError> {
+            if gh.read("")?["has_issues"] == false {
+                return Err(setup("repository issues are disabled").into());
+            }
+            let issues = gh.list("/issues?state=all")?;
+            if let Some(number) = issues
+                .iter()
+                .find(|issue| issue.get("pull_request").is_none())
+                .and_then(|issue| issue["number"].as_u64())
+            {
+                gh.list(&format!("/issues/{number}/artifacts"))?;
+            }
+            Ok(())
+        };
+        inspect().map_err(readiness_error)?;
+        let account_token = self.with_apps(|apps| {
             let account = apps.issue(repository, None, Operation::Board, clock)?;
-            let gh = super::_github::GitHub::new(&apps.api, repository, account.token().into())
-                .with_gate(apps.gate.clone())
-                .with_meter(apps.meter.clone(), "work.readiness");
-            super::_board::inspect(&gh, board).map_err(readiness_error)
-        })
+            Ok(account.token().to_owned())
+        })?;
+        let gh = super::_github::GitHub::new(&api, repository, account_token)
+            .with_gate(gate)
+            .with_meter(meter, "work.readiness")
+            .with_eviction(self.clone(), None, Operation::Board);
+        super::_board::inspect(&gh, board).map_err(readiness_error)
     }
 }
 

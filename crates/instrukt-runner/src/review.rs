@@ -231,18 +231,26 @@ pub(crate) fn observe(
                 pulls
             }
             Err(error) => {
-                if matches!(
-                    error,
-                    crate::ci::CiError::Status {
-                        status: 401 | 403,
-                        ..
+                if let Some(credentials) = pass.credentials {
+                    match error {
+                        crate::ci::CiError::Status { status, .. } => {
+                            credentials.observe_http_status(
+                                pass.repository,
+                                instrukt_core::github::Operation::ReviewObserve,
+                                status,
+                                false,
+                            );
+                        }
+                        crate::ci::CiError::RateLimited { status, .. } => {
+                            credentials.observe_http_status(
+                                pass.repository,
+                                instrukt_core::github::Operation::ReviewObserve,
+                                status,
+                                true,
+                            );
+                        }
+                        _ => {}
                     }
-                ) && let Some(credentials) = pass.credentials
-                {
-                    credentials.evict_credential(
-                        pass.repository,
-                        instrukt_core::github::Operation::ReviewObserve,
-                    );
                 }
                 trigger.owed.review_listing = true;
                 return Err(error.to_string());

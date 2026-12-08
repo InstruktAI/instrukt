@@ -253,6 +253,8 @@ pub enum CiError {
     Request { url: String, message: String },
     #[error("GitHub answered {url} with {status}")]
     Status { url: String, status: u16 },
+    #[error("GitHub rate-limited {url} with {status}")]
+    RateLimited { url: String, status: u16 },
     #[error("GitHub's answer to {url} is not readable: {message}")]
     Body { url: String, message: String },
     #[error(transparent)]
@@ -840,7 +842,7 @@ pub(crate) fn conditional_get(
                                 named,
                             },
                             (
-                                CiError::Status {
+                                CiError::RateLimited {
                                     url: url_owned.clone(),
                                     status,
                                 },
@@ -940,7 +942,7 @@ pub(crate) fn conditional_get(
                 *interval = Some(interval.map_or(secs, |known| known.max(secs)));
             }
             return Err(if wait.reason() == instrukt_outside::Reason::RateLimited {
-                CiError::Status {
+                CiError::RateLimited {
                     url: url.to_owned(),
                     status: 429,
                 }
