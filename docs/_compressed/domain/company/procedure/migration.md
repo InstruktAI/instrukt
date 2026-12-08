@@ -1,5 +1,5 @@
 ---
-source_sha256: 0adf380dabffd50a213ab2224870b9ff1754610c213587c46021e5a3011ad503
+source_sha256: e08c20890b59a750810856559ba28a3cb0c06a530fc7c2e74507862a893de517
 model: gemini-4-neon
 ---
 - Required reads = [general/policy/onboarding](../../../general/policy/onboarding.md).
@@ -18,7 +18,7 @@ model: gemini-4-neon
   - Route B (no offsite backup configured) -> verify `PRAGMA integrity_check` on every `*.db` and `*.sqlite` under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`; stage encrypted direct transfer (e.g. `scp`/`rsync` over private overlay) of irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, company home local files `secrets.env` and `.instrukt/` -- `company.yaml` travels in company repo git commits), omitting regenerable caches and published docs.
 - state-bundle mode (runtime + logins from same quiesced cut point) -> copy runtime data dir (e.g. `~/.t3/userdata`) and provider CLI login dirs (e.g. `~/.claude`, `~/.codex`) over encrypted host-to-host channel preserving `0700`/`0600` perms.
 4. MUST restore state bundle into destination guest (state-bundle mode only):
-- Route A -> with runner stopped, read `instrukt config -h`, `instrukt secrets -h`, `instrukt backup restore -h` (`general/policy/context-retrieval`); configure matching offsite `backup` settings and store bucket credentials via private secret entry; run `instrukt backup restore` targeting recorded source machine ID or exact generation key with age private identity via private path/stdin; confirm every restored SQLite DB passed integrity verification.
+- Route A -> with runner stopped, read `instrukt config -h`, `instrukt secrets -h`, `instrukt backup restore -h` (`system/policy/context-retrieval`); configure matching offsite `backup` settings and store bucket credentials via private secret entry; run `instrukt backup restore` targeting recorded source machine ID or exact generation key with age private identity via private path/stdin; confirm every restored SQLite DB passed integrity verification.
 - Route B -> place copied `~/.instrukt/` preserving `0700`/`0600` perms; run `PRAGMA integrity_check` on every restored `*.db` and `*.sqlite` before continuing; NEVER invoke `instrukt backup restore` on Route B.
 - runtime + logins -> place transferred dirs preserving owner-only perms.
 - git checkouts -> reconstruct company (carrying committed `company.yaml`) and project repos to recorded HEADs without overwriting restored gitignored local files (`secrets.env`, `.instrukt/`); confirm clean tracked trees matching recorded HEADs.

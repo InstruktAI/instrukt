@@ -12,6 +12,9 @@ interruptible: false
 
 ## Required reads
 
+<!-- planned:system-bootstrap-and-on-demand-general -->
+- general
+<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/procedure/event-handling/overview](../../../../../general/procedure/event-handling/overview.md)
 
 ## Goal

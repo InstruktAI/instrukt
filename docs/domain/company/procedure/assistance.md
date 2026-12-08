@@ -70,7 +70,11 @@ questions name, to report a defect of instrukt itself
 
 1. **Act on the message that addresses you.** A turn's input is a
    conversation-context envelope followed by a member envelope
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
    (`general/policy/message-identity-headers`). Both envelopes identify each
+<!-- change:system-bootstrap-and-on-demand-general -->
+   (`system/policy/message-identity-headers`). Both envelopes identify each
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    speaker by canonical email address (`email=<email>`) when supplied by the
    channel provider; use canonical email addresses whenever referencing or
    addressing people across company knowledge, MCP tools, and outreach. The

@@ -11,6 +11,9 @@ subscription_home: project
 
 ## Required reads
 
+<!-- planned:system-bootstrap-and-on-demand-general -->
+- general
+<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/procedure/event-handling/interruptible](../../../../general/procedure/event-handling/interruptible.md)
 - [general/principle/origin-routing](../../../../general/principle/origin-routing.md)
 - [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)

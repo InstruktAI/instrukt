@@ -1,6 +1,6 @@
 ---
-source_sha256: d3c287b136c0563f78bd0c39891d0b98ebe05e58a948336e3a941f31153d3f29
-model: gpt-6.2-astra
+source_sha256: 8fa173c2214eeab44f138470d1710db7a83eda03a894d7659f455503e709e25d
+model: gemini-4-neon
 ---
 - goal = self-contained working project toolchain, discoverable quality commands; reassessment preserves defensible project choices.
 - MUST start at project root, establish current state before changes, read applicable language policies and existing toolchain; project owns commands, instrukt runs none and mandates no tool.

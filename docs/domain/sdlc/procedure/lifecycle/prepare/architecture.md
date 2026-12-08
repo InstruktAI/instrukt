@@ -12,6 +12,9 @@ parameters:
 
 ## Required reads
 
+<!-- planned:system-bootstrap-and-on-demand-general -->
+- general
+<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/principle/agent-boundaries](../../../../../general/principle/agent-boundaries.md)
 - [general/principle/intelligence-boundaries](../../../../../general/principle/intelligence-boundaries.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)

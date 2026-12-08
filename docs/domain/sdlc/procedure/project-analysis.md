@@ -9,6 +9,9 @@ role: project-analyst
 
 ## Required reads
 
+<!-- planned:system-bootstrap-and-on-demand-general -->
+- general
+<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [sdlc/procedure/feature-spec-authoring](feature-spec-authoring.md)
 - [sdlc/principle/domain-driven-design](../principle/domain-driven-design.md)
 - [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md)

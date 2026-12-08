@@ -13,6 +13,9 @@ parameters:
 
 ## Required reads
 
+<!-- planned:system-bootstrap-and-on-demand-general -->
+- general
+<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/principle/continuity](../../../../../general/principle/continuity.md)
 - [sdlc/spec/todo-kind-task](../../../spec/todo-kind-task.md)
 
@@ -104,7 +107,11 @@ Use `instrukt <command> -h` for individual commands.
    `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`.
    When an owner approves or requests changes in an addressed GitHub mention on
    the task's reflected issue (a `[GitHub Mention]` turn,
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
    `general/policy/message-identity-headers`), verify that `owners_only=true`
+<!-- change:system-bootstrap-and-on-demand-general -->
+   `system/policy/message-identity-headers`), verify that `owners_only=true`
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    and that the decision concerns the current `task-plan` digest, record it
    through
    `instrukt todo stamp {slug} --task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`

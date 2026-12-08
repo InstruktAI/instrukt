@@ -1,6 +1,6 @@
 ---
-source_sha256: be3f07c6507d9637e07532ac12274492c079b4c38e515fa45b5f0628d8f7b1fc
-model: gpt-6.2-astra
+source_sha256: 2405325e89c8778e32913d2bbd6ec6c2a86fca3a5d331415bdaab72026dc4827
+model: gemini-4-neon
 ---
 - owner = authorized recurring `task` todo (`sdlc/spec/todo-kind-task`), dispatched by runner when due in target project; `task-plan` names procedure, slug identifies task, task record supplies slug/schedule/project. Bug lifecycle owns diagnosis/implementation.
 - prerequisites = project log name, task schedule, project log reader, `instrukt todo list`, `instrukt todo artifacts read`, `instrukt docs index`, `git`; procedure owns checkpoint schema.

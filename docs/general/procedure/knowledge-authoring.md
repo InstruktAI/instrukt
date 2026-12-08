@@ -10,6 +10,9 @@ parameters:
 
 ## Required reads
 
+<!-- planned:system-bootstrap-and-on-demand-general -->
+- general
+<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/procedure/doc-snippet-authoring](doc-snippet-authoring.md)
 - [general/procedure/living-workspace](living-workspace.md)
 - [general/policy/command-contract-read](../policy/command-contract-read.md)
