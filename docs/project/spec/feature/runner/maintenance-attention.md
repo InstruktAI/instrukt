@@ -15,8 +15,8 @@ Maintenance attention is the set of conditions in which it cannot proceed and
 retrying will not make it proceed. Each such obstruction becomes an event in
 the origin of the thing obstructed, so the standing procedure subscribed to it
 is started or woken for it. A developer has stuck upkeep attended to without
-reading logs, and is not woken for upkeep that is healthy or only briefly
-blocked.
+reading logs, and is not woken for upkeep that is healthy or waiting out an
+outside system's unavailability.
 
 ## Canonical fields
 
@@ -29,7 +29,7 @@ decides none of it again (`sdlc/policy/domain-ownership`).
 
 | Obstruction | Underlying facts and their owner | Origin |
 | --- | --- | --- |
-| A canonical checkout cannot be brought to observed remote main: it holds local changes, is not on its canonical branch, holds local commits remote main does not contain, the fast-forward itself fails, or remote main cannot be fetched past mechanical backing off. | The runner's canonical checkout maintenance (`project/instrukt/spec/domain/runner`). | The checkout's project, a company home's repository included. |
+| A canonical checkout cannot be brought to observed remote main: it holds local changes, is not on its canonical branch, holds local commits remote main does not contain, or the fast-forward itself fails. | The runner's canonical checkout maintenance (`project/instrukt/spec/domain/runner`). | The checkout's project, a company home's repository included. |
 | Publication of a project's committed main fails, or the published commit stays behind the revision its canonical checkout holds; or handing that revision to graph generation fails. | Publication's record of what it published and the outcome of the sync a hook run started (`project/instrukt/spec/domain/publication`, `project/instrukt/spec/feature/repository/hook-sections`); blueprint's generation outcome (`project/instrukt/spec/feature/blueprint/graph-generation`). | The project. |
 | Worktree or branch reclamation owed for a worktree cannot be carried out. | The runner's reclamation (`project/instrukt/spec/feature/runner/worktree-reclamation`) and work's release of todo worktrees (`project/instrukt/spec/feature/work/todos`). | The project. |
 | A company home's knowledge proposals cannot be opened as pull requests or handed to integration, including because the proposal identity's readiness is unmet. | The runner's review pass, the company's admission of proposals (`project/instrukt/spec/domain/company`) and work's readiness answer (`project/instrukt/spec/feature/work/github-apps`). | The company home's project. |
@@ -37,10 +37,11 @@ decides none of it again (`sdlc/policy/domain-ownership`).
 | A home backup fails or becomes stale. | The runner's home backup standing (`project/instrukt/spec/feature/runner/home-backup`). | None: this computer's installation. |
 | An automatic self-update stage fails. | The runner's self-update standing (`project/instrukt/spec/feature/runner/self-update`). | None: this computer's installation. |
 
-A failure that an outside system's temporary unavailability explains is waited
-out under the outside gate (`project/instrukt/design/architecture/outside-gate`)
-and counts as an obstruction only once it persists past that backing off. A
-state that retrying cannot change counts when it is observed.
+An outside system's temporary unavailability (a Git remote, a release channel
+or GitHub that cannot be reached) is waited out under the outside gate
+(`project/instrukt/design/architecture/outside-gate`) and is never an
+obstruction, however long it lasts. Only a defect or a refusal counts, when it
+is observed (`sdlc/concept/defect-evidence`, external-substrate boundary).
 
 ### One wake per distinct stuck state
 
@@ -72,7 +73,7 @@ payloads and occurrence identities are declared in
 
 ### What produces no maintenance event
 
-- Upkeep that proceeds, and a failure cleared within mechanical backing off.
+- Upkeep that proceeds, and an outside system's temporary unavailability.
 - An obstruction already published whose state has not changed.
 - A condition another contract already makes an event: a red canonical branch,
   a held candidate, a held breaking release, and a dead letter or loss on the
@@ -114,11 +115,11 @@ Then the agent receives the resolution once for the same thing
 And a later recurrence of that obstruction reaches the agent as a new obstruction
 ```
 
-### UC-MA3: A passing outage wakes nobody
+### UC-MA3: An outside outage wakes nobody
 
 ```gherkin
 Given a developer's computer has runner.runtime configured
-When an outside system is briefly unavailable to upkeep and available again within mechanical backing off
+When an outside system is temporarily unavailable to upkeep, however long that lasts
 Then no maintenance event is produced and no agent is started or woken for it
 ```
 
