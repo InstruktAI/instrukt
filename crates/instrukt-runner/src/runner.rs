@@ -1148,8 +1148,7 @@ struct WakeMode<'a> {
 }
 
 /// One wake at `now`, the moment it began; `clock` is read again only by
-/// the GitHub pass's credential issuance and its failure records. Returns
-/// whether this wake ran a safety sweep.
+/// the GitHub pass's credential issuance and its failure records.
 #[allow(
     clippy::too_many_arguments,
     reason = "the tick and the run loop each borrow these independent inputs from their own \
@@ -1196,7 +1195,6 @@ fn wake(
     // Observe once before dispatch so all local readers see an integrated revision.
     // Synchronization is independent of event-module enablement and emits no main-ahead event.
     let mut mains = std::collections::BTreeMap::new();
-    let mut main_waiting = std::collections::BTreeSet::new();
     for considered in considered {
         let project = &considered.project;
         match sources::observe_main_gated(&project.root, git_gate) {
@@ -1230,7 +1228,6 @@ fn wake(
                 mains.insert(project.slug.clone(), observed);
             }
             sources::MainObserveOutcome::Waiting { error } => {
-                main_waiting.insert(project.slug.clone());
                 if let Some(error) = error {
                     tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error);
                 }
@@ -1298,7 +1295,6 @@ fn wake(
                 now,
                 considered,
                 mains: &mains,
-                main_waiting: &main_waiting,
                 platform,
                 drain,
                 sweep,
@@ -1422,7 +1418,6 @@ struct EventWake<'a, 'cx> {
     considered: &'a [Considered],
     mains:
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
-    main_waiting: &'a std::collections::BTreeSet<instrukt_core::ids::ProjectSlug>,
     platform: Option<&'a EventPlatform>,
     drain: bool,
     sweep: bool,
@@ -1483,14 +1478,11 @@ impl EventWake<'_, '_> {
             if effective_sweep && !completed {
                 owed.sweep = true;
             }
-        } else if self.main_waiting.contains(&considered.project.slug) {
-            // Main observation hit a transient wait: retain taken notices and
-            // any unfinished sweep for this project's next round.
-            owed.retain_notices(notices, effective_sweep);
         } else {
-            // Permanent remote defect: retain notices without retrying a full
-            // sweep on every round.
-            owed.retain_notices(notices, false);
+            // Main observation did not complete (waiting or defect): retain
+            // taken notices and any unfinished sweep for this project's next
+            // observable round; no GitHub call runs while main stays absent.
+            owed.retain_notices(notices, effective_sweep);
         }
         self.owed.put_project(considered.project.slug.clone(), owed);
     }

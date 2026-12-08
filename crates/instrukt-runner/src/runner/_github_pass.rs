@@ -452,9 +452,6 @@ fn ci_read(
     let (review, reviewer_bot) = if review_gate {
         let Some(port) = &cx.wiring.review else {
             trigger.owed.ci_commits.extend(wanted);
-            if trigger.sweep {
-                trigger.owed.sweep = true;
-            }
             tracing::warn!(event = "review_unavailable", project = %project.slug, cause = "work's automatic review capability unavailable");
             return false;
         };
@@ -462,9 +459,6 @@ fn ci_read(
             Ok(identities) => (Some(port), Some(identities.reviewer)),
             Err(error) => {
                 trigger.owed.ci_commits.extend(wanted);
-                if trigger.sweep {
-                    trigger.owed.sweep = true;
-                }
                 tracing::warn!(event = "review_identities_unreadable", project = %project.slug, error = %error);
                 return false;
             }
@@ -507,9 +501,6 @@ fn ci_read(
                         status: cached_cand.review_status.clone(),
                     }),
                     Err(error) => {
-                        if trigger.sweep {
-                            trigger.owed.sweep = true;
-                        }
                         tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
                         return false;
                     }
@@ -545,7 +536,7 @@ fn ci_read(
         && wanted.contains(cand)
         && !wanted.contains(main_head)
     {
-        match ci::cached_commit_checks(
+        match load_cached_checks(
             state,
             &project.slug,
             api_url,
@@ -553,8 +544,8 @@ fn ci_read(
             main_head,
             reviewer_bot.as_ref(),
         ) {
-            Ok(Some(cached)) => cached_head_state = Some(cached.state),
-            Ok(None) | Err(_) => {
+            Some(cached) => cached_head_state = Some(cached.state),
+            None => {
                 wanted.insert(main_head.clone());
             }
         }
@@ -563,9 +554,6 @@ fn ci_read(
     let Some(credentials) = &cx.wiring.github_credentials else {
         tracing::warn!(event="ci_app_unavailable",project=%project.slug,cause="work credential capability unavailable");
         trigger.owed.ci_commits.extend(wanted);
-        if trigger.sweep {
-            trigger.owed.sweep = true;
-        }
         return false;
     };
     // Issuance dates GitHub's answers from the moment it begins, so it reads
@@ -580,9 +568,6 @@ fn ci_read(
             }
             tracing::warn!(event="ci_app_unavailable",project=%project.slug,error=%error);
             trigger.owed.ci_commits.extend(wanted);
-            if trigger.sweep {
-                trigger.owed.sweep = true;
-            }
             return false;
         }
     };
@@ -668,9 +653,6 @@ fn ci_read(
                             status: read.review_status.clone(),
                         }),
                         Err(error) => {
-                            if trigger.sweep {
-                                trigger.owed.sweep = true;
-                            }
                             tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
                             return false;
                         }
@@ -718,9 +700,6 @@ fn ci_read(
         }
         Ok(CiRead::Deferred(until)) => {
             trigger.owed.ci_commits.extend(wanted);
-            if trigger.sweep {
-                trigger.owed.sweep = true;
-            }
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
             false
         }
@@ -745,9 +724,6 @@ fn ci_read(
                 _ => {}
             }
             trigger.owed.ci_commits.extend(wanted);
-            if trigger.sweep {
-                trigger.owed.sweep = true;
-            }
             tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err);
             false
         }
