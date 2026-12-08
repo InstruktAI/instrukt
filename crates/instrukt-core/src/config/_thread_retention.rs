@@ -98,13 +98,18 @@ impl WindowRefusal {
     }
 }
 
-/// The window `text` names, or why it names none.
-pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
-    if text == OFF {
-        return Ok(RetentionWindow::Off);
-    }
+/// Shared refusal for the published whole-unit duration grammar (`[1-9][0-9]*[smhdw]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpanRefusal {
+    Grammar,
+    Unrepresentable,
+}
+
+/// Parses a published whole-unit duration span (`[1-9][0-9]*[smhdw]`), enforcing
+/// representability as a [`SignedDuration`] within [`Timestamp`] range.
+pub(super) fn parse_whole_unit_span(text: &str) -> Result<SignedDuration, SpanRefusal> {
     let Some(unit) = text.chars().last() else {
-        return Err(WindowRefusal::Grammar);
+        return Err(SpanRefusal::Grammar);
     };
     let digits = &text[..text.len() - unit.len_utf8()];
     let seconds_per_unit: i64 = match unit {
@@ -113,20 +118,31 @@ pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
         'h' => 60 * 60,
         'd' => 24 * 60 * 60,
         'w' => 7 * 24 * 60 * 60,
-        _ => return Err(WindowRefusal::Grammar),
+        _ => return Err(SpanRefusal::Grammar),
     };
     if !digits.starts_with(|c: char| ('1'..='9').contains(&c))
         || !digits.chars().all(|c| c.is_ascii_digit())
     {
-        return Err(WindowRefusal::Grammar);
+        return Err(SpanRefusal::Grammar);
     }
-    let span = digits
+    digits
         .parse::<i64>()
         .ok()
         .and_then(|count| count.checked_mul(seconds_per_unit))
         .map(SignedDuration::from_secs)
         .filter(|span| *span <= Timestamp::MAX.duration_since(Timestamp::MIN))
-        .ok_or(WindowRefusal::Unrepresentable)?;
+        .ok_or(SpanRefusal::Unrepresentable)
+}
+
+/// The window `text` names, or why it names none.
+pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
+    if text == OFF {
+        return Ok(RetentionWindow::Off);
+    }
+    let span = parse_whole_unit_span(text).map_err(|refusal| match refusal {
+        SpanRefusal::Grammar => WindowRefusal::Grammar,
+        SpanRefusal::Unrepresentable => WindowRefusal::Unrepresentable,
+    })?;
     if span != POLICY.window() {
         return Err(WindowRefusal::Policy);
     }
