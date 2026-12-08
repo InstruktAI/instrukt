@@ -223,11 +223,15 @@ pub(crate) fn observe(
         }
         _proposals::report(pass, company);
     }
+    let publish_trigger = publish_trigger_from(trigger);
     let recognised = match pass.port.publish(
-        pass.project,
-        pass.repository,
-        &eligible,
-        pass.candidate,
+        &crate::interfaces::PublishPass {
+            project: pass.project,
+            repository: pass.repository,
+            eligible: &eligible,
+            candidate: pass.candidate,
+            trigger: &publish_trigger,
+        },
         pass.now,
         pass.clock,
     ) {
@@ -242,7 +246,7 @@ pub(crate) fn observe(
     // request at the same head starts no review of it (`github-apps`,
     // Verdict publication).
     let finding = match pass.candidate {
-        Some(candidate) => derive_candidate(pass, candidate, &eligible)?,
+        Some(candidate) => derive_candidate(pass, candidate, &eligible, &publish_trigger)?,
         None => None,
     };
     let mut owed = BTreeSet::new();
@@ -526,6 +530,18 @@ fn owed_candidates(
     }
 }
 
+pub(crate) fn publish_trigger_from(
+    trigger: &crate::runner::RoundTrigger<'_>,
+) -> crate::interfaces::PublishTrigger {
+    let mut notice_pulls = trigger.notices.pull_requests.clone();
+    notice_pulls.extend(trigger.notices.review_pulls.iter().copied());
+    crate::interfaces::PublishTrigger {
+        sweep: trigger.sweep,
+        notice_commits: trigger.notices.commits.clone(),
+        notice_pulls,
+    }
+}
+
 /// Work's finding on the active candidate, derived while no request of it
 /// is selected or handed over (`integration-gate`, Review coverage of a
 /// candidate); none while one is.
@@ -533,6 +549,7 @@ fn derive_candidate(
     pass: &ReviewPass<'_>,
     candidate: &CommitSha,
     eligible: &[(u64, CommitSha)],
+    publish_trigger: &crate::interfaces::PublishTrigger,
 ) -> Result<Option<crate::interfaces::CandidateFinding>, String> {
     let project = &pass.project.slug;
     let requests = requests(pass.state, project, candidate).map_err(|e| e.to_string())?;
@@ -562,6 +579,7 @@ fn derive_candidate(
         candidate,
         pulls: &pulls,
         presence: &presence,
+        trigger: publish_trigger,
     };
     let finding = pass.port.candidate(&query, pass.now, pass.clock)?;
     tracing::info!(event = "review_candidate_derived", project = %project, candidate = %candidate, finding = ?finding);

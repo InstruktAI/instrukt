@@ -133,10 +133,11 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
 #[test]
 fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
     use crate::fixtures::reviewed::{REPOSITORY, Reviewed};
-    let project = Reviewed::opted_in();
+    let mut project = Reviewed::opted_in();
     let head = project.push("feature", "one.txt");
     let pull = project.open("feature", false);
-    project.tick();
+    let t0: jiff::Timestamp = "2030-04-01T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
     project
         .record_at(
             &project.rt.native_id("s1"),
@@ -146,11 +147,15 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
         )
         .success();
 
-    project.tick();
-    // Second tick observes the post-publish GitHub state and caches its ETags without reposting.
-    project.tick();
+    // Tick between sweeps (+2m): publishes review + linked status without reading first.
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    // First sweep after publish (+31m): populates conditional ETags for statuses & PR reviews without reposting.
+    let sweep_1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(sweep_1);
     let before_unchanged = project.github.requests().len();
-    project.tick();
+    // Next sweep (+62m): conditional GETs all return 304 Not Modified.
+    let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(sweep_2);
     let unchanged_requests = &project.github.requests()[before_unchanged..];
     assert!(
         unchanged_requests
@@ -171,7 +176,7 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
         "unchanged PR reviews read reuses ETag (304): {unchanged_requests:?}"
     );
     let later = project.push("feature", "two.txt");
-    project.tick();
+    project.tick_at(sweep_2 + jiff::SignedDuration::from_mins(31));
 
     let reviewer = |actor: &serde_json::Value| actor["login"] == "instruktai-reviewer[bot]";
     let published = serde_json::json!({
@@ -210,5 +215,281 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
         serde_json::to_string_pretty(&published)
             .unwrap()
             .replace(&head, "<reviewed-head>")
+    );
+}
+
+#[test]
+fn new_and_revised_verdicts_publish_without_reading_statuses_or_reviews_first() {
+    use crate::fixtures::reviewed::{REPOSITORY, Reviewed};
+
+    let mut project = Reviewed::opted_in();
+    let head = project.push("feature", "one.txt");
+    let pull = project.open("feature", false);
+    let t0: jiff::Timestamp = "2030-04-02T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    let reviewer = project.rt.native_id("s1");
+
+    // (a) Brand-new local verdict publishes review + linked status with 0 prior GETs.
+    project
+        .record_at(&reviewer, &head, "needs_work", Some("2030-04-02T12:01:00Z"))
+        .success();
+    let before_new = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    let new_reqs = &project.github.requests()[before_new..];
+    assert_eq!(
+        new_reqs
+            .iter()
+            .filter(|r| r.method == "GET"
+                && (r.path.ends_with(&format!("/commits/{head}/statuses"))
+                    || r.path.ends_with(&format!("/pulls/{pull}/reviews"))))
+            .count(),
+        0,
+        "new verdict must write review and status without reading /statuses or /reviews first: {new_reqs:?}"
+    );
+    let reviews = project.github.reviews(REPOSITORY, pull);
+    assert_eq!(reviews.len(), 1);
+    let review_url = reviews[0]["html_url"].as_str().unwrap().to_owned();
+    let statuses = project.github.statuses(REPOSITORY, &head);
+    assert_eq!(statuses[0]["state"].as_str(), Some("failure"));
+    assert_eq!(
+        statuses[0]["target_url"].as_str(),
+        Some(review_url.as_str())
+    );
+
+    // (b) Revising the verdict writes the new review + linked status with 0 prior GETs.
+    project
+        .record_at(&reviewer, &head, "approve", Some("2030-04-02T12:03:00Z"))
+        .success();
+    let before_rev = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
+    let rev_reqs = &project.github.requests()[before_rev..];
+    assert_eq!(
+        rev_reqs
+            .iter()
+            .filter(|r| r.method == "GET"
+                && (r.path.ends_with(&format!("/commits/{head}/statuses"))
+                    || r.path.ends_with(&format!("/pulls/{pull}/reviews"))))
+            .count(),
+        0,
+        "revised verdict must write new review and status without reading first: {rev_reqs:?}"
+    );
+    let reviews_after = project.github.reviews(REPOSITORY, pull);
+    assert_eq!(reviews_after.len(), 2);
+    let new_review_url = reviews_after[1]["html_url"].as_str().unwrap().to_owned();
+    let statuses_after = project.github.statuses(REPOSITORY, &head);
+    assert_eq!(statuses_after[0]["state"].as_str(), Some("success"));
+    assert_eq!(
+        statuses_after[0]["target_url"].as_str(),
+        Some(new_review_url.as_str())
+    );
+
+    // Idle round between sweeps (+6m): review_publications already matches -> 0 GETs and 0 POSTs.
+    let before_idle = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
+    let idle_reqs = &project.github.requests()[before_idle..];
+    assert_eq!(
+        idle_reqs
+            .iter()
+            .filter(|r| r.path.ends_with(&format!("/commits/{head}/statuses"))
+                || r.path.ends_with(&format!("/statuses/{head}"))
+                || r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .count(),
+        0,
+        "matched review_publications must perform 0 status/review reads or writes between sweeps: {idle_reqs:?}"
+    );
+}
+
+#[test]
+fn candidate_derived_approval_and_gate_hold_status_use_review_publications_without_rereads() {
+    use crate::fixtures::reviewed::Reviewed;
+
+    let mut project = Reviewed::opted_in();
+    // Create a feature commit approved on its PR, then push the exact same commit
+    // (or a fast-forward integration candidate containing it) to `origin/integrate`.
+    let head = project.push("feature", "one.txt");
+    let _pull = project.open("feature", false);
+    let t0: jiff::Timestamp = "2030-04-03T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    let reviewer = project.rt.native_id("s1");
+    project
+        .record_at(&reviewer, &head, "approve", Some("2030-04-03T12:01:00Z"))
+        .success();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+
+    // Push a candidate merge commit on `origin/integrate` whose only non-canonical
+    // commit is the approved `head`, so candidate coverage records a derived approval.
+    project
+        .repo
+        .git(["checkout", "--quiet", "-b", "integrate", "main"]);
+    project.repo.git([
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "origin/feature",
+        "-m",
+        "integrate feature",
+    ]);
+    let candidate = project.repo.head();
+    project.repo.git(["push", "--quiet", "origin", "integrate"]);
+    project.repo.git(["checkout", "--quiet", "main"]);
+
+    // Tick between sweeps (+4m): candidate is new in git -> derives approval and writes
+    // status without prior GET /statuses on candidate, persisting review_publications.
+    let before_derive = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
+    let derive_reqs = &project.github.requests()[before_derive..];
+    assert!(
+        derive_reqs
+            .iter()
+            .any(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{candidate}"))),
+        "derived approval must POST candidate status: {derive_reqs:?}"
+    );
+
+    // Next tick between sweeps (+6m): `status_shows` settles directly from
+    // `review_publications` with ZERO GET /statuses/{candidate} reads.
+    let before_settled = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
+    let settled_reqs = &project.github.requests()[before_settled..];
+    assert_eq!(
+        settled_reqs
+            .iter()
+            .filter(
+                |r| r.path.ends_with(&format!("/commits/{candidate}/statuses"))
+                    || r.path.ends_with(&format!("/statuses/{candidate}"))
+            )
+            .count(),
+        0,
+        "settled candidate derived approval must make 0 status reads/writes between sweeps: {settled_reqs:?}"
+    );
+
+    // Now revise the feature commit's verdict to `needs_work` -> candidate gets
+    // gate hold (`revised_changes_requested`) and writes failure status directly
+    // WITHOUT reading /statuses first!
+    project
+        .record_at(&reviewer, &head, "needs_work", Some("2030-04-03T12:07:00Z"))
+        .success();
+    let before_hold = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(8));
+    let hold_reqs = &project.github.requests()[before_hold..];
+    assert_eq!(
+        hold_reqs
+            .iter()
+            .filter(|r| r.method == "GET"
+                && r.path.ends_with(&format!("/commits/{candidate}/statuses")))
+            .count(),
+        0,
+        "candidate gate-hold status must POST without reading /statuses first: {hold_reqs:?}"
+    );
+    assert!(
+        hold_reqs
+            .iter()
+            .any(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{candidate}"))),
+        "candidate gate-hold status must POST failure status: {hold_reqs:?}"
+    );
+
+    // Repeating tick between sweeps (+10m): recorded gate-hold status already matches
+    // in review_publications -> 0 GETs and 0 POSTs on candidate status.
+    let before_hold_idle = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(10));
+    let hold_idle_reqs = &project.github.requests()[before_hold_idle..];
+    assert_eq!(
+        hold_idle_reqs
+            .iter()
+            .filter(
+                |r| r.path.ends_with(&format!("/commits/{candidate}/statuses"))
+                    || r.path.ends_with(&format!("/statuses/{candidate}"))
+            )
+            .count(),
+        0,
+        "already-recorded gate-hold status must make 0 status reads/writes between sweeps: {hold_idle_reqs:?}"
+    );
+}
+
+#[test]
+fn foreign_status_drift_republishes_on_sweep_including_review_url_drift() {
+    use crate::fixtures::reviewed::{REPOSITORY, Reviewed};
+
+    let mut project = Reviewed::opted_in();
+    let head = project.push("feature", "one.txt");
+    let pull = project.open("feature", false);
+    let t0: jiff::Timestamp = "2030-04-04T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    let reviewer = project.rt.native_id("s1");
+    project
+        .record_at(&reviewer, &head, "approve", Some("2030-04-04T12:01:00Z"))
+        .success();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    let original_url = project.github.reviews(REPOSITORY, pull)[0]["html_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Simulate external drift: reviewer bot's status on GitHub is overwritten
+    // with a stale/missing target_url (no link to the review).
+    project.github.set_review_status_with_creator(
+        REPOSITORY,
+        &head,
+        common::github::StatusState::Success,
+        "instruktai-reviewer[bot]",
+        "drifted description",
+        None,
+    );
+
+    // On next sweep (+31m): conditional read detects the drift and republishes
+    // the exact status with target_url restored.
+    let before_sweep = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(31));
+    let sweep_reqs = &project.github.requests()[before_sweep..];
+    assert!(
+        sweep_reqs
+            .iter()
+            .any(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{head}"))),
+        "sweep must detect drifted status and republish: {sweep_reqs:?}"
+    );
+    let newest = &project.github.statuses(REPOSITORY, &head)[0];
+    assert_eq!(newest["target_url"].as_str(), Some(original_url.as_str()));
+}
+
+#[test]
+fn cold_computer_recognises_bot_published_verdict_on_sweep() {
+    use crate::fixtures::reviewed::{REPOSITORY, Reviewed};
+
+    let mut project = Reviewed::opted_in();
+    let head = project.push("feature", "one.txt");
+    let _pull = project.open("feature", false);
+    let t0: jiff::Timestamp = "2030-04-05T12:00:00Z".parse().unwrap();
+
+    // First, publish a real bot-authored approving verdict on GitHub so the PR
+    // review carries the verified reviewer App's exact bot identity.
+    project.tick_at(t0);
+    assert_eq!(project.rt.started_count(), 1);
+    let reviewer = project.rt.native_id("s1");
+    project
+        .record_at(&reviewer, &head, "approve", Some("2030-04-05T12:01:00Z"))
+        .success();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    assert!(
+        project
+            .github
+            .statuses(REPOSITORY, &head)
+            .iter()
+            .any(|s| s["context"] == "instrukt/review" && s["state"] == "success")
+    );
+
+    // Remove local state/instrukt.db completely to simulate a cold second
+    // computer observing GitHub fresh with zero local review evidence.
+    let state_dir = project.env.instrukt_home().join("state");
+    for suffix in ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"] {
+        let _ = std::fs::remove_file(state_dir.join(suffix));
+    }
+
+    // On sweep (+31m): the cold computer recognises the bot-published verdict
+    // from GitHub and starts NO second review session.
+    let starts_before = project.rt.started_count();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(31));
+    assert_eq!(
+        project.rt.started_count(),
+        starts_before,
+        "cold computer must recognise existing bot verdict and start no new review"
     );
 }

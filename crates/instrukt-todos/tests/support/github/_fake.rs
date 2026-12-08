@@ -730,6 +730,38 @@ impl FakeGitHub {
         self
     }
 
+    /// Posts an `instrukt/review` commit status with explicit `creator`,
+    /// `description`, and optional `target_url` (to simulate external drift).
+    pub fn set_review_status_with_creator(
+        &self,
+        repo: &str,
+        sha: &str,
+        state: StatusState,
+        creator: &str,
+        description: &str,
+        target_url: Option<&str>,
+    ) -> &Self {
+        let mut guard = self.lock();
+        let id = guard.next_id();
+        let now = guard.now();
+        guard
+            .repo(repo)
+            .post_status(
+                sha,
+                Status {
+                    id,
+                    context: "instrukt/review".to_owned(),
+                    state,
+                    description: Some(description.to_owned()),
+                    target_url: target_url.map(str::to_owned),
+                    creator: creator.to_owned(),
+                    updated_at: now,
+                },
+            )
+            .unwrap();
+        self
+    }
+
     /// Records (or replaces) the check run `name` for `sha`.
     pub fn set_check_run(&self, repo: &str, sha: &str, name: &str, run: CheckRun) -> &Self {
         let mut guard = self.lock();

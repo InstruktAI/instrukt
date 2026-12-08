@@ -10,6 +10,7 @@ pub(crate) mod _coreview;
 pub(crate) mod _coreview_store;
 mod _moment;
 mod _publication;
+mod _publication_store;
 mod _recognition;
 mod _store;
 mod _transfer;
@@ -912,27 +913,269 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         _candidate::candidate_finding(self, query, now, clock).map_err(|error| error.to_string())
     }
 
-    fn publish(
+    fn has_owed_publications(
         &self,
         project: &instrukt_runner::interfaces::ProjectRef,
-        repository: &str,
         eligible: &[(u64, CommitSha)],
         candidate: Option<&CommitSha>,
+        trigger: &instrukt_runner::interfaces::PublishTrigger,
+    ) -> Result<bool, String> {
+        has_owed_publications(self, project, eligible, candidate, trigger)
+            .map_err(|error| error.to_string())
+    }
+
+    fn publish(
+        &self,
+        pass: &instrukt_runner::interfaces::PublishPass<'_>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<BTreeSet<CommitSha>, String> {
-        publish(
-            &self.home,
-            &self.access,
-            project,
-            repository,
-            eligible,
-            candidate,
-            now,
-            clock,
-        )
-        .map_err(|error| error.to_string())
+        publish(&self.home, &self.access, pass, now, clock).map_err(|error| error.to_string())
     }
+}
+
+/// Pure local check (zero GitHub calls, zero credentials) answering whether
+/// `project` owes any verdict write, cold/triggered status or review read,
+/// candidate gate-hold/derived-approval status action, or cold-computer
+/// recognition on this pass.
+fn has_owed_publications(
+    work: &ReviewWork,
+    project_ref: &instrukt_runner::interfaces::ProjectRef,
+    eligible: &[(u64, CommitSha)],
+    candidate: Option<&CommitSha>,
+    trigger: &instrukt_runner::interfaces::PublishTrigger,
+) -> Result<bool, ReviewError> {
+    if trigger.sweep {
+        return Ok(true);
+    }
+    let home = &work.home;
+    let project = &project_ref.slug;
+    let owner_approval_required =
+        instrukt_core::config::Configuration::load(home, Some(&project_ref.root))
+            .and_then(|cfg| cfg.review_owner_approval())
+            .map_err(|error| refused(error.to_string()))?;
+    let publications = _publication_store::load_project(home, project)?;
+    let (standing, recorded_pull_heads) = match _store::reader(home)? {
+        Some(conn) => (
+            _store::standing(&conn, project)?,
+            _coreview_store::load_pull_heads(&conn, project)?,
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let pulls_at = |commit: &CommitSha| -> Vec<u64> {
+        let mut pulls: Vec<u64> = eligible
+            .iter()
+            .filter(|(_, head)| head == commit)
+            .map(|(number, _)| *number)
+            .collect();
+        pulls.sort_unstable();
+        pulls.dedup();
+        pulls
+    };
+    // 1. Standing local head verdicts.
+    for (commit, version) in &standing {
+        let pulls = pulls_at(commit);
+        let status_override = standing_status_override(
+            home,
+            project,
+            commit,
+            version,
+            &pulls,
+            &recorded_pull_heads,
+            owner_approval_required,
+        )?;
+        let target = _recognition::Target {
+            published: _publication::Published {
+                verdict: version.verdict,
+                name: version.name.clone(),
+                moment: version.moment,
+            },
+            body: None,
+            status_first: false,
+            status_override,
+        };
+        if trigger.notice_commits.contains(commit) {
+            return Ok(true);
+        }
+        let mut lowest_link: Option<&str> = None;
+        for &pr in &pulls {
+            if trigger.notice_pulls.contains(&pr) {
+                return Ok(true);
+            }
+            let Some(row) = publications.get(&(
+                commit.clone(),
+                _publication_store::DestinationKind::PullReview,
+                pr,
+            )) else {
+                return Ok(true);
+            };
+            if !row.matches_pull_review(&target.published) {
+                return Ok(true);
+            }
+            if lowest_link.is_none() {
+                lowest_link = row.review_url.as_deref();
+            }
+        }
+        let Some(status_row) = publications.get(&(
+            commit.clone(),
+            _publication_store::DestinationKind::Status,
+            0,
+        )) else {
+            return Ok(true);
+        };
+        if !status_row.matches_status(&target, lowest_link) {
+            return Ok(true);
+        }
+    }
+    // 2. Standing derived approvals.
+    let derived = standing_derived(home, project)?;
+    for approval in &derived {
+        let commit = &approval.candidate;
+        if trigger.notice_commits.contains(commit) {
+            return Ok(true);
+        }
+        let target = derived_target(approval);
+        let Some(status_row) = publications.get(&(
+            commit.clone(),
+            _publication_store::DestinationKind::Status,
+            0,
+        )) else {
+            return Ok(true);
+        };
+        if !status_row.matches_status_ignoring_link(&target) {
+            return Ok(true);
+        }
+        let pulls = pulls_at(commit);
+        let mut lowest_link: Option<&str> = None;
+        for &pr in &pulls {
+            if trigger.notice_pulls.contains(&pr) {
+                return Ok(true);
+            }
+            let Some(row) = publications.get(&(
+                commit.clone(),
+                _publication_store::DestinationKind::PullReview,
+                pr,
+            )) else {
+                return Ok(true);
+            };
+            if !row.matches_pull_review(&target.published) {
+                return Ok(true);
+            }
+            if lowest_link.is_none() {
+                lowest_link = row.review_url.as_deref();
+            }
+        }
+        if lowest_link.is_some() && !status_row.matches_status(&target, lowest_link) {
+            return Ok(true);
+        }
+    }
+    // 3. Cold-computer recognition owed on noticed heads/PRs.
+    let mut heads: Vec<&CommitSha> = eligible.iter().map(|(_, head)| head).collect();
+    heads.sort();
+    heads.dedup();
+    for commit in heads {
+        if standing.iter().any(|(held, _)| held == commit)
+            || derived.iter().any(|approval| &approval.candidate == commit)
+        {
+            continue;
+        }
+        let pulls = pulls_at(commit);
+        if trigger.notice_commits.contains(commit)
+            || pulls.iter().any(|pr| trigger.notice_pulls.contains(pr))
+        {
+            return Ok(true);
+        }
+    }
+    // 4. Active candidate gate-hold or newly-covered derived approval status.
+    if let Some(cand) = candidate {
+        let holds =
+            _candidate::candidate_gate_holds(work, project_ref, cand, owner_approval_required)
+                .map_err(refused)?;
+        if !holds.is_empty() {
+            if trigger.notice_commits.contains(cand) {
+                return Ok(true);
+            }
+            let cause = if holds
+                .iter()
+                .any(|h| h.cause == instrukt_runner::events::GateHoldCause::RevisedChangesRequested)
+            {
+                instrukt_runner::events::GateHoldCause::RevisedChangesRequested
+            } else {
+                instrukt_runner::events::GateHoldCause::OwnerGate
+            };
+            let target = _recognition::gate_hold_target(cause);
+            let Some(row) =
+                publications.get(&(cand.clone(), _publication_store::DestinationKind::Status, 0))
+            else {
+                return Ok(true);
+            };
+            if !row.matches_status(&target, None) {
+                return Ok(true);
+            }
+        } else {
+            let held = evidence(home, project, cand)?;
+            let settled_own = held
+                .current()
+                .is_some_and(|version| version.base_on_canonical);
+            if !settled_own {
+                let settled_derived = derived
+                    .iter()
+                    .find(|a| &a.candidate == cand && a.withdrawn.is_none())
+                    .is_some_and(|approval| {
+                        !trigger.notice_commits.contains(cand)
+                            && publications
+                                .get(&(
+                                    cand.clone(),
+                                    _publication_store::DestinationKind::Status,
+                                    0,
+                                ))
+                                .is_some_and(|row| {
+                                    row.matches_status_ignoring_link(&derived_target(approval))
+                                })
+                    });
+                if !settled_derived {
+                    // Check locally if the candidate is newly covered and thus owes
+                    // recording and publishing its derived approval.
+                    if _candidate::candidate_is_locally_covered(work, project_ref, cand)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn standing_status_override(
+    home: &Home,
+    project: &ProjectSlug,
+    commit: &CommitSha,
+    version: &Version,
+    pulls: &[u64],
+    recorded_pull_heads: &[PullHeadRecord],
+    owner_approval_required: bool,
+) -> Result<Option<_recognition::StatusOverride>, ReviewError> {
+    if version.verdict != Verdict::Approve {
+        return Ok(None);
+    }
+    let mut headed_pulls: BTreeSet<u64> = pulls.iter().copied().collect();
+    for head_row in recorded_pull_heads {
+        if &head_row.head_commit == commit {
+            headed_pulls.insert(head_row.pull_request);
+        }
+    }
+    for pr in headed_pulls {
+        if _coreview_store::head_lacks_owner_approval(
+            home,
+            project,
+            pr,
+            commit,
+            owner_approval_required,
+        )? {
+            return Ok(Some(_recognition::StatusOverride::PendingOwnerApproval));
+        }
+    }
+    Ok(None)
 }
 
 /// Publishes the current verdict of every commit whose head verdict stands
@@ -941,39 +1184,36 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
 /// publication). Returns the commits recognised in this pass, retires expired
 /// derived approvals in `state/instrukt.db`, and prunes stale `review:*`
 /// validators via Runner's published [`RequestValidators`] contract.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the tick's publication pass borrows each input from its own owner"
-)]
 fn publish(
     home: &Home,
     access: &super::GitHubAccess,
-    project_ref: &instrukt_runner::interfaces::ProjectRef,
-    repository: &str,
-    eligible: &[(u64, CommitSha)],
-    candidate: Option<&CommitSha>,
+    pass: &instrukt_runner::interfaces::PublishPass<'_>,
     now: Timestamp,
     clock: &dyn Fn() -> Timestamp,
 ) -> Result<BTreeSet<CommitSha>, ReviewError> {
+    let project_ref = pass.project;
+    let repository = pass.repository;
+    let eligible = pass.eligible;
+    let candidate = pass.candidate;
+    let trigger = pass.trigger;
     let project = &project_ref.slug;
     let owner_approval_required =
         instrukt_core::config::Configuration::load(home, Some(&project_ref.root))
             .and_then(|cfg| cfg.review_owner_approval())
             .map_err(|error| refused(error.to_string()))?;
-    let gh = access
-        .review_client(repository, clock)
-        .map_err(|error| refused(error.to_string()))?;
     let reviewer = access
         .review_identities()
         .map_err(|error| refused(error.to_string()))?
         .reviewer;
-    let publication = _recognition::Publication {
-        validators: instrukt_runner::validators::RequestValidators::for_home(home),
-        gh: &gh,
+    let publication = _recognition::Publication::new(_recognition::PublicationContext {
+        home,
+        access,
         project,
         repository,
         reviewer: &reviewer,
-    };
+        now,
+        clock,
+    })?;
     let pulls_at = |commit: &CommitSha| -> Vec<u64> {
         eligible
             .iter()
@@ -990,30 +1230,15 @@ fn publish(
     };
     for (commit, version) in &standing {
         let pulls = pulls_at(commit);
-        let status_override = if version.verdict == Verdict::Approve {
-            let mut headed_pulls: BTreeSet<u64> = pulls.iter().copied().collect();
-            for head_row in &recorded_pull_heads {
-                if &head_row.head_commit == commit {
-                    headed_pulls.insert(head_row.pull_request);
-                }
-            }
-            let mut awaiting_owner = false;
-            for pr in headed_pulls {
-                if _coreview_store::head_lacks_owner_approval(
-                    home,
-                    project,
-                    pr,
-                    commit,
-                    owner_approval_required,
-                )? {
-                    awaiting_owner = true;
-                    break;
-                }
-            }
-            awaiting_owner.then_some(_recognition::StatusOverride::PendingOwnerApproval)
-        } else {
-            None
-        };
+        let status_override = standing_status_override(
+            home,
+            project,
+            commit,
+            version,
+            &pulls,
+            &recorded_pull_heads,
+            owner_approval_required,
+        )?;
         let target = _recognition::Target {
             published: _publication::Published {
                 verdict: version.verdict,
@@ -1029,7 +1254,7 @@ fn publish(
             status_first: false,
             status_override,
         };
-        publication.deliver(commit, &target, &pulls)?;
+        publication.deliver(commit, &target, &pulls, trigger)?;
     }
     let mut current: Vec<CommitSha> = standing.iter().map(|(commit, _)| commit.clone()).collect();
     current.extend(candidate.cloned());
@@ -1038,12 +1263,13 @@ fn publish(
         // Only one GitHub already shows as the status is completed here;
         // the candidate's own pass publishes one GitHub does not show.
         let target = derived_target(approval);
-        match publication.status_shows(&approval.candidate, &target) {
+        match publication.status_shows(&approval.candidate, &target, trigger) {
             Ok(true) => {
                 publication.deliver(
                     &approval.candidate,
                     &target,
                     &pulls_at(&approval.candidate),
+                    trigger,
                 )?;
             }
             Ok(false) => {}
@@ -1071,6 +1297,12 @@ fn publish(
         }
         current.push(commit.clone());
         let pulls = pulls_at(commit);
+        let should_recognise = trigger.sweep
+            || trigger.notice_commits.contains(commit)
+            || pulls.iter().any(|pr| trigger.notice_pulls.contains(pr));
+        if !should_recognise {
+            continue;
+        }
         let recognised = match publication.recognise(commit, &pulls) {
             Ok(recognised) => recognised,
             Err(error) => {
@@ -1107,7 +1339,7 @@ fn publish(
             status_first: false,
             status_override,
         };
-        publication.deliver(commit, &target, &pulls)?;
+        publication.deliver(commit, &target, &pulls, trigger)?;
     }
     let mut db = _store::open(home)?;
     db.write(|tx| _store::retire_derived(tx, project, retention_cutoff(now), &current))?;
@@ -1116,6 +1348,11 @@ fn publish(
     keep_commits.extend(derived.iter().map(|approval| approval.candidate.clone()));
     let keep_pulls: BTreeSet<u64> = eligible.iter().map(|(number, _)| *number).collect();
     publication.prune_validators(&keep_commits, &keep_pulls);
+    if trigger.sweep
+        && let Err(error) = _publication_store::prune(home, project, &keep_commits, &keep_pulls)
+    {
+        tracing::warn!(event = "review_publications_prune_failed", project = %project, error = %error);
+    }
     let review_project = self::project(project_ref.slug.clone(), &project_ref.root);
     maintain_coreview_lifecycle(home, &review_project, &keep_pulls, &BTreeSet::new(), now)?;
     Ok(recognised_commits)
