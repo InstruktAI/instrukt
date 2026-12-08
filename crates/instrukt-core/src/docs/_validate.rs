@@ -17,7 +17,7 @@ use super::_corpus::{
     relative, unplaced_code,
 };
 use super::_finding::{Finding, FindingCode, Notice, NoticeCode};
-use super::_frontmatter;
+use super::_frontmatter::{self, Visibility};
 use super::_identity::{
     BaselineOwner, Classification, Placement, Scope, Taxonomy, companion_shape, place,
     published_origin, published_source,
@@ -285,8 +285,10 @@ pub(super) fn check_all(
     let mut reads = RequiredReads::new(corpus, env.repo_root);
     for snippet in corpus.snippets() {
         check_implied(snippet.current(), &mut reads, &mut out)?;
+        check_visibility_closure(snippet.current(), &mut reads, &mut out)?;
         for next in snippet.companions().iter().filter_map(|c| c.next()) {
             check_implied(next, &mut reads, &mut out)?;
+            check_visibility_closure(next, &mut reads, &mut out)?;
         }
     }
     for manifest in corpus.baselines() {
@@ -832,6 +834,66 @@ fn check_implied(
     Ok(())
 }
 
+/// A finding for each required read of `version` (direct snippet id or
+/// bare-domain read expanding through that domain's `expanded` closure)
+/// whose target has a narrower `visibility` than `version`.
+fn check_visibility_closure(
+    version: &Version,
+    reads: &mut RequiredReads<'_>,
+    out: &mut Vec<Finding>,
+) -> Result<(), DocsError> {
+    let Some(source_vis) = version.declared_visibility() else {
+        return Ok(());
+    };
+    if source_vis == Visibility::Local {
+        return Ok(());
+    }
+    let corpus = reads.corpus;
+    let mut record = |target_id: &SnippetId, target_vis: Visibility, label: String| {
+        let mut finding = Finding::new(
+            version.path(),
+            FindingCode::ReferenceVisibility,
+            Some(format!(
+                "{} cannot require {label} ({})",
+                source_vis.as_str(),
+                target_vis.as_str()
+            )),
+        );
+        if let Some(target) = corpus.snippet(target_id) {
+            finding.involves.push(target.current().path().to_path_buf());
+        }
+        out.push(finding);
+    };
+    for reference in version.required_reads() {
+        match &reference.target {
+            Some(RefTarget::Snippet(target_id)) => {
+                let Some(target_vis) = reads.visibility_of(target_id)? else {
+                    continue;
+                };
+                if target_vis < source_vis {
+                    record(target_id, target_vis, reference.raw.clone());
+                }
+            }
+            Some(target @ RefTarget::Domain(_)) => {
+                for target_id in reads.reach(vec![target.clone()])? {
+                    let Some(target_vis) = reads.visibility_of(&target_id)? else {
+                        continue;
+                    };
+                    if target_vis < source_vis {
+                        record(
+                            &target_id,
+                            target_vis,
+                            format!("{} -> {target_id}", reference.raw),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// A notice for each delivered snippet of the repository that no
 /// `index.yaml` names and no snippet names as a required read — in the
 /// working tree, or published on the computer for a domain the repository
@@ -976,6 +1038,7 @@ struct RequiredReads<'c> {
     /// its bare-domain reads.
     repo_root: &'c Path,
     cache: HashMap<SnippetId, Vec<RefTarget>>,
+    visibilities: HashMap<SnippetId, Option<Visibility>>,
 }
 
 impl<'c> RequiredReads<'c> {
@@ -984,7 +1047,25 @@ impl<'c> RequiredReads<'c> {
             corpus,
             repo_root,
             cache: HashMap::new(),
+            visibilities: HashMap::new(),
         }
+    }
+
+    /// The visibility of `id`: from the local corpus first, falling back to
+    /// the published home copy for cross-repo domains.
+    fn visibility_of(&mut self, id: &SnippetId) -> Result<Option<Visibility>, DocsError> {
+        if let Some(found) = self.visibilities.get(id) {
+            return Ok(*found);
+        }
+        let vis = match self.corpus.snippet(id) {
+            Some(snippet) => snippet.current().declared_visibility(),
+            None => self
+                .home_version(id)?
+                .as_ref()
+                .and_then(Version::declared_visibility),
+        };
+        self.visibilities.insert(id.clone(), vis);
+        Ok(vis)
     }
 
     /// The snippets and bundles `id`'s required reads name.

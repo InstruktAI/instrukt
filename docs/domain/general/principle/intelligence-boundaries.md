@@ -1,6 +1,6 @@
 ---
 description: 'Judge prose by intelligence, not validators; code grading free text replaces judgment — wanting a validator is the warning sign.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Intelligence Boundaries — Principle

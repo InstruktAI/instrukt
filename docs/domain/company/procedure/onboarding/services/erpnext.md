@@ -1,6 +1,6 @@
 ---
 description: Connect a company's ERPNext site over MCP — `/api/v2/mcp` endpoint convention (`https://<company>.erpnext.instrukt.ai/api/v2/mcp`), live OAuth/DCR discovery, and per-person canonical-email sign-in.
-visibility: public
+visibility: internal
 ---
 
 # ERPNext Service Onboarding — Procedure

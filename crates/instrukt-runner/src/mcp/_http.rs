@@ -158,20 +158,77 @@ pub(crate) fn origin_scope(url: &str) -> String {
     }
 }
 
-async fn send_bounded_text(
+/// Non-secret failure class for bounded OAuth/OIDC HTTP text fetches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HttpFetchError {
+    Unadmitted,
+    Timeout,
+    Connect,
+    BodyTooLarge,
+    InvalidUtf8,
+    Transport,
+}
+
+impl HttpFetchError {
+    pub(crate) fn class(self) -> &'static str {
+        match self {
+            Self::Unadmitted => "unadmitted_address",
+            Self::Timeout => "timeout",
+            Self::Connect => "connect",
+            Self::BodyTooLarge => "body_limit",
+            Self::InvalidUtf8 => "invalid_utf8",
+            Self::Transport => "transport",
+        }
+    }
+
+    pub(crate) fn detail(self) -> &'static str {
+        match self {
+            Self::Unadmitted => "endpoint address must be https (or loopback http)",
+            Self::Timeout => "timeout",
+            Self::Connect => "connect",
+            Self::BodyTooLarge => "response body too large",
+            Self::InvalidUtf8 => "invalid UTF-8",
+            Self::Transport => "transport",
+        }
+    }
+}
+
+fn classify_reqwest_error(error: &reqwest::Error) -> HttpFetchError {
+    if error.is_timeout() {
+        HttpFetchError::Timeout
+    } else if error.is_connect() {
+        HttpFetchError::Connect
+    } else {
+        HttpFetchError::Transport
+    }
+}
+
+/// Where a bounded MCP HTTP call is counted: the meter (none on a path that
+/// does not count its calls) and the service and caller the call is counted
+/// under.
+#[derive(Clone, Copy)]
+pub(crate) struct CallCounting<'a> {
+    pub(crate) meter: Option<&'a instrukt_outside::CallMeter>,
+    pub(crate) service: &'a str,
+    pub(crate) caller: &'a str,
+}
+
+async fn send_bounded_text_classified(
     url: &str,
-    meter: Option<&instrukt_outside::CallMeter>,
-    service: &str,
-    caller: &str,
+    counting: CallCounting<'_>,
     build: impl FnOnce() -> reqwest::RequestBuilder,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, String), HttpFetchError> {
     if !instrukt_core::config::mcp_address_admitted(url) {
-        return Err("endpoint address must be https (or loopback http)".into());
+        return Err(HttpFetchError::Unadmitted);
     }
     let request = build();
-    let response = match meter {
+    let response = match counting.meter {
         Some(meter) => {
-            let key = instrukt_outside::CallKey::new(service, origin_scope(url), caller);
+            let key = instrukt_outside::CallKey::new(
+                counting.service,
+                origin_scope(url),
+                counting.caller,
+            );
             instrukt_outside::http::send_metered(
                 request,
                 meter,
@@ -182,12 +239,44 @@ async fn send_bounded_text(
         }
         None => request.send().await,
     }
-    .map_err(|error| format!("HTTP request failed: {}", error.without_url()))?;
+    .map_err(|error| classify_reqwest_error(&error))?;
     let status = response.status().as_u16();
-    let bytes = read_bounded_body(response, MAX_OAUTH_BODY_BYTES).await?;
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("HTTP response is not valid UTF-8: {error}"))?;
+    let bytes = instrukt_outside::http::read_bounded_body(response, MAX_OAUTH_BODY_BYTES)
+        .await
+        .map_err(|error| match error {
+            instrukt_outside::http::BodyReadError::TooLarge { .. } => HttpFetchError::BodyTooLarge,
+            instrukt_outside::http::BodyReadError::Transport(err) => classify_reqwest_error(&err),
+        })?;
+    let text = String::from_utf8(bytes).map_err(|_| HttpFetchError::InvalidUtf8)?;
     Ok((status, text))
+}
+
+async fn send_bounded_text(
+    url: &str,
+    counting: CallCounting<'_>,
+    build: impl FnOnce() -> reqwest::RequestBuilder,
+) -> Result<(u16, String), String> {
+    send_bounded_text_classified(url, counting, build)
+        .await
+        .map_err(|err| format!("HTTP request failed ({})", err.detail()))
+}
+
+/// Performs a bounded GET `Accept: application/json` request to an admitted URL,
+/// returning a non-secret typed [`HttpFetchError`] class on failure.
+pub(crate) async fn get_json_text_classified(
+    client: &reqwest::Client,
+    url: &str,
+    bearer_token: Option<&str>,
+    counting: CallCounting<'_>,
+) -> Result<(u16, String), HttpFetchError> {
+    send_bounded_text_classified(url, counting, || {
+        let mut request = client.get(url).header(ACCEPT, "application/json");
+        if let Some(token) = bearer_token {
+            request = request.bearer_auth(token);
+        }
+        request
+    })
+    .await
 }
 
 /// Performs a bounded GET `Accept: application/json` request to an admitted URL.
@@ -195,16 +284,26 @@ pub(crate) async fn get_json_text(
     client: &reqwest::Client,
     url: &str,
     bearer_token: Option<&str>,
-    meter: Option<&instrukt_outside::CallMeter>,
-    service: &str,
-    caller: &str,
+    counting: CallCounting<'_>,
 ) -> Result<(u16, String), String> {
-    send_bounded_text(url, meter, service, caller, || {
-        let mut request = client.get(url).header(ACCEPT, "application/json");
-        if let Some(token) = bearer_token {
-            request = request.bearer_auth(token);
-        }
-        request
+    get_json_text_classified(client, url, bearer_token, counting)
+        .await
+        .map_err(|err| format!("HTTP request failed ({})", err.detail()))
+}
+
+/// Performs a bounded POST `Content-Type: application/json` / `Accept: application/json`
+/// request to an admitted URL.
+pub(crate) async fn post_json_text(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    counting: CallCounting<'_>,
+) -> Result<(u16, String), String> {
+    send_bounded_text(url, counting, || {
+        client
+            .post(url)
+            .header(ACCEPT, "application/json")
+            .json(body)
     })
     .await
 }

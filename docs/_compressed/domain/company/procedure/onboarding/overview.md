@@ -1,5 +1,5 @@
 ---
-source_sha256: e2891653c25f2378a84022c34bd8cc91cda31f7e8c0498b71b104291b3714c36
+source_sha256: c324100dda781209cf7e9c8c8d4a5ca8460c93d90eb7b7019ca1f9679f8d29e3
 model: gemini-4-neon
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
@@ -10,6 +10,7 @@ model: gemini-4-neon
 - NEVER pass secrets (token/key/password) through conversation; human uses runtime private secret entry -> file; store with `instrukt secrets set --company <key> <NAME> --from-file <file>` (`sdlc/policy/security-awareness`).
 - NEVER name service/provider company has not named.
 - MUST state only caveat once in step 1; no other claim about computer, isolation or company count.
+- MUST after every configuration or secret write run `instrukt config validate` for written global | company layer and ask again what is still needed.
 - preconditions = platform onboarding stands: `instrukt status --json` reports `machine.configured: true`, no `machine.findings`, selected `runtime`, `modules.features.standing_agents.available: true`; `instrukt agents list` reports configured profiles; work on target home computer; operator or their named company knower answers intake and is available for their steps.
 
 ## Steps
@@ -18,7 +19,7 @@ model: gemini-4-neon
 - connecting/repairing onboarded company's services = step 6 -> 7 -> 8 -> 9 for touched services -> 10.
 - enabling software building for onboarded company = step 11 -> 7 -> 10.
 
-1. MUST tell operator once in one plain sentence every message company assistant answers uses AI subscription or usage configured on this computer; then ask and take answers as company facts: company name; what it does/how people work; owners, work organizers, operational area owners (business operations, HR, accounts, platform administration) with each canonical email; messaging app and workspace; services used; GitHub account caretaker and username.
+1. MUST tell operator once in one plain sentence every message company assistant answers uses AI subscription or usage configured on this computer; then ask and take answers as company facts: company name; what it does/how people work; owners, work organizers, operational area owners (business operations, HR, accounts, platform administration) with each canonical email; messaging app and workspace; services used; company's public line (what information can be shared with outsiders such as on a website or help desk vs what stays internal); GitHub account caretaker and username.
 - MUST choose key from company name (short lowercase letters, digits, dashes naming company on computer), state to operator so correctable; repository = `company-<key>`, not key; key/name -> step 2, work/leadership -> 3, messaging -> 5, services -> 6.
 2. MUST run `instrukt init --company <key> --name "<name>" --admin <github-username>` with `--human-involved` per `general/policy/human-involvement-recording`.
 - absent repository -> instrukt creates private `company-<key>` in declared company-home GitHub organisation with common skeleton, makes named GitHub admin repository admin, checks out as home/adopted project; existing repository -> checkout only, no GitHub change, name/username unused.
@@ -29,13 +30,14 @@ model: gemini-4-neon
 - automatic review withheld = report names missing prerequisite on computer; correct via platform onboarding | carry open to step 10.
 - MUST if repository created and GitHub admin not owning organisation member lead them to accept GitHub invitation (one action from email or GitHub notifications for `company-<key>`), done when repo opens for them; run `instrukt config validate --company <key>`.
 3. MUST write company knowledge on branch in separate worktree, serving home stays reviewed default branch (`general/policy/commits`); ordinary project position, index, optional schema per `general/spec/snippet-authoring-schema`; record purpose, work, each person's business function and area ownership, documented service routes and access rules; people's names and canonical emails come automatically from computed Company Capabilities directory in committed `company.yaml`; identify every area owner in company knowledge by canonical email, record business operations, HR, accounts and platform administration owners -- route/escalate directly without duplicating directory or relying on first names.
-- MUST author company-owned facts/instructions for local project selection, NEVER copy shared manuals; apply `general/policy/snippet-value-contract`, validate documents, render/check root entrypoint, commit reviewed source.
+- MUST record company's public line from step 1 in knowledge and classify each authored snippet's `visibility` under `general/policy/artifact-scope` (`internal` default; `local` computer-only operational notes; `public` only snippets written for outsiders); author company-owned facts/instructions for local project selection, NEVER copy shared manuals; apply `general/policy/snippet-value-contract`, validate documents, render/check root entrypoint, commit reviewed source.
 - MUST for existing flat corpus retain current outputs while owner prepares and independently reviews ordinary sources and compatible binary/workflow pins; follow shipping release upgrade guide; no automatic semantic converter or permission change.
 4. MUST when company needs profiles other than computer's declare `profiles` as `instrukt config schema --company <key> profiles` shows, names from `instrukt agents list`; otherwise omit.
 5. MUST run `instrukt config schema --company <key> connectors` (connector kinds/declaration fields); `instrukt config schema --company <key> connectors.<kind>` gives provider setup and app installed.
 - MUST when matching kind exists prepare app from setup, lead workspace administrator one action at a time through creating/installing it with what prepared and visible completion; each provider token entered via private secret entry, store under setup's name; human done when provider shows app installed in workspace and all tokens stored.
 - MUST declare connector via `instrukt config patch --company <key> --revision <rev>` from `instrukt config get --company <key> --revision`, supplying required channel `handle` (e.g. `@agent`) and optional plain-language `purpose`; Slack bot scopes include `channels:read`, `groups:read`, `im:read`; adding scope to installed app -> administrator reinstalls in workspace and enters newly issued bot token.
 - MUST run `instrukt config validate --company <key>`, have named missing/blank tokens entered and stored, validate again; once valid commit `company.yaml` (with `pre-commit`-rendered `AGENTS.md`) and push `main` via normal `git` -- serving checkout stays clean and CI updates `SKILL.md` on push.
+- MUST on Linux and in company guests (not macOS, where `instrukt install` places local speech-to-text server without asking) ask operator whether to bring public OpenAI-compatible speech-to-text endpoint (e.g. OpenAI's) for company messaging voice messages and state voice message then leaves computer; if brought -> store any API key via private secret entry (`instrukt secrets set <NAME> --from-file <file>`), record `llm.transcription` globally via `instrukt config patch --global --revision <rev>`, run `instrukt config validate --global` and ask again what is still missing; if declined -> leave `llm.transcription` unset and continue.
 - no matching kind = company unreachable in messaging yet; report unfinished and continue services.
 6. MUST for each used service needing company setup first run its own procedure; read `company/procedure/onboarding/service-connection` and matching guide if any in `company/procedure/onboarding/services/overview`; run for every company-enabled core service (own-procedure provisioned during onboarding and external services named in intake) -> each enabled service declared in company `mcp` config and appears in `instrukt mcp list`; each person signs in per service with own account (`speaker_login: sign-in`), canonical email matching messaging workspace.
 7. MUST ensure computer publishes role `company-agent` procedure by reading `company/procedure/assistance`; if absent clone publishing docs repository, adopt with `instrukt init`, run `instrukt sync` there; then `instrukt install` -> `instrukt install --check` and `instrukt events status`; correct named unmet/unconnected items and rerun.
@@ -48,7 +50,7 @@ model: gemini-4-neon
 - NEVER write other company's repository under this authority; no all-company release gate.
 9. MUST with company person present have them address agent where they talk and inspect proof:
 - answer arrives same conversation nowhere else.
-- capability answer names company's connected services and keeps company knowledge, nothing else.
+- capability answer names company's connected services and explains in plain business language it keeps and updates company knowledge as source of truth (helping them use and build on it across channels), claiming no unconnected tools/services and exposing nothing of instrukt's internals.
 - each service with person's sign-in: request needing service answered via existing login | DM sign-in link, person signs in, same turn answers | pending sign-in answer, person signs in then asks again and answered; each = success.
 - each stored-login service: request under person's login answered.
 - person hears only own world/words: unreachable or refusing service, sign-in to complete; no instrukt commands, settings, references or diagnostics.

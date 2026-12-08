@@ -10,7 +10,7 @@ use instrukt_core::config::{Admitted, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db;
-use instrukt_runner::interfaces::ConversationPublisher;
+use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::{SignedDuration, Timestamp};
 
@@ -100,6 +100,7 @@ pub(crate) struct ScanArgs<'a> {
     pub env: &'a Env,
     pub connector: &'a dyn Connector,
     pub publisher: &'a dyn ConversationPublisher,
+    pub alert_ports: Option<&'a dyn CompanyPorts>,
     pub clock: &'a (dyn Fn() -> Timestamp + Sync),
     pub quit: &'a (dyn Fn() -> bool + Sync),
 }
@@ -143,6 +144,7 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
         env,
         connector,
         publisher,
+        alert_ports,
         clock,
         quit,
     } = args;
@@ -216,10 +218,13 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
                     let link_owned = link.clone();
                     blocking(|| {
                         instrukt_runner::anomaly::notify(
+                            home,
                             &config,
                             &env_clone,
+                            alert_ports,
                             &reference,
                             Some(link_owned.as_str()),
+                            clock(),
                         )
                     });
                 }

@@ -331,7 +331,7 @@ fn integrator_learns_candidate_ci_completion_when_github_sends_change_event() {
     instrukt system-origin procedure assignment
     Procedure: acme/procedure/integrate
     Role: integrator
-    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, safety-check:any
+    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, operator-alert:own, safety-check:any
     Home: project:demo
     Assignment facts: {"procedure":"acme/procedure/integrate","home":"project:demo","subject":null,"role":"integrator","attendance":"attended","interruptible":false,"system_origin":true}
     Subject: none
@@ -537,7 +537,7 @@ fn missed_github_change_event_is_caught_by_the_next_sweep() {
     instrukt system-origin procedure assignment
     Procedure: acme/procedure/integrate
     Role: integrator
-    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, safety-check:any
+    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, operator-alert:own, safety-check:any
     Home: project:demo
     Assignment facts: {"procedure":"acme/procedure/integrate","home":"project:demo","subject":null,"role":"integrator","attendance":"attended","interruptible":false,"system_origin":true}
     Subject: none
@@ -587,7 +587,7 @@ fn no_ingress_installation_honors_declared_faster_sweep_while_default_keeps_slow
     instrukt system-origin procedure assignment
     Procedure: acme/procedure/integrate
     Role: integrator
-    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, safety-check:any
+    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, operator-alert:own, safety-check:any
     Home: project:demo
     Assignment facts: {"procedure":"acme/procedure/integrate","home":"project:demo","subject":null,"role":"integrator","attendance":"attended","interruptible":false,"system_origin":true}
     Subject: none
@@ -639,7 +639,7 @@ fn no_ingress_installation_honors_declared_faster_sweep_while_default_keeps_slow
     instrukt system-origin procedure assignment
     Procedure: acme/procedure/integrate
     Role: integrator
-    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, safety-check:any
+    Resolved role capabilities: role: integrator; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, todo-write:own, bug-report:own, bug-report:any, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, integration:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, repository-write:own, publication:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, operator-alert:own, safety-check:any
     Home: project:demo
     Assignment facts: {"procedure":"acme/procedure/integrate","home":"project:demo","subject":null,"role":"integrator","attendance":"attended","interruptible":false,"system_origin":true}
     Subject: none

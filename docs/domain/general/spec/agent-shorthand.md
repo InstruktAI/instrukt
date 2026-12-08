@@ -1,6 +1,6 @@
 ---
 description: 'Vocabulary and protocol for agent-to-agent exchanges when compression is enabled, and the fixed notation compressed units are written in. Compression of an exchange is opt-in per `communication-compression`.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Agent Shorthand — Spec

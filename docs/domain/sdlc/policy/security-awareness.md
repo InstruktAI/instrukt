@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Security posture, defense in depth, OWASP surface, auth, crypto, transport, secrets, supply chain, observability. Assume breach, fail closed, contain blast radius.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Security Awareness — Policy

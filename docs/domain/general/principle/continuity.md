@@ -1,6 +1,6 @@
 ---
 description: 'Agent identity persists through forensic evidence, not sensation; read the proof of who you are.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Continuity — Principle

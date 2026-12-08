@@ -4362,7 +4362,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 53, older than the 54 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 54, older than the 55 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }

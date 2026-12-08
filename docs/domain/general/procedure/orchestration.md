@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Orchestration loop for prose-routed lifecycle primitives and worker session handling.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Orchestration — Procedure
@@ -220,7 +220,11 @@ that never arrives; this parent owns the recovery decision.
    A child's native input-wait result reaches its parent for assessment; read that
    question and apply the existing mandate. A recorded approval or request-changes
    decision reaches the live claim-holding orchestrator as direct attention;
-   re-derive the obligation from the updated record.
+   re-derive the obligation from the updated record. Because an open child
+   attempt mutes runner recovery, keep your scheduled reply check armed while a
+   child attempt remains open and never clear it or park waiting on a human
+   question without first closing or failing the attempt, recording a hold, or
+   raising the obligation with `instrukt events raise`.
 4. Raise what no session of this todo can settle, instead of waiting on it or
    asking it in a thread no person reads: a worker's question this
    orchestrator cannot answer, work of another live todo that converges,

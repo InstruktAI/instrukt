@@ -296,14 +296,18 @@ declares the same fields under the same rules as `llm.screening`, with `url`
 the base address of an OpenAI-compatible audio transcription service, `model`
 a speech-to-text model that service serves, and `timeout` within the bounds and
 default the global configuration schema declares for it
-(`instrukt config schema --global llm.transcription`). An unknown subkey under
-`llm.transcription`, a missing or invalid field, a literal `api_key` or an
-out-of-range `timeout` is the same finding at `llm`. When absent, transcription
-is unconfigured and voice messages reach agents as ones that could not be
-transcribed. An invalid `llm.transcription` in a loaded global layer (including
-an unresolved or blank `api_key` secret) withholds transcription alone, with
-the same effect as absence; screening, `modules.todos` and company
-conversations run unchanged.
+(`instrukt config schema --global llm.transcription`). On macOS, while a
+company home on the computer declares a connector, installation owns and writes
+`llm.transcription` pointing at the local speech-to-text server
+(`project/instrukt/spec/feature/runner/module-installation`, Local
+speech-to-text server); elsewhere people declare it when they bring an
+endpoint. An unknown subkey under `llm.transcription`, a missing or invalid
+field, a literal `api_key` or an out-of-range `timeout` is the same finding at
+`llm`. When absent, transcription is unconfigured and voice messages reach
+agents as ones that could not be transcribed. An invalid `llm.transcription` in
+a loaded global layer (including an unresolved or blank `api_key` secret)
+withholds transcription alone, with the same effect as absence; screening,
+`modules.todos` and company conversations run unchanged.
 
 Inside an isolated company guest
 (`project/instrukt/design/architecture/company-hosting`) loopback is the
@@ -361,15 +365,15 @@ unrelated settings, and the generated editor schema declares the key.
 | `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
 | `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |
 | `connectors.<name>` (required non-blank `handle`, optional non-blank `purpose`, optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
-| `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
+| `mcp_clients.<name>` (required `issuer` authorization server URL, required `id` and optional `secret` references into `~/.instrukt/secrets.env`, optional `description`, optional `signed_return` boolean; see `project/instrukt/spec/feature/runner/mcp-access`) | global only; reusable host-level OAuth clients pinned to one authorization server issuer that companies reference via `sign_in.client_ref` | runner MCP access |
 | `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
 | `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
 | `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
-| `llm.transcription` (under top-level `llm` map; the same fields and rules as `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
+| `llm.transcription` (under top-level `llm` map; the same fields and rules as `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only; written by installation on macOS while a company home declares a connector | company conversations (`project/instrukt/spec/feature/company/message-attachments`); written on macOS by runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local speech-to-text server) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
-| `runner.notify` | global only | the runner |
+| `runner.notify` (`'off'`, command string, or strict mapping `{company, connector, target}` naming an existing company home, connector slug, and `TargetSpec` destination) | global only | the runner |
 | `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
 | `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
@@ -627,7 +631,7 @@ agent-facing consumers retrieve the value through its alias.
 | `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `message_peer` | Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution. |
 | `read_thread` | Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service. |
-| `inspect_thread` | Read the identified native thread or own delegated task through its native status/result operation. Follow native completion/wake instructions; inspect a running task only when those instructions permit it or your scheduled reply check fires. |
+| `inspect_thread` | Read the identified thread or own delegated task through T3's native status/result operation, as the `inspect_thread` contract above requires, following native completion/wake rules and handling a finished child's outcome in the same turn because reading it marks its result delivered in T3. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `schedule_check` | Set, update or clear the check with native scheduled tasks bound to this thread and running in its own session, as the `schedule_check` contract above requires. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `look_around` | List current threads and search them natively over titles, metadata and message text, as the `look_around` contract above requires, stating the runtime's child-visibility and search limits. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `list_projects` | List this computer's registered projects natively and filter to adopted instrukt repositories with their root paths and project slugs, writing nothing and querying no linked environment, as the `list_projects` contract above requires. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
@@ -902,7 +906,7 @@ And the configuration is unchanged
 | `ticks` | `on` or `off` | `on` (installation registers one wake-up only with enabled project demand; `off` selects operator scheduling). |
 | `backup` | global-only mapping with required `endpoint` (`https` URL, or loopback `http`, without credentials), `region`, `bucket`, `access_key_id` and `secret_access_key` (`${NAME}` references resolving to non-blank values in `~/.instrukt/secrets.env`), `age_recipient` (public `age` recipient); optional `prefix`, `keep` (positive integer), `time` (`HH:MM` 24-hour local time) | absent (unconfigured); when present, `keep` defaults to `14`, `prefix` defaults to empty, and `time` follows the published global schema default (`instrukt config schema --global`). |
 | `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
-| `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
+| `runner.notify` | `'off'`, non-blank command string, or strict mapping (`additionalProperties: false`) with required `company` (valid company slug), `connector` (valid connector slug), and `target` (valid `TargetSpec`: `<email>`, `#<channel>`, or raw conversation id). Earlier global documents without a connector mapping convert forward losslessly on upgrade and in-memory read. | the selected runtime’s notification capability when unset |
 | `runner.autostart` | strict mapping (`additionalProperties: false`) with optional boolean `enabled` and optional phase mappings `prep` and `work`, each holding optional booleans `enabled`, `feature`, `change`, `bug` and `task` (`additionalProperties: false`). Earlier `bool` and `{<kind>: bool}` documents migrate forward to this shape on upgrade and in-memory read. | global: `enabled: false`, `prep` and `work` `enabled` and all four kinds `true`; project: absent (inherits global; explicit project fields override global). |
 | `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |

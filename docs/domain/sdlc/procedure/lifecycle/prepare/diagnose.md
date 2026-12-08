@@ -1,7 +1,7 @@
 ---
 eval: true
 description: Prepare-driver procedure for bug diagnosis. Triage before dispatch, challenge the peer-authored mechanism, and stamp only a settled or explicitly unresolved outcome.
-visibility: public
+visibility: internal
 role: diagnosis-driver
 ---
 

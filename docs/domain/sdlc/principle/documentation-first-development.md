@@ -1,6 +1,6 @@
 ---
 description: 'How software delivery applies documentation-first development: a todo carries its pending documentation in its work worktree, feature specs are the hub and domain specs the spokes, classification decides whether a feature spec is owed, and preparation authors directly to the docs layer.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Documentation-First Delivery — Principle

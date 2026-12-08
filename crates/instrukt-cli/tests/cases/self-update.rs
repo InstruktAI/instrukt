@@ -698,3 +698,93 @@ fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_hea
     );
     Ok(())
 }
+
+/// Focused integration check: when post-update convergence runs the real
+/// `instrukt install` against a home with unmet prerequisites, local update
+/// standing records the unmet findings rather than only the stderr closing
+/// line.
+#[test]
+fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = FakeGitHub::start();
+    let install_dir = env.path("install-bin");
+    std::fs::create_dir_all(&install_dir)?;
+    env.set_env(
+        "INSTRUKT_INSTALL_DIR",
+        install_dir.to_str().context("install dir utf-8")?,
+    );
+
+    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    std::fs::create_dir_all(env.instrukt_home())?;
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        [
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),
+            format!("channel: {}", ReleaseChannel::Stable.as_str()),
+            "modules:".to_owned(),
+            "  history: false".to_owned(),
+            "github:".to_owned(),
+            format!("  api_url: {}", fake.url()),
+            "runner:".to_owned(),
+            "  purge_finished_after: 90d".to_owned(),
+            "backup:".to_owned(),
+            "  endpoint: https://s3.example.test".to_owned(),
+            "  region: auto".to_owned(),
+            "  bucket: bkt".to_owned(),
+            "  access_key_id: ${BK_KEY}".to_owned(),
+            "  secret_access_key: ${BK_SECRET}".to_owned(),
+            format!("  age_recipient: {recipient}"),
+            "  time: '04:15'".to_owned(),
+            String::new(),
+        ]
+        .join("\n"),
+    )?;
+
+    // Delegate `install` directly to the real candidate `instrukt` binary so
+    // the runner parses the exact stdout/stderr produced by `instrukt install`.
+    let candidate = "0.1.1";
+    let real_bin = env!("CARGO_BIN_EXE_instrukt");
+    let wrapper = format!(
+        "#!/bin/sh\n\
+         set -eu\n\
+         if [ \"${{1:-}}\" = \"--version\" ]; then\n\
+           printf 'instrukt {candidate}\\n'\n\
+           exit 0\n\
+         fi\n\
+         exec \"{real_bin}\" \"$@\"\n"
+    );
+    let (archive_name, archive_bytes, sha256) = build_release_archive(candidate, &wrapper)?;
+    publish_release(
+        &fake,
+        "v0.1.1",
+        archive_name.clone(),
+        archive_bytes,
+        format!("{sha256}  {archive_name}\n"),
+        Some("2030-01-01T11:00:00Z"),
+    );
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+
+    let standing = status_json(&env)?;
+    assert_eq!(
+        standing["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["failure_stage"],
+        UpdateFailureStage::Converge.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["assessment"],
+        UpdateAssessment::Unhealthy.as_str()
+    );
+    let last_error = standing["self_update"]["last_error"]
+        .as_str()
+        .context("expected last_error in self_update standing")?;
+    insta::assert_snapshot!(
+        last_error,
+        @"post-update `instrukt install` failed: backup timer: `backup.access_key_id`: `${BK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_KEY`; daily home backup timer is withheld without withdrawing any existing timer; backup timer: `backup.secret_access_key`: `${BK_SECRET}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_SECRET`; daily home backup timer is withheld without withdrawing any existing timer"
+    );
+    Ok(())
+}

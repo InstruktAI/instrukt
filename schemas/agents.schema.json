@@ -888,6 +888,7 @@
             "mcp-access",
             "company-reply",
             "attention-raise",
+            "operator-alert",
             "safety-check"
           ]
         },

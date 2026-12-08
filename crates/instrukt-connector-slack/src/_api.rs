@@ -467,7 +467,8 @@ impl SlackApi {
     }
 
     /// Post directly to a Slack user ID and mark the DM private so it is
-    /// excluded from context reads.
+    /// excluded from context reads. Escapes Slack `mrkdwn` angle directives
+    /// so caller-supplied plain text cannot inject pings or spoofed links.
     pub async fn post_private_dm(
         &self,
         recipient: &str,
@@ -476,7 +477,7 @@ impl SlackApi {
         let metadata = SlackMessageMetadata::new("instrukt_private".into())
             .with_event_payload(Default::default());
         let content = SlackMessageContent::new()
-            .with_text(text.into())
+            .with_text(escape_dm_mrkdwn(text))
             .with_metadata(metadata);
         let post = self.post_content(recipient.into(), None, content).await?;
         Ok(DirectMessageReceipt {
@@ -502,6 +503,22 @@ fn slack_outcome_reached_wire<T>(
             .is_some_and(|cause| instrukt_outside::http::error_chain_reached_wire(cause)),
         Ok(Err(_)) => true,
     }
+}
+
+/// Escape Slack `mrkdwn` angle-bracket directives (`<`, `>`) so plain-text
+/// private DMs cannot inject mentions (`<@U...>`), broadcasts (`<!channel>`),
+/// or spoofed links (`<https://evil.test|spoof>`), while preserving `&` so
+/// query-bearing OAuth sign-in and deep-link URLs remain intact.
+fn escape_dm_mrkdwn(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn api_error(method: &str, cause: impl std::fmt::Display) -> SlackError {
@@ -724,6 +741,22 @@ mod tests {
             total, 1,
             "Slack ok:false API error must record 1 charged call, got: {:?}",
             snapshot.counts
+        );
+    }
+
+    #[test]
+    fn escape_dm_mrkdwn_neutralizes_slack_angle_directives() {
+        insta::assert_snapshot!(
+            escape_dm_mrkdwn("Check <!channel> and <https://evil.test|spoof>"),
+            @"Check &lt;!channel&gt; and &lt;https://evil.test|spoof&gt;"
+        );
+    }
+
+    #[test]
+    fn escape_dm_mrkdwn_preserves_ampersands_in_urls() {
+        insta::assert_snapshot!(
+            escape_dm_mrkdwn("https://auth.example.test/start?a=1&b=2"),
+            @"https://auth.example.test/start?a=1&b=2"
         );
     }
 }

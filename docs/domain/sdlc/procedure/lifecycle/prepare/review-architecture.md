@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Architecture review phase. Validate the architecture artifact against the approved PRD, project architecture, codebase reality, and platform defaults.'
-visibility: 'public'
+visibility: internal
 role: architecture-reviewer
 parameters:
   - name: slug

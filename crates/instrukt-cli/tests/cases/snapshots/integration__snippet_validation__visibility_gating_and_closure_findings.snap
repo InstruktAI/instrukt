@@ -1,0 +1,14 @@
+---
+source: crates/instrukt-cli/tests/cases/snippet-validation.rs
+assertion_line: 1080
+expression: failed.out
+---
+docs/domain/acme/concept/bad-vis.md: frontmatter-visibility-invalid: restricted
+docs/domain/acme/policy/int-bad.md: reference-visibility-invalid: internal cannot require acme/principle/loc-base (local)
+docs/domain/acme/policy/pub-bad.md: reference-visibility-invalid: public cannot require acme/principle/int-omitted (internal)
+docs/domain/acme/policy/pub-bad.md: reference-visibility-invalid: public cannot require acme/principle/loc-base (local)
+docs/project/spec/int-domain-bad.md: reference-visibility-invalid: internal cannot require narrow -> narrow/principle/only-local (local)
+docs/project/spec/pub-domain-bad.md: reference-visibility-invalid: public cannot require narrow -> narrow/principle/only-local (local)
+notice: docs/domain/acme/concept/bad-vis.md: unreferenced-snippet: acme/concept/bad-vis
+notice: docs/domain/acme/policy/int-bad.md: unreferenced-snippet: acme/policy/int-bad
+notice: docs/domain/acme/policy/pub-bad.md: unreferenced-snippet: acme/policy/pub-bad

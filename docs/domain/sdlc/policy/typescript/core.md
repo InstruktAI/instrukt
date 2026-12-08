@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'TypeScript strict typing, discriminated unions, type guards, property checks. No any, no enum, no default exports.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Core — Policy

@@ -25,6 +25,11 @@ expression: transport
     "reachable": false
   },
   {
+    "consumer": "operator-alert",
+    "scope": "local",
+    "reachable": false
+  },
+  {
     "consumer": "change-notices",
     "scope": "cluster",
     "reachable": true,

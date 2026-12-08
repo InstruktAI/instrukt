@@ -1,6 +1,6 @@
 ---
 description: Module-aware work dispatch, event activation, session capabilities, task timing and anomaly reporting without a consumer daemon, with opt-in signed ingress.
-visibility: public
+visibility: internal
 ---
 # Runner — Spec
 
@@ -98,6 +98,18 @@ and stamps; workflow owns authorization and derived workflow state.
 **Signed-in login**
 : The login a sign-in yields, kept per company, person and server in the
   state database and renewed by instrukt until it ends.
+
+**Issuer proof**
+: How a sign-in's return must show which authorization server issued its
+  code, decided once when the sign-in starts and never changed by a return:
+  the return names its issuer (RFC 9207 `iss`), the operator accepted a return
+  that names none, or the return is a signed return.
+
+**Signed return**
+: A sign-in's return that carries, in the browser address's fragment, an
+  OpenID Connect ID token the provider signed for that sign-in's nonce, its
+  client and its code; it is verified before the code is exchanged
+  (`project/instrukt/spec/feature/runner/mcp-access`).
 
 
 **Review request**
@@ -392,6 +404,16 @@ own global `channel` configuration schema, layer rules, or validation
 `instrukt status` rendering (publication), or the standing
 `installation-inspector` procedure's breaking-upgrade choreography (`sdlc`
 maintenance procedures, `general/principle/intelligence-boundaries`).
+
+The runner also owns the local speech-to-text server on macOS: while a company
+home on the computer declares a connector, installation places its program and
+model, keeps it running under an owned unit, checks and repairs it, withdraws
+it when that demand ends, and writes the global layer's `llm.transcription`
+entry naming it through configuration's revision-checked patch
+(`project/instrukt/spec/feature/runner/module-installation`, Local
+speech-to-text server). It does not own `llm.transcription`'s schema or
+validation (configuration) or what a voice message becomes (company,
+`project/instrukt/spec/feature/company/message-attachments`).
 
 The runner also owns carrying a company's knowledge proposals to review and
 integration, and what of them reaches the operator, in a company home
@@ -849,14 +871,15 @@ runtime supporting two delivery modes
 
 <!-- planned-change:github-events-replace-minute-polling -->
 - **Serialized (`max_ack_pending: 1`)** for domain event consumers
-  (`procedure-activation`, `review-delivery`), which `instrukt tick` also
-  drains in bounded pending-then-new passes when `instrukt run` is absent.
+  (`procedure-activation`, `review-delivery`, `operator-alert`), which
+  `instrukt tick` also drains in bounded pending-then-new passes when
+  `instrukt run` is absent.
 <!-- change:github-events-replace-minute-polling -->
 - **Serialized (`max_ack_pending: 1`)** for domain event consumers
-  (`procedure-activation`, `review-delivery`, `change-notices`), which
-  `instrukt tick` also drains in bounded pending-then-new passes when
-  `instrukt run` is absent (`change-notices` is drained from the cluster
-  stream before sources run on a tick).
+  (`procedure-activation`, `review-delivery`, `operator-alert`,
+  `change-notices`), which `instrukt tick` also drains in bounded
+  pending-then-new passes when `instrukt run` is absent (`change-notices` is
+  drained from the cluster stream before sources run on a tick).
 <!-- /planned-change:github-events-replace-minute-polling -->
 - **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
   `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
@@ -1941,6 +1964,13 @@ project origin; which facts count, and from what point, is
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
+Operator attention for standing-agent human waits is an occurrence on the local
+event spine (`project/instrukt/spec/feature/runner/anomaly-notification`):
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.operator_attention_needed` | A bound standing procedure session calls `instrukt events alert --episode <key> --summary <text>` while parking on a human-only operator decision/blocker, or a runner wake observes a bound standing procedure session parked in runtime `needs-input` on a run that has not already alerted | `session`, `role`, optional `procedure`, exact `home`, `episode`, sanitized single-line `summary`, optional `run_id`, optional `deep_link` | Computer machine ID, `session`, and `episode` (with automatic `needs-input` suppressed when `events` already holds a `runner.operator_attention_needed` row for that `(session, run_id)`) | Retained local-scope NATS `operator-alert` consumer (delivering once via `runner.notify` — shell command or company connector through `CompanyPorts::send_operator_alert` — and retrying/dead-lettering on configured delivery failure; no shipped procedure subscribes to this event, while the generic activation matcher retains its ordinary subscription contract) |
+
 The hold, repeated-failure and episode-end types are appended through the
 fleet-attention contract in the transaction of work's record change. A stopped
 execution's type is appended in the transaction that records the unrecovered
@@ -2121,6 +2151,11 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 
 - `project/instrukt/design/architecture/overview` — module boundaries
   and the CLI's execution shape.
+
+- `project/instrukt/adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration`
+  — why the MCP sign-in's signed return is verified on `jsonwebtoken` with a
+  runner-owned OpenID Connect claim layer and its dynamic registration is a
+  direct RFC 7591 request, rather than adopting `openidconnect`.
 
 ## Context map position
 

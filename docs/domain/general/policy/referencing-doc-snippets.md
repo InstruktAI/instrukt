@@ -1,6 +1,6 @@
 ---
 description: 'Cite snippets by id within their reference boundary; local references run upward, while skill bodies stand alone.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Referencing Doc Snippets — Policy

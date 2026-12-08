@@ -119,7 +119,8 @@ instrukt cannot answer: which runtime to call (no code detects or chooses
 one), which docs repository to adopt when the computer publishes none, the
 agent preferences and git authors, which modules, and the values a module
 needs. Everything instrukt can answer comes from status and `-h`, never from
-the human. Layered settings and secrets use instrukt's CLI; model profiles and
+the human. After every write the agent runs `instrukt config validate` and asks
+again about what is still needed. Layered settings and secrets use instrukt's CLI; model profiles and
 role orders use the configuration skill's `agents.yaml` contract
 (`project/instrukt/spec/feature/configuration/agent-selection`). The skill never rewrites
 itself and keeps no state: the human's choices live in instrukt's

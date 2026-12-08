@@ -1,6 +1,6 @@
 ---
-source_sha256: 7234d63132b9033fe64cfbfa96bd323c24722411a377103d0435320fcf6e91fb
-model: claude-fable-5-2
+source_sha256: 18c551cb904a8df6991d38f954645dc3faf430ee042545583790bf32597e30a1
+model: gemini-4-neon
 ---
 ## Required reads
 - [general/policy/commits](../../../general/policy/commits.md)
@@ -26,9 +26,10 @@ model: claude-fable-5-2
 - Bucket A (`registration_supported: true`) = Dynamic Client Registration; MUST declare `speaker_login: sign-in` without client entry.
 - Bucket B (`registration_supported: false`) = pre-registered OAuth client; MUST run `instrukt mcp clients --json` for shared global `mcp_clients.<name>` whose pinned `issuer` exactly matches `issuer` that `discover` reports, never `authorization_servers` entry or vendor name alone.
 - MUST on exact match reference `sign_in.client_ref: <name>` -- inherit verified host client without vendor registration.
-- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer` = `issuer` that `discover` reports, `id`, optional `secret` referencing `~/.instrukt/secrets.env`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `company/procedure/onboarding/services/overview`, references via `sign_in.client_ref`.
+- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer` = `issuer` that `discover` reports, `id`, optional `secret` referencing `~/.instrukt/secrets.env`, and `signed_return: true` when `iss_parameter_supported` is `false`, `signed_return_offered` is `true`, and client is registered at vendor for `code id_token`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `company/procedure/onboarding/services/overview`, references via `sign_in.client_ref`.
 - MUST company agent in admin DM on no match tell admin operator must register host OAuth client once for authorization server before attachment; NEVER invent secrets or touch global config.
-- missing `iss_parameter_supported` = explicit acceptance of `sign_in.accept_return_without_issuer: true` required.
+- missing `iss_parameter_supported` with `signed_return_offered: true` = dynamically registered client asks for signed return automatically; declared client (`mcp_clients.<name>` | `sign_in.client`, platform operator only) uses signed return when registered for `code id_token` at provider and declared with `signed_return: true`.
+- missing both `iss_parameter_supported` and usable signed return = explicit acceptance of `sign_in.accept_return_without_issuer: true` required.
 - `openid_provider: false` requires `sign_in.identity` (platform operator only); MUST admin DM stop before patch and tell admin operator must connect because operator-trusted identity endpoint required.
 4. Verify local callback reachability
 - MUST for any `speaker_login: sign-in` run `instrukt mcp check-ingress --json` -- validates local `ingress.url`, cluster NATS endpoint and proves external end-to-end callback via real sign-in return path, never inspect other computer config.

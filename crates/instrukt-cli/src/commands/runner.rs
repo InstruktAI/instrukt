@@ -272,7 +272,7 @@ pub struct InstallArgs {
     /// Compare desired and actual infrastructure, and report pending upgrades, without changing packages, services or data; nonzero while anything is unmet or pending.
     #[arg(long)]
     check: bool,
-    /// Limit convergence to one scope's dependencies. Full demand still protects shared resources and leaves the global home backup timer untouched.
+    /// Limit convergence to one scope's dependencies (`conversations` converges the runner service and, on macOS, the local speech-to-text server). Full demand still protects shared resources and leaves the global home backup timer untouched.
     #[arg(long, value_parser = ["todos", "events", "history", "conversations"])]
     module: Option<String>,
     /// Render per-resource results and findings as JSON.
@@ -345,17 +345,17 @@ pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode>
             ctx.out.line(&format!("unmet: {finding}"))?;
         }
     }
-    Ok(if healthy {
-        ExitCode::SUCCESS
+    if healthy {
+        Ok(ExitCode::SUCCESS)
     } else if args.check {
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     } else {
-        crate::output::could_not(if args.json {
+        ctx.out.could_not(if args.json {
             "the installation is incomplete; resolve each entry of the output's `findings` and run `instrukt install` again"
         } else {
             "the installation is incomplete; resolve each `unmet:` line above and run `instrukt install` again"
         })
-    })
+    }
 }
 
 pub fn with_installation<T, E>(

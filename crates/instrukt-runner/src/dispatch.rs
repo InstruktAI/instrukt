@@ -45,6 +45,7 @@ pub struct DispatchContext<'a> {
     pub home: &'a Home,
     pub env: &'a Env,
     pub runtimes: &'a crate::runtime::RuntimeRegistry,
+    pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
     pub now: Timestamp,
     pub tz: &'a TimeZone,
     pub previous_wake: Option<Timestamp>,
@@ -458,7 +459,15 @@ fn dispatch_one(
                     tracing::warn!(event = "runner_claim_release_failed", project = %project.slug, todo = %todo, error = %err);
                 }
             }
-            anomaly::notify(config, cx.env, &format!("{}/{todo}", project.slug), None);
+            anomaly::notify(
+                cx.home,
+                config,
+                cx.env,
+                cx.company,
+                &format!("{}/{todo}", project.slug),
+                None,
+                cx.now,
+            );
             let stalled = Event::AttentionExecutionStalled {
                 project: project.slug.clone(),
                 todo: todo.clone(),
@@ -783,7 +792,21 @@ fn notify_task_failures(cx: &DispatchContext<'_>, config: &Configuration, projec
                 Ok(Observation::State(_)) => session.to_string(),
             },
         };
-        anomaly::notify(config, cx.env, &reference, None);
+        let deep_link = failure.session.as_ref().and_then(|session| {
+            sessions
+                .adapter()
+                .ok()
+                .and_then(|adapter| anomaly::best_effort_thread_link(adapter.as_ref(), session))
+        });
+        anomaly::notify(
+            cx.home,
+            config,
+            cx.env,
+            cx.company,
+            &reference,
+            deep_link.as_deref(),
+            cx.now,
+        );
         failure.notified = true;
         if let Err(err) = save_task_failure(cx.state, failure) {
             tracing::warn!(event = "task_failures_unwritable", error = %err);

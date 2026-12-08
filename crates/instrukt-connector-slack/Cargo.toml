@@ -29,6 +29,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 tiny_http.workspace = true
 
 [lints]

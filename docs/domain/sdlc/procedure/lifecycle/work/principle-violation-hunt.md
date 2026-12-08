@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Hunt for code, preparation artifacts, or pending contracts that violate documented design principles. Surface structural issues that a surface review would miss.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Principle Violation Hunt — Procedure

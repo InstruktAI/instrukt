@@ -59,6 +59,14 @@ domain state, and `general/policy/human-contract` to the scope of the work.
 
    <!-- @config: runtime.finish_thread -->
 
+   When a standing thread pauses waiting on a human-only operator decision or
+   blocker, run `instrukt events alert` before ending the turn so the operator
+   is notified on their configured alert channel with a link to this thread.
+   Supply a deterministic episode key scoped to that blocker and reuse that
+   same key if re-woken while the blocker remains unresolved so alerting
+   deduplicates per waiting episode; keep the one-line blocker summary concise
+   and free of secrets or raw untrusted payloads.
+
 ## Outputs
 
 - The governing procedure's outputs and durable progress for the events handled.

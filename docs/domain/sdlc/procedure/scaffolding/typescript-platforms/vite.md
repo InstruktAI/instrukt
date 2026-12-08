@@ -1,6 +1,6 @@
 ---
 description: 'Vite + React scaffolding guidance: the internal-tool flavor — SPA behind a login, never public-facing.'
-visibility: 'public'
+visibility: internal
 ---
 
 # TypeScript Vite + React Scaffolding — Procedure

@@ -7,6 +7,7 @@ mod _activation;
 mod _change_notices;
 mod _conversation_host;
 mod _keyed;
+mod _operator_alert;
 mod _parking;
 mod _reader;
 mod _review_delivery;
@@ -35,6 +36,7 @@ pub use _keyed::{
     KeyedConsumerRuntime, KeyedDelivery, KeyedHandler, KeyedOutcome, KeyedWorkers,
     prepare_keyed_consumer,
 };
+pub(crate) use _operator_alert::{OperatorAlertDelivery, consumer as operator_alert_consumer};
 pub(crate) use _review_delivery::consumer as review_delivery_consumer;
 
 /// The runner's retained consumers, shared by `instrukt run`/`tick`,
@@ -43,11 +45,13 @@ pub(crate) fn runner_consumers(
     home: &instrukt_core::home::Home,
     state: &RunnerState,
     wakeup: tokio::sync::mpsc::Sender<()>,
+    alert_delivery: Option<OperatorAlertDelivery>,
     notices: ChangeNoticeBox,
 ) -> Result<Vec<Consumer>, crate::events::TypePatternError> {
     Ok(vec![
         activation_consumer(home, state, wakeup.clone())?,
         review_delivery_consumer(state, wakeup)?,
+        operator_alert_consumer(home, alert_delivery)?,
         change_notices_consumer(home, notices)?,
     ])
 }
@@ -376,7 +380,7 @@ fn activation_runtime(
         state.clone(),
         Arc::new(EventTransport::from_config(config)?),
         computer.as_str(),
-        runner_consumers(home, &state, wakeup, ChangeNoticeBox::default())?,
+        runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default())?,
     )?)
 }
 
@@ -517,7 +521,7 @@ pub(crate) fn inspect(
             state.clone(),
             Arc::clone(&transport),
             computer.as_str(),
-            runner_consumers(home, &state, wakeup, ChangeNoticeBox::default())?,
+            runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default())?,
         )?;
         for (consumer, gate, scope) in runtime.readers() {
             let slot = scope_slot(scope);

@@ -141,7 +141,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 }
             }
             if !result.failures.is_empty() {
-                return Ok(crate::output::could_not(&format!(
+                return ctx.out.could_not(&format!(
                     "the search is incomplete: {} could not be searched; each is named {}",
                     match result.failures.len() {
                         1 => "1 history source".to_owned(),
@@ -152,7 +152,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     } else {
                         "on an `incomplete:` line"
                     }
-                )));
+                ));
             }
         }
         Command::Show {

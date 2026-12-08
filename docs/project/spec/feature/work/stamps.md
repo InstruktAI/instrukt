@@ -1,6 +1,6 @@
 ---
 description: Evidence-bound workflow facts with accountable actors and model, version and evaluation provenance.
-visibility: public
+visibility: internal
 ---
 # Stamps — Spec
 

@@ -1,6 +1,6 @@
 ---
 description: 'The terms that ground a claimed defect — occurrence, dangerous path, reachable condition, tail risk, and external-substrate boundary — shared by filing, triage, building, and review.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Defect Evidence — Concept

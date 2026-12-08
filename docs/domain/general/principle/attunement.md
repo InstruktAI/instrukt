@@ -1,6 +1,6 @@
 ---
 description: 'Sense which phase of the breath you are in — and communicate accordingly. The relational intelligence that makes the breath cycle work between minds.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Attunement — Principle

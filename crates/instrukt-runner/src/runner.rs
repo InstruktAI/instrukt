@@ -239,8 +239,20 @@ pub fn tick(
     crate::computer_fleet::tick_step(cx.home, admitted.global(), cx.wiring, clock());
     // Evaluate local home backup staleness and nearing outside-service allowances
     // under the runner lock independently of event-platform or wake failures.
-    crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, now);
-    crate::outside_calls::notify_nearing_allowances(cx.home, admitted.global(), cx.env, now);
+    crate::backup::check_staleness_on_wake(
+        cx.home,
+        admitted.global(),
+        cx.env,
+        cx.wiring.company.as_deref(),
+        now,
+    );
+    crate::outside_calls::notify_nearing_allowances(
+        cx.home,
+        admitted.global(),
+        cx.env,
+        cx.wiring.company.as_deref(),
+        now,
+    );
     let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)?
         .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
     else {
@@ -317,7 +329,14 @@ pub fn tick(
     if let Some(deferred) = deferred {
         deferred.run(&mut crate::reclamation::Reported::default(), now);
     }
-    crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock(), Some(cx.meter));
+    crate::self_update::tick_pass(&crate::self_update::PassContext {
+        home: cx.home,
+        config: admitted.global(),
+        env: cx.env,
+        company: cx.wiring.company.as_deref(),
+        meter: Some(cx.meter),
+        now: clock(),
+    });
     let finish_now = clock();
     if !cx.meter.is_empty() {
         crate::outside_calls::record_handover(cx.home, cx.meter.drain(), finish_now);
@@ -325,6 +344,7 @@ pub fn tick(
             cx.home,
             admitted.global(),
             cx.env,
+            cx.wiring.company.as_deref(),
             finish_now,
         );
     }
@@ -393,12 +413,14 @@ pub fn run(
     // From here on every part of this runner uses the generation in force:
     // nothing in its process reads the configuration files on its own.
     instrukt_core::config::serve(cx.home, &current);
-    crate::self_update::complete_pending_convergence(
-        cx.home,
-        current.get().global(),
-        cx.env,
-        clock(),
-    );
+    crate::self_update::complete_pending_convergence(&crate::self_update::PassContext {
+        home: cx.home,
+        config: current.get().global(),
+        env: cx.env,
+        company: cx.wiring.company.as_deref(),
+        meter: Some(cx.meter),
+        now: clock(),
+    });
     crate::state::admission_outcome(cx.home, clock(), crate::state::AdmissionOutcome::Replaced);
     // Readiness is kept on a thread of its own: refreshed now and on each
     // wake, never by a start.
@@ -520,11 +542,18 @@ pub fn run(
         let admitted = current.get();
         // Evaluate local home backup staleness and nearing outside-service allowances
         // under the runner lock on every wake independently of RuntimeInvocation::acquire.
-        crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, woke_at);
+        crate::backup::check_staleness_on_wake(
+            cx.home,
+            admitted.global(),
+            cx.env,
+            cx.wiring.company.as_deref(),
+            woke_at,
+        );
         crate::outside_calls::notify_nearing_allowances(
             cx.home,
             admitted.global(),
             cx.env,
+            cx.wiring.company.as_deref(),
             woke_at,
         );
         if let Some(readiness) = &readiness {
@@ -650,6 +679,7 @@ pub fn run(
                 let home = cx.home.clone();
                 let config = admitted.global().clone();
                 let env = cx.env.clone();
+                let company = cx.wiring.company.clone();
                 let gate = Arc::clone(&self_update_gate);
                 let meter = cx.meter.clone();
                 let restart_tx = self_update_restart_tx.clone();
@@ -658,15 +688,16 @@ pub fn run(
                     "self_update_pass_unstarted",
                     false,
                     move |restart| {
-                        if crate::self_update::execute_pass(
-                            &home,
-                            &config,
-                            &env,
-                            woke_at,
-                            Some(gate.as_ref()),
-                            Some(&meter),
-                            service,
-                        ) {
+                        let pass_cx = crate::self_update::PassContext {
+                            home: &home,
+                            config: &config,
+                            env: &env,
+                            company: company.as_deref(),
+                            meter: Some(&meter),
+                            now: woke_at,
+                        };
+                        if crate::self_update::execute_pass(&pass_cx, Some(gate.as_ref()), service)
+                        {
                             *restart = true;
                             let _ = restart_tx.try_send(());
                         }
@@ -682,6 +713,7 @@ pub fn run(
                 cx.home,
                 admitted.global(),
                 cx.env,
+                cx.wiring.company.as_deref(),
                 flush_now,
             );
         }
@@ -991,7 +1023,16 @@ fn event_platform(
         state.clone(),
         Arc::clone(&transport),
         computer.as_str(),
-        consumers::runner_consumers(cx.home, state, wakeup, notices.clone())?,
+        consumers::runner_consumers(
+            cx.home,
+            state,
+            wakeup,
+            Some(consumers::OperatorAlertDelivery {
+                env: cx.env.clone(),
+                company: cx.wiring.company.clone(),
+            }),
+            notices.clone(),
+        )?,
     )?;
     Ok(Some(EventPlatform {
         transport,
@@ -1180,6 +1221,7 @@ fn wake(
         home: cx.home,
         env: cx.env,
         runtimes: &cx.wiring.runtimes,
+        company: cx.wiring.company.as_deref(),
         now,
         tz: cx.tz,
         previous_wake: previous,
@@ -1434,6 +1476,15 @@ impl EventWake<'_, '_> {
             .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
         for project in self.considered.iter().filter(|project| project.events) {
             self.read_sources(&log, project);
+        }
+        if let Err(error) = standing::observe_waiting(
+            self.cx.home,
+            self.cx.env,
+            &self.cx.wiring.runtimes,
+            self.state,
+            self.now,
+        ) {
+            tracing::warn!(event = "standing_wait_observation_failed", error = %error);
         }
         if let Some(platform) = self.platform {
             if ready {
