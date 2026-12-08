@@ -994,11 +994,7 @@ Then validation reports the offending setting and configuration writes refuse it
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-  project publishes follows from its `docs/general/` and `docs/domain/<x>/`
-<!-- change:system-bootstrap-and-on-demand-general -->
   project publishes follows from its `docs/system/` and `docs/domain/<x>/`
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   positions, and a leftover `publishes` is an unknown key, never migrated.
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting

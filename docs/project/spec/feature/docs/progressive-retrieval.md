@@ -43,31 +43,6 @@ IDs reports each of them.
 
 ### Index
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- **Default view:** `general`, every published domain, plus the project
-  snippets of the project the caller stands in — the repository containing the
-  working directory, matched by the `project` slug its `instrukt.yaml`
-  declares. Outside any project the view holds the published positions only.
-- **Filters** (each only narrows):
-
-  | Filter | Effect |
-  | --- | --- |
-  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets drop out; an unknown domain fails non-zero, naming the valid domains |
-  | `--areas <t,…>` | only these taxonomy types |
-  | `--target <slug>` | only snippets the todo delivers or has pending material for (`project/instrukt/spec/feature/docs/pending-documentation`) |
-  | `--project <slug>` | lists only that project's snippets |
-
-- **Source:** a listing that names a position opens with that position's
-  source, read from publication state, which records the publishing checkout
-  per position: the absolute path of the position's folder in the checkout it
-  was published from, the published commit, and the repository's remote URL
-  (`none` when the repository has no remote). `--domain <x>` opens with the
-  source of each named domain (`docs/domain/<x>/`, or `docs/general/` for
-  `general`); `--project <slug>`, and the project section of the default view,
-  opens with the project's source, its `docs/project/` folder in the
-  project's source checkout. This is where the position's snippets are changed;
-  retrieval reads the committed published store, not this source path.
-<!-- change:system-bootstrap-and-on-demand-general -->
 - **Default view:** `system`, every published domain (`general` included), plus
   the project snippets of the project the caller stands in — the repository
   containing the working directory, matched by the `project` slug its
@@ -92,7 +67,6 @@ IDs reports each of them.
   opens with the project's source, its `docs/project/` folder in the
   project's source checkout. This is where the position's snippets are changed;
   retrieval reads the committed published store, not this source path.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - **Entry line:** `<id>: <description>`, followed by `(delivered by: <slugs>)`
   for a pending snippet and `(superseded by: <slugs>)` for a live snippet with
   pending material. Entries are ordered by taxonomy (principle, concept,
@@ -130,11 +104,7 @@ IDs reports each of them.
 
 ### Supported documentation
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-Listing and reading serve general, domain and project snippets. A dedicated
-<!-- change:system-bootstrap-and-on-demand-general -->
 Listing and reading serve system, domain and project snippets. A dedicated
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 third-party document collection is not a discovery or read source. The
 collection-only `--third-party` selector is not offered or accepted. A former
 collection id does not resolve to a curated document and follows ordinary unknown-id
@@ -170,42 +140,6 @@ is left out. Triggered-procedure listing lines direct to this form.
   that snippet degrades safely to its published prose with a warning in the
   closure header. Plain direct `instrukt docs get <id>` (without `--closure`)
   always returns full authoritative prose.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- **Ambient general deduplication.** When rendering a non-general closure (the
-  requested snippet's domain is not `general`), already-ambient `docs/general/`
-  baseline snippets — those expanded by the published `docs/general/index.yaml`
-  and their transitive closure — are omitted from the rendered bodies and from
-  `# Required reads (included):`, and are listed clearly in the closure header
-  (`# Ambient general reads (omitted): ...`). A non-ambient `general` snippet
-  (such as a listed snippet or triggered procedure outside `expanded`) stays
-  included, and a closure whose requested snippet belongs to `general` omits no
-  ambient general snippets.
-
-### Domain read
-
-`instrukt docs get --domain <x>` renders domain `<x>`'s position index
-(`project/instrukt/spec/feature/docs/position-index`); `general` is
-read the same way. It takes no ids, no `--closure` and no `--target`: it reads
-the current contract.
-
-- **Content, in order:** every `expanded` snippet in full with its closure,
-  each snippet once across the whole read; then one listing line per `listed`
-  id; then one listing line per procedure of that domain carrying an
-  `activation_trigger`; then the domain's subscribed procedures under
-  Configured Responsibilities.
-- **Format:** grouped and formatted by the shared selection rendering
-  (`project/instrukt/spec/feature/publication/agent-entrypoints`). For
-  an on-demand domain this is the full content its description line in the
-  global file stands for, not merely that line.
-- Each rendered body passes the read pipeline below, so configured values
-  resolve for the caller. A required read of an `expanded` snippet that is
-  pending or cannot be read is left out and named in the output header.
-- **No index:** for a published domain without `index.yaml`, the read prints
-  that the domain has no `index.yaml`, directs the caller to
-  `instrukt docs index --domain <x>`, and exits zero.
-- An unknown domain, or a reserved name other than `general`, fails non-zero,
-  naming the valid domains.
-<!-- change:system-bootstrap-and-on-demand-general -->
 - **Ambient system deduplication.** When rendering a non-system closure (the
   requested snippet's domain is not `system`), already-ambient `docs/system/`
   baseline snippets — those expanded by the published `docs/system/index.yaml`
@@ -239,7 +173,6 @@ reads the current contract.
   `instrukt docs index --domain <x>`, and exits zero.
 - An unknown domain, or a reserved name other than `system`, fails non-zero,
   naming the valid domains.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 Each baseline snippet in the domain read's `expanded` closure is held through
 publication's compressed-unit rendering contract
@@ -335,22 +268,6 @@ And it is told, by id, which required reads it has not yet loaded
 And nothing it did not ask for is loaded
 ```
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-### UC-DR2: An agent reads a snippet with everything it requires
-
-```gherkin
-Given an agent acting for a developer needs a snippet whose required reads name other snippets by id and domains by name
-When it reads that snippet as a closure, whether a procedure it is directed to run, a design or an overview
-Then it receives the snippet, each of its non-ambient transitive required reads once, and what non-general domains they name show in full, in one read
-And any already-ambient general baseline reads in a non-general closure are omitted from the rendered bodies and named in the closure header
-And the snippets' text names no path on the author's computer; only the source lines in the headers name where each snippet is authored
-But when a required read of a procedure that carries root frontmatter is still pending or cannot be read
-Then the read is refused and names the required read that blocked it
-And for a supporting procedure or any other snippet such a read is left out and named
-But when it asks for a closure of several items at once
-Then the read is refused and says a closure is read for exactly one snippet
-```
-<!-- change:system-bootstrap-and-on-demand-general -->
 ### UC-DR2: An agent reads a snippet with everything it requires
 
 ```gherkin
@@ -365,7 +282,6 @@ And for a supporting procedure or any other snippet such a read is left out and 
 But when it asks for a closure of several items at once
 Then the read is refused and says a closure is read for exactly one snippet
 ```
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 ### UC-DR3: An agent reads instructions that carry values from its own session
 
@@ -441,20 +357,6 @@ When the agent requests a former collection identity or its collection-only sele
 Then the request is refused through ordinary unsupported-input handling
 ```
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-### UC-DR14: An agent reads a closure with compressed units and ambient-general deduplication while direct reads return full prose
-
-```gherkin
-Given a developer's computer publishes always-on general doctrine (with expanded baseline snippets and a non-ambient listed snippet) and a domain whose baseline snippets carry current compressed units (including one asking for a session-configured value)
-When an agent acting for the developer reads a domain procedure as a closure that requires an ambient general baseline snippet, the non-ambient general snippet, and a compressed domain baseline snippet
-Then the closure omits the ambient general baseline snippet from its rendered bodies and names it in the closure header
-And the closure includes the non-ambient general snippet and renders the compressed domain baseline snippet as its compressed unit with the notation legend once at the top and the configured value resolved for the caller's session
-When the agent reads a general procedure as a closure that requires an ambient general baseline snippet
-Then the ambient general baseline snippet is included (held compressed) rather than omitted
-When the agent reads the compressed domain baseline snippet directly without `--closure`
-Then it receives the snippet's full authoritative prose with no notation legend
-```
-<!-- change:system-bootstrap-and-on-demand-general -->
 ### UC-DR14: An agent reads a closure with compressed units and ambient-system deduplication while direct reads return full prose
 
 ```gherkin
@@ -467,7 +369,6 @@ Then the ambient system baseline snippet is included (held compressed) rather th
 When the agent reads the compressed domain baseline snippet directly without `--closure`
 Then it receives the snippet's full authoritative prose with no notation legend
 ```
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 ## Known caveats
 

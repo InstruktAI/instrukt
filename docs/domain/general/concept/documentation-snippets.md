@@ -14,13 +14,6 @@ that type, and it can declare hard dependencies on other snippets.
 
 Snippets live in repositories, in up to three positions:
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- **General** (`docs/general/`) — published from committed main and rendered
-  into every agent CLI's user-scope instruction file: always on.
-- **Domain** (`docs/domain/<x>/`) — published from committed main; one line in
-  every global agent file, and the full rendering through
-  `instrukt docs get --domain <x>`: on demand.
-<!-- change:system-bootstrap-and-on-demand-general -->
 - **System** (`docs/system/`) — minimal bootstrap policies and per-runtime
   `agents` entries published from committed main and rendered into every agent
   CLI's user-scope instruction file: always on.
@@ -28,7 +21,6 @@ Snippets live in repositories, in up to three positions:
   shared operating doctrine under `docs/domain/general/`); one line in every
   global agent file, and the full rendering through
   `instrukt docs get --domain <x>`: on demand.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - **Project** (`docs/project/`) — the project's own knowledge, living alongside
   what it describes, published from committed main to
   `~/.instrukt/docs/project/<slug>/…` and rendered into the project's root

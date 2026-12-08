@@ -19,38 +19,6 @@ A repository holds documentation in up to three positions:
 
 | Position            | Reaches agents                                                                                       | Identity                         |
 | ------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------- |
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-| `docs/general/`     | always on: rendered into every agent CLI's user-scope instruction file                               | `general/<taxonomy>/<rest>`      |
-| `docs/domain/<x>/`  | on demand: one line in each global agent file; rendered in full by `instrukt docs get --domain <x>` | `<x>/<taxonomy>/<rest>`          |
-| `docs/project/`     | the project: rendered into its root `AGENTS.md`                                                      | `project/<slug>/<taxonomy>/<rest>` |
-
-Every position is published from the repository's committed main. Project
-snippets are copied to `~/.instrukt/docs/project/<slug>/…` and read from that
-store, like general and domain snippets. The source checkout remains the
-authoring location; uncommitted edits are not retrieval content.
-
-`<slug>` is the slug the project declares in its
-`instrukt.yaml` (`project`), never a directory name. An id is a name, not a
-copy of the path: a domain snippet's id carries no `domain/` prefix.
-
-Each published unit — `docs/general/` and each domain — has one owner per
-computer. A second repository claiming a unit another repository already owns
-is refused, and the refusal names the current owner.
-
-Classification (`id`, `type`, `scope`, `domain`) is **derived from the file
-path** by publication and materialized in the snippet's index entry — it is
-**never authored in frontmatter**. Validation separately enforces that the H1
-type suffix matches the path-derived type.
-
-- `id` — unique snippet identifier, derived from the position and the path below
-  it as the table shows. There is one identity per snippet, the same from every
-  location, and no identity has a shorter or location-relative form.
-- `type` — taxonomy type. **Derived** from the taxonomy directory path and
-  checked against the H1 type suffix by validation.
-- `domain` — **derived** as the id's first segment: `general`, a domain name,
-  or `project`.
-- `scope` — `global` for a snippet under `docs/general/` or `docs/domain/*/`,
-<!-- change:system-bootstrap-and-on-demand-general -->
 | `docs/system/`      | always on: rendered into every agent CLI's user-scope instruction file                               | `system/<taxonomy>/<rest>`       |
 | `docs/domain/<x>/`  | on demand: one line in each global agent file; rendered in full by `instrukt docs get --domain <x>` | `<x>/<taxonomy>/<rest>`          |
 | `docs/project/`     | the project: rendered into its root `AGENTS.md`                                                      | `project/<slug>/<taxonomy>/<rest>` |
@@ -81,7 +49,6 @@ type suffix matches the path-derived type.
 - `domain` — **derived** as the id's first segment: `system`, a domain name,
   or `project`.
 - `scope` — `global` for a snippet under `docs/system/` or `docs/domain/*/`,
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   `project` for a snippet under `docs/project/`. More than one project's
   snippets can be assembled into a single read at once, which is why every
   project identity names its project.
@@ -101,33 +68,6 @@ the position's rendering carries; depth below that comes from required reads.
 
 | Position | Allowed keys |
 | --- | --- |
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
-| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
-
-- `expanded` — snippet ids rendered in full, each with its closure: its
-  transitive required reads, each once.
-- `listed` — snippet ids rendered as one line each: id and description,
-  leading to the command that gets it, on the line or once in the heading
-  over its run of lines.
-- `description` — the domain's one line in every global agent file, which
-  names `instrukt docs get --domain <x>`.
-- `agents` — a map from the name of an agent runtime instrukt deploys to, to
-  snippet ids. Those snippets are ordinary `policy` snippets, appended to that
-  one runtime's global file only.
-- Every position's index, `general`'s included, names only snippets of its
-  own position: always-on content is `general`'s own, and a domain is reached
-  through its `description` line (`general/policy/referencing-doc-snippets`).
-
-`compression` is the position's optional ordered compression scope, defined
-under Allowed values below. It selects only sources belonging to this
-position, independently of workspace configuration.
-
-`instrukt docs validate`, and the sync that publishes the position, report as
-findings a key the position does not allow (`agents` outside
-`docs/general/index.yaml` among them), an id that names no delivered snippet
-<!-- change:system-bootstrap-and-on-demand-general -->
 | `docs/system/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
 | `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
 | `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
@@ -154,7 +94,6 @@ position, independently of workspace configuration.
 `instrukt docs validate`, and the sync that publishes the position, report as
 findings a key the position does not allow (`agents` outside
 `docs/system/index.yaml` among them), an id that names no delivered snippet
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 or a snippet of another position,
 an `agents` key that names no agent runtime instrukt deploys to, a `listed` id already in the
 closure of `expanded`, a `listed` id whose target procedure declares
@@ -201,15 +140,6 @@ Frontmatter (optional, authored):
   `internal` when omitted. It is recorded in the index and filters nothing:
   every reader reads every snippet in full.
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- `eval` — optional boolean. `true` marks a snippet as evaluated doctrine.
-  The eval fingerprint every stamp carries covers each published snippet
-  under `docs/general/` and `docs/domain/*/` with `eval: true`, hashed as
-  committed (raw) content, together with the always-on doctrine of the global
-  agent files and the compressed units that stand for it.
-
-- `activation_trigger` — procedures only. A non-empty string describing when to activate the procedure. The procedure is listed with its id, description and trigger, leading to the command `instrukt docs get <id> --closure` — on its line, or once in the heading over the triggered lines of a global agent file: a `general` procedure in `general`'s section of every global agent file, a domain's procedure in `instrukt docs get --domain <x>`, and a project's procedure in the project's root `AGENTS.md`. When a procedure earns a trigger is decided by `general/procedure/index-curation`. Validation rejects this field on non-procedure snippet types.
-<!-- change:system-bootstrap-and-on-demand-general -->
 - `eval` — optional boolean. `true` marks a snippet as evaluated doctrine.
   The eval fingerprint every stamp carries covers each published snippet
   under `docs/system/` and `docs/domain/*/` with `eval: true`, hashed as
@@ -217,7 +147,6 @@ Frontmatter (optional, authored):
   agent files and the compressed units that stand for it.
 
 - `activation_trigger` — procedures only. A non-empty string describing when to activate the procedure. The procedure is listed with its id, description and trigger, leading to the command `instrukt docs get <id> --closure` — on its line, or once in the heading over the triggered lines of a global agent file: a `system` procedure in `system`'s section of every global agent file, a domain's procedure (including `general`) in `instrukt docs get --domain <x>`, and a project's procedure in the project's root `AGENTS.md`. When a procedure earns a trigger is decided by `general/procedure/index-curation`. Validation rejects this field on non-procedure snippet types.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 - `subscriptions` — procedures only. A non-empty list of event type patterns whose arrival activates the procedure through the runner, which resolves subscribed procedures from frontmatter. A pattern is an exact event type name, a prefix of whole name segments followed by `.*` (`a.b.*` selects every event under `a.b`), or `*`; any other form is rejected. A procedure declares `subscriptions` or `activation_trigger`, never both, because each names who is responsible for starting the work; a procedure used only as supporting knowledge declares neither. A procedure declaring `subscriptions` is never listed among triggered procedures. Validation rejects this field on non-procedure snippet types and on a procedure declaring both activation fields.
 
@@ -240,11 +169,7 @@ A subscribed procedure declares `subscription_home`: `project`, `platform`,
 `subject`, and `subscription_attendance` is `attended` (default) or `unattended`.
 These are procedure-only and require subscriptions; malformed or unknown values
 are findings. A project-position procedure declares project home and answers only
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-its own project; general/domain publication reaches all homes of its declared
-<!-- change:system-bootstrap-and-on-demand-general -->
 its own project; system/domain publication reaches all homes of its declared
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 kind, so a procedure declaring `company` runs in each company home that
 receives its events. `person` is vocabulary without an executable home.
 Validation/publication own interpretation; routing forwards the resolved facts
@@ -343,11 +268,7 @@ Design snippets should include Mermaid diagrams where visual representation aids
 The position decides where a snippet is served from and how its identity reads.
 It never decides who may read a snippet (`general/policy/artifact-scope`).
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- `{position}/{taxonomy}/` — a position's documentation: `docs/general/{taxonomy}/`, `docs/domain/{domain}/{taxonomy}/`, `docs/project/{taxonomy}/`.
-<!-- change:system-bootstrap-and-on-demand-general -->
 - `{position}/{taxonomy}/` — a position's documentation: `docs/system/{taxonomy}/`, `docs/domain/{domain}/{taxonomy}/`, `docs/project/{taxonomy}/`.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - `{position}/index.yaml` and `{position}/schema.yaml` — the position's index and section schema, one each at its root, never in a subfolder.
 - `docs/domain/{domain}/workflow/` — a domain's workflow, as its workflow spec defines it.
 - The same relative path under two positions of a repository yields two snippets with two identities.
@@ -361,13 +282,8 @@ It never decides who may read a snippet (`general/policy/artifact-scope`).
 
 `docs/_compressed/` is no position. It holds one compressed unit per source
 selected by the source's own position scope, at the source's path relative to
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-`docs/` (`docs/_compressed/general/<taxonomy>/<rest>.md`,
-`docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`).
-<!-- change:system-bootstrap-and-on-demand-general -->
 `docs/` (`docs/_compressed/system/<taxonomy>/<rest>.md`,
 `docs/_compressed/domain/<x>/…`, `docs/_compressed/project/…`).
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 Company-owned sources follow the ordinary project position and unit paths.
 There is no separate company unit-path family.
 A unit's frontmatter carries exactly `source_sha256`, the digest
@@ -406,16 +322,6 @@ do not accumulate by default.
 
 - `type`: principle, concept, policy, procedure, design, spec, adr.
 - `scope`: global, project.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- Domain names: any name except `general` and `project`, which are reserved;
-  a domain claiming one is refused, naming the rule.
-- `agents` keys in `docs/general/index.yaml`: open provider names, in the
-  syntax validation enforces, independent of configured providers or
-  established native loaders.
-- `compression`: `off` < `baseline` < `listed` < `everything`, default
-  `baseline`. `off` selects none; `baseline` selects `expanded` (and `agents`
-  for `general`) with transitive required reads within that position;
-<!-- change:system-bootstrap-and-on-demand-general -->
 - Domain names: any name except `system` and `project`, which are reserved;
   a domain claiming one is refused, naming the rule.
 - `agents` keys in `docs/system/index.yaml`: open provider names, in the
@@ -424,7 +330,6 @@ do not accumulate by default.
 - `compression`: `off` < `baseline` < `listed` < `everything`, default
   `baseline`. `off` selects none; `baseline` selects `expanded` (and `agents`
   for `system`) with transitive required reads within that position;
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   `listed` adds its delivered `listed` snippets; `everything` selects all
   delivered snippets of that position.
 - `visibility`: public, internal. Default: `internal`.

@@ -10,9 +10,7 @@ parameters:
 
 ## Required reads
 
-<!-- planned:system-bootstrap-and-on-demand-general -->
 - general
-<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/principle/continuity](../../../../general/principle/continuity.md)
 - [sdlc/spec/todo-kind-task](../../../spec/todo-kind-task.md)
 

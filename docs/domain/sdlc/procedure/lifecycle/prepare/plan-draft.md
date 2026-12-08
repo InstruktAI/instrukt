@@ -12,9 +12,7 @@ parameters:
 
 ## Required reads
 
-<!-- planned:system-bootstrap-and-on-demand-general -->
 - general
-<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)

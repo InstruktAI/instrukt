@@ -31,11 +31,7 @@ Stand up one isolated Linux guest for a single company on a host box — carryin
    | Non-nested Linux cloud VPS (no `/dev/kvm`) | Incus unprivileged system container (`security.nesting=true`) | Consciously qualified user-namespace OS/filesystem boundary (shared host kernel) | Conditional on host kernel modules and nesting support (containers cannot load kernel modules; see https://linuxcontainers.org/incus/docs/main/faq/#how-can-i-run-docker-inside-an-incus-container) | Verify host kernel support and prove a real container workload in Step 3 before admitting software-building workloads; if unsupported, move to a bare-metal or nested-KVM Linux host. Never fall back to `--privileged` Docker or mounting host `/var/run/docker.sock`. |
 
 2. **Prepare the host box layer (once per host).**
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-   - Install and initialize the chosen backend (`limactl` on macOS, or `incus` with a dedicated storage pool and isolated bridge network on Linux). Read the installed tool's `-h` / `--help` for current flags (`general/policy/context-retrieval`).
-<!-- change:system-bootstrap-and-on-demand-general -->
    - Install and initialize the chosen backend (`limactl` on macOS, or `incus` with a dedicated storage pool and isolated bridge network on Linux). Read the installed tool's `-h` / `--help` for current flags (`system/policy/context-retrieval`).
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    - Enforce guest egress isolation on the host network boundary so a company guest cannot reach host-bound runtime ports or sibling guests' published endpoints (`general/principle/trust-and-guardrails`).
    - Connect the host box to the operator's private overlay network (such as Tailscale) without publishing unauthenticated runtime ports to the public internet.
 
@@ -48,11 +44,7 @@ Stand up one isolated Linux guest for a single company on a host box — carryin
 
 4. **Bootstrap the standard single-company stack inside the guest.**
    - Install `instrukt`, the selected agent runtime (such as T3), and the agent CLIs the company uses.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-   - Read each `instrukt` subcommand's `-h` help (`general/policy/context-retrieval`), initialize global configuration (`instrukt config init`), converge host services (`instrukt install`), and adopt and publish the doctrine repositories (`instrukt sync`).
-<!-- change:system-bootstrap-and-on-demand-general -->
    - Read each `instrukt` subcommand's `-h` help (`system/policy/context-retrieval`), initialize global configuration (`instrukt config init`), converge host services (`instrukt install`), and adopt and publish the doctrine repositories (`instrukt sync`).
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    - Configure the company's own model preferences in the guest's `~/.instrukt/agents.yaml` and sign each agent CLI in once under the company's own provider subscription (BYOS). Pass any token or credential only through private secret entry (`general/policy/onboarding`); never log or echo credentials.
    - Configure offsite backup (`instrukt backup`) for the guest's `~/.instrukt/` so the company is recoverable and migration-ready from day one.
 

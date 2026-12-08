@@ -17,11 +17,7 @@ Keep every position's ambient set (`index.yaml` selections and procedure `activa
 ## Steps
 
 1. **Decide whether a snippet belongs in `index.yaml` at all.** A snippet reaches agents through `expanded`, `listed`, or `agents` in its position's `index.yaml`, through a procedure's `activation_trigger` (rendered automatically in its position without an `index.yaml` entry), or through another snippet's `## Required reads`; every other snippet on disk is discovered on demand through `instrukt docs index`.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-   - Every `expanded` entry (with its whole prerequisite closure) and every `listed` line is **ambient** — read by every agent the position reaches (`docs/general/` on every adopting computer, `docs/domain/<x>/` on every domain entry, and `docs/project/` on every session landing in that repository) — and every `agents` entry by every session of that CLI before any task begins (`general/policy/snippet-value-contract`).
-<!-- change:system-bootstrap-and-on-demand-general -->
    - Every `expanded` entry (with its whole prerequisite closure) and every `listed` line is **ambient** — read by every agent the position reaches (`docs/system/` on every adopting computer, `docs/domain/<x>/` on every domain entry, and `docs/project/` on every session landing in that repository) — and every `agents` entry by every session of that CLI before any task begins (`general/policy/snippet-value-contract`).
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    - Put a snippet in `expanded` **only** when every one of those agents acts on it in ordinary work.
    - Put a snippet in `listed` **only** when every one of those agents needs to know it exists before a task names it (such as a project extension-point fill).
    - **Otherwise leave it out of `index.yaml`** so it stays discoverable via `instrukt docs index`, a `## See Also` pointer, or the overview/procedure that requires it.
