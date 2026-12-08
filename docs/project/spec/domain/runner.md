@@ -831,9 +831,17 @@ A project-local subscribed procedure reaches only that project's origin.
 runtime supporting two delivery modes
 (`project/instrukt/spec/feature/runner/event-consumers`):
 
+<!-- planned-change:github-events-replace-minute-polling -->
 - **Serialized (`max_ack_pending: 1`)** for domain event consumers
   (`procedure-activation`, `review-delivery`), which `instrukt tick` also
   drains in bounded pending-then-new passes when `instrukt run` is absent.
+<!-- change:github-events-replace-minute-polling -->
+- **Serialized (`max_ack_pending: 1`)** for domain event consumers
+  (`procedure-activation`, `review-delivery`, `change-notices`), which
+  `instrukt tick` also drains in bounded pending-then-new passes when
+  `instrukt run` is absent (`change-notices` is drained from the cluster
+  stream before sources run on a tick so webhook notices steer that wake).
+<!-- /planned-change:github-events-replace-minute-polling -->
 - **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
   `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
   only, never `instrukt tick`), executing distinct binding keys concurrently
