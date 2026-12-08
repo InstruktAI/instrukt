@@ -194,82 +194,103 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn consumer_delivers_acks_unconfigured_and_errors_for_retry_on_failure() {
-        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
-        let envelope = sample_envelope(now);
-
-        // Unconfigured ('off') returns Ok({"delivered": false}).
-        let dir_off = tempfile::tempdir().unwrap();
-        let home_off = Home::at_user_home(dir_off.path().to_path_buf());
+    fn home_with_config(body: &str) -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         fsx::atomic_write(
-            &home_off.global_config(),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: 'off'\n")
-                .as_bytes(),
+            &home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{body}").as_bytes(),
         )
         .unwrap();
-        let off_consumer = consumer(
-            &home_off,
+        (dir, home)
+    }
+
+    #[test]
+    fn interest_matches_own_computer_operator_attention_event() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home) = home_with_config("runner:\n  notify: 'off'\n");
+        let built = consumer(&home, None).unwrap();
+        assert!(
+            built
+                .interest
+                .matches(&sample_envelope(now), "computer-1", None)
+        );
+    }
+
+    #[test]
+    fn interest_ignores_other_computer_operator_attention_event() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home) = home_with_config("runner:\n  notify: 'off'\n");
+        let built = consumer(&home, None).unwrap();
+        assert!(
+            !built
+                .interest
+                .matches(&sample_envelope(now), "other-computer", None)
+        );
+    }
+
+    #[test]
+    fn reaction_acks_unconfigured_notify_as_not_delivered() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home) = home_with_config("runner:\n  notify: 'off'\n");
+        let built = consumer(
+            &home,
             Some(OperatorAlertDelivery {
                 env: Env::default(),
                 company: None,
             }),
         )
         .unwrap();
-        assert!(off_consumer.interest.matches(&envelope, "computer-1", None));
-        assert!(
-            !off_consumer
-                .interest
-                .matches(&envelope, "other-computer", None)
-        );
         assert_eq!(
-            (off_consumer.reaction)(&envelope, now).unwrap(),
+            (built.reaction)(&sample_envelope(now), now).unwrap(),
             json!({ "delivered": false })
         );
+    }
 
-        // Connector configured: succeeds and returns Ok({"delivered": true}).
-        let dir_ok = tempfile::tempdir().unwrap();
-        let home_ok = Home::at_user_home(dir_ok.path().to_path_buf());
-        fsx::atomic_write(
-            &home_ok.global_config(),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-        let company_ok = Arc::new(StubCompany {
+    #[test]
+    fn reaction_delivers_alert_through_configured_company_connector() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home) = home_with_config(
+            "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        );
+        let company = Arc::new(StubCompany {
             sent: Mutex::new(Vec::new()),
             fail: None,
         });
-        let ok_consumer = consumer(
-            &home_ok,
+        let built = consumer(
+            &home,
             Some(OperatorAlertDelivery {
                 env: Env::default(),
-                company: Some(company_ok.clone()),
+                company: Some(company.clone()),
             }),
         )
         .unwrap();
         assert_eq!(
-            (ok_consumer.reaction)(&envelope, now).unwrap(),
+            (built.reaction)(&sample_envelope(now), now).unwrap(),
             json!({ "delivered": true })
         );
-        assert_eq!(company_ok.sent.lock().unwrap().len(), 1);
+        assert_eq!(company.sent.lock().unwrap().len(), 1);
+    }
 
-        // Connector failure returns Err(ReactionError) so NATS retries / DLQs.
-        let company_fail = Arc::new(StubCompany {
+    #[test]
+    fn reaction_returns_error_for_retry_when_connector_fails() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home) = home_with_config(
+            "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        );
+        let company = Arc::new(StubCompany {
             sent: Mutex::new(Vec::new()),
             fail: Some("slack outage".into()),
         });
-        let fail_consumer = consumer(
-            &home_ok,
+        let built = consumer(
+            &home,
             Some(OperatorAlertDelivery {
                 env: Env::default(),
-                company: Some(company_fail),
+                company: Some(company),
             }),
         )
         .unwrap();
-        let err = (fail_consumer.reaction)(&envelope, now).unwrap_err();
+        let err = (built.reaction)(&sample_envelope(now), now).unwrap_err();
         assert_eq!(err.stage, OPERATOR_ALERT_CONSUMER);
         assert!(!err.detail.is_empty());
     }

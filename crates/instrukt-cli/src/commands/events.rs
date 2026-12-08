@@ -413,54 +413,73 @@ mod tests {
         assert!(raise_project(None, None).is_err());
     }
 
-    #[test]
-    fn alert_caller_admits_standing_sessions_and_refuses_todo_conversation_and_unassigned() {
-        let session = instrukt_core::ids::SessionRef::parse("t3:s1").unwrap();
-        let proc_id =
-            instrukt_core::ids::SnippetId::parse("project/instrukt/procedure/host-upgrade")
-                .unwrap();
+    fn standing_session() -> instrukt_core::ids::SessionRef {
+        instrukt_core::ids::SessionRef::parse("t3:s1").unwrap()
+    }
 
-        let mut standing_platform = assigned(None);
-        standing_platform.platform = true;
-        standing_platform.procedure = Some(proc_id.clone());
+    fn standing_procedure() -> instrukt_core::ids::SnippetId {
+        instrukt_core::ids::SnippetId::parse("project/instrukt/procedure/host-upgrade").unwrap()
+    }
+
+    #[test]
+    fn alert_caller_admits_platform_standing_session() {
+        let mut assignment = assigned(None);
+        assignment.platform = true;
+        assignment.procedure = Some(standing_procedure());
         let caller =
-            super::standing_alert_caller(Some(session.clone()), Some(&standing_platform)).unwrap();
+            super::standing_alert_caller(Some(standing_session()), Some(&assignment)).unwrap();
         assert_eq!(
             caller.home,
             instrukt_runner::standing::BindingHome::Platform
         );
+    }
 
-        let mut standing_project = assigned(Some("demo"));
-        standing_project.procedure = Some(proc_id.clone());
+    #[test]
+    fn alert_caller_admits_project_standing_session() {
+        let mut assignment = assigned(Some("demo"));
+        assignment.procedure = Some(standing_procedure());
         let caller =
-            super::standing_alert_caller(Some(session.clone()), Some(&standing_project)).unwrap();
+            super::standing_alert_caller(Some(standing_session()), Some(&assignment)).unwrap();
         assert_eq!(
             caller.home,
             instrukt_runner::standing::BindingHome::Project(slug("demo"))
         );
+    }
 
-        let mut standing_company = assigned(None);
-        standing_company.company = Some(slug("acme"));
-        standing_company.procedure = Some(proc_id);
+    #[test]
+    fn alert_caller_admits_company_standing_session() {
+        let mut assignment = assigned(None);
+        assignment.company = Some(slug("acme"));
+        assignment.procedure = Some(standing_procedure());
         let caller =
-            super::standing_alert_caller(Some(session.clone()), Some(&standing_company)).unwrap();
+            super::standing_alert_caller(Some(standing_session()), Some(&assignment)).unwrap();
         assert_eq!(
             caller.home,
             instrukt_runner::standing::BindingHome::Company(slug("acme"))
         );
+    }
 
-        // Todo orchestrator/worker refused.
-        let mut todo_session = assigned(Some("demo"));
-        todo_session.todo = Some("a".repeat(32));
-        assert!(super::standing_alert_caller(Some(session.clone()), Some(&todo_session)).is_err());
+    #[test]
+    fn alert_caller_refuses_todo_session() {
+        let mut assignment = assigned(Some("demo"));
+        assignment.todo = Some("a".repeat(32));
+        assert!(super::standing_alert_caller(Some(standing_session()), Some(&assignment)).is_err());
+    }
 
-        // Company conversation (no procedure) refused.
-        let mut company_conv = assigned(None);
-        company_conv.company = Some(slug("acme"));
-        assert!(super::standing_alert_caller(Some(session.clone()), Some(&company_conv)).is_err());
+    #[test]
+    fn alert_caller_refuses_company_conversation_without_procedure() {
+        let mut assignment = assigned(None);
+        assignment.company = Some(slug("acme"));
+        assert!(super::standing_alert_caller(Some(standing_session()), Some(&assignment)).is_err());
+    }
 
-        // Unassigned callers refused.
-        assert!(super::standing_alert_caller(Some(session), None).is_err());
+    #[test]
+    fn alert_caller_refuses_session_without_assignment() {
+        assert!(super::standing_alert_caller(Some(standing_session()), None).is_err());
+    }
+
+    #[test]
+    fn alert_caller_refuses_caller_without_session() {
         assert!(super::standing_alert_caller(None, None).is_err());
     }
 }

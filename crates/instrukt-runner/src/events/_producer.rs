@@ -436,3 +436,123 @@ impl OperatorAttentionNeeded {
         producer.emit(context, String::new)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
+    use serde_json::json;
+
+    use super::OperatorAttentionNeeded;
+    use crate::events::{
+        EmissionContext, EventCatalog, EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind,
+    };
+    use crate::standing::BindingHome;
+
+    fn context() -> EmissionContext {
+        EmissionContext {
+            source: "computer-one".into(),
+            time: "2026-11-06T12:00:00Z".parse().unwrap(),
+            project_owner: EventHomeOwner::Unresolved,
+            caller_session: None,
+        }
+    }
+
+    fn sample_attention_fact(home: BindingHome, episode: &str) -> OperatorAttentionNeeded {
+        OperatorAttentionNeeded {
+            session: SessionRef::parse("t3:standing-1").unwrap(),
+            role: RoleName::parse("installation-inspector").unwrap(),
+            procedure: Some("project/instrukt/procedure/host-upgrade".into()),
+            home,
+            episode: episode.into(),
+            summary: "Host binary upgrade required".into(),
+            run_id: Some("run-1".into()),
+            deep_link: Some("https://example.test/threads/standing-1".into()),
+        }
+    }
+
+    #[test]
+    fn operator_attention_needed_registers_in_builtin_catalog() {
+        let catalog = EventCatalog::builtin().unwrap();
+        let decl = catalog.get(OperatorAttentionNeeded::EVENT_TYPE).unwrap();
+        assert_eq!(
+            decl.delivery_kind,
+            instrukt_core::event_type::DeliveryKind::Occurrence
+        );
+        assert_eq!(decl.version, 1);
+        assert_eq!(decl.subject_kind, Some(ReferenceKind::Session));
+        assert_eq!(decl.home_kinds, vec![HomeKind::Project, HomeKind::Company]);
+        assert_eq!(decl.related_kinds, vec![ReferenceKind::Session]);
+    }
+
+    #[test]
+    fn operator_attention_needed_maps_platform_home() {
+        let decl = EventCatalog::builtin()
+            .unwrap()
+            .get(OperatorAttentionNeeded::EVENT_TYPE)
+            .unwrap()
+            .clone();
+        let env = sample_attention_fact(BindingHome::Platform, "upgrade:0.2.0")
+            .envelope(&context())
+            .unwrap();
+        decl.validate_producer(&env).unwrap();
+        assert_eq!(env.home, EventHome::None);
+        assert_eq!(env.data["home"], json!("platform"));
+        assert_eq!(
+            env.subject,
+            EventRef::new(ReferenceKind::Session, "t3:standing-1").unwrap()
+        );
+    }
+
+    #[test]
+    fn operator_attention_needed_maps_project_home() {
+        let decl = EventCatalog::builtin()
+            .unwrap()
+            .get(OperatorAttentionNeeded::EVENT_TYPE)
+            .unwrap()
+            .clone();
+        let demo = ProjectSlug::parse("demo").unwrap();
+        let env = sample_attention_fact(BindingHome::Project(demo.clone()), "ep-1")
+            .envelope(&context())
+            .unwrap();
+        decl.validate_producer(&env).unwrap();
+        assert_eq!(env.home, EventHome::Project(demo));
+        assert_eq!(env.data["home"], json!("project:demo"));
+    }
+
+    #[test]
+    fn operator_attention_needed_maps_company_home() {
+        let decl = EventCatalog::builtin()
+            .unwrap()
+            .get(OperatorAttentionNeeded::EVENT_TYPE)
+            .unwrap()
+            .clone();
+        let acme = ProjectSlug::parse("acme").unwrap();
+        let env = sample_attention_fact(BindingHome::Company(acme.clone()), "ep-1")
+            .envelope(&context())
+            .unwrap();
+        decl.validate_producer(&env).unwrap();
+        assert_eq!(env.home, EventHome::Company(acme));
+        assert_eq!(env.data["home"], json!("company:acme"));
+    }
+
+    #[test]
+    fn operator_attention_needed_occurrence_id_depends_on_episode() {
+        let ctx = context();
+        let first = sample_attention_fact(BindingHome::Platform, "upgrade:0.2.0")
+            .envelope(&ctx)
+            .unwrap();
+        let same = sample_attention_fact(BindingHome::Platform, "upgrade:0.2.0")
+            .envelope(&ctx)
+            .unwrap();
+        let distinct = sample_attention_fact(BindingHome::Platform, "upgrade:0.3.0")
+            .envelope(&ctx)
+            .unwrap();
+        assert_eq!(first.id, same.id);
+        assert_ne!(first.id, distinct.id);
+    }
+
+    #[test]
+    fn binding_home_from_key_rejects_unsupported_prefix() {
+        assert!(BindingHome::from_key("person:alice").is_err());
+    }
+}

@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::{
     AttentionHoldSource, CiResult, DataField, DataValueKind, DeadLettered, EmissionContext,
     EnvelopeError, Event, EventCatalog, EventDeclaration, EventEnvelope, EventHome, EventHomeOwner,
-    EventRef, HomeKind, LifecycleState, OperatorAttentionNeeded, ProducerEvent, ReferenceKind,
-    ReleaseHeld, StalledCause, StateDeclaration, StateStanding, occurrence_id,
+    EventRef, HomeKind, LifecycleState, ProducerEvent, ReferenceKind, ReleaseHeld, StalledCause,
+    StateDeclaration, StateStanding, occurrence_id,
 };
 
 fn context() -> EmissionContext {
@@ -969,72 +969,4 @@ fn worktree_submitted_uses_submission_id_for_occurrence_and_populates_subject_an
 
     let second_env = second.envelope(&context()).unwrap();
     assert!(second_env.related.is_empty());
-}
-
-#[test]
-fn operator_attention_needed_registers_in_catalog_maps_homes_and_dedups_by_episode() {
-    let catalog = EventCatalog::builtin().unwrap();
-    let decl = catalog.get(OperatorAttentionNeeded::EVENT_TYPE).unwrap();
-    assert_eq!(
-        decl.delivery_kind,
-        instrukt_core::event_type::DeliveryKind::Occurrence
-    );
-    assert_eq!(decl.version, 1);
-    assert_eq!(decl.subject_kind, Some(ReferenceKind::Session));
-    assert_eq!(decl.home_kinds, vec![HomeKind::Project, HomeKind::Company]);
-    assert_eq!(decl.related_kinds, vec![ReferenceKind::Session]);
-
-    let make = |home: crate::standing::BindingHome, episode: &str| OperatorAttentionNeeded {
-        session: session("standing-1"),
-        role: RoleName::parse("installation-inspector").unwrap(),
-        procedure: Some("project/instrukt/procedure/host-upgrade".into()),
-        home,
-        episode: episode.into(),
-        summary: "Host binary upgrade required".into(),
-        run_id: Some("run-1".into()),
-        deep_link: Some("https://example.test/threads/standing-1".into()),
-    };
-
-    let ctx = context();
-    let platform_env = make(crate::standing::BindingHome::Platform, "upgrade:0.2.0")
-        .envelope(&ctx)
-        .unwrap();
-    decl.validate_producer(&platform_env).unwrap();
-    assert_eq!(platform_env.home, EventHome::None);
-    assert_eq!(platform_env.data["home"], json!("platform"));
-    assert_eq!(
-        platform_env.subject,
-        EventRef::new(ReferenceKind::Session, "t3:standing-1").unwrap()
-    );
-    assert_eq!(
-        platform_env.id,
-        make(crate::standing::BindingHome::Platform, "upgrade:0.2.0")
-            .envelope(&ctx)
-            .unwrap()
-            .id
-    );
-    assert_ne!(
-        platform_env.id,
-        make(crate::standing::BindingHome::Platform, "upgrade:0.3.0")
-            .envelope(&ctx)
-            .unwrap()
-            .id
-    );
-
-    let project_env = make(crate::standing::BindingHome::Project(demo()), "ep-1")
-        .envelope(&ctx)
-        .unwrap();
-    decl.validate_producer(&project_env).unwrap();
-    assert_eq!(project_env.home, EventHome::Project(demo()));
-    assert_eq!(project_env.data["home"], json!("project:demo"));
-
-    let acme = ProjectSlug::parse("acme").unwrap();
-    let company_env = make(crate::standing::BindingHome::Company(acme.clone()), "ep-1")
-        .envelope(&ctx)
-        .unwrap();
-    decl.validate_producer(&company_env).unwrap();
-    assert_eq!(company_env.home, EventHome::Company(acme));
-    assert_eq!(company_env.data["home"], json!("company:acme"));
-
-    assert!(crate::standing::BindingHome::from_key("person:alice").is_err());
 }
