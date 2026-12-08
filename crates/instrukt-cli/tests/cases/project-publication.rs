@@ -107,7 +107,9 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
     let env = TestEnv::new();
     let repo = project(&env, "demo", &["acme"]);
     let committed = policy("Testing", "");
-    repo.write("docs/domain/acme/policy/testing.md", &committed);
+    let local_only = policy("LocalOnly", "visibility: local\n");
+    repo.write("docs/domain/acme/policy/testing.md", &committed)
+        .write("docs/domain/acme/policy/local-only.md", &local_only);
     let sha = repo.commit("add testing");
     repo.write("docs/domain/acme/policy/testing.md", &policy("Edited", ""))
         .write("docs/domain/acme/policy/draft.md", &policy("Draft", ""));
@@ -128,6 +130,10 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
         std::fs::read_to_string(docs.join("acme/policy/testing.md")).unwrap(),
         committed
     );
+    assert_eq!(
+        std::fs::read_to_string(docs.join("acme/policy/local-only.md")).unwrap(),
+        local_only
+    );
     assert!(!docs.join("acme/policy/draft.md").exists());
     let index = index(&env);
     let entry = index
@@ -139,13 +145,29 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
         (
             entry.scope,
             entry.path.as_path(),
-            entry.source_project.as_str()
+            entry.source_project.as_str(),
+            entry.visibility.as_deref(),
+            entry.visibility_level(),
         ),
         (
             IndexScope::Global,
             Path::new("acme/policy/testing.md"),
-            "demo"
+            "demo",
+            Some("internal"),
+            instrukt_core::docs::Visibility::Internal,
         )
+    );
+    let local_vis = index
+        .snippets
+        .iter()
+        .find(|e| e.id.as_str() == "acme/policy/local-only")
+        .unwrap();
+    assert_eq!(
+        (
+            local_vis.visibility.as_deref(),
+            local_vis.visibility_level()
+        ),
+        (Some("local"), instrukt_core::docs::Visibility::Local)
     );
     assert!(!ids(&index).contains(&"acme/policy/draft"));
     let local = index
@@ -154,10 +176,17 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
         .find(|e| e.id.as_str() == "project/demo/policy/house")
         .unwrap();
     assert_eq!(
-        (local.scope, local.path.clone()),
+        (
+            local.scope,
+            local.path.clone(),
+            local.visibility.as_deref(),
+            local.visibility_level(),
+        ),
         (
             IndexScope::Local,
-            PathBuf::from("project/demo/policy/house.md")
+            PathBuf::from("project/demo/policy/house.md"),
+            Some("public"),
+            instrukt_core::docs::Visibility::Public,
         )
     );
     let record = PublishedRecord::load(&home(&env), &entry.source_project)
