@@ -1815,6 +1815,11 @@ reference.
 - **Fleet attention** — `project/instrukt/spec/feature/runner/fleet-attention`
   — have stuck, converging or conflicting work across a project's todos attended to without watching its sessions.
 
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+- **Maintenance attention** — [project/instrukt/spec/feature/runner/maintenance-attention](../feature/runner/maintenance-attention.md)
+  — have stuck upkeep of a computer's repositories and installation attended to once per stuck state without reading logs.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
+
 - **Worktree reclamation** — [project/instrukt/spec/feature/runner/worktree-reclamation](../feature/runner/worktree-reclamation.md)
   — get the disk idle and delivered todo worktrees hold back without anyone running a deletion command, and reclaim one's own worktree during work.
 
