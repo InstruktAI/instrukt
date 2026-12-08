@@ -783,6 +783,25 @@ impl FakeGitHub {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
             response,
+            apply_first: false,
+        });
+    }
+
+    /// Serves the next matching request through the normal route so GitHub
+    /// accepts and persists the mutation, then answers the caller with
+    /// `response` (staging an unknown-outcome failure such as a 502 after
+    /// accept).
+    pub fn accept_then_respond_once(
+        &self,
+        method: &str,
+        path_suffix: &str,
+        response: CannedResponse,
+    ) {
+        self.lock().canned.push_back(Canned {
+            method: method.to_owned(),
+            path_suffix: path_suffix.to_owned(),
+            response,
+            apply_first: true,
         });
     }
 

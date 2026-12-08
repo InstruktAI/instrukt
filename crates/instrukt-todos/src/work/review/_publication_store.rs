@@ -242,6 +242,38 @@ pub(super) fn commit_status_need(
     }
 }
 
+/// Single-owner decision for whether a commit status is locally confirmed to
+/// show a verdict (ignoring linked `review_url`), unconfirmed on an idle round
+/// where live reads are skipped, or requires a conditional live read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusPresence {
+    ConfirmedLocally,
+    UnconfirmedIdle,
+    ReadLive,
+}
+
+/// Decides whether `recorded` already confirms `target`'s status (ignoring
+/// linked `review_url`), leaves it unconfirmed on a non-foreign idle round, or
+/// requires a live conditional read.
+pub(super) fn commit_status_presence(
+    recorded: Option<&CommitStatusRecord>,
+    target: &StatusTarget<'_>,
+    commit: &CommitSha,
+    trigger: &PublishTrigger,
+    read_if_unrecorded: bool,
+) -> StatusPresence {
+    let foreign = trigger.sweep || trigger.notice_commits.contains(commit);
+    if !foreign {
+        if recorded.is_some_and(|row| row.matches_ignoring_link(target)) {
+            return StatusPresence::ConfirmedLocally;
+        }
+        if !read_if_unrecorded {
+            return StatusPresence::UnconfirmedIdle;
+        }
+    }
+    StatusPresence::ReadLive
+}
+
 /// Lock-free load of every `review_publications` row for `project`.
 pub(super) fn load_project(
     home: &Home,

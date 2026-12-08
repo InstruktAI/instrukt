@@ -73,13 +73,13 @@ fn owes_derived_delivery(
     let status_row = publications
         .get(&PublicationKey::Status(commit.clone()))
         .and_then(PublicationRecord::as_commit_status);
-    if status_row.is_none() && !trigger.sweep && !trigger.notice_commits.contains(commit) {
-        return false;
-    }
-    if let Some(row) = status_row
-        && !row.matches_ignoring_link(&status_target)
-        && !trigger.sweep
-        && !trigger.notice_commits.contains(commit)
+    if _publication_store::commit_status_presence(
+        status_row,
+        &status_target,
+        commit,
+        trigger,
+        false,
+    ) == _publication_store::StatusPresence::UnconfirmedIdle
     {
         return false;
     }

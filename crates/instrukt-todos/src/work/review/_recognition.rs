@@ -409,12 +409,8 @@ impl<'a> Publication<'a> {
     }
 
     /// Whether GitHub's newest `instrukt/review` status on `commit` by the
-    /// reviewer bot already shows `target`'s verdict, name, and moment.
-    ///
-    /// Checks local `review_publications` FIRST: when a matching status row
-    /// exists and no foreign-change trigger applies, returns `Ok(true)` with
-    /// zero GitHub calls. When `read_if_unrecorded` is `false` and no row is
-    /// recorded on an idle round, returns `Ok(false)` without reading GitHub.
+    /// reviewer bot already shows `target`, deciding local hit vs idle skip vs
+    /// live conditional read via `_publication_store::commit_status_presence`.
     pub(super) fn status_shows(
         &self,
         commit: &CommitSha,
@@ -422,21 +418,23 @@ impl<'a> Publication<'a> {
         trigger: &PublishTrigger,
         read_if_unrecorded: bool,
     ) -> Result<bool, GitHubError> {
+        use _publication_store::StatusPresence;
+
         let status_target = StatusTarget::Verdict(target);
-        let foreign = trigger.sweep || trigger.notice_commits.contains(commit);
-        let key = PublicationKey::Status(commit.clone());
-        let current = self.recorded_get(&key);
-        if !foreign {
-            if current
-                .as_ref()
-                .and_then(PublicationRecord::as_commit_status)
-                .is_some_and(|row| row.matches_ignoring_link(&status_target))
-            {
-                return Ok(true);
-            }
-            if !read_if_unrecorded {
-                return Ok(false);
-            }
+        let current = self.recorded_get(&PublicationKey::Status(commit.clone()));
+        let recorded = current
+            .as_ref()
+            .and_then(PublicationRecord::as_commit_status);
+        match _publication_store::commit_status_presence(
+            recorded,
+            &status_target,
+            commit,
+            trigger,
+            read_if_unrecorded,
+        ) {
+            StatusPresence::ConfirmedLocally => return Ok(true),
+            StatusPresence::UnconfirmedIdle => return Ok(false),
+            StatusPresence::ReadLive => {}
         }
         let Some(status) = self.newest_status(commit, true)? else {
             return Ok(false);
@@ -444,12 +442,9 @@ impl<'a> Publication<'a> {
         if status_matches(&status, &status_target, self.repository, None) {
             let (desired_state, desired_desc) = status_target.desired_status();
             let review_url = status["target_url"].as_str().map(str::to_owned);
-            let needs_sync = !current
-                .as_ref()
-                .and_then(PublicationRecord::as_commit_status)
-                .is_some_and(|row| {
-                    row.matches_ignoring_link(&status_target) && row.review_url == review_url
-                });
+            let needs_sync = !recorded.is_some_and(|row| {
+                row.matches_ignoring_link(&status_target) && row.review_url == review_url
+            });
             if needs_sync {
                 self.record_written(PublicationRecord::CommitStatus(CommitStatusRecord {
                     commit_id: commit.clone(),
@@ -626,16 +621,20 @@ impl<'a> Publication<'a> {
                 }
                 Err(error) => {
                     let transient = is_transient(&error, false);
+                    let outcome_unknown = error.write_outcome_unknown();
                     tracing::warn!(
                         event = "review_publication_failed",
                         project = %self.project,
                         commit = %commit,
                         pull = number,
                         transient,
+                        outcome_unknown,
                         error = %error
                     );
-                    if transient {
+                    if outcome_unknown {
                         self.forget_recorded(&key);
+                    }
+                    if transient || outcome_unknown {
                         return Ok(());
                     }
                 }
@@ -723,7 +722,7 @@ impl<'a> Publication<'a> {
             status["target_url"] = json!(link);
         }
         if let Err(error) = self.gh()?.post(&format!("/statuses/{commit}"), &status) {
-            if is_transient(&error, true) {
+            if error.write_outcome_unknown() {
                 self.forget_recorded(&key);
             }
             return Err(error);

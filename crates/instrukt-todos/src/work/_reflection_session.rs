@@ -936,7 +936,9 @@ fn unavailable(work: &Work, provider: &ProviderState, now: Timestamp) -> Option<
 
 fn reason_of(err: &GitHubError) -> PendingReason {
     match err {
-        GitHubError::Unreachable(_) => PendingReason::Unreachable,
+        GitHubError::Unreachable(_) | GitHubError::TransportInterrupted(_) => {
+            PendingReason::Unreachable
+        }
         GitHubError::App(github::AppError::Unreachable) => PendingReason::Unreachable,
         GitHubError::App(github::AppError::RateLimited { until }) => {
             PendingReason::RateLimited { until: *until }

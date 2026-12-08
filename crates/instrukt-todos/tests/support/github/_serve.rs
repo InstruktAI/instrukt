@@ -180,11 +180,16 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         Reply::not_found()
     } else {
         match canned {
-            Some(canned) => Reply {
-                status: canned.response.status,
-                body: Some(ReplyBody::Json(canned.response.body)),
-                headers: canned.response.headers,
-            },
+            Some(canned) => {
+                if canned.apply_first {
+                    let _ = route(&mut guard, &method, &path, &query, &body);
+                }
+                Reply {
+                    status: canned.response.status,
+                    body: Some(ReplyBody::Json(canned.response.body)),
+                    headers: canned.response.headers,
+                }
+            }
             None => route(&mut guard, &method, &path, &query, &body),
         }
     };
