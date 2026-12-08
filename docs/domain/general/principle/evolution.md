@@ -1,6 +1,6 @@
 ---
 description: 'Consolidate lessons into platform artifacts; evolution shows in diffs, not announcements.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Evolution — Principle

@@ -1,6 +1,6 @@
 ---
 description: 'Integration phase design: concurrency-aware landing, sequencing, and system-level convergence for reviewed changes.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Integration — Design

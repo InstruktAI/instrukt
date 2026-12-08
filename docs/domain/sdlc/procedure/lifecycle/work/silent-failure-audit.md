@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Audit error handling paths to identify silent failures, inadequate logging, and inappropriate fallback behavior.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Silent Failure Audit — Procedure

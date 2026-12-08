@@ -1,6 +1,6 @@
 ---
 description: Runner reporting for anomalies outside waiting threads, with human decisions kept in agent conversations.
-visibility: public
+visibility: internal
 ---
 # Anomaly Notification — Spec
 

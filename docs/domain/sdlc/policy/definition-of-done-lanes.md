@@ -3,7 +3,7 @@ eval: true
 description: The review lanes — the review-time enforcement of the Definition of Done.
   Defined once here; referenced by the build reviewer, the commit reviewer, and anticipated
   by the planner.
-visibility: public
+visibility: internal
 ---
 
 # Review Lanes — Policy

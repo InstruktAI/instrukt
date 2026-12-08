@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Rust language usage rules: typing, error handling, ownership, async, traits, module structure, idioms, anti-patterns.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Rust Core — Policy

@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Linting and type-checking rules. Required fixes, import rules, and suppression limits.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Linting Requirements — Policy

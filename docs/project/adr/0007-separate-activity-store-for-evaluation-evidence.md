@@ -1,5 +1,5 @@
 ---
-visibility: public
+visibility: internal
 number: 7
 date: 2026-12-08
 description: Keep evaluation evidence (governed activity and runtime activity) in one separate per-home SQLite store, state/activity.db, beside state/instrukt.db and optional state/history.db.

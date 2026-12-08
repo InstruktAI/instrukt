@@ -1,7 +1,7 @@
 ---
 activation_trigger: 'Use when adopting an existing (brownfield) repository into instrukt, migrating existing docs or `.instrukt/adopted/AGENTS.md` into `docs/project/`, or analyzing or re-analyzing a codebase to build or refresh its project documentation.'
 description: 'AI-driven project analysis procedure. Guides the analysis session through codebase discovery, convention inference, and snippet generation.'
-visibility: 'public'
+visibility: internal
 role: project-analyst
 ---
 

@@ -1,6 +1,6 @@
 ---
 description: The one SQLite database holding a computer's work record, runner state and conversations — its tables, its migrations, and instrukt as its single, transactional writer.
-visibility: public
+visibility: internal
 ---
 # State Database — Spec
 

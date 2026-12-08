@@ -1,6 +1,6 @@
 ---
 description: 'Trust by default; guardrails gate only unrepairable harm (interference, contract violation; rest is brief direction), tools stay neutral facts, and on a guardrail refusal stop, tell someone, and read its door.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Trust and Guardrails — Principle

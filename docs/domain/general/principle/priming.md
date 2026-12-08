@@ -1,6 +1,6 @@
 ---
 description: 'Prime agents with the minimal, role-specific context required to act.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Priming — Principle

@@ -1,6 +1,6 @@
 ---
 description: 'Snippet positions, ids, domains, `index.yaml`/`schema.yaml`, frontmatter (events, identity, attendance), refs, `_compressed/`; shapes via `instrukt docs schema`.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Snippet Authoring Schema — Spec

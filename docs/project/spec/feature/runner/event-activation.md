@@ -1,6 +1,6 @@
 ---
 description: Runtime-independent procedure subscriptions, external event sources and the fork-upstream response example.
-visibility: public
+visibility: internal
 ---
 # Event Activation — Spec
 
