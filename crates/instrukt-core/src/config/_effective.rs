@@ -732,6 +732,15 @@ impl Configuration {
         })
     }
 
+    /// `runner.sweep` safety-sweep cadence (`30m` default, `>= 1m`).
+    pub fn runner_sweep(&self) -> Result<std::time::Duration, ConfigError> {
+        match self.str_at(&["runner", "sweep"])? {
+            None => Ok(super::_sweep::DEFAULT_SWEEP),
+            Some(text) => super::_sweep::parse(text)
+                .map_err(|refusal| invalid(super::_sweep::RUNNER_SWEEP_KEY, refusal.reason())),
+        }
+    }
+
     /// `blueprint.engine`; `None` selects the shipped adapter.
     pub fn blueprint_engine(&self) -> Result<Option<&str>, ConfigError> {
         self.str_at(&["blueprint", "engine"])
@@ -914,7 +923,7 @@ mod tests {
         .unwrap()
     }
 
-    const GLOBAL: &str = "schema_version: 14\nmodules: {history: false}\n\
+    const GLOBAL: &str = "schema_version: 15\nmodules: {history: false}\n\
         runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\

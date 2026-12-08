@@ -284,7 +284,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
     let refused = env.run(&outside, ["config", "init", "--global"]).failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 15; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }
 

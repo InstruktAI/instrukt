@@ -274,9 +274,13 @@ pub fn tick(
             &considered,
             &git_gate,
             platform.as_ref(),
-            true,
+            WakeMode {
+                drain: true,
+                service_start: false,
+            },
             &invocation,
         )
+        .map(|_| ())
     });
     // The tick's readiness ends with it: its token is revoked and its failure
     // file, if a failed refresh left one, removed.
@@ -474,6 +478,9 @@ pub fn run(
     // A skipped wake stays in status until the next wake that is not skipped;
     // one left by an earlier runner is cleared by this runner's first.
     let mut skipped = true;
+    // The first wake after runner service startup runs a safety sweep regardless
+    // of when an earlier process swept, then hands off to `runner.sweep` cadence.
+    let mut service_start = true;
     loop {
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
@@ -589,7 +596,7 @@ pub fn run(
                 if std::mem::take(&mut skipped) {
                     crate::state::skipped_wake(cx.home, None);
                 }
-                if let Err(err) = wake(
+                match wake(
                     cx,
                     &state,
                     clock(),
@@ -598,10 +605,20 @@ pub fn run(
                     &considered,
                     &git_gate,
                     enabled_platform,
-                    false,
+                    WakeMode {
+                        drain: false,
+                        service_start,
+                    },
                     &invocation,
                 ) {
-                    tracing::error!(event = "runner_wakeup_failed", error = %err);
+                    Ok(swept) => {
+                        if swept {
+                            service_start = false;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!(event = "runner_wakeup_failed", error = %err);
+                    }
                 }
                 drop(invocation);
                 deferred = reclaim(
@@ -979,8 +996,17 @@ fn event_platform(
     }))
 }
 
+/// Invocation-specific flags distinguishing a bounded `tick` from the
+/// long-lived `run` loop's first and subsequent wakes.
+#[derive(Debug, Clone, Copy)]
+struct WakeMode {
+    drain: bool,
+    service_start: bool,
+}
+
 /// One wake at `now`, the moment it began; `clock` is read again only by
-/// the GitHub pass's credential issuance and its failure records.
+/// the GitHub pass's credential issuance and its failure records. Returns
+/// whether this wake ran a safety sweep.
 #[allow(
     clippy::too_many_arguments,
     reason = "the tick and the run loop each borrow these independent inputs from their own \
@@ -995,10 +1021,19 @@ fn wake(
     considered: &[Considered],
     git_gate: &instrukt_outside::Gate,
     platform: Option<&EventPlatform>,
-    drain: bool,
+    mode: WakeMode,
     invocation: &crate::keyed::RuntimeInvocation,
-) -> Result<(), RunnerError> {
+) -> Result<bool, RunnerError> {
+    let WakeMode {
+        drain,
+        service_start,
+    } = mode;
     let previous = ticks::last_wakeup(state)?;
+    let cadence = admitted
+        .global()
+        .runner_sweep()
+        .unwrap_or(instrukt_core::config::DEFAULT_SWEEP);
+    let sweep = ticks::sweep_due(ticks::last_sweep(state)?, now, cadence, service_start);
     ticks::record_wakeup(state, now)?;
     let dispatch_cx = DispatchContext {
         invocation,
@@ -1141,6 +1176,9 @@ fn wake(
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
+    if sweep {
+        ticks::record_sweep(state, now)?;
+    }
     if todo_events_appended && let Some(platform) = platform {
         let log = DbEventLog::new(state.clone(), now);
         if platform.runtime.prepare_scope(EventScope::Local) {
@@ -1151,8 +1189,8 @@ fn wake(
         }
     }
     deliver(cx, state, now, invocation)?;
-    tracing::debug!(event = "runner_wakeup_done", at = %now);
-    Ok(())
+    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep);
+    Ok(sweep)
 }
 
 /// The delivery part of a wake: hands what is pending to its sessions and
