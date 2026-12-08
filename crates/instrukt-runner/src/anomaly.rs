@@ -450,8 +450,18 @@ mod tests {
         (dir, home, config)
     }
 
+    fn sample_standing_alert() -> OperatorAlert {
+        OperatorAlert::StandingWait {
+            session: SessionRef::parse("t3:s1").unwrap(),
+            role: RoleName::parse("installation-inspector").unwrap(),
+            home: BindingHome::Platform,
+            summary: "Upgrade required".into(),
+            deep_link: Some("https://example.test/threads/s1".into()),
+        }
+    }
+
     #[test]
-    fn format_connector_message_sanitizes_summary_and_filters_unsafe_links() {
+    fn format_connector_message_renders_standing_wait_with_sanitized_summary() {
         let alert = OperatorAlert::StandingWait {
             session: SessionRef::parse("t3:s1").unwrap(),
             role: RoleName::parse("sdlc-coordinator").unwrap(),
@@ -459,14 +469,16 @@ mod tests {
             summary: "Check status & review\nline2".into(),
             deep_link: Some("https://example.test/threads/s1".into()),
         };
-        let rendered = format_connector_message(&alert);
-        insta::assert_snapshot!(rendered, @"
+        insta::assert_snapshot!(format_connector_message(&alert), @"
         Instrukt operator attention needed (sdlc-coordinator · project:demo)
         Check status & review line2
         Ref: t3:s1
         Link: https://example.test/threads/s1
         ");
+    }
 
+    #[test]
+    fn format_connector_message_drops_unsafe_deep_link_on_anomaly() {
         let unsafe_link = OperatorAlert::Anomaly {
             reference: "t3:s2".into(),
             deep_link: Some("javascript:alert(1)".into()),
@@ -478,24 +490,27 @@ mod tests {
     }
 
     #[test]
-    fn deliver_handles_unconfigured_connector_success_and_connector_failure() {
+    fn deliver_returns_unconfigured_when_notify_is_off() {
         let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
-        let env = Env::default();
-        let alert = OperatorAlert::StandingWait {
-            session: SessionRef::parse("t3:s1").unwrap(),
-            role: RoleName::parse("installation-inspector").unwrap(),
-            home: BindingHome::Platform,
-            summary: "Upgrade required".into(),
-            deep_link: Some("https://example.test/threads/s1".into()),
-        };
-
-        let (_dir_off, home_off, cfg_off) = config_with("runner:\n  notify: 'off'\n");
+        let (_dir, home, cfg) = config_with("runner:\n  notify: 'off'\n");
         assert_eq!(
-            deliver(&home_off, &cfg_off, &env, None, &alert, now).unwrap(),
+            deliver(
+                &home,
+                &cfg,
+                &Env::default(),
+                None,
+                &sample_standing_alert(),
+                now
+            )
+            .unwrap(),
             DeliveryOutcome::Unconfigured
         );
+    }
 
-        let (_dir_conn, home_conn, cfg_conn) = config_with(
+    #[test]
+    fn deliver_sends_formatted_alert_through_company_connector() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home, cfg) = config_with(
             "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
         );
         let company = RecordingCompany {
@@ -503,7 +518,15 @@ mod tests {
             fail: None,
         };
         assert_eq!(
-            deliver(&home_conn, &cfg_conn, &env, Some(&company), &alert, now).unwrap(),
+            deliver(
+                &home,
+                &cfg,
+                &Env::default(),
+                Some(&company),
+                &sample_standing_alert(),
+                now
+            )
+            .unwrap(),
             DeliveryOutcome::Delivered
         );
         let sent = company.sent.lock().unwrap();
@@ -522,17 +545,34 @@ mod tests {
         Ref: t3:s1
         Link: https://example.test/threads/s1
         ");
+    }
 
+    #[test]
+    fn deliver_returns_error_when_company_connector_fails() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home, cfg) = config_with(
+            "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        );
         let failing = RecordingCompany {
             sent: Mutex::new(Vec::new()),
             fail: Some("slack ratelimited".into()),
         };
-        assert!(deliver(&home_conn, &cfg_conn, &env, Some(&failing), &alert, now).is_err());
+        assert!(
+            deliver(
+                &home,
+                &cfg,
+                &Env::default(),
+                Some(&failing),
+                &sample_standing_alert(),
+                now
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn shell_operands_include_only_reference_and_safe_http_link_never_summary() {
-        let with_link = OperatorAlert::StandingWait {
+    fn shell_operands_include_reference_and_http_link_without_summary() {
+        let alert = OperatorAlert::StandingWait {
             session: SessionRef::parse("t3:s1").unwrap(),
             role: RoleName::parse("sdlc-coordinator").unwrap(),
             home: BindingHome::Project(ProjectSlug::parse("demo").unwrap()),
@@ -540,34 +580,42 @@ mod tests {
             deep_link: Some("https://example.test/threads/s1".into()),
         };
         assert_eq!(
-            shell_operands(&with_link),
+            shell_operands(&alert),
             vec!["t3:s1", "https://example.test/threads/s1"]
         );
-
-        let with_unsafe_link = OperatorAlert::Anomaly {
-            reference: "t3:s2".into(),
-            deep_link: Some("javascript:alert(1)".into()),
-        };
-        assert_eq!(shell_operands(&with_unsafe_link), vec!["t3:s2"]);
     }
 
     #[test]
-    fn best_effort_thread_link_returns_link_or_falls_back_to_none_on_error() {
+    fn shell_operands_omit_unsafe_deep_link() {
+        let alert = OperatorAlert::Anomaly {
+            reference: "t3:s2".into(),
+            deep_link: Some("javascript:alert(1)".into()),
+        };
+        assert_eq!(shell_operands(&alert), vec!["t3:s2"]);
+    }
+
+    #[test]
+    fn best_effort_thread_link_returns_runtime_link() {
         let session = SessionRef::parse("t3:s1").unwrap();
-        let ok_adapter = LinkStubAdapter {
+        let adapter = LinkStubAdapter {
             link_result: Ok(Some("https://example.test/threads/s1".into())),
         };
         assert_eq!(
-            best_effort_thread_link(&ok_adapter, &session).as_deref(),
+            best_effort_thread_link(&adapter, &session).as_deref(),
             Some("https://example.test/threads/s1")
         );
-        let err_adapter = LinkStubAdapter {
+    }
+
+    #[test]
+    fn best_effort_thread_link_returns_none_on_runtime_error() {
+        let session = SessionRef::parse("t3:s1").unwrap();
+        let adapter = LinkStubAdapter {
             link_result: Err(RuntimeError::Failed {
                 runtime: "t3".into(),
                 operation: "show".into(),
                 detail: "unreachable".into(),
             }),
         };
-        assert_eq!(best_effort_thread_link(&err_adapter, &session), None);
+        assert_eq!(best_effort_thread_link(&adapter, &session), None);
     }
 }
