@@ -1202,10 +1202,9 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
             )
             .success(),
     );
-    assert!(
-        disc_full_text.contains("openid_provider: true\nsigned_return_offered: true"),
-        "expected signed_return_offered line in text discover output:\n{disc_full_text}"
-    );
+    let normalized_discover =
+        disc_full_text.replace(&full_server.base_url, "http://127.0.0.1:[PORT]");
+    insta::assert_snapshot!("discover-full-text", normalized_discover.trim());
 
     let disc_restricted = stdout(
         &computer
@@ -2626,7 +2625,7 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             (stdout(&out), payload)
         })
     };
-    assert!(call_stdout.contains("hybrid verified steven@example.com"));
+    insta::assert_snapshot!("uc-ma17-tool-call", call_stdout.trim());
     assert!(!call_stdout.contains(&payload.code));
     assert!(!call_stdout.contains(&payload.id_token));
     assert_eq!(oauth.auth_code_exchanges(), 1);
@@ -2699,7 +2698,7 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             row.key_set.as_deref(),
             Some(format!("{}/jwks.json", oauth.base_url).as_str())
         );
-        assert!(row.algs.as_deref().is_some_and(|a| a.contains("ES256")));
+        assert_eq!(row.algs.as_deref(), Some("RS256 ES256"));
         assert!(row.verifier.is_none() && row.nonce.is_none() && row.link.is_none());
     }
 
@@ -2831,11 +2830,14 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
     drop(receiver);
 }
 
-// Focused unbound integration test (requires the real `instrukt webhooks serve`
-// loopback receiver + cluster NATS assembly to prove HTTP origin, media-type,
-// size-limit, method, privacy-header, and no-NATS-write boundaries).
-#[test]
-fn signed_return_receiver_enforces_origin_media_type_size_and_method_boundary() {
+fn sign_in_receiver_fixture() -> (
+    Computer,
+    NatsServer,
+    Receiver,
+    String,
+    String,
+    reqwest::Client,
+) {
     let computer = Computer::new();
     let cluster = NatsServer::new();
     let receiver = Receiver::start_with_url(&computer, &cluster);
@@ -2852,122 +2854,84 @@ fn signed_return_receiver_enforces_origin_media_type_size_and_method_boundary() 
         ..Default::default()
     })
     .unwrap();
+    (computer, cluster, receiver, route, own_origin, client)
+}
 
-    instrukt_outside::runtime::block_on(async {
-        // 1. PUT -> 405 with GET or POST required and privacy headers.
-        let put_resp = client.put(&route).send().await.unwrap();
-        assert_eq!(put_resp.status().as_u16(), 405);
-        assert_eq!(
-            put_resp
-                .headers()
-                .get("cache-control")
-                .and_then(|v| v.to_str().ok()),
-            Some("no-store")
-        );
-        assert_eq!(
-            put_resp
-                .headers()
-                .get("referrer-policy")
-                .and_then(|v| v.to_str().ok()),
-            Some("no-referrer")
-        );
-        assert_eq!(
-            put_resp
-                .headers()
-                .get("x-content-type-options")
-                .and_then(|v| v.to_str().ok()),
-            Some("nosniff")
-        );
-        assert_eq!(put_resp.text().await.unwrap(), "GET or POST required\n");
-
-        // 2. POST with wrong Origin, missing Origin, `Origin: null`, or JSON Content-Type -> 403.
-        let sample_body = "state=st-secret-1&code=cd-secret-1&id_token=tok-secret-1";
-        for bad_origin in [Some("https://evil.example"), Some("null"), None] {
-            let mut req = client
-                .post(&route)
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .body(sample_body);
-            if let Some(o) = bad_origin {
-                req = req.header("Origin", o);
-            }
-            let resp = req.send().await.unwrap();
-            assert_eq!(
-                resp.status().as_u16(),
-                403,
-                "origin {bad_origin:?} must be 403"
-            );
-            assert_eq!(
-                resp.headers()
-                    .get("cache-control")
-                    .and_then(|v| v.to_str().ok()),
-                Some("no-store")
-            );
-            assert_eq!(
-                resp.headers()
-                    .get("x-content-type-options")
-                    .and_then(|v| v.to_str().ok()),
-                Some("nosniff")
-            );
-        }
-
-        let json_resp = client
-            .post(&route)
-            .header("Origin", &own_origin)
-            .header("Content-Type", "application/json")
-            .body(r#"{"state":"s","code":"c"}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(json_resp.status().as_u16(), 403);
-
-        // 3. POST > 16 KiB -> 400.
-        let huge = format!("state=st1&code={}", "a".repeat(17 * 1024));
-        let big_resp = client
-            .post(&route)
-            .header("Origin", &own_origin)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(huge)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(big_resp.status().as_u16(), 400);
-
-        // 4. POST with id_token + error only -> 400.
-        let err_id_resp = client
-            .post(&route)
-            .header("Origin", &own_origin)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body("state=st1&error=access_denied&id_token=tok")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(err_id_resp.status().as_u16(), 400);
-
-        // 5. POST without state -> 200 relay page, zero NATS writes.
-        let no_state_resp = client
-            .post(&route)
-            .header("Origin", &own_origin)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body("code=orphan")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(no_state_resp.status().as_u16(), 200);
-        assert!(
-            no_state_resp
-                .headers()
-                .get("content-security-policy")
-                .is_some()
-        );
-    })
-    .unwrap();
-
-    // None of the rejected or state-less requests created a NATS sign-in entry.
-    let msgs = common::nats::client(&cluster.url)
+fn sign_in_stream_message_count(cluster: &NatsServer) -> u64 {
+    common::nats::client(&cluster.url)
         .stream_info("INSTRUKT_SIGN_IN")
         .unwrap()
-        .map_or(0, |info| info.state.messages);
-    assert_eq!(msgs, 0);
+        .map_or(0, |info| info.state.messages)
+}
+
+// Focused unbound integration tests below require the real `instrukt webhooks serve`
+// receiver, cluster NATS, and runner assembly to verify HTTP transport, dedupe,
+// concurrency, and declared-client boundaries.
+
+#[test]
+fn signed_return_receiver_rejects_put_with_405_and_privacy_headers() {
+    let (_computer, cluster, receiver, route, _origin, client) = sign_in_receiver_fixture();
+    let (status, cache_control, referrer_policy, nosniff, body) =
+        instrukt_outside::runtime::block_on(async {
+            let resp = client.put(&route).send().await.unwrap();
+            let status = resp.status().as_u16();
+            let cc = resp
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let rp = resp
+                .headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let ns = resp
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let body = resp.text().await.unwrap();
+            (status, cc, rp, ns, body)
+        })
+        .unwrap();
+    assert_eq!(status, 405);
+    assert_eq!(cache_control.as_deref(), Some("no-store"));
+    assert_eq!(referrer_policy.as_deref(), Some("no-referrer"));
+    assert_eq!(nosniff.as_deref(), Some("nosniff"));
+    insta::assert_snapshot!("sign-in-put-method-not-allowed", body.trim_end());
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    drop(receiver);
+}
+
+#[test]
+fn signed_return_receiver_rejects_cross_origin_post_with_403() {
+    let (computer, cluster, receiver, route, _origin, client) = sign_in_receiver_fixture();
+    let (status, cache_control, nosniff) = instrukt_outside::runtime::block_on(async {
+        let resp = client
+            .post(&route)
+            .header("Origin", "https://evil.example")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("state=st-secret-1&code=cd-secret-1&id_token=tok-secret-1")
+            .send()
+            .await
+            .unwrap();
+        (
+            resp.status().as_u16(),
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            resp.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        )
+    })
+    .unwrap();
+    assert_eq!(status, 403);
+    assert_eq!(cache_control.as_deref(), Some("no-store"));
+    assert_eq!(nosniff.as_deref(), Some("nosniff"));
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
     assert_logs_contain_no_secrets(
         &computer.env.log_dir(),
         &["st-secret-1", "cd-secret-1", "tok-secret-1"],
@@ -2975,11 +2939,191 @@ fn signed_return_receiver_enforces_origin_media_type_size_and_method_boundary() 
     drop(receiver);
 }
 
-// Focused unbound integration test (requires the real runner + receiver + NATS
-// assembly to prove response-mode mismatch, error-return ordering, and
-// post-consumption replay isolation across process boundaries).
 #[test]
-fn signed_return_enforces_response_mode_replay_and_error_return_order() {
+fn signed_return_receiver_rejects_null_origin_post_with_403() {
+    let (_computer, cluster, receiver, route, _origin, client) = sign_in_receiver_fixture();
+    let status = instrukt_outside::runtime::block_on(async {
+        client
+            .post(&route)
+            .header("Origin", "null")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("state=st-null&code=cd-null")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .unwrap();
+    assert_eq!(status, 403);
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    drop(receiver);
+}
+
+#[test]
+fn signed_return_receiver_rejects_missing_origin_post_with_403() {
+    let (_computer, cluster, receiver, route, _origin, client) = sign_in_receiver_fixture();
+    let status = instrukt_outside::runtime::block_on(async {
+        client
+            .post(&route)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("state=st-missing&code=cd-missing")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .unwrap();
+    assert_eq!(status, 403);
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    drop(receiver);
+}
+
+#[test]
+fn signed_return_receiver_rejects_json_content_type_post_with_403() {
+    let (_computer, cluster, receiver, route, own_origin, client) = sign_in_receiver_fixture();
+    let status = instrukt_outside::runtime::block_on(async {
+        client
+            .post(&route)
+            .header("Origin", &own_origin)
+            .header("Content-Type", "application/json")
+            .body(r#"{"state":"s","code":"c"}"#)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .unwrap();
+    assert_eq!(status, 403);
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    drop(receiver);
+}
+
+#[test]
+fn signed_return_receiver_rejects_oversized_post_body_with_400() {
+    let (_computer, cluster, receiver, route, own_origin, client) = sign_in_receiver_fixture();
+    let huge = format!("state=st1&code={}", "a".repeat(17 * 1024));
+    let status = instrukt_outside::runtime::block_on(async {
+        client
+            .post(&route)
+            .header("Origin", &own_origin)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(huge)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .unwrap();
+    assert_eq!(status, 400);
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    drop(receiver);
+}
+
+#[test]
+fn signed_return_receiver_rejects_id_token_without_code_on_post_with_400() {
+    let (_computer, cluster, receiver, route, own_origin, client) = sign_in_receiver_fixture();
+    let status = instrukt_outside::runtime::block_on(async {
+        client
+            .post(&route)
+            .header("Origin", &own_origin)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("state=st1&error=access_denied&id_token=tok")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .unwrap();
+    assert_eq!(status, 400);
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    drop(receiver);
+}
+
+#[test]
+fn signed_return_receiver_discards_stateless_post_without_writing_nats() {
+    let (_computer, cluster, receiver, route, own_origin, client) = sign_in_receiver_fixture();
+    let (status, has_csp) = instrukt_outside::runtime::block_on(async {
+        let resp = client
+            .post(&route)
+            .header("Origin", &own_origin)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("code=orphan")
+            .send()
+            .await
+            .unwrap();
+        (
+            resp.status().as_u16(),
+            resp.headers().get("content-security-policy").is_some(),
+        )
+    })
+    .unwrap();
+    assert_eq!(status, 200);
+    assert!(has_csp);
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    drop(receiver);
+}
+
+#[test]
+fn signed_return_duplicate_post_for_pending_state_keeps_first_entry_only() {
+    let (_computer, cluster, receiver, route, own_origin, client) = sign_in_receiver_fixture();
+    let (first_status, second_status) = instrukt_outside::runtime::block_on(async {
+        let first = client
+            .post(&route)
+            .header("Origin", &own_origin)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("state=dup-state-1&code=first-code&id_token=first-tok")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        let second = client
+            .post(&route)
+            .header("Origin", &own_origin)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("state=dup-state-1&code=second-code&id_token=second-tok")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        (first, second)
+    })
+    .unwrap();
+    assert_eq!(first_status, 200);
+    assert_eq!(second_status, 200);
+
+    // Kills removing `Nats-Expected-Last-Subject-Sequence`: a second POST for the same
+    // pending state must never overwrite the first entry stored in INSTRUKT_SIGN_IN.
+    let nats = common::nats::client(&cluster.url);
+    let info = nats.stream_info("INSTRUKT_SIGN_IN").unwrap().unwrap();
+    assert_eq!(info.state.messages, 1);
+    let msg = nats
+        .message("INSTRUKT_SIGN_IN", info.state.first_sequence)
+        .unwrap()
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_slice(&msg.payload).unwrap();
+    assert_eq!(stored["code"], "first-code");
+    assert_eq!(stored["id_token"], "first-tok");
+    assert_eq!(stored["response_mode"], "fragment");
+    drop(receiver);
+}
+
+fn start_hybrid_company(
+    server_name: &str,
+) -> (
+    Company,
+    NatsServer,
+    Receiver,
+    FakeOAuthMcp,
+    std::path::PathBuf,
+    String,
+) {
     let env = TestEnv::new();
     let cluster = NatsServer::new();
     let declared = cluster.declaration(&env, None);
@@ -2988,7 +3132,7 @@ fn signed_return_enforces_response_mode_replay_and_error_return_order() {
     let receiver = Receiver::start_for_env(&c.env, &machine, true);
 
     let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
-        name: "hybrid-mode".into(),
+        name: server_name.into(),
         registration_supported: true,
         pkce_s256_supported: true,
         iss_parameter_supported: false,
@@ -3002,18 +3146,22 @@ fn signed_return_enforces_response_mode_replay_and_error_return_order() {
         &c.env,
         COMPANY,
         &format!(
-            "mcp:\n  hybrid_mode:\n    url: '{}'\n    description: Hybrid mode test\n    speaker_login: sign-in\n",
+            "mcp:\n  {server_name}:\n    url: '{}'\n    description: Hybrid OIDC MCP\n    speaker_login: sign-in\n",
             oauth.mcp_url
         ),
     );
     let home = c.env.instrukt_home().join("companies").join(COMPANY);
     c.runtime.flag("lifecycle", true);
     c.run();
-    c.slack.direct("D1", "USTEVEN", "Check hybrid mode");
+    c.slack.direct("D1", "USTEVEN", "Check hybrid server");
     let session = c.session();
     wait_for_binding(&c.env, &session);
+    (c, cluster, receiver, oauth, home, session)
+}
 
-    // 1. Query GET return delivered to a signed-return sign-in closes `failed` with 0 exchanges.
+#[test]
+fn signed_return_rejects_query_delivery_with_zero_exchanges() {
+    let (mut c, _cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_query");
     let dm_skip = c.slack.posts().len();
     {
         let env_ref = &c.env;
@@ -3037,30 +3185,32 @@ fn signed_return_enforces_response_mode_replay_and_error_return_order() {
                 env_ref,
                 &home,
                 &session,
-                &["call", "hybrid_mode", "whoami", "--json", "{}"],
+                &["call", "hybrid_query", "whoami", "--json", "{}"],
             )
             .failure();
             approver.join().unwrap();
         });
     }
     assert_eq!(oauth.auth_code_exchanges(), 0);
-    {
-        let db = instrukt_core::state_db::rusqlite::Connection::open(
-            c.env.instrukt_home().join("state/instrukt.db"),
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let st: String = db
+        .query_row(
+            "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_query' ORDER BY rowid DESC LIMIT 1",
+            [COMPANY],
+            |r| r.get(0),
         )
         .unwrap();
-        let st: String = db
-            .query_row(
-                "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_mode' ORDER BY rowid DESC LIMIT 1",
-                [COMPANY],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(st, "failed");
-    }
+    assert_eq!(st, "failed");
+    c.kill_runner();
+    drop(receiver);
+}
 
-    // 2. Fragment error return (`error=access_denied`, no code or id_token) closes `declined`
-    //    with 0 token exchanges.
+#[test]
+fn signed_return_closes_declined_on_fragment_error_with_zero_exchanges() {
+    let (mut c, _cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_err");
     let dm_skip = c.slack.posts().len();
     {
         let env_ref = &c.env;
@@ -3092,83 +3242,139 @@ fn signed_return_enforces_response_mode_replay_and_error_return_order() {
                 env_ref,
                 &home,
                 &session,
-                &["call", "hybrid_mode", "whoami", "--json", "{}"],
+                &["call", "hybrid_err", "whoami", "--json", "{}"],
             )
             .failure();
             approver.join().unwrap();
         });
     }
     assert_eq!(oauth.auth_code_exchanges(), 0);
-    {
-        let db = instrukt_core::state_db::rusqlite::Connection::open(
-            c.env.instrukt_home().join("state/instrukt.db"),
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let (st, failure): (String, Option<String>) = db
+        .query_row(
+            "SELECT state, failure FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_err' ORDER BY rowid DESC LIMIT 1",
+            [COMPANY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-        let (st, failure): (String, Option<String>) = db
-            .query_row(
-                "SELECT state, failure FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_mode' ORDER BY rowid DESC LIMIT 1",
-                [COMPANY],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(st, "declined");
-        assert_eq!(failure.as_deref(), Some("access_denied"));
-    }
-
-    // 3. Complete one valid signed return, then replay the exact same fragment POST;
-    //    no extra token exchange occurs and the completed sign-in stays untouched.
-    let dm_skip = c.slack.posts().len();
-    let payload = {
-        let env_ref = &c.env;
-        let slack_ref = &c.slack;
-        let oauth_ref = &oauth;
-        std::thread::scope(|s| {
-            let approver = s.spawn(|| {
-                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip);
-                let (status, payload) =
-                    oauth_ref.approve_fragment_return(&link, "steven@example.com");
-                assert_eq!(status, 200);
-                payload
-            });
-            mcp_in(
-                env_ref,
-                &home,
-                &session,
-                &["call", "hybrid_mode", "whoami", "--json", "{}"],
-            )
-            .success();
-            approver.join().unwrap()
-        })
-    };
-    assert_eq!(oauth.auth_code_exchanges(), 1);
-    let replay_form = form_urlencoded::Serializer::new(String::new())
-        .append_pair("state", &payload.state)
-        .append_pair("code", &payload.code)
-        .append_pair("id_token", &payload.id_token)
-        .finish();
-    assert_eq!(
-        oauth.post_fragment_form(&payload.redirect_uri, &payload.origin, &replay_form),
-        200
-    );
-    // Subsequent call uses the cached login directly; replayed return is never exchanged.
-    mcp_in(
-        &c.env,
-        &home,
-        &session,
-        &["call", "hybrid_mode", "whoami", "--json", "{}"],
-    )
-    .success();
-    assert_eq!(oauth.auth_code_exchanges(), 1);
-
+    assert_eq!(st, "declined");
+    assert_eq!(failure.as_deref(), Some("access_denied"));
     c.kill_runner();
     drop(receiver);
 }
 
-// Focused unbound integration test (requires the real CLI + runner + receiver
-// + FakeOAuthMcp assembly to verify declared-client `signed_return` gating and
-// post-exchange `sub` mismatch revocation).
 #[test]
-fn declared_client_signed_return_gate_and_post_exchange_subject_match() {
+fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
+    let (mut c, cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_replay");
+    // Hold the first `/token` exchange open long enough for a second waiting caller
+    // to claim a replayed return entry while `mcp_sign_ins.state == 'exchanging'`.
+    oauth.set_exchange_delay_ms(800);
+    let db_path = c.env.instrukt_home().join("state/instrukt.db");
+    let dm_skip = c.slack.posts().len();
+
+    let (first_ok, second_ok) = {
+        let env_ref = &c.env;
+        let slack_ref = &c.slack;
+        let oauth_ref = &oauth;
+        let cluster_ref = &cluster;
+        let home_ref = &home;
+        let session_ref = &session;
+        let db_ref = &db_path;
+        std::thread::scope(|s| {
+            let caller_1 = s.spawn(|| {
+                mcp_in(
+                    env_ref,
+                    home_ref,
+                    session_ref,
+                    &["call", "hybrid_replay", "whoami", "--json", "{}"],
+                )
+                .get_output()
+                .status
+                .success()
+            });
+            let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip);
+            // Launch a second caller joining the same open sign-in row.
+            let caller_2 = s.spawn(|| {
+                mcp_in(
+                    env_ref,
+                    home_ref,
+                    session_ref,
+                    &["call", "hybrid_replay", "whoami", "--json", "{}"],
+                )
+                .get_output()
+                .status
+                .success()
+            });
+            wait("both callers registered as waiters on open sign-in", || {
+                let Ok(db) = instrukt_core::state_db::rusqlite::Connection::open(db_ref) else {
+                    return false;
+                };
+                db.query_row("SELECT count(*) FROM mcp_sign_in_waiters", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .is_ok_and(|n| n >= 2)
+            });
+
+            // Deliver first return and wait until one caller transitions row to `exchanging`.
+            let (status_1, payload) =
+                oauth_ref.approve_fragment_return(&link, "steven@example.com");
+            assert_eq!(status_1, 200);
+            wait("sign-in transitions to exchanging", || {
+                let Ok(db) = instrukt_core::state_db::rusqlite::Connection::open(db_ref) else {
+                    return false;
+                };
+                db.query_row(
+                    "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_replay' ORDER BY rowid DESC LIMIT 1",
+                    [COMPANY],
+                    |r| r.get::<_, String>(0),
+                )
+                .is_ok_and(|st| st == "exchanging")
+            });
+
+            // Replay the identical signed return while the first exchange is in flight;
+            // the second waiter claims it from NATS and hits the `AND state = 'open'` guard.
+            let replay_form = form_urlencoded::Serializer::new(String::new())
+                .append_pair("state", &payload.state)
+                .append_pair("code", &payload.code)
+                .append_pair("id_token", &payload.id_token)
+                .finish();
+            assert_eq!(
+                oauth_ref.post_fragment_form(&payload.redirect_uri, &payload.origin, &replay_form),
+                200
+            );
+            wait("replayed entry claimed from INSTRUKT_SIGN_IN", || {
+                sign_in_stream_message_count(cluster_ref) == 0
+            });
+
+            (caller_1.join().unwrap(), caller_2.join().unwrap())
+        })
+    };
+
+    // Exactly one caller completed the sign-in and one failed on the `state = 'open'` guard;
+    // removing `AND state = 'open'` would send a second `/token` request.
+    assert_ne!(
+        first_ok, second_ok,
+        "expected one caller to succeed and one to be refused"
+    );
+    assert_eq!(oauth.auth_code_exchanges(), 1);
+    assert_eq!(oauth.total_token_requests(), 1);
+    c.kill_runner();
+    drop(receiver);
+}
+
+fn start_declared_hybrid_company(
+    signed_return_yaml: &str,
+) -> (
+    Company,
+    NatsServer,
+    Receiver,
+    FakeOAuthMcp,
+    std::path::PathBuf,
+    String,
+) {
     const DECL_ID: &str = "decl-hybrid-client-1111";
     const DECL_SECRET: &str = "decl-hybrid-secret-2222";
 
@@ -3193,13 +3399,11 @@ fn declared_client_signed_return_gate_and_post_exchange_subject_match() {
 
     secret(&c.env, COMPANY, "DECL_HYBRID_ID", DECL_ID);
     secret(&c.env, COMPANY, "DECL_HYBRID_SECRET", DECL_SECRET);
-
-    // 1. Default `signed_return: false` refuses even though provider offers signed returns.
     patch_company(
         &c.env,
         COMPANY,
         &format!(
-            "mcp:\n  decl_hybrid:\n    url: '{}'\n    description: Declared hybrid MCP\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${{DECL_HYBRID_ID}}'\n        secret: '${{DECL_HYBRID_SECRET}}'\n      scopes: ['mcp:read']\n",
+            "mcp:\n  decl_hybrid:\n    url: '{}'\n    description: Declared hybrid MCP\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${{DECL_HYBRID_ID}}'\n        secret: '${{DECL_HYBRID_SECRET}}'\n{signed_return_yaml}      scopes: ['mcp:read']\n",
             oauth.mcp_url
         ),
     );
@@ -3209,7 +3413,12 @@ fn declared_client_signed_return_gate_and_post_exchange_subject_match() {
     c.slack.direct("D1", "USTEVEN", "Check declared hybrid");
     let session = c.session();
     wait_for_binding(&c.env, &session);
+    (c, cluster, receiver, oauth, home, session)
+}
 
+#[test]
+fn declared_client_default_signed_return_false_refuses_non_rfc9207_provider() {
+    let (mut c, _cluster, receiver, oauth, home, session) = start_declared_hybrid_company("");
     let refused = stderr(
         &mcp_in(
             &c.env,
@@ -3219,21 +3428,16 @@ fn declared_client_signed_return_gate_and_post_exchange_subject_match() {
         )
         .failure(),
     );
-    assert!(refused.contains("decl_hybrid"), "{refused}");
-    assert!(
-        refused.contains("accept_return_without_issuer: true")
-            && refused.contains("signed_return: true"),
-        "{refused}"
-    );
+    insta::assert_snapshot!("declared-client-signed-return-refused", refused.trim());
     assert_eq!(oauth.auth_code_exchanges(), 0);
+    c.kill_runner();
+    drop(receiver);
+}
 
-    // 2. Opt declared client into `signed_return: true`:
-    //    First attempt returns a mismatched `sub` from /token -> must revoke and close `failed`.
-    patch_company(
-        &c.env,
-        COMPANY,
-        "mcp:\n  decl_hybrid:\n    sign_in:\n      client:\n        signed_return: true\n",
-    );
+#[test]
+fn declared_client_signed_return_revokes_and_fails_on_post_exchange_sub_mismatch() {
+    let (mut c, _cluster, receiver, oauth, home, session) =
+        start_declared_hybrid_company("        signed_return: true\n");
     oauth.set_token_endpoint_sub_override(Some("sub:someone-else".into()));
     let dm_skip = c.slack.posts().len();
     {
@@ -3269,31 +3473,34 @@ fn declared_client_signed_return_gate_and_post_exchange_subject_match() {
         !oauth.revocations().is_empty(),
         "post-exchange id_token sub mismatch must revoke the issued token"
     );
-    {
-        let db = instrukt_core::state_db::rusqlite::Connection::open(
-            c.env.instrukt_home().join("state/instrukt.db"),
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let st: String = db
+        .query_row(
+            "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'decl_hybrid' ORDER BY rowid DESC LIMIT 1",
+            [COMPANY],
+            |r| r.get(0),
         )
         .unwrap();
-        let st: String = db
-            .query_row(
-                "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'decl_hybrid' ORDER BY rowid DESC LIMIT 1",
-                [COMPANY],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(st, "failed");
-        let logins: i64 = db
-            .query_row(
-                "SELECT count(*) FROM mcp_logins WHERE company = ?1 AND server = 'decl_hybrid'",
-                [COMPANY],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(logins, 0);
-    }
+    assert_eq!(st, "failed");
+    let logins: i64 = db
+        .query_row(
+            "SELECT count(*) FROM mcp_logins WHERE company = ?1 AND server = 'decl_hybrid'",
+            [COMPANY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(logins, 0);
+    c.kill_runner();
+    drop(receiver);
+}
 
-    // 3. Matching `sub` completes end-to-end with the declared client.
-    oauth.set_token_endpoint_sub_override(None);
+#[test]
+fn declared_client_signed_return_completes_when_opted_in() {
+    let (mut c, _cluster, receiver, oauth, home, session) =
+        start_declared_hybrid_company("        signed_return: true\n");
     let dm_skip = c.slack.posts().len();
     let ok_out = {
         let env_ref = &c.env;
@@ -3316,8 +3523,7 @@ fn declared_client_signed_return_gate_and_post_exchange_subject_match() {
             stdout(&out)
         })
     };
-    assert!(ok_out.contains("decl-hybrid verified steven@example.com"));
-
+    insta::assert_snapshot!("declared-client-signed-return-call", ok_out.trim());
     c.kill_runner();
     drop(receiver);
 }

@@ -371,6 +371,7 @@ struct OAuthState {
     dcr_requests: Vec<Value>,
     dcr_grant_signed_return: bool,
     total_token_requests: usize,
+    exchange_delay_ms: u64,
     refresh_delay_ms: u64,
     expires_in: i64,
     omit_refresh_token: bool,
@@ -421,6 +422,7 @@ impl FakeOAuthMcp {
             dcr_requests: Vec::new(),
             dcr_grant_signed_return: opts.signed_return_supported,
             total_token_requests: 0,
+            exchange_delay_ms: 0,
             refresh_delay_ms: 0,
             expires_in: 3600,
             omit_refresh_token: false,
@@ -743,6 +745,10 @@ impl FakeOAuthMcp {
                             continue;
                         }
                         if grant == "authorization_code" {
+                            let exchange_delay_ms = state.lock().unwrap().exchange_delay_ms;
+                            if exchange_delay_ms > 0 {
+                                std::thread::sleep(Duration::from_millis(exchange_delay_ms));
+                            }
                             if let Some((exp_id, exp_sec)) = &opts.expected_client {
                                 let expected_basic = format!(
                                     "Basic {}",
@@ -1022,6 +1028,10 @@ impl FakeOAuthMcp {
 
     pub fn userinfo_calls(&self) -> usize {
         self.state.lock().unwrap().userinfo_calls
+    }
+
+    pub fn set_exchange_delay_ms(&self, ms: u64) {
+        self.state.lock().unwrap().exchange_delay_ms = ms;
     }
 
     pub fn set_refresh_delay_ms(&self, ms: u64) {
