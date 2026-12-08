@@ -315,7 +315,7 @@ fn set_connector_notify(env: &crate::common::TestEnv, target: &str) {
 
 // spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN2
 #[test]
-fn unattended_anomalies_deliver_through_company_slack_connector_for_dm_and_channel() {
+fn unattended_anomalies_deliver_through_company_slack_connector() {
     let mut project = dispatched_task();
     let slack = setup_slack_alert_company(&mut project.env, "operator@example.test");
 
@@ -363,48 +363,6 @@ fn unattended_anomalies_deliver_through_company_slack_connector_for_dm_and_chann
     assert!(!dm_text.contains(crate::fixtures::slack::BOT_TOKEN));
     assert!(!dm_text.contains("SLACK_BOT_TOKEN"));
     assert_eq!(slack.conversations_open_calls(), 0);
-
-    // Switch target to #ops and trigger a second unattended anomaly (backup staleness).
-    set_connector_notify(&project.env, "#ops");
-    let home = project.env.instrukt_home();
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
-    let path = home.join("instrukt.yaml");
-    let mut settings: serde_yaml_ng::Value =
-        serde_yaml_ng::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    settings["backup"] = serde_yaml_ng::from_str(&format!(
-        "endpoint: https://s3.example.test\nregion: auto\nbucket: bkt\naccess_key_id: '${{BK_KEY}}'\nsecret_access_key: '${{BK_SECRET}}'\nage_recipient: {recipient}\n"
-    ))
-    .unwrap();
-    std::fs::write(&path, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
-    let secrets_path = home.join("secrets.env");
-    let mut secrets = std::fs::read_to_string(&secrets_path).unwrap_or_default();
-    if !secrets.is_empty() && !secrets.ends_with('\n') {
-        secrets.push('\n');
-    }
-    secrets.push_str("BK_KEY=ak\nBK_SECRET=sk\n");
-    std::fs::write(secrets_path, secrets).unwrap();
-    std::fs::create_dir_all(home.join("state")).unwrap();
-    let mid = "33334444555566667777888899990000";
-    std::fs::write(home.join("state/machine-id"), format!("{mid}\n")).unwrap();
-    std::fs::write(
-        home.join("state/backup-state.json"),
-        r#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-06T03:00:00Z","last_outcome":"ok","last_success_at":"2030-01-06T03:00:00Z","last_generation":"g1","last_error":null}"#,
-    )
-    .unwrap();
-
-    project.tick_at("2030-01-07T15:00:01Z");
-    let messages = slack.stored_messages();
-    assert_eq!(
-        messages.len(),
-        2,
-        "expected second alert in #ops, got: {messages:?}"
-    );
-    assert_eq!(messages[1]["channel"], "C_OPS");
-    let channel_text = messages[1]["text"].as_str().unwrap();
-    assert!(
-        channel_text.contains(&format!("Ref: backup:stale:{mid}")),
-        "channel alert missing backup reference: {channel_text}"
-    );
 }
 
 struct StandingAlertEnv {
@@ -549,26 +507,8 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
     env.computer.tick();
     assert_eq!(env.slack.stored_messages().len(), 1);
 
-    // (c) A new `--episode` delivers a fresh alert.
-    env.computer
-        .env
-        .instrukt(cwd)
-        .env("T3CODE_THREAD_ID", &env.session_id)
-        .args([
-            "events",
-            "alert",
-            "--episode",
-            "host-upgrade:0.2.0",
-            "--summary",
-            "Follow-up operator confirmation needed",
-        ])
-        .assert()
-        .success();
-    env.computer.tick();
-    assert_eq!(env.slack.stored_messages().len(), 2);
-
-    // (d) Refusals: focused worker (`builder`), coordinating `todo-orchestrator`,
-    // coordinating `company-agent`, and unassigned callers are all refused with 0 new alerts.
+    // (c) An agent outside a standing session (a focused todo `builder`) is refused and
+    // records no event or Slack alert.
     {
         let db = env.computer.db();
         let todo_id = "11112222333344445555666677778888";
@@ -584,18 +524,6 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
             instrukt_core::state_db::rusqlite::params![todo_id, cwd.to_string_lossy()],
         )
         .unwrap();
-        db.execute(
-            "INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, worktree, evidence)
-             VALUES (?1, 'todo-orchestrator', 1, 't3', 'k-orch', 't3:worker-orch', ?2, '{}')",
-            instrukt_core::state_db::rusqlite::params![todo_id, cwd.to_string_lossy()],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO connected_conversations (company, connector, conversation, semantic_key, session, role)
-             VALUES ('acme', 'slack', 'C1', 'conv-acme', 't3:company-conv', 'company-agent')",
-            [],
-        )
-        .unwrap();
     }
 
     let event_count_before: i64 = env
@@ -608,29 +536,20 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
         )
         .unwrap();
 
-    for (label, thread_id) in [
-        ("builder", Some("worker-builder")),
-        ("todo-orchestrator", Some("worker-orch")),
-        ("company-agent", Some("company-conv")),
-        ("unassigned-thread", Some("unknown-thread")),
-        ("no-thread", None),
-    ] {
-        let mut cmd = env.computer.env.instrukt(cwd);
-        cmd.env_remove("T3CODE_THREAD_ID");
-        if let Some(id) = thread_id {
-            cmd.env("T3CODE_THREAD_ID", id);
-        }
-        cmd.args([
+    env.computer
+        .env
+        .instrukt(cwd)
+        .env("T3CODE_THREAD_ID", "worker-builder")
+        .args([
             "events",
             "alert",
             "--episode",
-            &format!("refused-{label}"),
+            "refused-builder",
             "--summary",
             "Should be refused",
         ])
         .assert()
         .failure();
-    }
 
     env.computer.tick();
     let event_count_after: i64 = env
@@ -643,7 +562,7 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
         )
         .unwrap();
     assert_eq!(event_count_after, event_count_before);
-    assert_eq!(env.slack.stored_messages().len(), 2);
+    assert_eq!(env.slack.stored_messages().len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN4

@@ -990,20 +990,24 @@ mod tests {
             Some("http://127.0.0.1:3773/threads/s1".into())
         );
         assert_eq!(extract_http_link(&serde_json::Map::new()), None);
-        for rejected in [
-            serde_json::json!("javascript:alert(1)"),
-            serde_json::json!("file:///etc/passwd"),
-            serde_json::json!("t3://threads/s1"),
-            serde_json::json!("https://"),
-            serde_json::json!(""),
-            serde_json::json!(42),
-            serde_json::json!(null),
-        ] {
-            assert_eq!(
-                extract_http_link(&map_with(rejected.clone())),
-                None,
-                "{rejected}"
-            );
-        }
+        assert_eq!(
+            extract_http_link(&map_with(serde_json::json!("javascript:alert(1)"))),
+            None
+        );
+        assert_eq!(
+            extract_http_link(&map_with(serde_json::json!("file:///etc/passwd"))),
+            None
+        );
+        assert_eq!(
+            extract_http_link(&map_with(serde_json::json!("t3://threads/s1"))),
+            None
+        );
+        assert_eq!(
+            extract_http_link(&map_with(serde_json::json!("https://"))),
+            None
+        );
+        assert_eq!(extract_http_link(&map_with(serde_json::json!(""))), None);
+        assert_eq!(extract_http_link(&map_with(serde_json::json!(42))), None);
+        assert_eq!(extract_http_link(&map_with(serde_json::json!(null))), None);
     }
 }

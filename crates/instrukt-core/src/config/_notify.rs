@@ -288,31 +288,41 @@ mod tests {
         );
     }
 
+    fn assert_rejected(bad: &str) {
+        let value = yaml(bad);
+        let mut findings = Vec::new();
+        check(&value, "runner.notify", &mut findings);
+        assert!(!findings.is_empty(), "expected findings for {bad:?}");
+        assert!(
+            parse_notify(Some(&value)).is_err(),
+            "expected parse_notify error for {bad:?}"
+        );
+    }
+
     #[test]
-    fn rejects_blank_strings_malformed_targets_missing_and_unknown_keys() {
-        for bad in [
-            "''",
-            "'   '",
-            "true",
-            "42",
-            "[]",
-            "company: acme\nconnector: slack\n",
-            "company: acme\nconnector: slack\ntarget: ''\n",
-            "company: acme\nconnector: slack\ntarget: '   '\n",
-            "company: acme\nconnector: slack\ntarget: '#'\n",
-            "company: acme\nconnector: slack\ntarget: '#   '\n",
-            "company: acme\nconnector: slack\ntarget: \"line1\\nline2\"\n",
-            "company: ../bad\nconnector: slack\ntarget: operator@example.test\n",
+    fn rejects_blank_strings_and_non_string_or_mapping_notify_values() {
+        assert_rejected("''");
+        assert_rejected("'   '");
+        assert_rejected("true");
+        assert_rejected("42");
+        assert_rejected("[]");
+    }
+
+    #[test]
+    fn rejects_connector_mapping_with_missing_unknown_or_invalid_slug_keys() {
+        assert_rejected("company: acme\nconnector: slack\n");
+        assert_rejected("company: ../bad\nconnector: slack\ntarget: operator@example.test\n");
+        assert_rejected(
             "company: acme\nconnector: slack\ntarget: operator@example.test\nextra: true\n",
-        ] {
-            let value = yaml(bad);
-            let mut findings = Vec::new();
-            check(&value, "runner.notify", &mut findings);
-            assert!(!findings.is_empty(), "expected findings for {bad:?}");
-            assert!(
-                parse_notify(Some(&value)).is_err(),
-                "expected parse_notify error for {bad:?}"
-            );
-        }
+        );
+    }
+
+    #[test]
+    fn rejects_connector_mapping_with_blank_control_or_empty_channel_targets() {
+        assert_rejected("company: acme\nconnector: slack\ntarget: ''\n");
+        assert_rejected("company: acme\nconnector: slack\ntarget: '   '\n");
+        assert_rejected("company: acme\nconnector: slack\ntarget: '#'\n");
+        assert_rejected("company: acme\nconnector: slack\ntarget: '#   '\n");
+        assert_rejected("company: acme\nconnector: slack\ntarget: \"line1\\nline2\"\n");
     }
 }
