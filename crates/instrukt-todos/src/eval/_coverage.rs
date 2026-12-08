@@ -26,9 +26,9 @@ use super::_pool::{Part, Pooling, pool, under};
 use super::_query::query_local;
 use super::_query_types::{
     ActivityActionCount, ActivityData, ActivityScopeGroup, BehaviorCounts, BypassesData,
-    DocReadCount, DocsData, DocsWindow, HomeEvalScope, Lens, LensData, QueryFilter, QueryResult,
-    QueryScope, RefusalGroupRow, RefusalsData, SummaryData, SummaryModelRow, SummaryScopeGroup,
-    SummaryWindow, WorkspacesData,
+    DocReadCount, DocsData, DocsScopeGroup, DocsWindow, HomeEvalScope, Lens, LensData, QueryFilter,
+    QueryResult, QueryScope, RefusalGroupRow, RefusalsData, SummaryData, SummaryModelRow,
+    SummaryScopeGroup, SummaryWindow, WorkspacesData,
 };
 use super::_read::read;
 use super::{Inputs, Model, ProjectInput, Report, Tally, minute, outside_range, report};
@@ -532,7 +532,7 @@ pub(crate) fn merge_fleet_query(
                 Some(LensData::Docs(d)) => d,
                 _ => DocsData {
                     current_fingerprint: None,
-                    windows: Vec::new(),
+                    scopes: Vec::new(),
                 },
             };
             limitations.push(
@@ -774,13 +774,20 @@ fn merge_docs(
     limitations: &mut Vec<String>,
 ) -> DocsData {
     let current_fp = base.current_fingerprint.clone();
-    let mut unread_by_window: BTreeMap<Option<String>, Option<Vec<String>>> = BTreeMap::new();
-    let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> = BTreeMap::new();
-    for w in base.windows {
-        unread_by_window.insert(w.fingerprint.clone(), w.unread);
-        let slot = reads_by_window.entry(w.fingerprint).or_default();
-        for r in w.reads {
-            *slot.entry(r.snippet).or_insert(0) += r.reads;
+    let mut unread_by_key: BTreeMap<(QueryScope, Option<String>), Option<Vec<String>>> =
+        BTreeMap::new();
+    let mut reads_by_scope: BTreeMap<
+        QueryScope,
+        BTreeMap<Option<String>, BTreeMap<String, usize>>,
+    > = BTreeMap::new();
+    for group in base.scopes {
+        let scope_entry = reads_by_scope.entry(group.scope.clone()).or_default();
+        for w in group.windows {
+            unread_by_key.insert((group.scope.clone(), w.fingerprint.clone()), w.unread);
+            let slot = scope_entry.entry(w.fingerprint).or_default();
+            for r in w.reads {
+                *slot.entry(r.snippet).or_insert(0) += r.reads;
+            }
         }
     }
     for (computer, answer) in remotes {
@@ -788,42 +795,72 @@ fn merge_docs(
             limitations.push(under(computer, "answered without docs lens counts."));
             continue;
         };
+        let mut unscoped = false;
         for w in &counts.doc_reads {
-            let slot = reads_by_window.entry(w.fingerprint.clone()).or_default();
+            let scope = match &w.scope {
+                Some(scope @ QueryScope::Project(_)) => scope.clone(),
+                // Remote answers never contribute company-scoped evidence.
+                Some(QueryScope::Company(_)) => continue,
+                Some(QueryScope::Global) => QueryScope::Global,
+                None => {
+                    unscoped = true;
+                    QueryScope::Global
+                }
+            };
+            let slot = reads_by_scope
+                .entry(scope)
+                .or_default()
+                .entry(w.fingerprint.clone())
+                .or_default();
             for r in &w.reads {
                 *slot.entry(r.snippet.clone()).or_insert(0) += r.reads;
             }
         }
+        if unscoped {
+            limitations.push(under(
+                computer,
+                "answered doc counts without project scope.",
+            ));
+        }
     }
-    let windows = reads_by_window
+    let scopes = reads_by_scope
         .into_iter()
-        .map(|(fp, counts)| {
-            let is_current = fp.is_some() && fp == current_fp;
-            let unread = unread_by_window.remove(&fp).flatten().map(|list| {
-                list.into_iter()
-                    .filter(|id| !counts.contains_key(id))
-                    .collect()
-            });
-            let mut reads: Vec<DocReadCount> = counts
+        .map(|(scope, windows_map)| {
+            let windows = windows_map
                 .into_iter()
-                .map(|(snippet, reads)| DocReadCount { snippet, reads })
+                .map(|(fp, counts)| {
+                    let is_current = fp.is_some() && fp == current_fp;
+                    let unread = unread_by_key
+                        .remove(&(scope.clone(), fp.clone()))
+                        .flatten()
+                        .map(|list| {
+                            list.into_iter()
+                                .filter(|id| !counts.contains_key(id))
+                                .collect()
+                        });
+                    let mut reads: Vec<DocReadCount> = counts
+                        .into_iter()
+                        .map(|(snippet, reads)| DocReadCount { snippet, reads })
+                        .collect();
+                    reads.sort_by(|a, b| {
+                        b.reads
+                            .cmp(&a.reads)
+                            .then_with(|| a.snippet.cmp(&b.snippet))
+                    });
+                    DocsWindow {
+                        fingerprint: fp,
+                        is_current,
+                        reads,
+                        unread,
+                    }
+                })
                 .collect();
-            reads.sort_by(|a, b| {
-                b.reads
-                    .cmp(&a.reads)
-                    .then_with(|| a.snippet.cmp(&b.snippet))
-            });
-            DocsWindow {
-                fingerprint: fp,
-                is_current,
-                reads,
-                unread,
-            }
+            DocsScopeGroup { scope, windows }
         })
         .collect();
     DocsData {
         current_fingerprint: current_fp,
-        windows,
+        scopes,
     }
 }
 
@@ -967,8 +1004,8 @@ mod tests {
     };
     use crate::eval::_query_types::{
         ActivityActionCount, ActivityData, ActivityEntry, ActivityScopeGroup, BehaviorCounts,
-        DocReadCount, DocsData, DocsWindow, HomeEvalScope, Lens, LensData, QueryFilter,
-        QueryResult, QueryScope, RefusalGroupRow, RefusalsData,
+        DocReadCount, DocsData, DocsScopeGroup, DocsWindow, HomeEvalScope, Lens, LensData,
+        QueryFilter, QueryResult, QueryScope, RefusalGroupRow, RefusalsData,
     };
     use crate::eval::{Model, Tally};
 
@@ -1076,14 +1113,17 @@ mod tests {
             limitations: Vec::new(),
             data: LensData::Docs(DocsData {
                 current_fingerprint: Some("fp1".into()),
-                windows: vec![DocsWindow {
-                    fingerprint: Some("fp1".into()),
-                    is_current: true,
-                    reads: vec![DocReadCount {
-                        snippet: "a".into(),
-                        reads: 1,
+                scopes: vec![DocsScopeGroup {
+                    scope: QueryScope::Project(slug("demo")),
+                    windows: vec![DocsWindow {
+                        fingerprint: Some("fp1".into()),
+                        is_current: true,
+                        reads: vec![DocReadCount {
+                            snippet: "a".into(),
+                            reads: 1,
+                        }],
+                        unread: Some(vec!["b".into(), "c".into()]),
                     }],
-                    unread: Some(vec!["b".into(), "c".into()]),
                 }],
             }),
         };
@@ -1094,6 +1134,7 @@ mod tests {
             lens_counts: Some(FleetLensCounts {
                 activity: Vec::new(),
                 doc_reads: vec![FleetDocWindowCounts {
+                    scope: Some(QueryScope::Project(slug("demo"))),
                     fingerprint: Some("fp1".into()),
                     reads: vec![DocReadCount {
                         snippet: "b".into(),
@@ -1138,8 +1179,10 @@ mod tests {
         let LensData::Docs(docs) = merged.data else {
             panic!("expected docs");
         };
-        assert_eq!(docs.windows[0].reads.len(), 2);
-        assert_eq!(docs.windows[0].unread, Some(vec!["c".to_owned()]));
+        assert_eq!(docs.scopes.len(), 1);
+        assert_eq!(docs.scopes[0].scope, QueryScope::Project(slug("demo")));
+        assert_eq!(docs.scopes[0].windows[0].reads.len(), 2);
+        assert_eq!(docs.scopes[0].windows[0].unread, Some(vec!["c".to_owned()]));
         insta::assert_json_snapshot!("fleet-docs-older-peer-limitations", merged.limitations);
 
         let merged_ref = merge_fleet_query(

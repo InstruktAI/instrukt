@@ -45,9 +45,9 @@ pub use _html::render_html;
 pub use _pool::{Part, Pooling, pool};
 pub use _query::{
     ActivityActionCount, ActivityData, ActivityEntry, ActivityScopeGroup, BehaviorCounts,
-    BypassSession, BypassesData, CompactRuntimeAct, DocReadCount, DocsData, DocsWindow,
-    HomeEvalScope, Lens, LensData, QueryFilter, QueryResult, QueryScope, RefusalGroupRow,
-    RefusalsData, SummaryData, SummaryModelRow, SummaryScopeGroup, SummaryWindow,
+    BypassSession, BypassesData, CompactRuntimeAct, DocReadCount, DocsData, DocsScopeGroup,
+    DocsWindow, HomeEvalScope, Lens, LensData, QueryFilter, QueryResult, QueryScope,
+    RefusalGroupRow, RefusalsData, SummaryData, SummaryModelRow, SummaryScopeGroup, SummaryWindow,
     WorkspaceReuseRow, WorkspacesData, query_local,
 };
 pub use _query_format::render_query_text;

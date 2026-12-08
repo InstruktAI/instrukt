@@ -200,28 +200,31 @@ fn render_workspaces(data: &WorkspacesData, out: &mut String) {
 }
 
 fn render_docs(data: &DocsData, out: &mut String) {
-    if data.windows.is_empty() {
+    if data.scopes.is_empty() {
         out.push_str("No snippet reads recorded.\n");
         return;
     }
-    for win in &data.windows {
-        let label = win.fingerprint.as_deref().unwrap_or("no eval fingerprint");
-        let marker = if win.is_current { " (current)" } else { "" };
-        out.push_str(&format!("\nWindow {label}{marker}\n"));
-        if win.reads.is_empty() {
-            out.push_str("  Reads: none\n");
-        } else {
-            for r in &win.reads {
-                out.push_str(&format!("  read {} | count={}\n", r.snippet, r.reads));
-            }
-        }
-        if let Some(unread) = &win.unread {
-            if unread.is_empty() {
-                out.push_str("  Unread delivered snippets: none\n");
+    for group in &data.scopes {
+        out.push_str(&format!("\n{}\n", group.scope.heading()));
+        for win in &group.windows {
+            let label = win.fingerprint.as_deref().unwrap_or("no eval fingerprint");
+            let marker = if win.is_current { " (current)" } else { "" };
+            out.push_str(&format!("  Window {label}{marker}\n"));
+            if win.reads.is_empty() {
+                out.push_str("    Reads: none\n");
             } else {
-                out.push_str("  Unread delivered snippets:\n");
-                for id in unread {
-                    out.push_str(&format!("    - {id}\n"));
+                for r in &win.reads {
+                    out.push_str(&format!("    read {} | count={}\n", r.snippet, r.reads));
+                }
+            }
+            if let Some(unread) = &win.unread {
+                if unread.is_empty() {
+                    out.push_str("    Unread delivered snippets: none\n");
+                } else {
+                    out.push_str("    Unread delivered snippets:\n");
+                    for id in unread {
+                        out.push_str(&format!("      - {id}\n"));
+                    }
                 }
             }
         }

@@ -357,6 +357,12 @@ pub struct WorkspaceReuseRow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocsData {
     pub current_fingerprint: Option<String>,
+    pub scopes: Vec<DocsScopeGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocsScopeGroup {
+    pub scope: QueryScope,
     pub windows: Vec<DocsWindow>,
 }
 
