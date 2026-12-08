@@ -18,7 +18,6 @@ use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use rmcp::transport::auth::{
     AuthError, CredentialStore, InMemoryCredentialStore, InMemoryStateStore, OAuthClientConfig,
     OAuthTokenResponse, StateStore, StoredAuthorizationState, StoredCredentials,
@@ -28,6 +27,7 @@ use serde_json::{Value, json};
 
 use super::_discover::{self, DiscoveredAuth, discover_auth};
 use super::_http;
+use super::_id_token;
 use super::_obo::SignInMode;
 use super::_registrations::{
     Registration, ensure_company_client_registration, ensure_dynamic_registration,
@@ -1402,6 +1402,22 @@ fn verify_userinfo_claims(ui: &Value, expected_sub: Option<&str>) -> Result<Stri
         .ok_or_else(|| "UserInfo omitted `email`".to_owned())
 }
 
+fn verify_oidc_userinfo(
+    auth: &DiscoveredAuth,
+    expected_sub: &str,
+    access_token: &str,
+) -> Result<(String, Option<String>), String> {
+    let userinfo_endpoint = auth
+        .userinfo_endpoint()
+        .ok_or_else(|| "OpenID Provider metadata omits userinfo_endpoint".to_owned())?;
+    if !instrukt_core::config::mcp_address_admitted(userinfo_endpoint) {
+        return Err("OIDC endpoint address is not admitted".into());
+    }
+    let ui = fetch_userinfo_json(userinfo_endpoint, access_token)?;
+    let email = verify_userinfo_claims(&ui, Some(expected_sub))?;
+    Ok((email, Some(expected_sub.to_owned())))
+}
+
 fn verify_oidc_identity(
     auth: &DiscoveredAuth,
     client_id: &str,
@@ -1412,71 +1428,22 @@ fn verify_oidc_identity(
     let jwks_uri = auth
         .jwks_uri()
         .ok_or_else(|| "OpenID Provider metadata omits jwks_uri".to_owned())?;
-    let userinfo_endpoint = auth
-        .userinfo_endpoint()
-        .ok_or_else(|| "OpenID Provider metadata omits userinfo_endpoint".to_owned())?;
-    if !instrukt_core::config::mcp_address_admitted(jwks_uri)
-        || !instrukt_core::config::mcp_address_admitted(userinfo_endpoint)
-    {
+    if !instrukt_core::config::mcp_address_admitted(jwks_uri) {
         return Err("OIDC endpoint address is not admitted".into());
     }
-
-    let header = decode_header(id_token).map_err(|e| format!("invalid id_token header: {e}"))?;
-    let http_client = _http::client(
-        jwks_uri,
-        Duration::from_secs(10),
-        Duration::from_secs(20),
-        false,
-    )
-    .map_err(|e| e.to_string())?;
-    let (jwks_status, jwks_text) = _http::run_async(jwks_uri, async {
-        _http::get_json_text(&http_client, jwks_uri, None)
-            .await
-            .map_err(|e| format!("JWKS endpoint failed: {e}"))
+    let verified = _http::run_async(jwks_uri, async {
+        _id_token::verify_token_endpoint_id_token(
+            id_token,
+            &auth.issuer,
+            client_id,
+            jwks_uri,
+            expected_nonce,
+        )
+        .await
     })
-    .map_err(|e| e.to_string())??;
-    if jwks_status != 200 {
-        return Err(format!("JWKS endpoint returned HTTP {jwks_status}"));
-    }
-    let jwks: jsonwebtoken::jwk::JwkSet =
-        serde_json::from_str(&jwks_text).map_err(|_| "invalid JWKS JSON".to_owned())?;
-    let jwk = match header.kid.as_deref() {
-        Some(kid) => jwks.find(kid),
-        None => jwks.keys.first(),
-    }
-    .ok_or_else(|| "matching signing key not found in JWKS".to_owned())?;
-    let decoding_key =
-        DecodingKey::from_jwk(jwk).map_err(|e| format!("unsupported JWK in JWKS: {e}"))?;
-
-    let alg = match header.alg {
-        Algorithm::ES256
-        | Algorithm::ES384
-        | Algorithm::RS256
-        | Algorithm::RS384
-        | Algorithm::RS512 => header.alg,
-        other => return Err(format!("unsupported id_token algorithm `{other:?}`")),
-    };
-    let mut validation = Validation::new(alg);
-    validation.set_issuer(&[auth.issuer.as_str()]);
-    validation.set_audience(&[client_id]);
-    let claims = decode::<Value>(id_token, &decoding_key, &validation)
-        .map_err(|e| format!("id_token verification failed: {e}"))?
-        .claims;
-    if let Some(expected) = expected_nonce
-        && claims.get("nonce").and_then(Value::as_str) != Some(expected)
-    {
-        return Err("id_token nonce mismatch".into());
-    }
-    let sub = claims
-        .get("sub")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "id_token missing `sub`".to_owned())?
-        .to_owned();
-
-    let ui = fetch_userinfo_json(userinfo_endpoint, access_token)?;
-    let email = verify_userinfo_claims(&ui, Some(&sub))?;
-    Ok((email, Some(sub)))
+    .map_err(|e| e.to_string())?
+    .map_err(str::to_owned)?;
+    verify_oidc_userinfo(auth, &verified.sub, access_token)
 }
 
 /// Best-effort RFC 7009 revocation using `oauth2::basic::BasicClient` over the
