@@ -65,8 +65,9 @@ When `runner.notify` targets a company connector, delivery executes directly
 through the company context's connector boundary (`CompanyPorts::send_operator_alert`),
 resolving `target` (`<email>`, `#<channel>`, or raw conversation id) under that
 company's existing connector credentials (`secrets.env`). Direct-message targets
-post through `Connector::direct_message` (marked `instrukt_private` on Slack so
-operator alerts never enter company-agent conversation context); channel targets
+post through `Connector::direct_message` (direct-message privacy and
+company-conversation context exclusion are governed by
+`project/instrukt/spec/feature/company/slack-connector`); channel targets
 post through `Connector::answer`. For session-referenced alerts, the runner
 resolves an optional deep link via `RuntimeAdapter::thread_link` on a best-effort
 basis. Shell-command delivery keeps its reference-and-deep-link operand contract
@@ -147,29 +148,37 @@ and the repair or manual upgrade door, and lists the active condition in
 ```
 
 <!-- planned:operator-alerting-via-slack-and-standing-wait -->
-### UC-AN2: Deliver operator alerts through an existing company connector without duplicating credentials
+### UC-AN2: Receive runner anomaly alerts through an existing company connector
 
 ```gherkin
-Given an operator configures runner.notify in global configuration with a company home, connector name, and target address
-And that company home already declares its connector credentials in its own secrets file
-When an eligible runner anomaly or operator alert is delivered
-Then the runner delivers a concise notification naming the reference and any runtime-supplied deep link through that company connector
-And direct-message deliveries are marked private so they never enter company conversation context
-And events status reports notification configured
-And no secret values or raw untrusted payloads appear in the alert
+  Given an operator configures anomaly notification to target a company home's existing connector
+  And that company home already holds its connector configuration and credentials
+  When an unattended runner anomaly occurs
+  Then the operator receives a concise alert through that company connector naming the reference and any available session link
+  And no secrets or raw untrusted payloads appear in the alert
+  And status reports that operator notifications are configured
 ```
 
-### UC-AN3: Alert the operator once per waiting episode when a standing agent parks on a human-only decision
+### UC-AN3: Receive one alert when a standing agent signals a human-only wait
 
 ```gherkin
-Given a standing procedure session is bound on a runner-enabled machine with runner.notify configured
-When that standing session records a human-only wait through instrukt events alert with a stable episode key and concise summary
-Then the runner appends runner.operator_attention_needed once for that machine, session, and episode
-And the retained operator-alert consumer delivers one notification carrying the session reference, concise summary, and runtime deep link when available
-And repeating the same episode key or ticking while the wait remains unanswered sends no duplicate notification
-And when a bound standing session enters runtime needs-input on a run that has not already alerted, the runner emits one deduplicated operator alert for that run
-But when a focused worker, todo orchestrator, company conversation session, or unassigned caller invokes instrukt events alert
-Then the command is refused before recording or publishing any event
+  Given an operator has configured operator notifications on a runner-enabled machine
+  When a standing agent acting for the operator signals a human-only wait for a waiting episode with a concise summary
+  Then the operator receives one concise alert carrying the session reference, summary, and any available session link
+  And repeating the signal for the same waiting episode sends no duplicate alert
+  But when an agent outside a standing session or an unassigned caller attempts to signal a standing wait
+  Then the attempt is refused and no alert is sent
+```
+
+### UC-AN4: Receive one alert when a standing session pauses waiting for input
+
+```gherkin
+  Given an operator has configured operator notifications on a runner-enabled machine
+  When a standing session enters a waiting-for-input state during a run that has not already alerted the operator
+  Then the operator receives one concise alert carrying the session reference and any available session link
+  And subsequent checks while that wait persists send no duplicate alert
+  But when that run has already alerted the operator for the wait
+  Then no duplicate alert is sent
 ```
 <!-- /planned:operator-alerting-via-slack-and-standing-wait -->
 

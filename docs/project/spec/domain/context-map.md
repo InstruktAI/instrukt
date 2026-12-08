@@ -238,6 +238,12 @@ home's candidate).
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | company → repository | Customer / Supplier | The proposal recording the `post-commit` hook run invokes, through an interface core declares and the CLI wires |
+| company → runner | Customer / Supplier | The proposal lookups runner declares and company implements: whether a head is an admitted proposal, the unestablished entries on remote-tracking branches, the store's condition, and upgrade-boundary discovery and migration of legacy `knowledge-proposals.db` stores into per-commit JSON files |
+| work GitHub boundary → runner | Customer / Supplier | The readiness of the proposal pull-request credential, whether any pull request has a commit as its head, and opening a pull request for a branch under the proposal pull-request credential |
+| configuration → runner | Customer / Supplier | A company repository's company identity, whose finding withholds the home's event responses |
+| runner → workflow | Published language | `runner.proposal_approved` wakes the company's integrator to integrate an approved admitted proposal's exact head |
+| configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares and the offline non-secret capability projection of its committed `company.yaml`, each with its findings |
+| publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
 
 <!-- planned:operator-alerting-via-slack-and-standing-wait -->
 Operator alerting through a configured company connector and standing-agent
@@ -248,14 +254,7 @@ these crossings:
 | --- | --- | --- |
 | company → runner | Customer / Supplier | Operator alert delivery through `CompanyPorts::send_operator_alert` (reusing the target company home's declared connector credentials, `TargetSpec` resolution, and `direct_message` / `answer` posting), wired by the CLI without reversing the `instrukt-company → instrukt-runner` dependency |
 | runtime → runner | Customer / Supplier | Best-effort optional `RuntimeAdapter::thread_link` returning a clickable runtime deep link for a session reference when the runtime supplies one |
-| runner → operator-alert consumer | Published language | `runner.operator_attention_needed` on the local NATS stream delivered once per `(machine, session, episode)` waiting episode by the retained `operator-alert` consumer |
 <!-- /planned:operator-alerting-via-slack-and-standing-wait -->
-| company → runner | Customer / Supplier | The proposal lookups runner declares and company implements: whether a head is an admitted proposal, the unestablished entries on remote-tracking branches, the store's condition, and upgrade-boundary discovery and migration of legacy `knowledge-proposals.db` stores into per-commit JSON files |
-| work GitHub boundary → runner | Customer / Supplier | The readiness of the proposal pull-request credential, whether any pull request has a commit as its head, and opening a pull request for a branch under the proposal pull-request credential |
-| configuration → runner | Customer / Supplier | A company repository's company identity, whose finding withholds the home's event responses |
-| runner → workflow | Published language | `runner.proposal_approved` wakes the company's integrator to integrate an approved admitted proposal's exact head |
-| configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares and the offline non-secret capability projection of its committed `company.yaml`, each with its findings |
-| publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
 
 Thread retention adds these crossings; its contract is
 `project/instrukt/spec/feature/runner/thread-retention`.
