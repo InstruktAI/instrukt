@@ -1046,7 +1046,7 @@ one subject per project or per installation:
 | `proposals` | The company home's review pass | A proposal identity whose readiness is unmet, a proposal whose pull request GitHub refused to open, or a proposal whose handoff failed | GitHub cannot be asked | The set of blocked proposals with their causes |
 | `review_readiness` | The GitHub pass of each project opted in to automatic review | Readiness unmet | GitHub cannot be asked | Unmet readiness |
 | `backup` | Each wake, from the local home backup standing query | A failed latest run, staleness past the backup staleness threshold, or unreadable backup bookkeeping | Backup unconfigured or never yet attempted | The standing |
-| `self_update` | At the end of each self-update pass that polled the channel, and of each completion of a pending convergence, from that pass's own outcome; a poll that settles up to date, or an installed release assessed healthy, is not stuck | A failed stage: a poll the channel refused, an install (download and verification included), a convergence or a post-install assessment | A poll the release channel answered as temporarily unavailable, however long that lasts | The failed stage and the release that stage was bringing the installation to, none for a poll |
+| `self_update` | Each wake, from the self-update standing query, whose failed stage stands only while it holds (Self-update, *A recorded failure stands only while it holds*) | The standing reports a failed stage: a poll the channel refused, an install (download and verification included), a convergence or a post-install assessment | A poll the release channel answered as temporarily unavailable, however long that lasts; a convergence pending; never yet checked | The failed stage and the active release |
 
 An area not observed in a wake — its project not considered, its pass not run,
 its outside system temporarily unavailable, a sync still running — changes
@@ -1583,6 +1583,23 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     `backups/pre-migrate-*` and the `instrukt install` repair door without
     automatic binary or migration rollback, and raises a deduplicated
     non-session anomaly via `runner.notify`.
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+- **A recorded failure stands only while it holds:** the failed stage in
+  `state/self-update.json` is what the self-update standing reports, so it is
+  ended by the upkeep that shows that stage proceeds again, never by an
+  unrelated success. A `poll` failure ends at the next poll the channel
+  answers (up to date or offering a release). An `install` failure ends at the
+  next poll that finds the active release up to date, or a later install that
+  is assessed healthy. A `converge` or `assessment` failure ends only at a
+  healthy assessment: while one stands, each due pass first runs the
+  deterministic local health assessment against the active release — so the
+  operator's repair through `instrukt install` is seen at the next due pass —
+  and a poll that settles up to date never ends it. Ending a failure records
+  `last_outcome: "ok"` and clears `failure_stage` and `last_error`; a healthy
+  re-assessment also records `assessment: "healthy"`, `assessed_release` and
+  `last_assessed_at`. An unhealthy re-assessment changes nothing recorded and
+  raises no further anomaly.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
 - **Breaking `stable` release hold and platform-event handoff:** A breaking
   `stable` release is never auto-installed. The runner records `held_release`
   (`version`, `tag`, `release_url`, `detected_at`) in `state/self-update.json`
@@ -1898,9 +1915,7 @@ only. Their occurrence identities derive as the project families' do. A
 `stalled` fact carries `stuck_state` and, for backup, `standing` (`failed`,
 `stale` or `bookkeeping_unreadable`), boolean `stale`, nullable `last_success`
 and nullable redacted `failure`; for self-update, `stage` (`poll`, `install`,
-`converge` or `assessment`), `active_release`, nullable `target_release` (the
-release the failed stage was bringing the installation to, absent for a poll)
-and redacted `failure`. A `recovered` fact carries the `stuck_state` it ends.
+`converge` or `assessment`), `active_release` and redacted `failure`. A `recovered` fact carries the `stuck_state` it ends.
 They
 activate the local standing `installation-inspector` where published; operator
 notification of the same conditions stays as
