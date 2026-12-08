@@ -35,19 +35,22 @@ Complete these steps in order for each serving host and GitHub-backed project:
      `check_run`, `check_suite`, `status`, `pull_request`,
      `pull_request_review`, `pull_request_review_comment`,
      `pull_request_review_thread`, `issues`, `issue_comment`.
-   - Run `instrukt sync` in the project checkout so the runner activates the
-     project's webhook source and `change-notices` durable consumer.
+   - Run `instrukt sync` in the project checkout to register the updated
+     project configuration, then run `instrukt install` so the host provisions
+     and activates the webhook receiver route and the `change-notices` durable
+     consumer.
 3. **Choose `runner.sweep` for installations without an ingress.**
    Installations with a working GitHub webhook ingress should keep the default
    `runner.sweep: 30m` safety sweep (or leave `runner.sweep` unset).
    Installations without an ingress that need faster GitHub pickup may declare
    a shorter global safety sweep (for example `5m`; minimum `1m`) in
-   `~/.instrukt/instrukt.yaml` via `instrukt config patch --global`:
-   `runner: {sweep: 5m}`.
+   `~/.instrukt/instrukt.yaml` by reading the current revision with
+   `instrukt config get --revision --global` and applying
+   `instrukt config patch --global --revision <rev> --yaml 'runner: {sweep: 5m}'`.
 4. **Verify call counts and source coverage.**
    - Run `instrukt status` (or `instrukt status --json`) and inspect the
-     `outside_calls` section to confirm charged and uncharged (`304`) GitHub
-     call counts and remaining allowance drop near zero on idle rounds.
+     `outside_calls` section to confirm charged GitHub calls drop to zero on
+     idle rounds and no `nearing_allowances` entry appears.
    - Run `instrukt events status` to confirm the `change-notices` cluster
      consumer is healthy and check `github_sweep_only_projects` for any
      GitHub-backed project still relying solely on `runner.sweep`.

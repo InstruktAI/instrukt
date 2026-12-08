@@ -145,10 +145,18 @@ endpoint). Whenever any company home declares a connector — even when
 `INSTRUKT_CONVERSATIONS`, `INSTRUKT_LOCAL_DLQ`, `INSTRUKT_ADVISORIES`, and the
 `company-conversations` consumer:
 
+<!-- planned-change:github-events-replace-minute-polling -->
 - **Subject and isolation:** Single subject `instrukt.local.conversations`,
   disjoint from `instrukt.local.events` and `instrukt.cluster.events`. Event
   consumers (`procedure-activation`, `review-delivery`) attach only to domain
   event streams and structurally never receive conversation messages.
+<!-- change:github-events-replace-minute-polling -->
+- **Subject and isolation:** Single subject `instrukt.local.conversations`,
+  disjoint from `instrukt.local.events` and `instrukt.cluster.events`. Event
+  consumers (`procedure-activation`, `review-delivery`, `change-notices`)
+  attach only to domain event streams and structurally never receive
+  conversation messages.
+<!-- /planned-change:github-events-replace-minute-polling -->
 - **Retention and deduplication:** Limits retention capped at 10,000 messages
   with `allow_direct: true` and a seven-day `duplicate_window` (matching
   `INSTRUKT_LOCAL` and exceeding the connector reconnect scan's answering
