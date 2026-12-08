@@ -119,9 +119,10 @@ runs only with a mutating workspace command.
 A workspace keeps one record of what was extracted from it or read for it and
 what came of it, so a later session continues from what was already done
 instead of redoing it. The record follows the one content-identity record
-method every host shares: each entry names its source's identity, when it was
-handled and what it produced, none when it produced none, and the identity,
-not a name, decides sameness. A workspace's entries are of two kinds.
+method every host shares: each entry names its source, the source's identity,
+when it was handled and what it produced, none when it produced none, and the
+identity, not the name, decides sameness. A workspace adds nothing to those
+shared fields; its entries are of two kinds.
 
 - **Extraction from the workspace's own prose.** The entry names the entry
   document or note extracted from, its content identity at that time, when,
