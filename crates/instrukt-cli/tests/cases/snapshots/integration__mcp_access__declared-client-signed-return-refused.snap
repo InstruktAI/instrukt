@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: refused.trim()
+---
+instrukt: MCP server `decl_hybrid` reports a failure: MCP server `decl_hybrid` authorization server does not advertise RFC 9207 `iss` on returns, `sign_in.accept_return_without_issuer: true` is not set, and the declared client does not permit signed returns (`signed_return: true`)

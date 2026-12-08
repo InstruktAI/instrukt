@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: call_stdout.trim()
+---
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "hybrid verified steven@example.com"
+    }
+  ],
+  "isError": false
+}
