@@ -770,16 +770,11 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   Coordinator corrects the statement on any hold, whoever placed it, expressly
   authorised by that policy; the todo mechanism is the state authority.
 - **Coordinator:** on the event that placed the hold and on every later wake
-  before resting, compare the statement with what the reason names. A hold
-  stated as waiting on a person whose reason names only evidence agents read
-  and act on is corrected to not waiting on one. A hold stated as not waiting
-  on a person whose release takes a person's decision or act is corrected to
-  waiting on one, and a decision no conversation of the work can ask is
-  returned under `NC-46`. Correct it in place with
-  `instrukt todo update <slug> --needs-human <true|false>` and inspect the
-  outcome; the hold and its reason stay as recorded. A reason that names no
-  readable evidence is `NC-15-b` and keeps its statement. Never release a hold
-  and place it again to change the statement.
+  before resting, read the statement against what releases the hold, as the
+  hold rule decides it (`sdlc/policy/todo-creation-discipline`), and correct a
+  wrong one in place with `instrukt todo update`, inspecting the outcome. A
+  person's decision no conversation of the work can ask is returned under
+  `NC-46`; a reason that names no readable evidence is `NC-15-b`.
 - **Stop and settlement:** settles on the corrected statement, or on reading
   that it matches; the next wake reads it again.
 <!-- /planned:hold-records-who-it-waits-on -->
