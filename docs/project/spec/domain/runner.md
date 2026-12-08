@@ -1091,9 +1091,9 @@ are declared under Domain events emitted and Event-platform facts emitted.
 retry loop. The upkeep facts are authoritative records in the event log of
 `state/instrukt.db`; the open obstruction of an area is derived from them and
 rebuilt by reading them; the stuck-state identity is computed in the wake and
-kept nowhere else. The event log's index by type, origin project and position
-(`project/instrukt/spec/feature/work/state-database`) is what keeps the
-comparison independent of history. An upkeep fact creates no dispatch
+kept nowhere else. The event log's existing index by type and origin project,
+whose entries are ordered by position, is what keeps the comparison
+independent of history; maintenance attention adds no index or migration. An upkeep fact creates no dispatch
 admission predicate and no todo hold.
 <!-- /planned:route-automation-anomalies-to-standing-owners -->
 
