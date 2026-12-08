@@ -145,21 +145,21 @@ and what it produced, none when it produced none.
   produced, with its source and time recorded as unknown.
 - **Asking changes nothing.** Asked what changed since its record, the
   workspace reports each recorded or present material file as new, changed,
-  unchanged or removed, with what each recorded source produced; it lists
+  unchanged or removed, each recorded one with its disposition, what it
+  produced and its left-out notes; it lists
   recorded repository sources with their revisions and extraction entries
   with their outcomes; it alters neither files nor record.
-- **An outcome may be a correction.** An entry records what the person
-  going through it kept: a file discarded is recorded as discarded with
-  nothing produced, and a file with parts left out notes those parts beside
-  what it produced. Content found again whose entry records a discard or
-  left-out parts is reported unchanged with that outcome, so it is not taken
-  in again unasked.
+- **An entry may carry a disposition.** A material entry is either taken in,
+  with what it produced and optional notes of parts left out, or discarded,
+  with nothing produced.
 - **Recording is explicit.** A source or extraction enters or updates the
   record only when an agent records it, with what it produced, so the record
   is the workspace's one account of what was taken in or extracted and
   when.
 - **Removal keeps history.** A recorded file no longer present stays in the
-  record with what it produced, reported as removed.
+  record with its disposition, what it produced and its left-out notes,
+  reported as removed; when its content is present again it is reported
+  unchanged with that same recorded outcome, discarded entries included.
 
 The record is structured data only instrukt's commands write, apart from
 prose and material, which stay native files
