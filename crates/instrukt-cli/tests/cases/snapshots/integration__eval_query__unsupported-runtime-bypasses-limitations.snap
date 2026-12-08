@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: "bypasses[\"limitations\"]"
+---
+[
+  "Runtime activity is unavailable on this computer's selected runtime; sessions acting outside instrukt cannot be observed."
+]

@@ -4099,14 +4099,20 @@ fn upgrade_boundary_includes_activity_store_via_module_stores() {
         .run(env.home(), ["install", "--check", "--json"])
         .failure();
     let report: serde_json::Value = serde_json::from_slice(&checked.get_output().stdout).unwrap();
-    let findings = report["findings"].as_array().unwrap();
-    assert!(
-        findings
-            .iter()
-            .filter_map(|v| v.as_str())
-            .any(|f| f.contains("the activity store") && f.contains("schema version 99")),
-        "expected activity store finding in install --check, got: {findings:?}"
-    );
+    let activity_db_display = activity_db.display().to_string();
+    let home_display = env.instrukt_home().display().to_string();
+    let findings: Vec<String> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .unwrap()
+                .replace(&activity_db_display, "[ACTIVITY_DB]")
+                .replace(&home_display, "[INSTRUKT_HOME]")
+        })
+        .collect();
+    insta::assert_json_snapshot!("activity-store-newer-install-check-findings", findings);
 
     // Replace with a current v1 activity store and confirm both `--check` and `install` succeed.
     std::fs::remove_file(&activity_db).unwrap();

@@ -705,12 +705,8 @@ mod tests {
             report.projects[0].windows[0].models[0].behavior, None,
             "missing peer behavior must stay None rather than fabricating zero"
         );
-        assert!(
-            report
-                .limitations
-                .iter()
-                .any(|l| l.contains("answered without behavior measures")),
-            "expected limitation for older peer, got {:?}",
+        insta::assert_json_snapshot!(
+            "older-peer-without-behavior-limitations",
             report.limitations
         );
     }

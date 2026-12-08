@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: "earlier_json[\"limitations\"]"
+---
+[
+  "Unread snippets cannot be listed for earlier or unfingerprinted doctrine windows because per-window snippet inventories are not kept."
+]

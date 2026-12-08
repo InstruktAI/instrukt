@@ -9,7 +9,7 @@ use instrukt_core::config::Env;
 use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::{Connection, OpenFlags, params};
 use instrukt_runtime::RuntimeAdapter as _;
-use instrukt_runtime::behavioral::RuntimeActKind;
+use instrukt_runtime::behavioral::{RuntimeAct, RuntimeActKind, RuntimeActStatus};
 use instrukt_runtime_t3::T3;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -212,41 +212,52 @@ fn reads_qualified_t3_turn_items_deleted_ancestors_worktrees_and_execution_revis
     assert!(acts_session.settled);
     assert_eq!(acts_session.provider.as_deref(), Some("claudeAgent"));
     assert_eq!(acts_session.model.as_deref(), Some("claude-sonnet-5-5"));
-    assert_eq!(acts_session.acts.len(), 5);
-    assert_eq!(acts_session.acts[0].kind, RuntimeActKind::CommandExecution);
-    assert_eq!(acts_session.acts[0].target.as_deref(), Some("curl"));
-    assert_eq!(acts_session.acts[0].exit_code, Some(0));
-    assert_eq!(acts_session.acts[1].kind, RuntimeActKind::FileChange);
-    assert_eq!(acts_session.acts[1].target.as_deref(), Some("src/main.rs"));
-    assert_eq!(acts_session.acts[2].kind, RuntimeActKind::FileSearch);
+    let expected_ts: jiff::Timestamp = "2026-12-08T08:01:00Z".parse()?;
     assert_eq!(
-        acts_session.acts[2].target.as_deref(),
-        Some("crates/**/*.rs")
+        acts_session.acts,
+        vec![
+            RuntimeAct {
+                native_item_id: "i1".into(),
+                kind: RuntimeActKind::CommandExecution,
+                target: Some("curl".into()),
+                status: RuntimeActStatus::Completed,
+                exit_code: Some(0),
+                occurred_at: expected_ts,
+            },
+            RuntimeAct {
+                native_item_id: "i2".into(),
+                kind: RuntimeActKind::FileChange,
+                target: Some("src/main.rs".into()),
+                status: RuntimeActStatus::Completed,
+                exit_code: None,
+                occurred_at: expected_ts,
+            },
+            RuntimeAct {
+                native_item_id: "i3".into(),
+                kind: RuntimeActKind::FileSearch,
+                target: Some("crates/**/*.rs".into()),
+                status: RuntimeActStatus::Completed,
+                exit_code: None,
+                occurred_at: expected_ts,
+            },
+            RuntimeAct {
+                native_item_id: "i4".into(),
+                kind: RuntimeActKind::WebSearch,
+                target: None,
+                status: RuntimeActStatus::Completed,
+                exit_code: None,
+                occurred_at: expected_ts,
+            },
+            RuntimeAct {
+                native_item_id: "i5".into(),
+                kind: RuntimeActKind::ToolCall,
+                target: Some("erp.list_invoices".into()),
+                status: RuntimeActStatus::Completed,
+                exit_code: None,
+                occurred_at: expected_ts,
+            },
+        ]
     );
-    assert_eq!(acts_session.acts[3].kind, RuntimeActKind::WebSearch);
-    assert_eq!(acts_session.acts[3].target, None);
-    assert_eq!(acts_session.acts[4].kind, RuntimeActKind::ToolCall);
-    assert_eq!(
-        acts_session.acts[4].target.as_deref(),
-        Some("erp.list_invoices")
-    );
-
-    let dumped = format!("{:?}", acts_session.acts);
-    for forbidden in [
-        "SECRET_STDOUT_LEAK",
-        "SECRET_DIFF_PAYLOAD",
-        "SECRET_RESULT_PATH",
-        "SECRET_SEARCH_QUERY",
-        "SECRET_TOOL_INPUT",
-        "SECRET_TOOL_OUTPUT",
-        "API_KEY",
-        "private.example",
-    ] {
-        assert!(
-            !dumped.contains(forbidden),
-            "forbidden payload `{forbidden}` leaked into acts: {dumped}"
-        );
-    }
 
     let empty_session = &batch.sessions[1];
     assert_eq!(empty_session.session.to_string(), "t3:t-empty");
