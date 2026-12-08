@@ -17,8 +17,9 @@ use crate::state::RunnerState;
 use crate::transport::EventScope;
 
 pub use _areas::{
-    classify_graph_handoff, classify_publication, classify_reclamation, observe_project_hooks,
-    observe_reclamation,
+    classify_graph_handoff, classify_proposals, classify_publication, classify_reclamation,
+    classify_review_readiness, observe_project_hooks, observe_proposals, observe_reclamation,
+    observe_review_readiness,
 };
 pub use _checkout::{
     checkout_stuck_state, observe_checkout_remote_defect, observe_checkout_sync_error,

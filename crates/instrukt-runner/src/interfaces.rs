@@ -1699,14 +1699,14 @@ pub trait AutomaticReview: Send + Sync {
         repository: &str,
         head: &instrukt_core::ids::CommitSha,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<bool, String>;
+    ) -> ProposalAnswer<bool>;
     /// Opens the pull request of the knowledge proposal `proposal` under the
     /// proposal credential, unless one is open with its branch as head.
     fn open_proposal(
         &self,
         proposal: &ProposalPull<'_>,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<ProposalOpening, String>;
+    ) -> ProposalAnswer<ProposalOpening>;
     /// Observes pull-request co-review surfaces for `pulls` and returns
     /// coordinates-only wakes plus an in-memory cursor confirmation handle.
     fn observe_coreview(
@@ -1742,6 +1742,16 @@ pub struct ProposalPull<'a> {
     /// from.
     pub canonical: &'a str,
     pub head: &'a instrukt_core::ids::CommitSha,
+}
+
+/// Work's answer on the proposal GitHub boundary, distinguishing a temporary
+/// unavailability ("GitHub cannot be asked") from a refusal
+/// (`project/instrukt/spec/domain/work`, *Answers*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalAnswer<T> {
+    Answered(T),
+    CannotAsk(String),
+    Refused(String),
 }
 
 /// What opening a proposal's pull request did.

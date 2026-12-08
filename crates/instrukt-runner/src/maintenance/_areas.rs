@@ -6,6 +6,7 @@
 use instrukt_core::config::Module;
 use instrukt_core::git;
 use instrukt_core::ids::ProjectSlug;
+use instrukt_core::interfaces::ReviewReadiness;
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::repository::{
     GenerationOutcome, Hook, HookRunRecord, SyncOutcome, hooks_status,
@@ -16,8 +17,9 @@ use crate::self_update::_state::redact_error;
 use crate::sources::CANONICAL_REMOTE;
 
 use super::{
-    EvalContext, GraphHandoffStalled, PublicationOutcome, PublicationStalled, ReclamationOwedItem,
-    ReclamationStalled, UpkeepArea, UpkeepFact, UpkeepObservation, evaluate, stuck_state_digest,
+    EvalContext, GraphHandoffStalled, ProposalBlockedItem, ProposalsStalled, PublicationOutcome,
+    PublicationStalled, ReclamationOwedItem, ReclamationStalled, ReviewReadinessStalled,
+    UpkeepArea, UpkeepFact, UpkeepObservation, evaluate, stuck_state_digest,
 };
 
 /// Observes `publication` and `graph_handoff` upkeep for one considered project
@@ -230,6 +232,92 @@ pub fn observe_reclamation(
 ) {
     if let Some(obs) = classify_reclamation(project, owed, incomplete) {
         evaluate(cx, UpkeepArea::Reclamation, Some(project), obs);
+    }
+}
+
+/// Pure classifier for one complete company-home `proposals` pass. Returns
+/// `None` whenever `incomplete` is true (e.g. `CannotAsk` on readiness,
+/// `heads_pull`, or `open_proposal`) so outages never falsely clear or shrink
+/// the blocked set. `stuck_state` is derived strictly from the sorted set of
+/// `(target, cause)` pairs, excluding free-text `finding`.
+pub fn classify_proposals(
+    project: &ProjectSlug,
+    mut blocked: Vec<ProposalBlockedItem>,
+    incomplete: bool,
+) -> Option<UpkeepObservation> {
+    if incomplete {
+        return None;
+    }
+    if blocked.is_empty() {
+        return Some(UpkeepObservation::Clear);
+    }
+    blocked.sort_by(|a, b| {
+        a.target
+            .cmp(&b.target)
+            .then_with(|| a.cause.cmp(&b.cause))
+            .then_with(|| a.finding.cmp(&b.finding))
+    });
+    blocked.dedup_by(|a, b| a.target == b.target && a.cause == b.cause);
+    let mut parts: Vec<&str> = Vec::with_capacity(blocked.len() * 2);
+    for item in &blocked {
+        parts.push(item.target.as_str());
+        parts.push(item.cause.as_str());
+    }
+    let stuck_state = stuck_state_digest(&parts);
+    Some(UpkeepObservation::stuck(
+        stuck_state.clone(),
+        UpkeepFact::ProposalsStalled(ProposalsStalled {
+            project: project.clone(),
+            stuck_state,
+            blocked,
+        }),
+    ))
+}
+
+/// Evaluates a completed company-home `proposals` pass against the event log.
+pub fn observe_proposals(
+    cx: &EvalContext<'_>,
+    project: &ProjectSlug,
+    blocked: Vec<ProposalBlockedItem>,
+    incomplete: bool,
+) {
+    if let Some(obs) = classify_proposals(project, blocked, incomplete) {
+        evaluate(cx, UpkeepArea::Proposals, Some(project), obs);
+    }
+}
+
+/// Pure classifier for the `review_readiness` upkeep area. `CannotAsk` or
+/// `None` stays unobserved; `Unmet` uses a constant `stuck_state` excluding
+/// free-text finding wording.
+pub fn classify_review_readiness(
+    project: &ProjectSlug,
+    readiness: Option<&ReviewReadiness>,
+) -> Option<UpkeepObservation> {
+    match readiness {
+        Some(ReviewReadiness::Met { .. }) => Some(UpkeepObservation::Clear),
+        Some(ReviewReadiness::Unmet(finding)) => {
+            let stuck_state = stuck_state_digest(&["review_readiness_unmet"]);
+            Some(UpkeepObservation::stuck(
+                stuck_state.clone(),
+                UpkeepFact::ReviewReadinessStalled(ReviewReadinessStalled {
+                    project: project.clone(),
+                    stuck_state,
+                    finding: redact_error(finding),
+                }),
+            ))
+        }
+        Some(ReviewReadiness::CannotAsk(_)) | None => None,
+    }
+}
+
+/// Evaluates `review_readiness` for an opted-in project during its GitHub pass.
+pub fn observe_review_readiness(
+    cx: &EvalContext<'_>,
+    project: &ProjectSlug,
+    readiness: Option<&ReviewReadiness>,
+) {
+    if let Some(obs) = classify_review_readiness(project, readiness) {
+        evaluate(cx, UpkeepArea::ReviewReadiness, Some(project), obs);
     }
 }
 
@@ -456,5 +544,87 @@ mod tests {
             panic!("expected stuck");
         };
         assert_eq!(s1, s2);
+    }
+
+    #[test]
+    fn proposals_and_review_readiness_exclude_finding_text_and_respect_cannot_ask() {
+        use std::sync::Arc;
+
+        use instrukt_core::github::{Bot, Credential};
+
+        use super::super::ProposalBlockCause;
+
+        let project = slug();
+        let item_a1 = ProposalBlockedItem {
+            target: "knowledge/pricing".into(),
+            cause: ProposalBlockCause::OpeningRefused,
+            finding: "422 validation failed (attempt 1)".into(),
+        };
+        let item_a2 = ProposalBlockedItem {
+            target: "knowledge/pricing".into(),
+            cause: ProposalBlockCause::OpeningRefused,
+            finding: "422 validation failed (different wording)".into(),
+        };
+
+        // Incomplete pass stays unobserved even when partial blocked items exist.
+        assert_eq!(
+            classify_proposals(&project, vec![item_a1.clone()], true),
+            None
+        );
+        assert_eq!(classify_proposals(&project, vec![], true), None);
+        assert_eq!(
+            classify_proposals(&project, vec![], false),
+            Some(UpkeepObservation::Clear)
+        );
+
+        // stuck_state depends only on (target, cause), ignoring finding text variations.
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: p1, ..
+        }) = classify_proposals(&project, vec![item_a1], false)
+        else {
+            panic!("expected proposals stuck");
+        };
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: p2, ..
+        }) = classify_proposals(&project, vec![item_a2], false)
+        else {
+            panic!("expected proposals stuck");
+        };
+        assert_eq!(p1, p2);
+
+        // review_readiness: CannotAsk and None are unobserved; Met clears; Unmet uses constant stuck_state.
+        assert_eq!(classify_review_readiness(&project, None), None);
+        assert_eq!(
+            classify_review_readiness(&project, Some(&ReviewReadiness::CannotAsk("503".into()))),
+            None
+        );
+        let cred = Arc::new(Credential::new(
+            "tok".into(),
+            Bot {
+                id: 1,
+                node_id: "MDQ6".into(),
+                login: "bot[bot]".into(),
+            },
+            "2026-12-08T12:00:00Z".parse().unwrap(),
+        ));
+        assert_eq!(
+            classify_review_readiness(&project, Some(&ReviewReadiness::Met { observation: cred })),
+            Some(UpkeepObservation::Clear)
+        );
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: r1, ..
+        }) =
+            classify_review_readiness(&project, Some(&ReviewReadiness::Unmet("reason one".into())))
+        else {
+            panic!("expected review_readiness stuck");
+        };
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: r2, ..
+        }) =
+            classify_review_readiness(&project, Some(&ReviewReadiness::Unmet("reason two".into())))
+        else {
+            panic!("expected review_readiness stuck");
+        };
+        assert_eq!(r1, r2);
     }
 }
