@@ -217,7 +217,7 @@ mod tests {
     fn global_schema_publishes_sweep_default_and_pattern() {
         let global_schema = layer_json_schema(LayerKind::Global);
         let sweep_schema = &global_schema["properties"]["runner"]["properties"]["sweep"];
-        assert_eq!(sweep_schema["default"], "30m");
+        insta::assert_snapshot!(sweep_schema["default"].as_str().unwrap_or_default(), @"30m");
         assert_eq!(sweep_schema["pattern"], SWEEP_PATTERN);
     }
 

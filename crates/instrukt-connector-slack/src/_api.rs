@@ -210,12 +210,22 @@ impl SlackApi {
         method: &str,
         call: impl Future<Output = ClientResult<T>> + Send,
     ) -> Result<T, SlackError> {
+        let timeout = if method == "assistant.threads.setStatus" {
+            STATUS_TIMEOUT
+        } else {
+            WEB_API_TIMEOUT
+        };
+        self.sdk_call_with_timeout(app, method, timeout, call).await
+    }
+
+    async fn sdk_call_with_timeout<T: Send>(
+        &self,
+        app: bool,
+        method: &str,
+        timeout: Duration,
+        call: impl Future<Output = ClientResult<T>> + Send,
+    ) -> Result<T, SlackError> {
         self.attempt(app, method, async {
-            let timeout = if method == "assistant.threads.setStatus" {
-                STATUS_TIMEOUT
-            } else {
-                WEB_API_TIMEOUT
-            };
             let result = tokio::time::timeout(timeout, call).await;
             if slack_outcome_reached_wire(&result) {
                 self.endpoint.meter.record_call(
@@ -639,6 +649,81 @@ mod tests {
         assert_eq!(
             total, 1,
             "wire response must record 1 charged call, got: {:?}",
+            snapshot.counts
+        );
+    }
+
+    #[tokio::test]
+    async fn slack_outer_read_timeout_records_one_call() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        // Accept TCP and read the request bytes, then hold the connection open
+        // past the outer SDK timeout so `Err(Elapsed)` fires after connect.
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            let _ = done_rx.await;
+        });
+
+        let (api, meter) = test_api(format!("http://{addr}"), Duration::from_secs(2));
+        let session = api.app_session();
+        let outcome = api
+            .sdk_call_with_timeout(
+                true,
+                "apps.connections.open",
+                Duration::from_millis(80),
+                session.apps_connections_open(&SlackApiAppsConnectionOpenRequest::new()),
+            )
+            .await;
+        let _ = done_tx.send(());
+        server.await.unwrap();
+        assert!(outcome.is_err());
+        let snapshot = meter.drain();
+        let total: u64 = snapshot
+            .counts
+            .iter()
+            .filter(|b| b.charged)
+            .map(|b| b.count)
+            .sum();
+        assert_eq!(
+            total, 1,
+            "outer read timeout after connect must record 1 charged call, got: {:?}",
+            snapshot.counts
+        );
+    }
+
+    #[tokio::test]
+    async fn slack_api_error_response_records_one_call() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let body = r#"{"ok":false,"error":"invalid_auth"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let (api, meter) = test_api(format!("http://{addr}"), CONNECT_TIMEOUT);
+        assert!(api.identity().await.is_err());
+        server.await.unwrap();
+        let snapshot = meter.drain();
+        let total: u64 = snapshot
+            .counts
+            .iter()
+            .filter(|b| b.charged)
+            .map(|b| b.count)
+            .sum();
+        assert_eq!(
+            total, 1,
+            "Slack ok:false API error must record 1 charged call, got: {:?}",
             snapshot.counts
         );
     }

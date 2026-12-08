@@ -83,7 +83,7 @@ pub enum WindowRefusal {
     Policy,
 }
 
-/// Shared prose description of the whole-unit duration grammar (`^[1-9][0-9]*[smhdw]$`).
+/// Shared prose description of the whole-unit duration grammar.
 pub(super) const WHOLE_UNIT_SPAN_GRAMMAR: &str =
     "a whole number from 1 followed by s, m, h, d or w";
 
