@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 53);
+    assert_eq!(current, 54);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,14 +359,19 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 through v49, v50, v51, v52, and v53: a pre-v49
+    // Golden forward migration from v48 through v49, v50, v51, v52, v53, and v54: a pre-v49
     // reader refuses with `instrukt install`, and the upgrade boundary runs the
-    // full chain through schema v53 (adding sign_off_reflected, dropping retired
-    // conversation tables, and creating the co-review tables).
+    // full chain through schema v54 (adding sign_off_reflected, dropping retired
+    // conversation tables, creating the co-review tables, and adding MCP issuer-proof columns).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS review_gates;
+        "ALTER TABLE mcp_registrations DROP COLUMN signed_return;
+         ALTER TABLE mcp_sign_ins DROP COLUMN issuer_proof;
+         ALTER TABLE mcp_sign_ins DROP COLUMN issuer;
+         ALTER TABLE mcp_sign_ins DROP COLUMN key_set;
+         ALTER TABLE mcp_sign_ins DROP COLUMN id_token_algorithms;
+         DROP TABLE IF EXISTS review_gates;
          DROP TABLE IF EXISTS review_owner_approvals;
          DROP TABLE IF EXISTS review_pull_heads;
          DROP TABLE IF EXISTS review_input_cursors;
@@ -409,7 +414,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        53
+        54
     );
     assert_eq!(
         db.query_row(
@@ -517,7 +522,12 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS review_gates;
+        "ALTER TABLE mcp_registrations DROP COLUMN signed_return;
+         ALTER TABLE mcp_sign_ins DROP COLUMN issuer_proof;
+         ALTER TABLE mcp_sign_ins DROP COLUMN issuer;
+         ALTER TABLE mcp_sign_ins DROP COLUMN key_set;
+         ALTER TABLE mcp_sign_ins DROP COLUMN id_token_algorithms;
+         DROP TABLE IF EXISTS review_gates;
          DROP TABLE IF EXISTS review_owner_approvals;
          DROP TABLE IF EXISTS review_pull_heads;
          DROP TABLE IF EXISTS review_input_cursors;
@@ -574,7 +584,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        53
+        54
     );
     for retired in [
         "conversation_messages",
