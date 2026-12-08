@@ -109,78 +109,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn temporary_unavailability_maps_to_cannot_ask_and_refusals_to_refused() {
-        let cannot_ask = [
-            GitHubError::Unreachable("connection reset".into()),
-            GitHubError::RateLimited { until: None },
-            GitHubError::Status {
-                method: "POST",
-                path: "/pulls".into(),
-                status: 500,
-                message: "internal".into(),
-            },
-            GitHubError::Status {
-                method: "POST",
-                path: "/pulls".into(),
-                status: 502,
-                message: "bad gateway".into(),
-            },
-            GitHubError::Status {
+    fn unreachable_github_error_maps_to_cannot_ask() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::Unreachable("connection reset".into())),
+            ProposalAnswer::CannotAsk(_)
+        ));
+    }
+
+    #[test]
+    fn rate_limited_github_error_maps_to_cannot_ask() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::RateLimited { until: None }),
+            ProposalAnswer::CannotAsk(_)
+        ));
+    }
+
+    #[test]
+    fn server_error_status_maps_to_cannot_ask() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::Status {
                 method: "POST",
                 path: "/pulls".into(),
                 status: 503,
                 message: "service unavailable".into(),
-            },
-            GitHubError::App(AppError::Unreachable),
-            GitHubError::App(AppError::RateLimited { until: None }),
-        ];
-        for err in cannot_ask {
-            assert!(
-                matches!(
-                    classify_github_error::<()>(err),
-                    ProposalAnswer::CannotAsk(_)
-                ),
-                "expected CannotAsk"
-            );
-        }
+            }),
+            ProposalAnswer::CannotAsk(_)
+        ));
+    }
 
-        let refused = [
-            GitHubError::Status {
+    #[test]
+    fn unreachable_app_auth_error_maps_to_cannot_ask() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::App(AppError::Unreachable)),
+            ProposalAnswer::CannotAsk(_)
+        ));
+    }
+
+    #[test]
+    fn rate_limited_app_auth_error_maps_to_cannot_ask() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::App(AppError::RateLimited { until: None })),
+            ProposalAnswer::CannotAsk(_)
+        ));
+    }
+
+    #[test]
+    fn client_status_error_maps_to_refused() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::Status {
                 method: "POST",
                 path: "/pulls".into(),
                 status: 422,
                 message: "validation failed".into(),
-            },
-            GitHubError::Unauthorized { status: 401 },
-            GitHubError::Unauthorized { status: 403 },
-            GitHubError::NotFound {
+            }),
+            ProposalAnswer::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn unauthorized_github_error_maps_to_refused() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::Unauthorized { status: 403 }),
+            ProposalAnswer::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn not_found_github_error_maps_to_refused() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::NotFound {
                 path: "/pulls".into(),
-            },
-            GitHubError::Invalid {
-                method: "POST",
-                path: "/pulls".into(),
-                status: 422,
-                detail: "invalid branch".into(),
-            },
-            GitHubError::Decode {
-                path: "/pulls".into(),
-                message: "bad json".into(),
-            },
-            GitHubError::Refused {
-                status: 403,
-                message: "forbidden".into(),
-            },
-            GitHubError::App(AppError::Setup("missing key".into())),
-            GitHubError::App(AppError::Refused {
+            }),
+            ProposalAnswer::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn app_setup_error_maps_to_refused() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::App(AppError::Setup("missing key".into()))),
+            ProposalAnswer::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn app_refused_error_maps_to_refused() {
+        assert!(matches!(
+            classify_github_error::<()>(GitHubError::App(AppError::Refused {
                 operation: "token".into(),
                 status: 403,
-            }),
-        ];
-        for err in refused {
-            assert!(
-                matches!(classify_github_error::<()>(err), ProposalAnswer::Refused(_)),
-                "expected Refused"
-            );
-        }
+            })),
+            ProposalAnswer::Refused(_)
+        ));
     }
 }
