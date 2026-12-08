@@ -8,9 +8,11 @@
 //! and a bounded 250 ms lock and busy wait; background capture batches and
 //! upgrade-boundary migrations open with `SyncMode::Full` and a 5 s lock wait.
 
+mod _attribution;
 mod _record;
 mod _schema;
 
+pub use _attribution::WorkSessionAttribution;
 pub use _record::{ActionOutcome, GovernedAction, GovernedEntry, OutcomeCode, record_best_effort};
 
 use std::path::Path;

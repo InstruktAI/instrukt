@@ -209,6 +209,7 @@ pub struct Started {
     pub session: SessionRef,
     pub worktree: Option<PathBuf>,
     pub agent: Option<AgentPreference>,
+    pub selection: Option<instrukt_core::config::AgentSelection>,
     pub key: String,
 }
 
@@ -295,6 +296,7 @@ impl<'c> Sessions<'c> {
             session: thread.session,
             worktree: thread.worktree,
             agent: None,
+            selection: input.selection,
             key: input.key,
         })
     }
@@ -442,6 +444,7 @@ impl<'c> Sessions<'c> {
                 session: thread.session,
                 worktree: thread.worktree,
                 agent: None,
+                selection: input.selection,
                 key: input.key,
             });
         }
@@ -466,6 +469,7 @@ impl<'c> Sessions<'c> {
             session: thread.session,
             worktree: thread.worktree,
             agent: None,
+            selection: input.selection,
             key: input.key,
         })
     }

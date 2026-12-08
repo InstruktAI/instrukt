@@ -334,6 +334,7 @@ pub(super) struct DeliveryContext<'a> {
     pub sender: &'a Sender,
     pub framed: &'a FramedDelivery,
     pub now: Timestamp,
+    pub session_attribution: Option<&'a dyn instrukt_runner::interfaces::SessionAttribution>,
 }
 
 /// Start a brand-new keyed conversation session for `incoming` (the opening
@@ -352,6 +353,7 @@ pub(super) fn start_conversation_session(
         sender,
         framed,
         now,
+        session_attribution,
     } = *ctx;
     let state = RunnerState::new(home);
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
@@ -454,6 +456,15 @@ pub(super) fn start_conversation_session(
         set_dispatch_command_id(&state, &turn_key, cmd_id, now)?;
     }
     set_binding_session(&state, c, &thread.session, false)?;
+    instrukt_runner::interfaces::record_session_attribution(
+        session_attribution,
+        home,
+        thread.session.clone(),
+        c.role.clone(),
+        request.selection.as_ref(),
+        instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
+        now,
+    );
     tracing::info!(
         target: LOG_TARGET,
         event = "conversation_session_started",
@@ -610,6 +621,7 @@ pub(super) fn execute_succeed(
     state: &RunnerState,
     c: &Conversation,
     now: Timestamp,
+    session_attribution: Option<&dyn instrukt_runner::interfaces::SessionAttribution>,
 ) -> Result<(), ConversationError> {
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
     let mut request = match c.request.as_deref() {
@@ -627,7 +639,7 @@ pub(super) fn execute_succeed(
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("successor has no owner-retained native ID".into())
     })?;
-    keyed::succeed(
+    let thread = keyed::succeed(
         adapter,
         &FollowupAssignment {
             bindings: None,
@@ -641,6 +653,15 @@ pub(super) fn execute_succeed(
             replace_brief,
         },
     )?;
+    instrukt_runner::interfaces::record_session_attribution(
+        session_attribution,
+        home,
+        thread.session,
+        c.role.clone(),
+        request.selection.as_ref(),
+        instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
+        now,
+    );
     Ok(())
 }
 
@@ -652,6 +673,7 @@ pub(super) fn execute_rollover(
     state: &RunnerState,
     c: &Conversation,
     now: Timestamp,
+    session_attribution: Option<&dyn instrukt_runner::interfaces::SessionAttribution>,
 ) -> Result<(), ConversationError> {
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
     let mut request = match c.request.as_deref() {
@@ -664,7 +686,7 @@ pub(super) fn execute_rollover(
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("rollover has no owner-retained native ID".into())
     })?;
-    keyed::rollover_present_idle(
+    let thread = keyed::rollover_present_idle(
         adapter,
         &FollowupAssignment {
             bindings: None,
@@ -678,6 +700,15 @@ pub(super) fn execute_rollover(
             replace_brief: true,
         },
     )?;
+    instrukt_runner::interfaces::record_session_attribution(
+        session_attribution,
+        home,
+        thread.session,
+        c.role.clone(),
+        request.selection.as_ref(),
+        instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
+        now,
+    );
     Ok(())
 }
 
@@ -704,6 +735,7 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
         incoming,
         framed,
         now,
+        session_attribution,
         ..
     } = *ctx;
     let state = RunnerState::new(home);
@@ -718,7 +750,15 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
     };
     match adopt_replacement(home, &state, adapter, &mut current) {
         Ok(Some(_pending)) => {
-            if let Err(error) = execute_succeed(home, admitted, adapter, &state, &current, now) {
+            if let Err(error) = execute_succeed(
+                home,
+                admitted,
+                adapter,
+                &state,
+                &current,
+                now,
+                session_attribution,
+            ) {
                 let cause = diagnostic_for(adapter, &error);
                 let _ = set_binding_failure(&state, &current, Some(&cause));
                 return DispatchStep::Failed(cause);
@@ -745,8 +785,15 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
         };
         if thread.presence() != Presence::Present {
             if matches!(thread.presence(), Presence::Archived | Presence::Absent) {
-                if let Err(error) = execute_succeed(home, admitted, adapter, &state, &current, now)
-                {
+                if let Err(error) = execute_succeed(
+                    home,
+                    admitted,
+                    adapter,
+                    &state,
+                    &current,
+                    now,
+                    session_attribution,
+                ) {
                     let cause = diagnostic_for(adapter, &error);
                     let _ = set_binding_failure(&state, &current, Some(&cause));
                     return DispatchStep::Failed(cause);
@@ -770,9 +817,15 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
         ) {
             let conv_err: ConversationError = error.into();
             if is_misplaced_idle(&conv_err) {
-                if let Err(succeed_err) =
-                    execute_succeed(home, admitted, adapter, &state, &current, now)
-                {
+                if let Err(succeed_err) = execute_succeed(
+                    home,
+                    admitted,
+                    adapter,
+                    &state,
+                    &current,
+                    now,
+                    session_attribution,
+                ) {
                     let cause = diagnostic_for(adapter, &succeed_err);
                     let _ = set_binding_failure(&state, &current, Some(&cause));
                     return DispatchStep::Failed(cause);
@@ -789,7 +842,15 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
             );
         if current.needs_explicit_rollover {
             if is_idle
-                && let Err(error) = execute_rollover(home, admitted, adapter, &state, &current, now)
+                && let Err(error) = execute_rollover(
+                    home,
+                    admitted,
+                    adapter,
+                    &state,
+                    &current,
+                    now,
+                    session_attribution,
+                )
             {
                 let cause = diagnostic_for(adapter, &error);
                 let _ = set_binding_failure(&state, &current, Some(&cause));
@@ -822,9 +883,15 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
             }
             Err(error) => {
                 if is_misplaced_idle(&error) {
-                    if let Err(succeed_err) =
-                        execute_succeed(home, admitted, adapter, &state, &current, now)
-                    {
+                    if let Err(succeed_err) = execute_succeed(
+                        home,
+                        admitted,
+                        adapter,
+                        &state,
+                        &current,
+                        now,
+                        session_attribution,
+                    ) {
                         let cause = diagnostic_for(adapter, &succeed_err);
                         let _ = set_binding_failure(&state, &current, Some(&cause));
                         return DispatchStep::Failed(cause);

@@ -160,6 +160,7 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
     Ok(RunnerWiring {
         behavioral_extraction: instrukt_runner::interfaces::BehavioralExtractionPort::Unavailable,
+        session_attribution: Some(_work::session_attribution(ctx)),
         runtimes: crate::runtimes::registry(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),

@@ -579,7 +579,64 @@ fn start_and_bind(
         assignment.now,
         Ok(()),
     );
+    record_standing_attribution(state, responsibility, &thread.session, assignment);
     Ok(thread)
+}
+
+fn record_standing_attribution(
+    state: &RunnerState,
+    responsibility: &str,
+    session: &SessionRef,
+    assignment: &RuntimeAssignment<'_>,
+) {
+    let Some(attribution) = assignment.invocation.attribution() else {
+        return;
+    };
+    let row = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT exact_home, declaration FROM procedure_responsibilities WHERE responsibility=?1",
+                params![responsibility],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(state::sql(path))
+        })
+        .ok()
+        .flatten()
+        .flatten();
+    let Some((exact_home, declaration)) = row else {
+        return;
+    };
+    let role = serde_json::from_str::<serde_json::Value>(&declaration)
+        .ok()
+        .and_then(|v| v.get("role").and_then(|r| r.as_str()).map(str::to_owned))
+        .and_then(|r| instrukt_core::ids::RoleName::parse(&r).ok());
+    let Some(role) = role else {
+        return;
+    };
+    let scope = if let Some(company) = exact_home.strip_prefix("company:") {
+        match ProjectSlug::parse(company) {
+            Ok(slug) => crate::interfaces::AttributionScope::Company(slug),
+            Err(_) => crate::interfaces::AttributionScope::Platform,
+        }
+    } else if let Some(project) = exact_home.strip_prefix("project:") {
+        match ProjectSlug::parse(project) {
+            Ok(slug) => crate::interfaces::AttributionScope::Project(slug),
+            Err(_) => crate::interfaces::AttributionScope::Platform,
+        }
+    } else {
+        crate::interfaces::AttributionScope::Platform
+    };
+    crate::interfaces::record_session_attribution(
+        Some(attribution),
+        state.home(),
+        session.clone(),
+        role,
+        assignment.request.selection.as_ref(),
+        scope,
+        assignment.now,
+    );
 }
 
 fn settle_terminal(

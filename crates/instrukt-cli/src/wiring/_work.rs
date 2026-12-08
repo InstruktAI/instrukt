@@ -132,6 +132,15 @@ pub(super) fn review(
     )))
 }
 
+/// Work's session-attribution sink for runner-started/woken/rolled-over sessions.
+pub(super) fn session_attribution(
+    ctx: &Ctx,
+) -> Arc<dyn instrukt_runner::interfaces::SessionAttribution> {
+    Arc::new(instrukt_todos::activity::WorkSessionAttribution::new(
+        ctx.home.clone(),
+    ))
+}
+
 /// Work's answers to other computers' evaluation requests, read from this
 /// home with the process environment and this invocation's clock.
 pub(super) fn evaluation(
