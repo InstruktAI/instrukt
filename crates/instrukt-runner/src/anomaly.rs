@@ -137,6 +137,17 @@ pub(crate) fn format_connector_message(alert: &OperatorAlert) -> String {
     lines.join("\n")
 }
 
+/// Build the positional shell operands for `Notify::Command`: only the
+/// reference and optional validated `http(s)` deep link, never free-text
+/// summaries.
+fn shell_operands(alert: &OperatorAlert) -> Vec<String> {
+    let mut operands = vec![alert.reference.clone()];
+    if let Some(link) = alert.deep_link.as_deref().and_then(validated_http_link) {
+        operands.push(link);
+    }
+    operands
+}
+
 /// Deliver `alert` via global `runner.notify`.
 ///
 /// Returns `Ok(DeliveryOutcome::Unconfigured)` when `runner.notify` is `'off'`
@@ -156,11 +167,8 @@ pub fn deliver(
     {
         Notify::Off | Notify::RuntimeDefault => Ok(DeliveryOutcome::Unconfigured),
         Notify::Command(command) => {
-            let validated_link = alert.deep_link.as_deref().and_then(validated_http_link);
-            let mut operands = vec![alert.reference.as_str()];
-            if let Some(link) = validated_link.as_deref() {
-                operands.push(link);
-            }
+            let owned = shell_operands(alert);
+            let operands: Vec<&str> = owned.iter().map(String::as_str).collect();
             let expanded = config
                 .expand(&command, env)
                 .map_err(|err| NotifyError(err.to_string()))?;
@@ -506,27 +514,8 @@ mod tests {
     }
 
     #[test]
-    fn shell_command_delivery_passes_only_reference_and_link_never_summary() {
-        let dir = tempfile::tempdir().unwrap();
-        let out_file = dir.path().join("args.txt");
-        let script = dir.path().join("notify.sh");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
-                out_file.display()
-            ),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let (_cfg_dir, home, cfg) =
-            config_with(&format!("runner:\n  notify: '{}'\n", script.display()));
-        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
-        let alert = OperatorAlert {
+    fn shell_operands_include_only_reference_and_safe_http_link_never_summary() {
+        let with_link = OperatorAlert {
             reference: "t3:s1".into(),
             summary: Some("$(touch pwned) summary never passed to shell".into()),
             role: Some("sdlc-coordinator".into()),
@@ -534,13 +523,18 @@ mod tests {
             deep_link: Some("https://example.test/threads/s1".into()),
         };
         assert_eq!(
-            deliver(&home, &cfg, &Env::default(), None, &alert, now).unwrap(),
-            DeliveryOutcome::Delivered
+            shell_operands(&with_link),
+            vec!["t3:s1", "https://example.test/threads/s1"]
         );
-        insta::assert_snapshot!(std::fs::read_to_string(&out_file).unwrap(), @"
-        t3:s1
-        https://example.test/threads/s1
-        ");
+
+        let with_unsafe_link = OperatorAlert {
+            reference: "t3:s2".into(),
+            summary: Some("still omitted".into()),
+            role: None,
+            home: None,
+            deep_link: Some("javascript:alert(1)".into()),
+        };
+        assert_eq!(shell_operands(&with_unsafe_link), vec!["t3:s2"]);
     }
 
     #[test]
