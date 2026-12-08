@@ -9,9 +9,7 @@ role: diagnosis-driver
 
 ## Required reads
 
-<!-- planned:system-bootstrap-and-on-demand-general -->
 - general
-<!-- /planned:system-bootstrap-and-on-demand-general -->
 - sdlc
 - [sdlc/procedure/lifecycle/prepare/diagnose-peer](diagnose-peer.md)
 - [sdlc/policy/process-change-authority](../../../policy/process-change-authority.md)

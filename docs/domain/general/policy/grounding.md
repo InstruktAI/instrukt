@@ -52,11 +52,7 @@ knowledge of it.
 Before a consequential act on a governed surface — a lifecycle mutation, a
 stamp, a commit, a ruling on another agent's work — the contract governing that
 class of act is fetched **in the current session**. Domain-level retrieval is
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-governed separately by `general/policy/context-retrieval`; this rule is about
-<!-- change:system-bootstrap-and-on-demand-general -->
 governed separately by `system/policy/context-retrieval`; this rule is about
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 the specific contract for the specific act.
 
 Secondhand knowledge is a trigger to read the source, never a substitute for
@@ -140,11 +136,7 @@ reasoning, or conversational hypothesis.
   wrong reading of the human is caught before work is built on it
   (`general/policy/human-contract`).
 - A search of past conversations for prior discussion the recorded sources do
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-  not show reads them as leads (`general/policy/context-retrieval`): what it
-<!-- change:system-bootstrap-and-on-demand-general -->
   not show reads them as leads (`system/policy/context-retrieval`): what it
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   finds establishes no intent until the human confirms it or a governing doc
   or intent artifact holds it.
 - The scaling clause in Rules bounds what counts as consequential; it is not an

@@ -28,15 +28,6 @@ configured value is configuration's work.
 ## Ubiquitous language
 
 **Position**
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-: One of the three places a repository's documentation lives:
-`docs/general/` (always on: rendered into every agent CLI's user-scope
-instruction file), `docs/domain/<x>/` (on demand: one line in that file, read
-with `instrukt docs get --domain <x>`), and `docs/project/` (the project:
-rendered into its root `AGENTS.md`). `general` and every domain are published
-from committed main, including the project position under
-`~/.instrukt/docs/project/<slug>/…`.
-<!-- change:system-bootstrap-and-on-demand-general -->
 : One of the three places a repository's documentation lives:
 `docs/system/` (always on: rendered into every agent CLI's user-scope
 instruction file), `docs/domain/<x>/` (on demand: one line in that file, read
@@ -44,7 +35,6 @@ with `instrukt docs get --domain <x>`), and `docs/project/` (the project:
 rendered into its root `AGENTS.md`). `system` and every domain (including
 `general`) are published from committed main, including the project position
 under `~/.instrukt/docs/project/<slug>/…`.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 **Snippet**
 : A Markdown document under a position's taxonomy directories, with
@@ -52,14 +42,6 @@ frontmatter, an H1 ending in its type, and the H2 sections its effective schema
 requires (`project/instrukt/spec/feature/docs/snippet-schema`).
 
 **Identity**
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-: A snippet's id, derived from its path and never authored:
-`general/<taxonomy>/<rest>` under `docs/general/`, `<x>/<taxonomy>/<rest>`
-under `docs/domain/<x>/`, and `project/<slug>/<taxonomy>/<rest>` under
-`docs/project/`, where `<slug>` is the `project` the repository declares in its
-`instrukt.yaml`. An id is a name, not a copy of its path: a domain id carries no
-`domain/` prefix.
-<!-- change:system-bootstrap-and-on-demand-general -->
 : A snippet's id, derived from its path and never authored:
 `system/<taxonomy>/<rest>` under `docs/system/`, `<x>/<taxonomy>/<rest>`
 under `docs/domain/<x>/` (including `general/<taxonomy>/<rest>` under
@@ -67,7 +49,6 @@ under `docs/domain/<x>/` (including `general/<taxonomy>/<rest>` under
 `docs/project/`, where `<slug>` is the `project` the repository declares in its
 `instrukt.yaml`. An id is a name, not a copy of its path: a domain id carries no
 `domain/` prefix.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 **Taxonomy**
 : The snippet's type, from its taxonomy directory: principle, concept, policy,
@@ -79,22 +60,6 @@ unit: one owner per computer, its own schema, its own index, optionally its own
 workflow (`docs/domain/<x>/workflow/`). It is named after what it is about,
 never after a category it belongs to. Domains carry no tags; they are found
 through their description.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-`general` is a position with the same model; it is addressed like a domain
-wherever a domain name is accepted.
-
-**Reserved name**
-: `general` and `project`. No domain may carry either; a folder
-`docs/domain/general/` or `docs/domain/project/` is refused, naming the rule.
-
-**Position index**
-: A position's `index.yaml`: which of its snippets are rendered in full
-(`expanded`), which as one listing line (`listed`), an optional `compression`
-scope from publication's vocabulary (`project/instrukt/spec/domain/publication`),
-a domain's one-line `description`, and in `general`'s alone, which snippets go
-to one agent CLI only (`agents`)
-(`project/instrukt/spec/feature/docs/position-index`).
-<!-- change:system-bootstrap-and-on-demand-general -->
 `system` is a position with the same model; it is addressed like a domain
 wherever a domain name is accepted. `general` is an on-demand domain under
 `docs/domain/general/` that other domains may also reference.
@@ -110,7 +75,6 @@ scope from publication's vocabulary (`project/instrukt/spec/domain/publication`)
 a domain's one-line `description`, and in `system`'s alone, which snippets go
 to one agent CLI only (`agents`)
 (`project/instrukt/spec/feature/docs/position-index`).
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 Not to be confused with the generated global index.
 
 **Listing line**
@@ -287,18 +251,11 @@ index or schema file, and never a finding of validation.
   - Every reference to a snippet is its id; a required read is an id or a
     bare domain name, listed under `## Required reads`, which is the first H2
     when present.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-  - Its Required reads and See Also run upward only: a `general` snippet
-    names only `general`, a domain snippet only its own domain and `general`,
-    a project snippet its own project, `general` and any domain
-    (`general/policy/referencing-doc-snippets`).
-<!-- change:system-bootstrap-and-on-demand-general -->
   - Its Required reads and See Also run upward only: a `system` snippet
     names only `system`, a `general` snippet only `general` and `system`,
     any other domain snippet only its own domain, `general` and `system`,
     and a project snippet its own project, `system` and any domain
     (`general/policy/referencing-doc-snippets`).
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   - A companion shares its parent's identity and never appears in a listing.
   - `delivered_by` is the only pending frontmatter field; pending material for
     a live snippet lives only in companions and planned blocks.
@@ -312,15 +269,6 @@ index or schema file, and never a finding of validation.
 
 - **Root:** the `index.yaml` at a position's root.
 - **Contains:** `expanded` and `listed` id lists; optional `compression`
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-  scope; a domain's `description`; `general`'s `agents` map.
-- **Invariants:**
-  - Only the keys allowed at its position appear.
-  - `compression`, when present, is a value from publication's published
-    compression-scope vocabulary (`project/instrukt/spec/domain/publication`).
-  - Every id it names is a delivered snippet of its own position, `general`'s
-    index included.
-<!-- change:system-bootstrap-and-on-demand-general -->
   scope; a domain's `description`; `system`'s `agents` map.
 - **Invariants:**
   - Only the keys allowed at its position appear.
@@ -328,7 +276,6 @@ index or schema file, and never a finding of validation.
     compression-scope vocabulary (`project/instrukt/spec/domain/publication`).
   - Every id it names is a delivered snippet of its own position, `system`'s
     index included.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   - No `listed` id is already in the closure of `expanded`.
   - No `listed` id names a procedure declaring `activation_trigger` or `subscriptions`.
   - One per position; never nested.
@@ -443,11 +390,7 @@ This context emits no events.
 
 - **`general/spec/snippet-authoring-schema`** — the snippet schema this context enforces.
 - **`general/procedure/doc-snippet-authoring`** — how authors use the pending carriers this context reads.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- **`general/policy/context-retrieval`** — how agents are directed to retrieve documentation.
-<!-- change:system-bootstrap-and-on-demand-general -->
 - **`system/policy/context-retrieval`** — how agents are directed to retrieve documentation.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 - `project/instrukt/design/architecture/overview` — the module boundaries and shared publication, retrieval and integration flows.
 

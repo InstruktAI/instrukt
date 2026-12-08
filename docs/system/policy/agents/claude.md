@@ -18,15 +18,9 @@ visibility: 'public'
 - Secondhand knowledge from summaries, peers or workers is the signal to read
   the source.
 - The feeling that the answer is obvious is the signal to ground.
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- The first edit of a session is the boundary at which you load the domain it
-  writes into (`general/policy/context-retrieval`), whatever the session was
-  before it.
-<!-- change:system-bootstrap-and-on-demand-general -->
 - The first edit of a session is the boundary at which you load the domain it
   writes into (`system/policy/context-retrieval`), whatever the session was
   before it.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 ### Own the call
 
@@ -135,13 +129,8 @@ visibility: 'public'
 
 ## Scope
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-Every Claude session that loads its user-scope instruction file, where
-`docs/general/index.yaml` places this snippet under `agents`.
-<!-- change:system-bootstrap-and-on-demand-general -->
 Every Claude session that loads its user-scope instruction file, where
 `docs/system/index.yaml` places this snippet under `agents`.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 ## Enforcement
 

@@ -22,18 +22,12 @@ visibility: 'public'
   names how to print the shape of that output; read the shape before writing
   the script.
 <!-- /planned:command-output-schemas -->
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- **Read a domain's rendering once, at entry.** When a task enters a knowledge
-  domain, run `instrukt docs get --domain <domain>` and read its output in
-  full, unless that domain's contracts are already loaded this session. A task
-<!-- change:system-bootstrap-and-on-demand-general -->
 - **Read a domain's rendering once, at entry.** When a task enters a knowledge
   domain, run `instrukt docs get --domain <domain>` and read its output in
   full, unless that domain's contracts are already loaded this session. When
   entering any domain other than `general`, also load `general` (`instrukt docs
   get --domain general` together with `instrukt docs get --domain <domain>`) so
   shared operating doctrine is active alongside domain contracts. A task
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   enters `sdlc` when it writes or changes code or tests, and then also reads
   the core and testing policies of each language whose code it touches
   (`sdlc/policy/<language>/core` and `sdlc/policy/<language>/testing` where

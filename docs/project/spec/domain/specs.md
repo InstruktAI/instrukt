@@ -47,11 +47,7 @@ the structural graph, or the decision of who may author a use case.
 :  A feature spec's snippet identity, derived from its position and its path
    within that position: `project/<slug>/<path>` for a spec under
    `docs/project/`, with the project's declared slug; `<domain>/<path>` under
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-   `docs/domain/<domain>/`; `general/<path>` under `docs/general/`. `<path>` is
-<!-- change:system-bootstrap-and-on-demand-general -->
    `docs/domain/<domain>/`; `system/<path>` under `docs/system/`. `<path>` is
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    the file's path below its position without `.md`, such as
    `spec/feature/blueprint/use-case-trace`. The pre-release form
    `local/projects/<slug>/…` names no spec.

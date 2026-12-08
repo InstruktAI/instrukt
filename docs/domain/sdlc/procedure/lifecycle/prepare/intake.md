@@ -12,9 +12,7 @@ parameters:
 
 ## Required reads
 
-<!-- planned:system-bootstrap-and-on-demand-general -->
 - general
-<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [sdlc/concept/intake-frameworks](../../../concept/intake-frameworks.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)

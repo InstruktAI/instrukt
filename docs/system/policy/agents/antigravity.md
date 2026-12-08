@@ -47,13 +47,8 @@ visibility: 'public'
 
 ## Scope
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-Every Antigravity session that loads its user-scope instruction file, where
-`docs/general/index.yaml` places this snippet under `agents`.
-<!-- change:system-bootstrap-and-on-demand-general -->
 Every Antigravity session that loads its user-scope instruction file, where
 `docs/system/index.yaml` places this snippet under `agents`.
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 ## Enforcement
 

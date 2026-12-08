@@ -230,11 +230,7 @@ Presence and automatic native succession rules still apply.
   written, as far as they have arrived; a later one waits until the session's
   current turn has finished.
 - The input is platform-framed with the company conversation envelopes owned by
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-  `instrukt-company` (`general/policy/message-identity-headers`): a conversation
-<!-- change:system-bootstrap-and-on-demand-general -->
   `instrukt-company` (`system/policy/message-identity-headers`): a conversation
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
   accompanying earlier messages as data, each
   with its speaker, canonical email address when the provider supplies one, and

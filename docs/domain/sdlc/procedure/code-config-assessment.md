@@ -9,9 +9,9 @@ role: config-assessor
 
 ## Required reads
 
+- general
 - [sdlc/design/project-toolchain](../design/project-toolchain.md)
 - [sdlc/policy/language-policy-ownership](../policy/language-policy-ownership.md)
-- [general/policy/human-contract](../../general/policy/human-contract.md)
 - [sdlc/policy/linting-requirements](../policy/linting-requirements.md)
 - [general/policy/commits](../../general/policy/commits.md)
 

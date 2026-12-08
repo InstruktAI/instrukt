@@ -32,19 +32,6 @@ work: the authoring agent renews stale or missing units in its change under
 
 ### Which sources have a unit
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-Each documentation position's `index.yaml` (`docs/general/index.yaml`, each
-`docs/domain/<x>/index.yaml`, and `docs/project/index.yaml`) selects that
-position's compression scope through its optional `compression` setting
-(`project/instrukt/spec/feature/docs/position-index`). This spec owns the
-published compression-scope vocabulary: four strictly ordered, monotonic levels
-defaulting to `baseline` when omitted:
-
-| Scope | In-scope sources of that position |
-| --- | --- |
-| `off` | None. |
-| `baseline` | Each `expanded` id (and, in `docs/general/index.yaml`, each `agents` id) with its transitive required reads within that position. |
-<!-- change:system-bootstrap-and-on-demand-general -->
 Each documentation position's `index.yaml` (`docs/system/index.yaml`, each
 `docs/domain/<x>/index.yaml`, and `docs/project/index.yaml`) selects that
 position's compression scope through its optional `compression` setting
@@ -56,7 +43,6 @@ defaulting to `baseline` when omitted:
 | --- | --- |
 | `off` | None. |
 | `baseline` | Each `expanded` id (and, in `docs/system/index.yaml`, each `agents` id) with its transitive required reads within that position. |
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 | `listed` | Everything in `baseline`, plus every delivered id named in that position's `listed` list. |
 | `everything` | Every delivered snippet of that position. |
 
@@ -176,15 +162,6 @@ measures rendered global
 agent files against each runtime's declared vendor instruction-file size cap
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
-<!-- planned-change:system-bootstrap-and-on-demand-general -->
-- **Scope.** Checks every runtime with a declared size cap when the repository
-  holds `docs/general/`. A repository without `docs/general/` renders no capped
-  global entrypoint and exits zero.
-- **Offline checkout rendering.** Reads the repository checkout alone—no home,
-  publication, live runtime, or network—and writes nothing. Renders each capped
-  runtime's global file from the repository's `docs/general/` and every
-  `docs/domain/<x>/` position in the checkout, with runtime-specific framing,
-<!-- change:system-bootstrap-and-on-demand-general -->
 - **Scope.** Checks every runtime with a declared size cap when the repository
   holds `docs/system/`. A repository without `docs/system/` renders no capped
   global entrypoint and exits zero.
@@ -192,7 +169,6 @@ agent files against each runtime's declared vendor instruction-file size cap
   publication, live runtime, or network—and writes nothing. Renders each capped
   runtime's global file from the repository's `docs/system/` and every
   `docs/domain/<x>/` position in the checkout, with runtime-specific framing,
-<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   the notation legend when holding units, and a deterministic canonical
   uncompressed-copy pointer line when holding units.
 - **Configured values and structural findings.** Resolves `@config` directives

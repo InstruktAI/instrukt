@@ -11,9 +11,7 @@ interruptible: false
 
 ## Required reads
 
-<!-- planned:system-bootstrap-and-on-demand-general -->
 - general
-<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/procedure/event-handling/overview](../../general/procedure/event-handling/overview.md)
 - [sdlc/policy/todo-creation-discipline](../policy/todo-creation-discipline.md)
 
