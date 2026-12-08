@@ -143,21 +143,40 @@ mod tests {
     }
 
     #[test]
-    fn sweep_due_honors_service_start_missing_record_and_cadence() {
+    fn sweep_due_on_service_start() {
         let last = ts("2030-01-10T12:00:00Z");
-        let cadence = Duration::from_secs(30 * 60);
-        assert!(sweep_due(Some(last), last, cadence, true));
-        assert!(sweep_due(None, last, cadence, false));
+        assert!(sweep_due(
+            Some(last),
+            last,
+            Duration::from_secs(30 * 60),
+            true
+        ));
+    }
+
+    #[test]
+    fn sweep_due_when_no_prior_sweep_recorded() {
+        let now = ts("2030-01-10T12:00:00Z");
+        assert!(sweep_due(None, now, Duration::from_secs(30 * 60), false));
+    }
+
+    #[test]
+    fn sweep_not_due_before_cadence_elapses() {
+        let last = ts("2030-01-10T12:00:00Z");
         assert!(!sweep_due(
             Some(last),
             ts("2030-01-10T12:29:59Z"),
-            cadence,
+            Duration::from_secs(30 * 60),
             false
         ));
+    }
+
+    #[test]
+    fn sweep_due_at_cadence_boundary() {
+        let last = ts("2030-01-10T12:00:00Z");
         assert!(sweep_due(
             Some(last),
             ts("2030-01-10T12:30:00Z"),
-            cadence,
+            Duration::from_secs(30 * 60),
             false
         ));
     }
