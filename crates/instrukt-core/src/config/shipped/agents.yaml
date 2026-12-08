@@ -17,7 +17,7 @@ roles:
   diagnosis-driver: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
   task-preparer: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
   task-runner: {github_app: author, class: agent, can: [read, worker, record, orchestrate], order: [antigravity, claude, codex], tier: strong}
-  integrator: {github_app: project, class: standing, can: [read, record, orchestrate, integrate], order: [claude, antigravity, codex], tier: strong}
+  integrator: {github_app: project, class: standing, can: [read, record, orchestrate, integrate, report], order: [claude, antigravity, codex], tier: strong}
   sdlc-coordinator: {github_app: project, class: standing, can: [read, record, orchestrate, report], order: [antigravity, claude], tier: strong}
   bug-hunter: {github_app: project, class: standing, can: [read, record], order: [claude, antigravity, codex], tier: strong}
   upstream-watcher: {github_app: project, class: standing, can: [read, record], order: [claude, antigravity, codex], tier: strong}
