@@ -35,11 +35,20 @@ costs: a source declaration and a procedure.
 - The map lists the known divergences. A change inside one keeps its current
   shape and adds no state to it. Report a divergence that is not listed to
   whoever dispatched you.
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 - Local authoritative operational state lives in `state/instrukt.db` (plus
   optional `state/history.db` for searchable history indexing). Never introduce
   a new per-feature or per-concern SQLite database, and never build a local
   pre-effect outbox for third-party SDK, CLI, or broker writes
   (`sdlc/policy/state-storage`).
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+- Local SQLite storage is capped at three databases: `state/instrukt.db` for
+  authoritative operational state, optional `state/history.db` for searchable
+  history indexing, and `state/activity.db` for evaluation evidence. Never
+  introduce a new per-feature or per-concern SQLite database, and never build
+  a local pre-effect outbox for third-party SDK, CLI, or broker writes
+  (`sdlc/policy/state-storage`).
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 - NATS JetStream is the single messaging spine for reactive runner features:
   external connectors are thin protocol adapters translating external traffic
   to and from internal NATS events, never feature-local queues or retry loops.
@@ -55,3 +64,6 @@ costs: a source declaration and a procedure.
 
 - `project/instrukt/adr/0003-two-store-sqlite-ceiling`
 - `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`
+<!-- planned:domain-event-ledger-and-behavioral-evals -->
+- `project/instrukt/adr/0007-separate-activity-store-for-evaluation-evidence`
+<!-- /planned:domain-event-ledger-and-behavioral-evals -->
