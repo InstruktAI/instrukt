@@ -296,9 +296,11 @@ fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_as
                     .to_owned(),
             },
             instrukt_core::docs::SourceFile {
-                path: "docs/general/procedure/technical-coordinator.md".to_owned(),
-                text: include_str!("../../../../docs/general/procedure/technical-coordinator.md")
-                    .to_owned(),
+                path: "docs/domain/general/procedure/technical-coordinator.md".to_owned(),
+                text: include_str!(
+                    "../../../../docs/domain/general/procedure/technical-coordinator.md"
+                )
+                .to_owned(),
             },
         ],
     );

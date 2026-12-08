@@ -88,5 +88,5 @@ Then the PRD gate admits the build-start stamp
 
 ## See Also
 
-- [general/policy/human-contract](../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../../domain/general/policy/human-contract.md)
 - [project/instrukt/spec/domain/workflow](../../domain/workflow.md)

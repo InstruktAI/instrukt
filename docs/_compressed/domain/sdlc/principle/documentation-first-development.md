@@ -1,5 +1,5 @@
 ---
-source_sha256: 3531967cee42ab5fb94f375eed88341f477763971e5cd0fe22e7223e34f1a8fa
+source_sha256: b1696510d9ebf81a9bb91e81d45fc1d1b67de75cc190bf224f97380e58b1321a
 model: gpt-6.2-sol
 ---
 - MUST todo author pending docs and implementation in single `<slug>/work` worktree; `--target <slug>` reads pending contract before delivery; integrator folds pending markers into current contract on `main`, clears `binding_reservations` once attached tests present, preserves unrelated current/pending contracts.

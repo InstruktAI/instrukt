@@ -10,7 +10,8 @@ parameters:
 
 ## Required reads
 
-- [general/principle/continuity](../../../../../general/principle/continuity.md)
+- general
+- [general/principle/continuity](../../../../general/principle/continuity.md)
 - [sdlc/spec/todo-kind-task](../../../spec/todo-kind-task.md)
 
 ## Goal

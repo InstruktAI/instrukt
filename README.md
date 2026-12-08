@@ -16,7 +16,7 @@ npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
 Or tell any coding agent **"install instrukt"**. It runs those two commands, then the cockpit skill ([`skills/instrukt/SKILL.md`](skills/instrukt/SKILL.md)) inspects your machine and asks only what it cannot discover itself.
 
 - The installer verifies `SHA256SUMS` and writes only the `instrukt` binary, to `$INSTRUKT_INSTALL_DIR`, `$XDG_BIN_HOME` or `~/.local/bin`. A `stable` or pinned (`--version <tag>`) install ends by printing the pinned skill command for the release it installed; an `edge` install prints `instrukt -h` only.
-- Releases come on two channels: `stable` (SemVer releases, the default) and `edge`, a rolling build of the latest green `main` commit (one every check has passed on, macOS included), refreshed about once a night:
+- Releases come on two channels: `stable` (SemVer releases, the default) and `edge`, a rolling build refreshed on each green `main` head commit once Linux and macOS checks pass:
 
   ```sh
   curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
@@ -121,7 +121,7 @@ Around that sits a tight validation toolchain: `instrukt docs validate` checks e
 
 Progressive disclosure keeps task-specific docs out of startup context, and **compressed units** keep the always-on baseline compact without dropping rules.
 
-Each documentation position (`docs/general/index.yaml`, `docs/domain/<name>/index.yaml`, `docs/project/index.yaml`) chooses a `compression:` scope: `off`, `baseline` (the default, covering `expanded` snippets — plus `agents` entries in `docs/general/index.yaml` — and their transitive required reads), `listed`, or `everything`. Each in-scope source gets a dense plain-ASCII counterpart committed under `docs/_compressed/` at the same relative path, carrying every behavioral rule and its brief rationale beneath a single shared notation legend line.
+Each documentation position (`docs/system/index.yaml`, `docs/domain/<name>/index.yaml`, `docs/project/index.yaml`) chooses a `compression:` scope: `off`, `baseline` (the default, covering `expanded` snippets — plus `agents` entries in `docs/system/index.yaml` — and their transitive required reads), `listed`, or `everything`. Each in-scope source gets a dense plain-ASCII counterpart committed under `docs/_compressed/` at the same relative path, carrying every behavioral rule and its brief rationale beneath a single shared notation legend line.
 
 - **Digest-bound currency and fail-closed gates.** Every unit declares the `source_sha256` of the prose it was written from. `instrukt repo commit`, `instrukt sync`, and `instrukt docs render` fail closed whenever an in-scope unit is stale, missing, orphaned, or structurally invalid — preserving the last valid published files untouched.
 - **Full prose stays one command away.** Agents and humans can read any snippet's full prose anytime with `instrukt docs get <id>`, and every sync also writes a full-prose reference copy to `~/.instrukt/rendered/<runtime>.uncompressed.md` (which no runtime loads automatically).
@@ -134,7 +134,7 @@ $ instrukt docs budget   # measure capped global entrypoints against declared ru
 
 ### Doctrine is a repository you adopt
 
-Docs live in three places: `docs/project/` holds one repository's own specs and designs; `docs/general/` holds principles that apply everywhere; and `docs/domain/<name>/` holds a reusable body of domain knowledge. instrukt ships no built-in doctrine of its own — you adopt a domain by cloning the repository that publishes it:
+Docs live in three places: `docs/project/` holds one repository's own specs and designs; `docs/system/` holds the minimal always-on bootstrap policies that load in every session; and `docs/domain/<name>/` holds reusable on-demand domains (including `general` and `sdlc`). instrukt ships no built-in doctrine of its own — you adopt a domain by cloning the repository that publishes it:
 
 ```console
 $ git clone https://github.com/InstruktAI/erpnext-ops && cd erpnext-ops
@@ -144,13 +144,13 @@ $ instrukt sync    # publishes its committed docs/domain/erpnext/ to ~/.instrukt
 
 From that moment every project and every company on your machine can retrieve `erpnext/…`. The domain appears in each agent's instruction file as one line plus its triggered procedures, and `git pull` on `main` republishes updates automatically. Each domain has one owner per machine: a second repository claiming `erpnext` is refused, and the error names the current owner.
 
-This repository publishes our own doctrine: `general` (working principles for agents) and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/InstruktAI/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
+This repository publishes our own doctrine: `system` (minimal always-on bootstrap policies), `general` (on-demand operating principles for agents), and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/InstruktAI/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
 
 ---
 
 ## 2. One doctrine across every agent, plus history and blast radius
 
-When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
+When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/system/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
 
 ### Codex entrypoint budget and setup
 

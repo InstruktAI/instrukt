@@ -30,17 +30,17 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
 const CARE: &str = "- acme/principle/care";
 const RULES: &str = "- acme/policy/rules";
 const TERMS: &str = "- acme/concept/terms";
-const GENERAL: &str = "- general";
+const SYSTEM: &str = "- system";
 
-/// Project `platform`, committed and published: it owns `general`, whose
+/// Project `platform`, committed and published: it owns `system`, whose
 /// index expands one spec that `acme`'s procedures read by domain name.
-fn publish_general(env: &TestEnv) {
+fn publish_system(env: &TestEnv) {
     let platform = project(
         env,
         "platform",
         &[
             (
-                "docs/general/spec/ground.md",
+                "docs/system/spec/ground.md",
                 snippet(
                     "spec",
                     "Ground",
@@ -51,18 +51,18 @@ fn publish_general(env: &TestEnv) {
                 ),
             ),
             (
-                "docs/general/index.yaml",
-                "compression: off\nexpanded: [general/spec/ground]\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: off\nexpanded: [system/spec/ground]\n".to_owned(),
             ),
         ],
     );
     sync(env, &platform);
 }
 
-/// Project `demo` with `files` committed, on a computer where `general` is
+/// Project `demo` with `files` committed, on a computer where `system` is
 /// published.
 fn demo_project(env: &TestEnv, files: &[(&str, String)]) -> Repo {
-    publish_general(env);
+    publish_system(env);
     project(env, "demo", files)
 }
 
@@ -105,7 +105,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Work",
                 "How the work is done.",
                 "activation_trigger: When work arrives.\n",
-                &[RULES, GENERAL],
+                &[RULES, SYSTEM],
                 "Work.\n",
             ),
         ),
@@ -116,7 +116,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Start",
                 "Starts a session.",
                 "role: starter\n",
-                &[RULES, TERMS, GENERAL],
+                &[RULES, TERMS, SYSTEM],
                 "Start.\n",
             ),
         ),
@@ -360,7 +360,7 @@ fn published_closures(env: &TestEnv) -> Repo {
                 &[
                     RULES,
                     TERMS,
-                    GENERAL,
+                    SYSTEM,
                     "- beta",
                     "- acme/spec/coming",
                     "- elsewhere/spec/absent",
@@ -475,13 +475,13 @@ fn an_agent_reads_a_domain_with_what_it_shows_in_full_and_what_it_lists() {
         serde_json::json!({}),
     );
     let demo = published_demo(&env);
-    // Global instructions are rendered by the owner of general doctrine.
+    // Global instructions are rendered by the owner of system doctrine.
     env.run(&env.path("platform"), ["sync"]).success();
     let global = std::fs::read_to_string(env.home().join(".codex/AGENTS.md")).unwrap();
     insta::assert_snapshot!("domain-global-instructions", global);
 
     // `acme` expands `work`, which requires `rules` (requiring `care`) and
-    // domain `general`; it lists `terms` and has the triggered `greet`.
+    // domain `system`; it lists `terms` and has the triggered `greet`.
     let read = env
         .run(demo.path(), ["docs", "get", "--domain", "acme"])
         .success();
@@ -905,7 +905,7 @@ fn an_agent_reads_supported_snippets_after_the_curated_collection_is_retired() {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14
 #[test]
-fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads_stay_prose() {
+fn closure_renders_compressed_units_and_omits_ambient_system_while_direct_reads_stay_prose() {
     let mut env = TestEnv::new();
     machine(&env);
 
@@ -928,13 +928,13 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
         "Core",
         "Ambient baseline policy.",
         "",
-        &["- general/principle/ground"],
+        &["- system/principle/ground"],
         "Follow core.\n",
     );
     let extra = snippet(
         "policy",
         "Extra",
-        "Non-ambient listed general policy.",
+        "Non-ambient listed system policy.",
         "",
         &[],
         "Apply extra when needed.\n",
@@ -942,30 +942,47 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
     let audit = snippet(
         "procedure",
         "Audit",
-        "Audit general doctrine.",
+        "Audit system doctrine.",
         "",
-        &["- general/policy/core"],
+        &["- system/policy/core"],
         "Run the audit.\n",
+    );
+    let doctrine = snippet(
+        "policy",
+        "Doctrine",
+        "On-demand general doctrine.",
+        "",
+        &[],
+        "Follow general doctrine.\n",
     );
     let platform = project(
         &env,
         "platform",
         &[
             (
-                "docs/general/index.yaml",
-                "compression: baseline\nexpanded:\n  - general/policy/core\nlisted:\n  - general/policy/extra\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: baseline\nexpanded:\n  - system/policy/core\nlisted:\n  - system/policy/extra\n".to_owned(),
             ),
-            ("docs/general/principle/ground.md", ground.clone()),
-            ("docs/general/policy/core.md", core.clone()),
-            ("docs/general/policy/extra.md", extra),
-            ("docs/general/procedure/audit.md", audit),
+            ("docs/system/principle/ground.md", ground.clone()),
+            ("docs/system/policy/core.md", core.clone()),
+            ("docs/system/policy/extra.md", extra),
+            ("docs/system/procedure/audit.md", audit),
             (
-                "docs/_compressed/general/principle/ground.md",
+                "docs/_compressed/system/principle/ground.md",
                 unit_for(&ground, "- MUST stand on ground\n"),
             ),
             (
-                "docs/_compressed/general/policy/core.md",
+                "docs/_compressed/system/policy/core.md",
                 unit_for(&core, "- MUST follow core\n"),
+            ),
+            (
+                "docs/domain/general/index.yaml",
+                "description: Shared operating doctrine.\ncompression: baseline\nexpanded:\n  - general/policy/doctrine\n".to_owned(),
+            ),
+            ("docs/domain/general/policy/doctrine.md", doctrine.clone()),
+            (
+                "docs/_compressed/domain/general/policy/doctrine.md",
+                unit_for(&doctrine, "- MUST follow general doctrine\n"),
             ),
         ],
     );
@@ -993,8 +1010,9 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
         "Run domain work.",
         "",
         &[
+            "- system",
+            "- system/policy/extra",
             "- general",
-            "- general/policy/extra",
             "- acme/policy/rules",
             "- project/demo/policy/local",
         ],
@@ -1038,10 +1056,10 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
             ["docs", "get", "--closure", "project/demo/procedure/run"],
         )
         .success();
-    let general_closure = env
+    let system_closure = env
         .run(
             demo.path(),
-            ["docs", "get", "--closure", "general/procedure/audit"],
+            ["docs", "get", "--closure", "system/procedure/audit"],
         )
         .success();
     let direct_read = env
@@ -1067,9 +1085,9 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
     insta::assert_snapshot!(
         "compressed-closure-and-ambient-omission",
         format!(
-            "PROJECT_CLOSURE\n{}\nGENERAL_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
+            "PROJECT_CLOSURE\n{}\nSYSTEM_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
             stdout(&env, &project_closure),
-            stdout(&env, &general_closure),
+            stdout(&env, &system_closure),
             stdout(&env, &direct_read),
             stdout(&env, &degraded_closure),
         )

@@ -117,7 +117,7 @@ identifier!(
 );
 
 identifier!(
-    /// A published knowledge domain (`sdlc`, …), or `general`, which is
+    /// A published knowledge domain (`general`, `sdlc`, …), or `system`, which is
     /// addressed like one.
     DomainName,
     "domain",
@@ -126,7 +126,7 @@ identifier!(
 );
 
 identifier!(
-    /// A snippet's derived identity, e.g. `general/policy/x`,
+    /// A snippet's derived identity, e.g. `system/policy/x`, `general/policy/x`,
     /// `sdlc/policy/testing` or
     /// `project/<slug>/spec/feature/<context>/<concept>` — always one of the
     /// qualified forms of `general/spec/snippet-authoring-schema`, never a
@@ -317,7 +317,7 @@ impl SnippetId {
         self.0.starts_with("project/")
     }
 
-    /// The domain a published snippet's id opens with (`general`, `sdlc`,
+    /// The domain a published snippet's id opens with (`system`, `general`, `sdlc`,
     /// …); `None` for a project snippet.
     pub fn domain(&self) -> Option<DomainName> {
         if self.is_project() {
@@ -492,6 +492,7 @@ mod tests {
 
     #[test]
     fn domains_refuse_reserved_names() {
+        assert!(DomainName::parse("system").is_ok());
         assert!(DomainName::parse("general").is_ok());
         assert!(DomainName::parse("snippets").is_ok());
         for bad in ["project", "Sdlc"] {

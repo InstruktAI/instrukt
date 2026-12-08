@@ -62,7 +62,7 @@ pub enum Refusal {
     /// The project claims an id or a position another project owns.
     Claim(Claim),
     /// The committed tree holds a domain folder with a reserved name, by
-    /// its repository directory (`docs/domain/general/`).
+    /// its repository directory (`docs/domain/system/`).
     ReservedDomain(Vec<String>),
     /// The committed compressed units have stale, missing, orphaned, or
     /// structurally invalid entries
@@ -87,7 +87,7 @@ impl fmt::Display for Refusal {
                 let verb = if named.len() == 1 { "is" } else { "are" };
                 write!(
                     f,
-                    "{} {verb} named after a reserved name: `general` and `project` are reserved, so no domain may take them",
+                    "{} {verb} named after a reserved name: `system` and `project` are reserved, so no domain may take them",
                     named.join(" and ")
                 )
             }
@@ -492,10 +492,10 @@ fn publish(
         values: &values,
         units: UnitRendering::Compressed,
     };
-    let holds_general = held
+    let holds_system = held
         .iter()
-        .any(|d| Position::of_domain(d) == Position::General);
-    let cached_globals = if holds_general {
+        .any(|d| Position::of_domain(d) == Position::System);
+    let cached_globals = if holds_system {
         match _gates::check_global_budgets(home, &renderer)? {
             Ok(cached) => cached,
             Err(refusal) => return Ok(refused(refusal)),
@@ -509,7 +509,7 @@ fn publish(
         settings,
         links,
         findings,
-    } = if !home.is_development() && holds_general {
+    } = if !home.is_development() && holds_system {
         let answer = wiring
             .configured_runtimes
             .as_ref()
@@ -905,7 +905,7 @@ fn write(
     }
     _project_docs::publish_project_docs(home, project, prepared, &staging, tx)?;
 
-    // Outside the home, from the owner of `docs/general/`: the global agent
+    // Outside the home, from the owner of `docs/system/`: the global agent
     // files with their settings keys, written whole and never removed;
     // nothing records them. A sync writes no file of the repository: its
     // `AGENTS.md` files change only in a commit.
@@ -992,7 +992,7 @@ fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, PublicationError> {
 mod tests {
     use super::*;
 
-    const RENDERING: &str = "# General\n\nBe kind.\n";
+    const RENDERING: &str = "# System\n\nBe kind.\n";
 
     #[test]
     fn cursors_frontmatter_comes_first_and_the_generated_line_right_after_it() {

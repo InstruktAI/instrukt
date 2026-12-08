@@ -63,8 +63,14 @@ runner owns dispatch, and the configured runtime owns conversations.
 **Task schedule**
 : A task’s one-off `at` or recurring `cron` schedule and `catch_up` policy.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 **Dispatch hold**
 : An attributed pause on automatic pickup, carrying its cause.
+<!-- change:hold-records-who-it-waits-on -->
+**Dispatch hold**
+: An attributed pause on automatic pickup, carrying its cause and whether it waits on a
+person.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 **Reflection**
 : The one-way showing of a todo on GitHub — its issue, labels, board card,
@@ -204,6 +210,12 @@ repositories).
 - **Credential:** a readiness of its own for a company repository, apart
   from automatic review's, verified by requesting exactly its permissions
   (`project/instrukt/spec/feature/work/github-apps`, Company repositories).
+
+- **Answers:** the head lookup and the opening each answer their result, that
+  GitHub cannot be asked — the outside gate judged the call temporarily
+  unavailable, or held it inside a wait — or GitHub's refusal with its
+  redacted finding, so a temporary unavailability is never reported as a
+  refusal.
 
 When to open one, under which role's identity, and whether a closed pull
 request rules a head out, are the runner's decisions.

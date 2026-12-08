@@ -8,8 +8,9 @@ role: company-agent
 
 ## Required reads
 
-- [general/policy/message-identity-headers](../../../general/policy/message-identity-headers.md)
-- [general/procedure/mcp-server-tools](../../../general/procedure/mcp-server-tools.md)
+- general
+- [system/policy/message-identity-headers](../../../system/policy/message-identity-headers.md)
+- [general/procedure/mcp-server-tools](../../general/procedure/mcp-server-tools.md)
 
 ## Goal
 
@@ -77,7 +78,7 @@ questions name, to report a defect of instrukt itself
 
 1. **Act on the message that addresses you.** A turn's input is a
    conversation-context envelope followed by a member envelope
-   (`general/policy/message-identity-headers`). Both envelopes identify each
+   (`system/policy/message-identity-headers`). Both envelopes identify each
    speaker by canonical email address (`email=<email>`) when supplied by the
    channel provider; use canonical email addresses whenever referencing or
    addressing people across company knowledge, MCP tools, and outreach. The

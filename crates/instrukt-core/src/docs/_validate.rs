@@ -23,7 +23,7 @@ use super::_identity::{
     published_origin, published_source,
 };
 use super::_markers::Problem;
-use super::_position::{GENERAL, INDEX_FILE, Position, PositionIndex, is_reserved_domain_folder};
+use super::_position::{INDEX_FILE, Position, PositionIndex, SYSTEM, is_reserved_domain_folder};
 use super::_refs::{RefTarget, SeeAlsoForm};
 use super::_schema::{self, EffectiveSchema, Schemas};
 use super::_text;
@@ -617,7 +617,7 @@ fn reference_link_finding(
     })
 }
 
-/// A bare-domain required read names `general` or a domain of the
+/// A bare-domain required read names `system` or a domain of the
 /// repository or published on the computer, and that domain has an
 /// `index.yaml`, whose `expanded` set it stands for.
 fn check_domain_read(
@@ -627,7 +627,7 @@ fn check_domain_read(
     domain: &DomainName,
     out: &mut Vec<Finding>,
 ) {
-    let known = domain.as_str() == GENERAL
+    let known = domain.as_str() == SYSTEM
         || super::_index_check::holds(env.repo_root, domain)
         || corpus.published_domains().contains(domain)
         || corpus
@@ -959,8 +959,8 @@ fn index_ids(position: &Position, text: &str) -> Vec<SnippetId> {
         .chain(index.listed())
         .cloned()
         .collect();
-    if let PositionIndex::General(general) = &index {
-        ids.extend(general.agents.values().flatten().cloned());
+    if let PositionIndex::System(system) = &index {
+        ids.extend(system.agents.values().flatten().cloned());
     }
     ids
 }
@@ -1595,7 +1595,7 @@ fn states_by_id(states: &[ProcedureState]) -> BTreeMap<&SnippetId, Vec<&Procedur
 }
 
 /// The `workflow/` directories of the repository's published positions
-/// (`docs/general/workflow/`, `docs/domain/<x>/workflow/`), as the domain
+/// (`docs/system/workflow/`, `docs/domain/<x>/workflow/`), as the domain
 /// name they are addressed by and repository-relative path. Symbolic links
 /// are not followed.
 fn workflow_dirs(repo_root: &Path) -> Result<Vec<(String, PathBuf)>, DocsError> {
@@ -1603,10 +1603,10 @@ fn workflow_dirs(repo_root: &Path) -> Result<Vec<(String, PathBuf)>, DocsError> 
     let real_dir =
         |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir());
     let mut out = Vec::new();
-    if real_dir(&docs.join(GENERAL)) && real_dir(&docs.join(GENERAL).join("workflow")) {
+    if real_dir(&docs.join(SYSTEM)) && real_dir(&docs.join(SYSTEM).join("workflow")) {
         out.push((
-            GENERAL.to_owned(),
-            PathBuf::from(format!("docs/{GENERAL}/workflow")),
+            SYSTEM.to_owned(),
+            PathBuf::from(format!("docs/{SYSTEM}/workflow")),
         ));
     }
     let domains = docs.join("domain");

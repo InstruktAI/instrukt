@@ -243,7 +243,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
         let record = records.iter().find(|record| &record.project == owner);
         let index = home.domain_dir(domain).join("index.yaml");
         let mut errors = Vec::new();
-        let description = if domain.as_str() == "general" {
+        let description = if domain.as_str() == crate::docs::SYSTEM {
             None
         } else {
             match std::fs::read(&index) {
@@ -363,7 +363,7 @@ fn positions(
     owners: &BTreeMap<crate::ids::DomainName, crate::ids::ProjectSlug>,
     project: Option<&crate::ids::ProjectSlug>,
 ) -> Result<Vec<Value>, super::PublicationError> {
-    let mut candidates = vec![("general".to_owned(), root.join("docs/general"))];
+    let mut candidates = vec![(crate::docs::SYSTEM.to_owned(), root.join("docs/system"))];
     let domains = root.join("docs/domain");
     match std::fs::read_dir(&domains) {
         Ok(entries) => {

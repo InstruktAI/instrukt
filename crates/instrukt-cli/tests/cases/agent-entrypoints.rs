@@ -201,41 +201,41 @@ fn engineering(env: &TestEnv) -> Repo {
     repo
 }
 
-/// The owner of `docs/general/`: its index selects a general snippet (with
-/// its closure) and another general snippet in full, lists one, maps an
+/// The owner of `docs/system/`: its index selects a system snippet (with
+/// its closure) and another system snippet in full, lists one, maps an
 /// agent policy to `agents`, and it has a triggered procedure.
-fn general_owner(env: &TestEnv, agents: &str) -> Repo {
+fn system_owner(env: &TestEnv, agents: &str) -> Repo {
     let repo = env.git_repo("platform");
     repo.write("instrukt.yaml", &layer("platform"))
         .write(
-            "docs/general/index.yaml",
+            "docs/system/index.yaml",
             &format!(
-                "compression: off\nexpanded:\n  - general/policy/care\n  - general/policy/kind\n\
-                 listed:\n  - general/policy/style\n{agents}"
+                "compression: off\nexpanded:\n  - system/policy/care\n  - system/policy/kind\n\
+                 listed:\n  - system/policy/style\n{agents}"
             ),
         )
         .write(
-            "docs/general/policy/care.md",
-            &snippet("policy", "Care", "", &["general/principle/attention"]),
+            "docs/system/policy/care.md",
+            &snippet("policy", "Care", "", &["system/principle/attention"]),
         )
         .write(
-            "docs/general/principle/attention.md",
+            "docs/system/principle/attention.md",
             &snippet("principle", "Attention", "", &[]),
         )
         .write(
-            "docs/general/policy/kind.md",
+            "docs/system/policy/kind.md",
             &snippet("policy", "Kind", "", &[]),
         )
         .write(
-            "docs/general/policy/style.md",
+            "docs/system/policy/style.md",
             &snippet("policy", "Style", "", &[]),
         )
         .write(
-            "docs/general/policy/agents/claude.md",
+            "docs/system/policy/agents/claude.md",
             &snippet("policy", "Claude", "", &[]),
         )
         .write(
-            "docs/general/procedure/onboard.md",
+            "docs/system/procedure/onboard.md",
             &snippet(
                 "procedure",
                 "Onboard",
@@ -243,11 +243,11 @@ fn general_owner(env: &TestEnv, agents: &str) -> Repo {
                 &[],
             ),
         );
-    repo.commit("general");
+    repo.commit("system");
     repo
 }
 
-const CLAUDE_AGENTS: &str = "agents:\n  claude:\n    - general/policy/agents/claude\n  claudeAgent:\n    - general/policy/agents/claude\n";
+const CLAUDE_AGENTS: &str = "agents:\n  claude:\n    - system/policy/agents/claude\n  claudeAgent:\n    - system/policy/agents/claude\n";
 
 /// T3 reporting one enabled `claudeAgent` instance, reading `~/.claude`.
 fn claude_configured(env: &TestEnv) {
@@ -276,7 +276,7 @@ fn a_policy_mapped_to_one_runtime_reaches_only_that_runtime() {
         serde_json::json!({}),
     );
     env.run(engineering(&env).path(), ["sync"]).success();
-    let platform = general_owner(&env, CLAUDE_AGENTS);
+    let platform = system_owner(&env, CLAUDE_AGENTS);
 
     env.run(platform.path(), ["sync"]).success();
 
@@ -287,8 +287,8 @@ fn a_policy_mapped_to_one_runtime_reaches_only_that_runtime() {
     // Valid unfamiliar names remain valid even without a configured instance.
     platform
         .write(
-            "docs/general/index.yaml",
-            "compression: off\nexpanded: [general/policy/care]\nagents:\n  cursor: [general/policy/agents/claude]\n  claudeAgent: [general/policy/agents/claude]\n",
+            "docs/system/index.yaml",
+            "compression: off\nexpanded: [system/policy/care]\nagents:\n  cursor: [system/policy/agents/claude]\n  claudeAgent: [system/policy/agents/claude]\n",
         )
         .commit("accept an open provider name");
     env.run(platform.path(), ["sync"]).success();
@@ -298,8 +298,8 @@ fn a_policy_mapped_to_one_runtime_reaches_only_that_runtime() {
     let claude = std::fs::read(home.join(".claude/CLAUDE.md")).unwrap();
     platform
         .write(
-            "docs/general/index.yaml",
-            "compression: off\nexpanded:\n  - general/policy/care\nagents:\n  1invalid:\n    - general/policy/agents/claude\n",
+            "docs/system/index.yaml",
+            "compression: off\nexpanded:\n  - system/policy/care\nagents:\n  1invalid:\n    - system/policy/agents/claude\n",
         )
         .commit("reject a malformed provider name");
     let refused = env.run(platform.path(), ["sync"]).failure();
@@ -317,7 +317,7 @@ fn a_domain_without_an_index_is_published_but_absent_from_the_global_files() {
     let env = TestEnv::new();
     claude_configured(&env);
     env.run(engineering(&env).path(), ["sync"]).success();
-    let platform = general_owner(&env, "");
+    let platform = system_owner(&env, "");
     platform
         .write(
             "docs/domain/ops/policy/oncall.md",
@@ -430,10 +430,10 @@ fn every_configured_agent_runtime_starts_with_the_doctrine_in_its_home() {
     )
     .commit("add sdlc subscription");
     env.run(eng.path(), ["sync"]).success();
-    let platform = general_owner(&env, "");
+    let platform = system_owner(&env, "");
     platform
         .write(
-            "docs/general/procedure/triage.md",
+            "docs/system/procedure/triage.md",
             &snippet(
                 "procedure",
                 "Triage",
@@ -441,7 +441,7 @@ fn every_configured_agent_runtime_starts_with_the_doctrine_in_its_home() {
                 &[],
             ),
         )
-        .commit("add general subscription");
+        .commit("add system subscription");
     let sync = |step: &str| {
         let synced = env.run(platform.path(), ["sync"]).success();
         format!(
@@ -626,20 +626,20 @@ fn every_configured_agent_runtime_starts_with_the_doctrine_in_its_home() {
     let held = global_bytes(&globals);
     platform
         .write(
-            "docs/general/policy/later.md",
+            "docs/system/policy/later.md",
             &snippet("policy", "Later", "", &[]),
         )
         .write(
-            "docs/general/index.yaml",
-            "compression: off\nexpanded:\n  - general/policy/care\n  - general/policy/kind\n  - general/policy/later\n\
-             listed:\n  - general/policy/style\n",
+            "docs/system/index.yaml",
+            "compression: off\nexpanded:\n  - system/policy/care\n  - system/policy/kind\n  - system/policy/later\n\
+             listed:\n  - system/policy/style\n",
         )
         .commit("later");
     env.stop_readiness_server();
     let outage = sync("outage");
     assert!(
         env.instrukt_home()
-            .join("docs/general/policy/later.md")
+            .join("docs/system/policy/later.md")
             .is_file()
     );
     assert_eq!(global_bytes(&globals), held);
@@ -759,20 +759,20 @@ fn env_doctrine(env: &TestEnv, rule: &str) {
 #[test]
 fn an_agent_that_checks_out_the_project_starts_with_what_it_selected() {
     let env = hooked_machine();
-    // Another repository publishes `general` with a distinctive sentence.
+    // Another repository publishes `system` with a distinctive sentence.
     let platform = env.git_repo("platform");
     platform
         .write("instrukt.yaml", &layer("platform"))
         .write(
-            "docs/general/policy/care.md",
+            "docs/system/policy/care.md",
             &snippet("policy", "Care", "", &[])
                 .replace("Care: Rules.", "Only the platform says this sentence."),
         )
         .write(
-            "docs/general/index.yaml",
-            "compression: off\nexpanded:\n  - general/policy/care\n",
+            "docs/system/index.yaml",
+            "compression: off\nexpanded:\n  - system/policy/care\n",
         );
-    platform.commit("general");
+    platform.commit("system");
     env.run(platform.path(), ["sync"]).success();
 
     // The project selects its purpose and a snippet that requires that
@@ -793,7 +793,7 @@ fn an_agent_that_checks_out_the_project_starts_with_what_it_selected() {
     )
     .write(
         "docs/project/policy/house.md",
-        &snippet("policy", "House", "", &["general/policy/care"]),
+        &snippet("policy", "House", "", &["system/policy/care"]),
     )
     .write(
         "docs/project/policy/style.md",
@@ -994,15 +994,15 @@ fn a_developer_reads_in_full_what_their_agents_were_given() {
     platform
         .write("instrukt.yaml", &layer("platform"))
         .write(
-            "docs/general/index.yaml",
-            "expanded:\n  - general/policy/care\n",
+            "docs/system/index.yaml",
+            "expanded:\n  - system/policy/care\n",
         )
-        .write("docs/general/policy/care.md", &care)
+        .write("docs/system/policy/care.md", &care)
         .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &format!("---\nsource_sha256: {digest}\nmodel: test-model\n---\n- MUST take care -- it lasts\n"),
         );
-    platform.commit("general");
+    platform.commit("system");
 
     env.run(platform.path(), ["sync"]).success();
 

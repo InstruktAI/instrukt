@@ -5,7 +5,7 @@ description: Docs repositories — adoption, publication and ownership of doctri
 
 ## What it is
 
-An adopted docs repository supplies doctrine through its general and domain
+An adopted docs repository supplies doctrine through its `system` and domain
 positions. Anyone may fork it, change it or bring a repository of their own;
 instrukt publishes the adopted source and enforces its format, without
 depending on its wording. The release-supplied company base follows
@@ -16,8 +16,9 @@ depending on its wording. The release-supplied company base follows
 ### A docs repository
 
 - A docs repository is an adopted project whose committed main holds
-  ordinary documentation positions: `docs/general/`, one or more
-  `docs/domain/<x>/`, or both. Publication's source admission decides which
+  ordinary documentation positions: `docs/system/`, one or more
+  `docs/domain/<x>/` (including `docs/domain/general/` when present), or both.
+  Publication's source admission decides which
   positions enter ordinary publication
   (`project/instrukt/spec/domain/publication`, Company-only source admission).
   No setting declares those ordinary positions. A domain that defines a
@@ -26,7 +27,7 @@ depending on its wording. The release-supplied company base follows
 - A domain is a body of knowledge one publisher is the authority on,
   published as one unit — its own schema, its own index, optionally its own
   workflow — named after what it is about, never after a category it belongs
-  to. `general` and `project` are reserved and never a domain's name. Agents
+  to. `system` and `project` are reserved and never a domain's name. Agents
   find a domain by its `description` and its procedures' activation
   triggers; there are no tags.
 - A computer obtains a docs repository by cloning it and adopting it. Its
@@ -34,19 +35,19 @@ depending on its wording. The release-supplied company base follows
   any project's. The company-base release source follows
   `project/instrukt/spec/feature/publication/company-plugin`; it imports no
   other doctrine into the release.
-- Each domain, and `docs/general/`, has one owner on a computer. A second
+- Each domain, and `docs/system/`, has one owner on a computer. A second
   repository claiming either is refused and the refusal names the current
   owner (`project/instrukt/spec/feature/publication/project-publication`).
   Ownership is recorded internally under `~/.instrukt/state/`; no repository
   authors it.
-- The repository that owns `docs/general/` renders the global agent files
+- The repository that owns `docs/system/` renders the global agent files
   (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
 ### What a project takes from a docs repository
 
 | Need | Comes from |
 | --- | --- |
-| Always-on doctrine in every agent's global file | the `docs/general/` owner's `index.yaml` selection |
+| Always-on bootstrap in every agent's global file | the `docs/system/` owner's `index.yaml` selection |
 | A domain's core set in its own docs | a required read naming the domain by its bare name, meaning that domain's `expanded` set, or a required read naming a snippet id (`project/instrukt/spec/domain/docs`) |
 | Its workflow, when `todos` is on | the published domain named by `workflow.domain` (default `sdlc`) |
 | The roles its workflow dispatches | that domain's `workflow/workflow.yaml` `roles:`; subscribed procedure roles are independent |
@@ -55,7 +56,7 @@ depending on its wording. The release-supplied company base follows
 
 A project's `docs/project/` is authored beside its code and published from
 committed main to `~/.instrukt/docs/project/<slug>/…`. It may reference doctrine
-but never claims that doctrine's general or domain namespace.
+but never claims that doctrine's `system` or domain namespace.
 
 ### The boundary
 
@@ -130,8 +131,8 @@ And that a docs repository publishing it must be adopted
 ## Known caveats
 
 - Until our docs repository is split out of instrukt's repository, instrukt's
-  repository is that docs repository and carries `docs/general/` and
-  `docs/domain/sdlc/` itself.
+  repository is that docs repository and carries `docs/system/`,
+  `docs/domain/general/` and `docs/domain/sdlc/` itself.
 
 ## See Also
 
