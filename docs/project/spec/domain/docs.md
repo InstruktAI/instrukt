@@ -376,8 +376,7 @@ across `expanded`, `listed`, and `activation_trigger` selection (leaving
 computer-target selection in `index.yaml` valid for `AGENTS.md`). Any
 `internal` or `public` snippet whose `Required reads` reach a `local` snippet
 fails visibility closure (`reference-visibility-invalid`), and any `See Also`
-or inline reference to an excluded `local` snippet fails standalone reference
-admission.
+entry naming an excluded `local` snippet fails standalone reference admission.
 
 ### Caller-scoped retrieval access
 
