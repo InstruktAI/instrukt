@@ -37,10 +37,11 @@ in-process wait table carries no cross-call value) and use their client
 directly with ordinary error handling. HTTP status semantics are one adapter of
 the gate.
 
-The gate also counts. Every call to an outside service, a one-shot command's
-included, is counted where it leaves (Counting calls,
-`sdlc/policy/outside-call-cost`). Counting holds no wait, so a one-shot
-command uses the count and not the waits.
+The crate also counts. Every request to an outside service, a one-shot
+command's included, is counted by the host's call meter where the request
+leaves its client, whether or not the request goes through the gate
+(Counting calls, `sdlc/policy/outside-call-cost`). Counting holds no wait, so
+a one-shot command uses the meter and not the waits.
 <!-- /planned-change:github-events-replace-minute-polling -->
 
 The term is always "the outside gate". "Gate" alone refers to an entry or
@@ -146,10 +147,29 @@ taken as the farthest representable one.
 <!-- planned:github-events-replace-minute-polling -->
 ### Counting calls
 
-Every call a part or a one-shot command makes to an outside service is
-counted once its answer, or its failure after sending, is in, whether or not
-it went through an attempt or a call of the gate. A count is kept per hour of
-the host's clock for:
+Every request a part or a one-shot command sends to an outside service is
+counted once its answer, or its failure after sending, is in. An outside
+service is one the project does not run; its own NATS cluster and the local
+runtime are not outside services. The unit is the request on the wire, not
+the gate's attempt or call. An attempt that sends several requests, such as
+an App credential issuance, counts each of them, and a request sent outside
+any attempt counts the same.
+
+The host makes one call meter per process and hands it to its parts, as it
+makes the gate; nothing is a global. Each part attaches the meter at the
+hook its established client offers for every request
+(`sdlc/policy/substrate-anchoring`):
+
+- the clients `http` builds (`build_client`, `shared_no_redirect_client`) and
+  every caller of them count in the adapter that sends the request;
+- an `octocrab` client counts in a Tower layer it is built with
+  (`OctocrabBuilder::with_layer`);
+- an AWS SDK client counts in an interceptor registered on its configuration
+  (the SDK's `Intercept`, read after each attempt);
+- a long-lived connection (a WebSocket or a protocol stream) counts the
+  requests that open or renew it, not the messages it carries.
+
+A count is kept per hour of the host's clock for:
 
 - **what the call spent**: the service and the scope whose allowance it
   spends, as the call's key names them, and the resource the service says the

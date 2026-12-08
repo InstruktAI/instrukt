@@ -888,6 +888,7 @@ This context emits no events.
   the configured agent runtimes and their homes the global agent files are
   written for, through an interface core declares and the CLI wires
   (`project/instrukt/spec/domain/runtime`).
+<!-- planned-change:github-events-replace-minute-polling -->
 - **runner** — Customer / Supplier, both ways. Publication supplies project
   checkout paths beside published commits in its existing state
   (`project/instrukt/spec/domain/runner`); runner supplies both the local-only,
@@ -900,6 +901,22 @@ This context emits no events.
   the CLI wires (`project/instrukt/spec/feature/publication/instrukt-status`).
   `instrukt status`'s `instrukt` section reports core's canonical compiled
   `BUILD_VERSION` (`project/instrukt/design/architecture/overview`).
+<!-- change:github-events-replace-minute-polling -->
+- **runner** — Customer / Supplier, both ways. Publication supplies project
+  checkout paths beside published commits in its existing state
+  (`project/instrukt/spec/domain/runner`); runner supplies both the local-only,
+  lock-free home backup standing query (`HomeBackupStanding`), the
+  local-only, lock-free self-update standing query (`SelfUpdateStanding`) and
+  the local-only, lock-free outside-call count standing query
+  (`project/instrukt/spec/domain/runner`, Outside call count) rendered verbatim
+  in `instrukt status`'s additive `backup`, `self_update` and `outside_calls`
+  sections (reporting unreadable-state `(path, reason)` errors in each
+  section's `errors` list and exiting non-zero without failing sibling sections
+  or adding status-side judgment), each through an interface core declares and
+  the CLI wires (`project/instrukt/spec/feature/publication/instrukt-status`).
+  `instrukt status`'s `instrukt` section reports core's canonical compiled
+  `BUILD_VERSION` (`project/instrukt/design/architecture/overview`).
+<!-- /planned-change:github-events-replace-minute-polling -->
 - **Workflow** — Customer / Supplier. Publication supplies definitions, roles,
   actions and templates from `docs/domain/<x>/workflow/` to
   `~/.instrukt/docs/<x>/workflow/`. The engine selects the domain with

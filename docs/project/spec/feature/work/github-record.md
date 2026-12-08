@@ -60,6 +60,23 @@ such todo's at the sweep
 and `needs-sign-off` label changes and comments addressing the todo's
 orchestrator reach the todo whether or not it is claimed. Between those
 moments a round reads nothing of them.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no GitHub call between sweeps.
+- **Per change naming an item:** one conditional read per page of each of
+  its surfaces: the issue, its label events and comments, and, where a
+  reflected pull request exists, its conversation comments, native reviews
+  and inline comments. Each read is charged only where the surface changed.
+  Where native reviews were read, add one GraphQL query of their update
+  moments per 100 reviews. GraphQL offers no conditional read, so every such
+  query is charged.
+- **At a sweep:** the same reads for every live item in this computer's
+  record.
+- **Growth:** both grow linearly with the number of live items and their
+  pages.
+- **Fallback:** a declared sweep of every *s* minutes costs those reads
+  60/*s* times an hour.
 <!-- /planned-change:github-events-replace-minute-polling -->
 
 Conditional observation targets each observable GitHub surface directly so edits
