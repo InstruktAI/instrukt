@@ -24,9 +24,12 @@ thread, where the runtime shows that input is needed.
 | A company conversation turn exhausts bounded failed-turn retries or finishes idle without an explicit reply | An anomaly eligible for runner notification (deduplicated per unresolved message and surfaced on `instrukt events status`, `project/instrukt/spec/feature/company/conversations`). |
 | An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 | A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+| A standing procedure agent (`sdlc-coordinator`, `integrator`, `installation-inspector`, or another bound standing procedure session) parks waiting on a human-only operator decision or action — explicitly via `instrukt events alert --episode <key> --summary <text>` or observed in runtime `needs-input` | `runner.operator_attention_needed` on the local event spine, delivered once per distinct waiting episode through the retained `operator-alert` NATS consumer to the configured `runner.notify` route with session reference, concise summary, and deep link when available. |
 
-Notification is for anomalies only. It does not duplicate ordinary questions
-from a waiting thread or supply a separate approval channel.
+Notification is for unattended anomalies and explicit or runtime-blocked
+standing-agent human waits (`runner.operator_attention_needed`). It does not
+duplicate ordinary interactive conversation turns or supply a separate approval
+channel — the operator acts in the referenced session thread.
 
 ### Configuration ownership
 
@@ -36,10 +39,29 @@ nothing is copied into logs, status output or the notification. The command
 receives the session reference and a deep link when the runtime adapter supplies
 one.
 
-`runner.notify` is a command in global configuration; `runner.notify: off`
-disables notification. It controls whether and how the runner reports anomalies.
-When unset, the runner defaults to the notification the runtime adapter declares
-supported, including mobile notification where that capability is available.
+`runner.notify` is a global-only setting accepting `'off'` (disabled), a shell
+command string, or a company-connector destination mapping
+(`{company, connector, target}`) that reuses an existing company home's
+declared connector credentials and target resolution (`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/domain/company`). When unset, the runner defaults to the
+notification the runtime adapter declares supported, including mobile
+notification where that capability is available. Both command and connector
+forms report `notification_configured: true` in `instrukt events status`.
+
+When `runner.notify` targets a company connector, delivery executes directly
+through the company context's connector boundary (`CompanyPorts::send_operator_alert`),
+resolving `target` (`<email>`, `#<channel>`, or raw conversation id) under that
+company's existing connector credentials (`secrets.env`). Direct-message targets
+post through `Connector::direct_message` (direct-message privacy and
+company-conversation context exclusion are governed by
+`project/instrukt/spec/feature/company/slack-connector`); channel targets
+post through `Connector::answer`. For session-referenced alerts, the runner
+resolves an optional deep link via `RuntimeAdapter::thread_link` on a best-effort
+basis. Shell-command delivery keeps its reference-and-deep-link operand contract
+and never passes free-text summaries into a shell. Connector delivery sends a
+concise bounded message carrying only the reference, standing role and home and
+sanitized one-line summary (for standing-agent alerts), and optional deep link —
+never secrets or raw untrusted payloads (`sdlc/policy/security-awareness`).
 
 The adapter's optional `notify` capability
 (`project/instrukt/spec/feature/runtime/adapter`) declares support; the runner
@@ -118,6 +140,39 @@ and the repair or manual upgrade door, and lists the active condition in
   Then the developer receives a reference to the session holding the failure
   But when a stopped execution has no notification command
   Then events status lists it as stopped with notification unconfigured until the work advances
+```
+
+### UC-AN2: Receive runner anomaly alerts through an existing company connector
+
+```gherkin
+  Given an operator configures anomaly notification to target a company home's existing connector
+  And that company home already holds its connector configuration and credentials
+  When an unattended runner anomaly occurs
+  Then the operator receives a concise alert through that company connector naming the reference and any available session link
+  And no secrets or raw untrusted payloads appear in the alert
+  And status reports that operator notifications are configured
+```
+
+### UC-AN3: Receive one alert when a standing agent signals a human-only wait
+
+```gherkin
+  Given an operator has configured operator notifications on a runner-enabled machine
+  When a standing agent acting for the operator signals a human-only wait for a waiting episode with a concise summary
+  Then the operator receives one concise alert carrying the session reference, summary, and any available session link
+  And repeating the signal for the same waiting episode sends no duplicate alert
+  But when an agent outside a standing session or an unassigned caller attempts to signal a standing wait
+  Then the attempt is refused and no alert is sent
+```
+
+### UC-AN4: Receive one alert when a standing session pauses waiting for input
+
+```gherkin
+  Given an operator has configured operator notifications on a runner-enabled machine
+  When a standing session enters a waiting-for-input state during a run that has not already alerted the operator
+  Then the operator receives one concise alert carrying the session reference and any available session link
+  And subsequent checks while that wait persists send no duplicate alert
+  But when that run has already alerted the operator for the wait
+  Then no duplicate alert is sent
 ```
 
 ## Known caveats

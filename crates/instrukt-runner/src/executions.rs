@@ -601,21 +601,48 @@ impl<'a> Executions<'a> {
                         execution.recovery_sent = true;
                         execution.anomaly_raised = true;
                         tracing::warn!(event="execution_incomplete", todo=%execution.todo, session=%execution.session);
-                        anomaly::notify(config, env, &execution.session.to_string(), None);
+                        let deep_link = sessions.adapter().ok().and_then(|adapter| {
+                            anomaly::best_effort_thread_link(adapter.as_ref(), &execution.session)
+                        });
+                        anomaly::notify(
+                            self.state.home(),
+                            config,
+                            env,
+                            cx.company,
+                            &execution.session.to_string(),
+                            deep_link.as_deref(),
+                            cx.now,
+                        );
                     }
                     Err(err @ SessionsError::Gone(_)) => {
                         tracing::warn!(event = "execution_recovery_undeliverable", todo = %execution.todo, session = %execution.session, error = %err);
                         gone_on_send = true;
                         execution.recovery_sent = true;
                         execution.anomaly_raised = true;
-                        anomaly::notify(config, env, &execution.session.to_string(), None);
+                        anomaly::notify(
+                            self.state.home(),
+                            config,
+                            env,
+                            cx.company,
+                            &execution.session.to_string(),
+                            None,
+                            cx.now,
+                        );
                     }
                     Err(err) => {
                         if look.observed == Observation::State(SessionState::Gone) {
                             execution.recovery_sent = true;
                             execution.anomaly_raised = true;
                             tracing::warn!(event = "execution_recovery_undeliverable", todo = %execution.todo, session = %execution.session, error = %err);
-                            anomaly::notify(config, env, &execution.session.to_string(), None);
+                            anomaly::notify(
+                                self.state.home(),
+                                config,
+                                env,
+                                cx.company,
+                                &execution.session.to_string(),
+                                None,
+                                cx.now,
+                            );
                         } else {
                             tracing::warn!(event = "execution_recovery_pending", todo = %execution.todo, session = %execution.session, error = %err);
                         }
@@ -625,7 +652,25 @@ impl<'a> Executions<'a> {
                     execution.recovery_sent = true;
                     execution.anomaly_raised = true;
                     tracing::warn!(event = "execution_incomplete", todo = %execution.todo, session = %execution.session);
-                    anomaly::notify(config, env, &execution.session.to_string(), None);
+                    let deep_link = (look.observed != Observation::State(SessionState::Gone))
+                        .then(|| {
+                            sessions.adapter().ok().and_then(|adapter| {
+                                anomaly::best_effort_thread_link(
+                                    adapter.as_ref(),
+                                    &execution.session,
+                                )
+                            })
+                        })
+                        .flatten();
+                    anomaly::notify(
+                        self.state.home(),
+                        config,
+                        env,
+                        cx.company,
+                        &execution.session.to_string(),
+                        deep_link.as_deref(),
+                        cx.now,
+                    );
                 }
             }
             if execution.anomaly_raised && !reported {

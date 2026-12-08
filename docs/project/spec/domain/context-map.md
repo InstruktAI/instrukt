@@ -278,6 +278,15 @@ home's candidate).
 | configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares and the offline non-secret capability projection of its committed `company.yaml`, each with its findings |
 | publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
 
+Operator alerting through a configured company connector and standing-agent
+human waits (`project/instrukt/spec/feature/runner/anomaly-notification`) add
+these crossings:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| company → runner | Customer / Supplier | Operator alert delivery through `CompanyPorts::send_operator_alert` (reusing the target company home's declared connector credentials, `TargetSpec` resolution, and `direct_message` / `answer` posting), wired by the CLI without reversing the `instrukt-company → instrukt-runner` dependency |
+| runtime → runner | Customer / Supplier | Best-effort optional `RuntimeAdapter::thread_link` returning a clickable runtime deep link for a session reference when the runtime supplies one |
+
 Thread retention adds these crossings; its contract is
 `project/instrukt/spec/feature/runner/thread-retention`.
 

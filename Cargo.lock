@@ -2272,6 +2272,7 @@ dependencies = [
  "futures-util",
  "http",
  "hyper-rustls",
+ "insta",
  "instrukt-connector",
  "instrukt-outside",
  "jiff 0.2.39",

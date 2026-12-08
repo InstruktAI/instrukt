@@ -324,16 +324,14 @@ impl ConversationHandler {
         }
     }
 
-    pub(super) fn finish_terminal_settlement(
+    fn record_terminal_settlement(
         &self,
-        admitted: &Admitted,
         k: &TurnKey<'_>,
         incoming: &Incoming,
-        reference: &str,
         cause: &str,
         post_err: Option<ConversationError>,
-    ) -> String {
-        let now = self.now();
+        now: jiff::Timestamp,
+    ) -> (String, bool) {
         let recorded = match post_err {
             Some(err) => {
                 tracing::warn!(target: LOG_TARGET, event = "conversation_error_reply_failed", company = %k.company, connector = k.connector, conversation = k.conversation, message = k.message, error = %err);
@@ -352,12 +350,54 @@ impl ConversationHandler {
         )
         .unwrap_or(false);
         self.clear_ephemeral(k);
-        if settled
+        let claimed = settled
             && self
                 .ephemeral
-                .claim_anomaly(k.company, k.connector, k.conversation, k.message)
-        {
-            instrukt_runner::anomaly::notify(admitted.global(), &self.env, reference, None);
+                .claim_anomaly(k.company, k.connector, k.conversation, k.message);
+        (recorded, claimed)
+    }
+
+    fn prepare_anomaly_notification(
+        &self,
+        admitted: &Admitted,
+        reference: &str,
+        now: jiff::Timestamp,
+    ) -> PendingAnomalyNotification {
+        let config = admitted.global().clone();
+        let session_lookup = notify_configured(&config)
+            .then(|| instrukt_core::ids::SessionRef::parse(reference).ok())
+            .flatten()
+            .and_then(|session| {
+                self.adapter(admitted)
+                    .ok()
+                    .map(|adapter| (adapter, session))
+            });
+        PendingAnomalyNotification {
+            home: self.home.clone(),
+            config,
+            env: self.env.clone(),
+            alert_ports: self.alert_ports.clone(),
+            session_lookup,
+            reference: reference.to_owned(),
+            now,
+        }
+    }
+
+    pub(super) fn finish_terminal_settlement(
+        &self,
+        admitted: &Admitted,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        reference: &str,
+        cause: &str,
+        post_err: Option<ConversationError>,
+    ) -> String {
+        let now = self.now();
+        let (recorded, claimed) =
+            self.record_terminal_settlement(k, incoming, cause, post_err, now);
+        if claimed {
+            self.prepare_anomaly_notification(admitted, reference, now)
+                .deliver();
         }
         recorded
     }
@@ -388,6 +428,62 @@ impl ConversationHandler {
             }
             Err(error) => Some(ConversationError::from(error)),
         };
-        self.finish_terminal_settlement(&admitted, k, incoming, &reference, cause, post_err)
+        let now = self.now();
+        let (recorded, claimed) =
+            self.record_terminal_settlement(k, incoming, cause, post_err, now);
+        if claimed {
+            let pending = self.prepare_anomaly_notification(&admitted, &reference, now);
+            if let Err(error) = tokio::task::spawn_blocking(move || pending.deliver()).await {
+                // Terminal settlement is already committed in SQLite; log a panicked
+                // or cancelled blocking notification task rather than discarding it.
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    event = "conversation_anomaly_notify_task_failed",
+                    company = %k.company,
+                    connector = k.connector,
+                    conversation = k.conversation,
+                    message = k.message,
+                    error = %error,
+                );
+            }
+        }
+        recorded
     }
+}
+
+struct PendingAnomalyNotification {
+    home: instrukt_core::home::Home,
+    config: instrukt_core::config::Configuration,
+    env: instrukt_core::config::Env,
+    alert_ports: Option<Arc<dyn instrukt_runner::interfaces::CompanyPorts>>,
+    session_lookup: Option<(
+        Arc<dyn instrukt_runner::runtime::RuntimeAdapter>,
+        instrukt_core::ids::SessionRef,
+    )>,
+    reference: String,
+    now: jiff::Timestamp,
+}
+
+impl PendingAnomalyNotification {
+    fn deliver(self) {
+        let deep_link = self.session_lookup.and_then(|(adapter, session)| {
+            instrukt_runner::anomaly::best_effort_thread_link(adapter.as_ref(), &session)
+        });
+        instrukt_runner::anomaly::notify(
+            &self.home,
+            &self.config,
+            &self.env,
+            self.alert_ports.as_deref(),
+            &self.reference,
+            deep_link.as_deref(),
+            self.now,
+        );
+    }
+}
+
+fn notify_configured(config: &instrukt_core::config::Configuration) -> bool {
+    matches!(
+        config.runner_notify(),
+        Ok(instrukt_core::config::Notify::Command(_) | instrukt_core::config::Notify::Connector(_))
+    )
 }

@@ -62,6 +62,8 @@ runner.dependency_failing v1 — A check run on a current dependency-update head
   instrukt events schema runner.dependency_failing
 runner.main_failing v1 — Remote canonical main head completed CI red. (subject: repository_ref, delivery: state)
   instrukt events schema runner.main_failing
+runner.operator_attention_needed v1 — A standing session requires operator attention. (subject: session, delivery: occurrence)
+  instrukt events schema runner.operator_attention_needed
 runner.proposal_approved v1 — An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch. (subject: pull_request, delivery: state)
   instrukt events schema runner.proposal_approved
 runner.review_decision_needed v1 — A held integration candidate has an uncovered commit whose authoring session can decide whether it owes review. (subject: commit, delivery: occurrence)

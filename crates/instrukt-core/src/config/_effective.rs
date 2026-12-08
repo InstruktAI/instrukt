@@ -53,16 +53,7 @@ pub struct WatchedRef {
     pub git_ref: String,
 }
 
-/// How the runner reports anomalies (`runner.notify`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Notify {
-    /// `off`: no notification.
-    Off,
-    /// A configured command template, unexpanded.
-    Command(String),
-    /// Unset: the selected runtime's own notification capability.
-    RuntimeDefault,
-}
+use super::_notify::{Notify, parse_notify};
 
 /// A defaults-only project view with no machine, home or write capability.
 #[derive(Debug, Clone)]
@@ -725,11 +716,7 @@ impl Configuration {
 
     /// `runner.notify`.
     pub fn runner_notify(&self) -> Result<Notify, ConfigError> {
-        Ok(match self.str_at(&["runner", "notify"])? {
-            None => Notify::RuntimeDefault,
-            Some("off") => Notify::Off,
-            Some(command) => Notify::Command(command.to_owned()),
-        })
+        parse_notify(self.at(&["runner", "notify"]))
     }
 
     /// `blueprint.engine`; `None` selects the shipped adapter.
@@ -914,7 +901,7 @@ mod tests {
         .unwrap()
     }
 
-    const GLOBAL: &str = "schema_version: 14\nmodules: {history: false}\n\
+    const GLOBAL: &str = "schema_version: 15\nmodules: {history: false}\n\
         runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\

@@ -164,7 +164,13 @@ fn read_staleness_mark(path: &std::path::Path) -> Result<Option<StalenessMark>, 
 /// Evaluates local backup staleness on every runner wake (under `runner.lock`)
 /// without network calls, sending at most one `backup:stale:<machine-id>`
 /// notification per stale episode and clearing the mark once backup recovers.
-pub fn check_staleness_on_wake(home: &Home, config: &Configuration, env: &Env, now: Timestamp) {
+pub fn check_staleness_on_wake(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
+    now: Timestamp,
+) {
     let mark_path = home.backup_staleness_notified_file();
     match inspect_global_backup(home) {
         Ok(BackupAdmission::Unconfigured) => {
@@ -269,7 +275,7 @@ pub fn check_staleness_on_wake(home: &Home, config: &Configuration, env: &Env, n
     }
 
     let reference = format!("backup:stale:{machine_id}");
-    crate::anomaly::notify(config, env, &reference, None);
+    crate::anomaly::notify(home, config, env, company, &reference, None, now);
 }
 
 #[cfg(test)]
@@ -442,9 +448,9 @@ mod tests {
         .unwrap();
 
         // First stale wake notifies once and writes mark.
-        check_staleness_on_wake(&home, &config, &Env::default(), t_stale);
+        check_staleness_on_wake(&home, &config, &Env::default(), None, t_stale);
         // Second stale wake for the same episode deduplicates.
-        check_staleness_on_wake(&home, &config, &Env::default(), t_recovered);
+        check_staleness_on_wake(&home, &config, &Env::default(), None, t_recovered);
         let lines: Vec<String> = std::fs::read_to_string(&log_file)
             .unwrap()
             .lines()
@@ -467,11 +473,11 @@ mod tests {
             },
         )
         .unwrap();
-        check_staleness_on_wake(&home, &config, &Env::default(), t_recovered);
+        check_staleness_on_wake(&home, &config, &Env::default(), None, t_recovered);
         assert!(!home.backup_staleness_notified_file().exists());
 
         // A later distinct stale episode notifies again.
-        check_staleness_on_wake(&home, &config, &Env::default(), t_stale2);
+        check_staleness_on_wake(&home, &config, &Env::default(), None, t_stale2);
         let lines2: Vec<String> = std::fs::read_to_string(&log_file)
             .unwrap()
             .lines()

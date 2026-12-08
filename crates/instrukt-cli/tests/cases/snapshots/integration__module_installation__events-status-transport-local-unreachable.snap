@@ -23,5 +23,10 @@ expression: transport
     "consumer": "review-delivery",
     "scope": "local",
     "reachable": false
+  },
+  {
+    "consumer": "operator-alert",
+    "scope": "local",
+    "reachable": false
   }
 ]
