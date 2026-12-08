@@ -338,6 +338,7 @@ machine-local platform execution root under `INSTRUKT_HOME`, kept outside
 
 
 
+<!-- planned-change:local-transcription-server -->
 Living workspaces and the external git clone cache live outside
 `state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`):
 
@@ -346,6 +347,18 @@ Living workspaces and the external git clone cache live outside
 | `workspaces/` | Authoritative durable living workspaces owned by the `workspace` context (`project/instrukt/spec/domain/workspace`). Included in `home-backup` archives | Unrecoverable locally once lost unless restored from `home-backup` | Plain filesystem directories with bounded atomic `.meta.yaml` metadata files and leaf-inclusive confinement under the home root; write-isolation unit `state/workspace.lock` (read-only `show` and `list` take no lock and write nothing); per-home scope (`INSTRUKT_HOME`); retention and soft-removal lifecycle owned by `project/instrukt/spec/domain/workspace` |
 | `state/workspace.lock` | Advisory lock file owned by `workspace`, also acquired non-blocking by live-home `instrukt backup restore` | Taken again by the next mutating workspace command | Advisory file lock serializing mutating workspace commands; never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. Scope: per-home |
 | `cache/git/<host>/<owner>/<repo>/` | Derived external git clones governed by `general/procedure/git-repo-ingestion`; source of truth is the upstream repository and fetched revision; plain git owns writes, with no instrukt registry | Re-cloning requires network transfer; irreplaceable notes belong in living workspaces | Standard persistent git working trees, outside backup; no instrukt lock or rows; per-home, retained for reuse until operator removal |
+<!-- change:local-transcription-server -->
+Living workspaces, the external git clone cache and the speech-to-text cache
+live outside `state/instrukt.db` and `state/writer.lock`
+(`sdlc/policy/state-storage`):
+
+| Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
+| --- | --- | --- | --- |
+| `workspaces/` | Authoritative durable living workspaces owned by the `workspace` context (`project/instrukt/spec/domain/workspace`). Included in `home-backup` archives | Unrecoverable locally once lost unless restored from `home-backup` | Plain filesystem directories with bounded atomic `.meta.yaml` metadata files and leaf-inclusive confinement under the home root; write-isolation unit `state/workspace.lock` (read-only `show` and `list` take no lock and write nothing); per-home scope (`INSTRUKT_HOME`); retention and soft-removal lifecycle owned by `project/instrukt/spec/domain/workspace` |
+| `state/workspace.lock` | Advisory lock file owned by `workspace`, also acquired non-blocking by live-home `instrukt backup restore` | Taken again by the next mutating workspace command | Advisory file lock serializing mutating workspace commands; never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. Scope: per-home |
+| `cache/git/<host>/<owner>/<repo>/` | Derived external git clones governed by `general/procedure/git-repo-ingestion`; source of truth is the upstream repository and fetched revision; plain git owns writes, with no instrukt registry | Re-cloning requires network transfer; irreplaceable notes belong in living workspaces | Standard persistent git working trees, outside backup; no instrukt lock or rows; per-home, retained for reuse until operator removal |
+| `cache/transcription/` | Derived, owned by installation (`runner` context): the one speech-to-text model file at the pin installation owns, source of truth the pinned upstream revision; and `work/`, the local speech-to-text server's working directory, holding its transient audio conversions while a request runs (`project/instrukt/spec/feature/runner/module-installation`, Local speech-to-text server) | Re-downloading the model (about 574 MB); nothing for `work/` | Plain files under the home, outside backup; the model file is written once through a staging file renamed into place after its checksum matches, and placing it removes any other model file there, so it holds one copy; `work/` is `0700` and its files are removed by the server after each request. Scope: per-home, machine-local, never transferred: a restored or moved home re-creates it on the next `instrukt install` |
+<!-- /planned-change:local-transcription-server -->
 
 The state directory is resolved to its canonical location once, and every path and
 lock above derives from it, so a home reached through a link keeps one authority;
