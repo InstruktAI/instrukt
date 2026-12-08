@@ -19,7 +19,7 @@ Commands:
   specs      Use-case coverage, reservation and trace
   blueprint  Structural graph queries (blueprint module)
   todo       The work record and workflow (todos module)
-  eval       Evaluation reports from the work record
+  eval       Evaluation reports and read-only queries over recorded evidence
   review     Independent review evidence of exact commits, and moving it between computers
   events     Discover producer-declared event types and their schemas
   ticks      Scheduled tick status

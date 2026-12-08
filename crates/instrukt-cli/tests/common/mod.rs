@@ -853,6 +853,21 @@ struct Stat {
     target: Option<(u64, Option<SystemTime>)>,
 }
 
+/// Whether `path` is one of the governed-activity store files (`state/activity.db*`
+/// or `state/activity.lock`) under `instrukt_home`.
+pub fn is_activity_store_path(instrukt_home: &Path, path: &Path) -> bool {
+    let state = instrukt_home.join("state");
+    [
+        state.join("activity.db"),
+        state.join("activity.db-wal"),
+        state.join("activity.db-shm"),
+        state.join("activity.db-journal"),
+        state.join("activity.lock"),
+    ]
+    .iter()
+    .any(|allowed| allowed == path)
+}
+
 /// A snapshot of files and directory trees of a test's own directory,
 /// compared later to show a command left them as they were. Symlinks are
 /// compared both as links and through their targets; any inspection
@@ -906,17 +921,10 @@ impl Snapshot {
     /// `state/writer.lock`, `log_dir`, `.t3`) remains strictly checked.
     pub fn changed_excluding_activity(&self, instrukt_home: &Path) -> Vec<PathBuf> {
         let state = instrukt_home.join("state");
-        let allowed_files = [
-            state.join("activity.db"),
-            state.join("activity.db-wal"),
-            state.join("activity.db-shm"),
-            state.join("activity.db-journal"),
-            state.join("activity.lock"),
-        ];
         self.changed()
             .into_iter()
             .filter(|path| {
-                if allowed_files.iter().any(|allowed| allowed == path) {
+                if is_activity_store_path(instrukt_home, path) {
                     return false;
                 }
                 if (path == instrukt_home || path == &state) && path.is_dir() {
