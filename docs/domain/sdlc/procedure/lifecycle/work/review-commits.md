@@ -17,7 +17,7 @@ parameters:
 
 ## Required reads
 
-- [general/procedure/event-handling/overview](../../../../../general/procedure/event-handling/overview.md)
+- [general/procedure/event-handling/overview](../../../../general/procedure/event-handling/overview.md)
 - [sdlc/procedure/lifecycle/review](../review.md)
 
 ## Goal

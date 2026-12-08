@@ -31,7 +31,7 @@ codes! {
     /// A file directly under `docs/domain/`, or a domain folder whose name
     /// is not a domain name.
     MissingDomain => "identity-missing-domain",
-    /// A domain folder named `general` or `project`.
+    /// A domain folder named `system` or `project`.
     ReservedDomain => "identity-reserved-domain",
     /// A local snippet in a repository that declares no `project`.
     UndeclaredProject => "identity-undeclared-project",
@@ -142,7 +142,7 @@ codes! {
     /// An `index.yaml` that is not a YAML mapping.
     IndexInvalid => "index-invalid",
     /// A key the position does not allow (`agents` outside
-    /// `docs/general/index.yaml` among them).
+    /// `docs/system/index.yaml` among them).
     IndexKeyNotAllowed => "index-key-not-allowed",
     /// A value of the wrong shape: not a list of ids, or a `description`
     /// that is not one non-empty line.

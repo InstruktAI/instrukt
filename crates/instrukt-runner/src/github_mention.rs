@@ -1,7 +1,7 @@
 //! Dual boundary-token framing, boundary rotation, and fail-closed active-turn
 //! provenance for GitHub mentions delivered via `runtime_inputs`
 //! (`project/instrukt/spec/feature/runner/procedure-event-delivery`,
-//! `general/policy/message-identity-headers`).
+//! `system/policy/message-identity-headers`).
 
 use std::collections::BTreeMap;
 use std::path::Path;

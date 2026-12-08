@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/agent-entrypoints.rs
 expression: "stdout(&env, &refused)"
 ---
-docs/general/index.yaml: index-agent-invalid: agents: 1invalid (provider names require 1–64 ASCII characters: a leading letter, then letters, digits, underscores or hyphens)
+docs/system/index.yaml: index-agent-invalid: agents: 1invalid (provider names require 1–64 ASCII characters: a leading letter, then letters, digits, underscores or hyphens)

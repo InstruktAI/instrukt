@@ -115,17 +115,17 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         let overlay_project = overlay_env.git_repo("project");
         overlay_project.write("instrukt.yaml", "schema_version: 6\nproject: contract\n");
         overlay_project.commit("feat: disposable overlay contract project");
-        // The owner of `docs/general/` the overlay-link check publishes.
+        // The owner of `docs/system/` the overlay-link check publishes.
         crate::fixtures::documented::project(
             &overlay_env,
             "docs-owner",
             &[
                 (
-                    "docs/general/index.yaml",
-                    "compression: off\nexpanded:\n  - general/policy/contract\n".to_owned(),
+                    "docs/system/index.yaml",
+                    "compression: off\nexpanded:\n  - system/policy/contract\n".to_owned(),
                 ),
                 (
-                    "docs/general/policy/contract.md",
+                    "docs/system/policy/contract.md",
                     crate::fixtures::documented::snippet(
                         "policy",
                         "Contract",

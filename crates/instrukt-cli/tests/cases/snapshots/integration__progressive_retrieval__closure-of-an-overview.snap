@@ -4,7 +4,7 @@ expression: "stdout(&env, &overview)"
 ---
 # instrukt docs get --closure: project/demo/design/overview
 # Required reads (included): acme/policy/rules, acme/principle/care, acme/concept/terms, beta, beta/spec/thing
-# Ambient general reads (omitted): general/spec/ground
+# Ambient system reads (omitted): system/spec/ground
 # Required reads left out: acme/spec/coming (is still pending), elsewhere/spec/absent (names no published snippet)
 
 ---
