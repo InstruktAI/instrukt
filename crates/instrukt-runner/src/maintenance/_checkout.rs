@@ -17,7 +17,8 @@ use super::{CheckoutRefusal, CheckoutStalled, UpkeepFact, UpkeepObservation, stu
 /// Builds a `checkout` stuck observation from a `synchronize_main` refusal,
 /// computing read-only clearability facts (`remote_holds_changes`, `clean`,
 /// `unique_commits`) only on refusal. Returns `None` when `error` is not a
-/// structured sync refusal.
+/// structured sync refusal or when local canonical branch metadata is
+/// unreadable.
 pub fn observe_checkout_sync_error(
     project: &ProjectSlug,
     root: &Path,
@@ -27,83 +28,161 @@ pub fn observe_checkout_sync_error(
     let SourceError::Sync { refusal, .. } = error else {
         return None;
     };
-    let branch = git::default_branch(root, CANONICAL_REMOTE).unwrap_or_else(|_| "main".into());
-    let checked_out = current_branch(root);
-    let local_head = git::run(
+    let branch = match git::default_branch(root, CANONICAL_REMOTE) {
+        Ok(branch) => branch,
+        Err(err) => {
+            tracing::warn!(
+                event = "maintenance_checkout_inspection_failed",
+                project = %project,
+                step = "default_branch",
+                error = %err
+            );
+            return None;
+        }
+    };
+    let (checked_out, checked_out_error) = match current_branch(root) {
+        Ok(branch_name) => (branch_name, None),
+        Err(err) => {
+            tracing::warn!(
+                event = "maintenance_checkout_inspection_failed",
+                project = %project,
+                step = "current_branch",
+                error = %err
+            );
+            (None, Some(err))
+        }
+    };
+    let local_head = match git::run(
         root,
         ["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-    )
-    .ok();
+    ) {
+        Ok(sha) => Some(sha),
+        Err(err) => {
+            tracing::warn!(
+                event = "maintenance_checkout_inspection_failed",
+                project = %project,
+                step = "local_head",
+                error = %err
+            );
+            None
+        }
+    };
     let remote_main = observed
         .remote_main
         .as_ref()
         .map(|sha| sha.as_str().to_owned());
 
-    let (refusal_kind, changed_paths, remote_holds_changes, clean, unique_commits, failure) =
-        match refusal {
-            SyncRefusal::LocalChanges => {
-                let entries = porcelain_entries(root);
-                let changed_paths = sorted_changed_paths(&entries);
-                let remote_holds = remote_main
-                    .as_deref()
-                    .filter(|_| !entries.is_empty())
-                    .map(|rm| remote_holds_all_changes(root, rm, &entries));
-                (
-                    CheckoutRefusal::LocalChanges,
-                    changed_paths,
-                    remote_holds,
-                    None,
-                    Vec::new(),
-                    None,
-                )
-            }
-            SyncRefusal::WrongBranch => {
-                let is_clean =
-                    git::run(root, ["status", "--porcelain=v1", "--untracked-files=all"])
-                        .ok()
-                        .map(|out| out.trim().is_empty());
-                (
-                    CheckoutRefusal::WrongBranch,
-                    Vec::new(),
-                    None,
-                    is_clean,
-                    Vec::new(),
-                    None,
-                )
-            }
-            SyncRefusal::Diverged => {
-                let commits = match (remote_main.as_deref(), local_head.as_deref()) {
-                    (Some(rm), Some(lh)) => unique_local_commits(root, rm, lh),
-                    _ => Vec::new(),
-                };
-                (
-                    CheckoutRefusal::Diverged,
-                    Vec::new(),
-                    None,
-                    None,
-                    commits,
-                    None,
-                )
-            }
-            SyncRefusal::FastForwardFailed(detail) => (
-                CheckoutRefusal::FastForwardFailed,
-                Vec::new(),
-                None,
-                None,
-                Vec::new(),
-                Some(redact_error(detail)),
-            ),
-        };
+    let mut changed_paths = Vec::new();
+    let mut remote_holds_changes = None;
+    let mut clean = None;
+    let mut unique_commits = Vec::new();
+    let mut failure = None;
+    let mut inspection_failed = false;
 
-    let stuck_state = checkout_stuck_state(
-        refusal_kind,
-        local_head.as_deref(),
-        checked_out.as_deref(),
-        &changed_paths,
+    let refusal_kind = match refusal {
+        SyncRefusal::LocalChanges => {
+            match porcelain_entries(root) {
+                Ok(entries) => {
+                    changed_paths = sorted_changed_paths(&entries);
+                    remote_holds_changes = remote_main
+                        .as_deref()
+                        .filter(|_| !entries.is_empty())
+                        .map(|rm| remote_holds_all_changes(root, rm, &entries));
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event = "maintenance_checkout_inspection_failed",
+                        project = %project,
+                        step = "porcelain_status",
+                        error = %err
+                    );
+                    failure = Some(redact_error(&format!(
+                        "working-tree status inspection failed: {err}"
+                    )));
+                    inspection_failed = true;
+                }
+            }
+            CheckoutRefusal::LocalChanges
+        }
+        SyncRefusal::WrongBranch => {
+            match git::run(root, ["status", "--porcelain=v1", "--untracked-files=all"]) {
+                Ok(out) => {
+                    clean = Some(out.trim().is_empty());
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event = "maintenance_checkout_inspection_failed",
+                        project = %project,
+                        step = "cleanliness_status",
+                        error = %err
+                    );
+                    failure = Some(redact_error(&format!(
+                        "working-tree cleanliness inspection failed: {err}"
+                    )));
+                    inspection_failed = true;
+                }
+            }
+            if let Some(err) = checked_out_error {
+                inspection_failed = true;
+                if failure.is_none() {
+                    failure = Some(redact_error(&format!(
+                        "checked-out branch inspection failed: {err}"
+                    )));
+                }
+            }
+            CheckoutRefusal::WrongBranch
+        }
+        SyncRefusal::Diverged => {
+            match (remote_main.as_deref(), local_head.as_deref()) {
+                (Some(rm), Some(lh)) => match unique_local_commits(root, rm, lh) {
+                    Ok(commits) => {
+                        unique_commits = commits;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            event = "maintenance_checkout_inspection_failed",
+                            project = %project,
+                            step = "unique_local_commits",
+                            error = %err
+                        );
+                        failure = Some(redact_error(&format!(
+                            "unique local commit inspection failed: {err}"
+                        )));
+                        inspection_failed = true;
+                    }
+                },
+                _ => {
+                    tracing::warn!(
+                        event = "maintenance_checkout_inspection_failed",
+                        project = %project,
+                        step = "unique_local_commits",
+                        error = "missing remote_main or local_head for diverged checkout"
+                    );
+                    failure = Some(
+                        "unique local commit inspection failed: missing local or remote head"
+                            .to_owned(),
+                    );
+                    inspection_failed = true;
+                }
+            }
+            CheckoutRefusal::Diverged
+        }
+        SyncRefusal::FastForwardFailed(detail) => {
+            failure = Some(redact_error(detail));
+            CheckoutRefusal::FastForwardFailed
+        }
+    };
+
+    let stuck_state = compute_stuck_state(&StuckStateInput {
+        refusal: refusal_kind,
+        local_head: local_head.as_deref(),
+        checked_out: checked_out.as_deref(),
+        changed_paths: &changed_paths,
         remote_holds_changes,
         clean,
-        &unique_commits,
-    );
+        unique_commits: &unique_commits,
+        inspection_failed,
+    });
 
     Some(UpkeepObservation::stuck(
         stuck_state.clone(),
@@ -125,30 +204,64 @@ pub fn observe_checkout_sync_error(
 }
 
 /// Builds a `checkout` stuck observation when observing remote main failed
-/// with a non-transient defect.
+/// with a non-transient defect. Returns `None` if local canonical branch
+/// metadata is unreadable so no branch name is invented.
 pub fn observe_checkout_remote_defect(
     project: &ProjectSlug,
     root: &Path,
     error: &SourceError,
-) -> UpkeepObservation {
-    let branch = git::default_branch(root, CANONICAL_REMOTE).unwrap_or_else(|_| "main".into());
-    let checked_out = current_branch(root);
-    let local_head = git::run(
+) -> Option<UpkeepObservation> {
+    let branch = match git::default_branch(root, CANONICAL_REMOTE) {
+        Ok(branch) => branch,
+        Err(err) => {
+            tracing::warn!(
+                event = "maintenance_checkout_inspection_failed",
+                project = %project,
+                step = "default_branch",
+                error = %err
+            );
+            return None;
+        }
+    };
+    let checked_out = match current_branch(root) {
+        Ok(branch_name) => branch_name,
+        Err(err) => {
+            tracing::warn!(
+                event = "maintenance_checkout_inspection_failed",
+                project = %project,
+                step = "current_branch",
+                error = %err
+            );
+            None
+        }
+    };
+    let local_head = match git::run(
         root,
         ["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-    )
-    .ok();
+    ) {
+        Ok(sha) => Some(sha),
+        Err(err) => {
+            tracing::warn!(
+                event = "maintenance_checkout_inspection_failed",
+                project = %project,
+                step = "local_head",
+                error = %err
+            );
+            None
+        }
+    };
     let failure = redact_error(&error.to_string());
-    let stuck_state = checkout_stuck_state(
-        CheckoutRefusal::RemoteUnobservable,
-        local_head.as_deref(),
-        checked_out.as_deref(),
-        &[],
-        None,
-        None,
-        &[],
-    );
-    UpkeepObservation::stuck(
+    let stuck_state = compute_stuck_state(&StuckStateInput {
+        refusal: CheckoutRefusal::RemoteUnobservable,
+        local_head: local_head.as_deref(),
+        checked_out: checked_out.as_deref(),
+        changed_paths: &[],
+        remote_holds_changes: None,
+        clean: None,
+        unique_commits: &[],
+        inspection_failed: false,
+    });
+    Some(UpkeepObservation::stuck(
         stuck_state.clone(),
         UpkeepFact::CheckoutStalled(CheckoutStalled {
             project: project.clone(),
@@ -164,7 +277,52 @@ pub fn observe_checkout_remote_defect(
             unique_commits: Vec::new(),
             failure: Some(failure),
         }),
-    )
+    ))
+}
+
+struct StuckStateInput<'a> {
+    refusal: CheckoutRefusal,
+    local_head: Option<&'a str>,
+    checked_out: Option<&'a str>,
+    changed_paths: &'a [String],
+    remote_holds_changes: Option<bool>,
+    clean: Option<bool>,
+    unique_commits: &'a [String],
+    inspection_failed: bool,
+}
+
+fn compute_stuck_state(input: &StuckStateInput<'_>) -> String {
+    let mut parts: Vec<&str> = vec![input.refusal.as_str(), input.local_head.unwrap_or("")];
+    if input.inspection_failed {
+        parts.push("inspection:failed");
+    }
+    match input.refusal {
+        CheckoutRefusal::LocalChanges => {
+            parts.push(match input.remote_holds_changes {
+                Some(true) => "remote_holds:true",
+                Some(false) => "remote_holds:false",
+                None => "remote_holds:unknown",
+            });
+            for path in input.changed_paths {
+                parts.push(path.as_str());
+            }
+        }
+        CheckoutRefusal::WrongBranch => {
+            parts.push(input.checked_out.unwrap_or(""));
+            parts.push(match input.clean {
+                Some(true) => "clean:true",
+                Some(false) => "clean:false",
+                None => "clean:unknown",
+            });
+        }
+        CheckoutRefusal::Diverged => {
+            for commit in input.unique_commits {
+                parts.push(commit.as_str());
+            }
+        }
+        CheckoutRefusal::FastForwardFailed | CheckoutRefusal::RemoteUnobservable => {}
+    }
+    stuck_state_digest(&parts)
 }
 
 /// Computes the checkout `stuck_state` digest from `(refusal_kind, local_head)`
@@ -179,43 +337,34 @@ pub fn checkout_stuck_state(
     clean: Option<bool>,
     unique_commits: &[String],
 ) -> String {
-    let mut parts: Vec<&str> = vec![refusal.as_str(), local_head.unwrap_or("")];
-    match refusal {
-        CheckoutRefusal::LocalChanges => {
-            parts.push(match remote_holds_changes {
-                Some(true) => "remote_holds:true",
-                Some(false) => "remote_holds:false",
-                None => "remote_holds:unknown",
-            });
-            for path in changed_paths {
-                parts.push(path.as_str());
-            }
-        }
-        CheckoutRefusal::WrongBranch => {
-            parts.push(checked_out.unwrap_or(""));
-            parts.push(match clean {
-                Some(true) => "clean:true",
-                Some(false) => "clean:false",
-                None => "clean:unknown",
-            });
-        }
-        CheckoutRefusal::Diverged => {
-            for commit in unique_commits {
-                parts.push(commit.as_str());
-            }
-        }
-        CheckoutRefusal::FastForwardFailed | CheckoutRefusal::RemoteUnobservable => {}
-    }
-    stuck_state_digest(&parts)
+    compute_stuck_state(&StuckStateInput {
+        refusal,
+        local_head,
+        checked_out,
+        changed_paths,
+        remote_holds_changes,
+        clean,
+        unique_commits,
+        inspection_failed: false,
+    })
 }
 
-fn current_branch(root: &Path) -> Option<String> {
-    let out = git::run_output(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
-    if !out.status.success() {
-        return None;
+/// Returns `Ok(Some(branch))` on a branch, `Ok(None)` on detached HEAD (exit
+/// status 1), or `Err` when git cannot inspect HEAD.
+fn current_branch(root: &Path) -> Result<Option<String>, String> {
+    let out = git::run_output(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|err| err.to_string())?;
+    match out.status.code() {
+        Some(0) => {
+            let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            Ok((!name.is_empty()).then_some(name))
+        }
+        Some(1) => Ok(None),
+        _ => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            Err(format!("git symbolic-ref exited {}: {stderr}", out.status))
+        }
     }
-    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!name.is_empty()).then_some(name)
 }
 
 struct StatusEntry {
@@ -224,17 +373,17 @@ struct StatusEntry {
     orig_path: Option<String>,
 }
 
-fn porcelain_entries(root: &Path) -> Vec<StatusEntry> {
-    let Ok(output) = git::run_output(
+fn porcelain_entries(root: &Path) -> Result<Vec<StatusEntry>, String> {
+    let output = git::run_output(
         root,
         ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    ) else {
-        return Vec::new();
-    };
+    )
+    .map_err(|err| err.to_string())?;
     if !output.status.success() {
-        return Vec::new();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(format!("git status exited {}: {stderr}", output.status));
     }
-    parse_porcelain_z(&output.stdout)
+    Ok(parse_porcelain_z(&output.stdout))
 }
 
 fn parse_porcelain_z(bytes: &[u8]) -> Vec<StatusEntry> {
@@ -276,11 +425,13 @@ fn sorted_changed_paths(entries: &[StatusEntry]) -> Vec<String> {
 
 /// Read-only byte-equality check proving whether `remote_main` already holds
 /// every local change (absent == absent; regular files compared via read-only
-/// `git hash-object` without `-w` against `git rev-parse <remote_main>:<path>`;
-/// staged changes also checked against the index blob). Non-regular files fail
-/// closed as `false`.
+/// `git hash-object` without `-w` against `git ls-tree` and `git ls-files`;
+/// staged changes also checked against the index blob). Non-regular files,
+/// unmerged index stages, and Git read errors fail closed as `false`.
 pub fn remote_holds_paths(root: &Path, remote_main: &str) -> bool {
-    let entries = porcelain_entries(root);
+    let Ok(entries) = porcelain_entries(root) else {
+        return false;
+    };
     !entries.is_empty() && remote_holds_all_changes(root, remote_main, &entries)
 }
 
@@ -299,13 +450,11 @@ fn remote_holds_all_changes(root: &Path, remote_main: &str, entries: &[StatusEnt
 }
 
 fn path_matches_remote(root: &Path, remote_main: &str, path: &str, index_status: u8) -> bool {
-    let local_blob = match local_worktree_blob(root, path) {
-        Some(blob) => blob,
-        None => return false,
+    let Some(local_blob) = local_worktree_blob(root, path) else {
+        return false;
     };
-    let remote_blob = match remote_tree_blob(root, remote_main, path) {
-        Some(blob) => blob,
-        None => return false,
+    let Some(remote_blob) = remote_tree_blob(root, remote_main, path) else {
+        return false;
     };
     if local_blob != remote_blob {
         return false;
@@ -323,7 +472,7 @@ fn path_matches_remote(root: &Path, remote_main: &str, path: &str, index_status:
 
 /// Returns `Some(Some(sha))` for a regular file via read-only `git hash-object`
 /// (no `-w`), `Some(None)` if absent on disk, or `None` for symlinks/dirs/errors
-/// (failing closed so non-regular entries never claim zero-loss).
+/// (failing closed so non-regular or unreadable entries never claim zero-loss).
 fn local_worktree_blob(root: &Path, path: &str) -> Option<Option<String>> {
     let full = root.join(path);
     match std::fs::symlink_metadata(&full) {
@@ -343,51 +492,127 @@ fn local_worktree_blob(root: &Path, path: &str) -> Option<Option<String>> {
     }
 }
 
-/// Returns `Some(Some(sha))` when `remote_main:path` is a blob, `Some(None)`
-/// when absent on `remote_main`, or `None` if it is a tree/submodule or unreadable.
+/// Returns `Some(Some(sha))` when `remote_main` contains `path` as a regular
+/// file blob, `Some(None)` when `git ls-tree` succeeds with no entry for
+/// `path`, or `None` when Git fails or the entry is non-regular (symlink,
+/// tree, submodule).
 fn remote_tree_blob(root: &Path, remote_main: &str, path: &str) -> Option<Option<String>> {
-    let spec = format!("{remote_main}:{path}");
-    let out = git::run_output(root, ["rev-parse", "--verify", "--quiet", &spec]).ok()?;
+    let out = git::run_output(
+        root,
+        [
+            OsStr::new("ls-tree"),
+            OsStr::new("-z"),
+            OsStr::new(remote_main),
+            OsStr::new("--"),
+            OsStr::new(path),
+        ],
+    )
+    .ok()?;
     if !out.status.success() {
-        return Some(None);
-    }
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    let kind = git::run(root, ["cat-file", "-t", &sha]).ok()?;
-    if kind.trim() != "blob" {
         return None;
     }
-    Some(Some(sha))
+    parse_ls_tree_blob(&out.stdout, path)
 }
 
-/// Returns `Some(Some(sha))` when `:path` is a blob in the index, `Some(None)`
-/// when absent from the index, or `None` for non-blobs/unreadable entries.
-fn index_stage_blob(root: &Path, path: &str) -> Option<Option<String>> {
-    let spec = format!(":{path}");
-    let out = git::run_output(root, ["rev-parse", "--verify", "--quiet", &spec]).ok()?;
-    if !out.status.success() {
+fn parse_ls_tree_blob(stdout: &[u8], expected_path: &str) -> Option<Option<String>> {
+    if stdout.is_empty() {
         return Some(None);
     }
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    let kind = git::run(root, ["cat-file", "-t", &sha]).ok()?;
-    if kind.trim() != "blob" {
+    let records: Vec<&[u8]> = stdout
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .collect();
+    if records.len() != 1 {
         return None;
     }
-    Some(Some(sha))
+    let record = std::str::from_utf8(records[0]).ok()?;
+    let (meta, entry_path) = record.split_once('\t')?;
+    if entry_path != expected_path {
+        return None;
+    }
+    let mut parts = meta.split(' ');
+    let mode = parts.next()?;
+    let kind = parts.next()?;
+    let sha = parts.next()?;
+    if parts.next().is_some()
+        || kind != "blob"
+        || !matches!(mode, "100644" | "100755")
+        || sha.is_empty()
+    {
+        return None;
+    }
+    Some(Some(sha.to_owned()))
+}
+
+/// Returns `Some(Some(sha))` when the index contains `path` at stage 0 as a
+/// regular file blob, `Some(None)` when `git ls-files --stage` succeeds with
+/// no entry for `path`, or `None` when Git fails, the entry is unmerged
+/// (multiple stages or stage != 0), or the mode is non-regular.
+fn index_stage_blob(root: &Path, path: &str) -> Option<Option<String>> {
+    let out = git::run_output(
+        root,
+        [
+            OsStr::new("ls-files"),
+            OsStr::new("--stage"),
+            OsStr::new("-z"),
+            OsStr::new("--"),
+            OsStr::new(path),
+        ],
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_ls_files_stage_blob(&out.stdout, path)
+}
+
+fn parse_ls_files_stage_blob(stdout: &[u8], expected_path: &str) -> Option<Option<String>> {
+    if stdout.is_empty() {
+        return Some(None);
+    }
+    let records: Vec<&[u8]> = stdout
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .collect();
+    if records.len() != 1 {
+        return None;
+    }
+    let record = std::str::from_utf8(records[0]).ok()?;
+    let (meta, entry_path) = record.split_once('\t')?;
+    if entry_path != expected_path {
+        return None;
+    }
+    let mut parts = meta.split(' ');
+    let mode = parts.next()?;
+    let sha = parts.next()?;
+    let stage = parts.next()?;
+    if parts.next().is_some()
+        || stage != "0"
+        || !matches!(mode, "100644" | "100755")
+        || sha.is_empty()
+    {
+        return None;
+    }
+    Some(Some(sha.to_owned()))
 }
 
 /// Returns local commits in `local_head` whose patch is NOT already applied on
-/// `remote_main` (`git cherry <remote_main> <local_head>`, `+ ` entries).
-pub fn unique_local_commits(root: &Path, remote_main: &str, local_head: &str) -> Vec<String> {
-    let Ok(output) = git::run(root, ["cherry", remote_main, local_head]) else {
-        return Vec::new();
-    };
+/// `remote_main` (`git cherry <remote_main> <local_head>`, `+ ` entries), or
+/// `Err` if `git cherry` fails.
+pub fn unique_local_commits(
+    root: &Path,
+    remote_main: &str,
+    local_head: &str,
+) -> Result<Vec<String>, String> {
+    let output =
+        git::run(root, ["cherry", remote_main, local_head]).map_err(|err| err.to_string())?;
     let mut commits: Vec<String> = output
         .lines()
         .filter_map(|line| line.strip_prefix("+ "))
         .map(|sha| sha.trim().to_owned())
         .collect();
     commits.sort();
-    commits
+    Ok(commits)
 }
 
 #[cfg(test)]
@@ -451,6 +676,19 @@ mod tests {
         );
         assert_ne!(div_a, div_cleared_patch);
 
+        // Failed inspection produces a distinct stuck_state from a verified empty unique_commits.
+        let div_failed = compute_stuck_state(&StuckStateInput {
+            refusal: CheckoutRefusal::Diverged,
+            local_head: Some("aaaa"),
+            checked_out: Some("main"),
+            changed_paths: &[],
+            remote_holds_changes: None,
+            clean: None,
+            unique_commits: &[],
+            inspection_failed: true,
+        });
+        assert_ne!(div_cleared_patch, div_failed);
+
         // WrongBranch digest changes when dirty/clean flips or checked_out branch changes.
         let wb_clean = checkout_stuck_state(
             CheckoutRefusal::WrongBranch,
@@ -486,6 +724,43 @@ mod tests {
                 "old name.txt",
                 "untracked.txt"
             ]
+        );
+    }
+
+    #[test]
+    fn parse_ls_tree_blob_distinguishes_absent_regular_and_non_regular() {
+        assert_eq!(parse_ls_tree_blob(b"", "a.txt"), Some(None));
+        assert_eq!(
+            parse_ls_tree_blob(b"100644 blob abcdef\ta.txt\0", "a.txt"),
+            Some(Some("abcdef".to_owned()))
+        );
+        // Symlink mode (120000) fails closed as None.
+        assert_eq!(
+            parse_ls_tree_blob(b"120000 blob abcdef\ta.txt\0", "a.txt"),
+            None
+        );
+        // Submodule/tree fails closed as None.
+        assert_eq!(
+            parse_ls_tree_blob(b"040000 tree abcdef\ta.txt\0", "a.txt"),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_ls_files_stage_blob_rejects_unmerged_conflicts_and_symlinks() {
+        assert_eq!(parse_ls_files_stage_blob(b"", "a.txt"), Some(None));
+        assert_eq!(
+            parse_ls_files_stage_blob(b"100755 abcdef 0\ta.txt\0", "a.txt"),
+            Some(Some("abcdef".to_owned()))
+        );
+        // Unmerged conflict (multiple stages or stage != 0) fails closed as None.
+        assert_eq!(
+            parse_ls_files_stage_blob(b"100644 aaa 1\ta.txt\x00100644 bbb 2\ta.txt\0", "a.txt"),
+            None
+        );
+        assert_eq!(
+            parse_ls_files_stage_blob(b"120000 abcdef 0\ta.txt\0", "a.txt"),
+            None
         );
     }
 }

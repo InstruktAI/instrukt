@@ -924,17 +924,18 @@ fn wake(
             }
             sources::MainObserveOutcome::Defect(error) => {
                 tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error);
-                let obs = crate::maintenance::observe_checkout_remote_defect(
+                if let Some(obs) = crate::maintenance::observe_checkout_remote_defect(
                     &project.slug,
                     &project.root,
                     &error,
-                );
-                crate::maintenance::evaluate(
-                    &maintenance_cx,
-                    crate::maintenance::UpkeepArea::Checkout,
-                    Some(&project.slug),
-                    obs,
-                );
+                ) {
+                    crate::maintenance::evaluate(
+                        &maintenance_cx,
+                        crate::maintenance::UpkeepArea::Checkout,
+                        Some(&project.slug),
+                        obs,
+                    );
+                }
             }
         }
         crate::maintenance::observe_project_hooks(&maintenance_cx, considered);
