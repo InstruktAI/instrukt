@@ -5,21 +5,23 @@
 //! Security and content invariants:
 //! - Shell-command mode receives only `[reference, deep_link?]` as positional
 //!   operands; free-text summaries are never passed to a shell.
-//! - Connector mode sends a strictly bounded concise message carrying only the
-//!   reference, optional sanitized one-line summary (with Slack `mrkdwn` control
-//!   characters escaped), and optional `http(s)` deep link — never secrets or
-//!   raw untrusted payloads.
+//! - Connector mode sends a strictly bounded provider-neutral plain-text
+//!   message carrying only the reference, standing role and home with a
+//!   sanitized one-line summary (when present), and optional `http(s)` deep
+//!   link — never secrets or raw untrusted payloads. Connector-specific markup
+//!   escaping belongs to each connector adapter.
 //! - Best-effort runtime deep-link lookups log failures explicitly with full
 //!   session identity rather than swallowing errors silently.
 
 use instrukt_core::config::{Configuration, Env, Notify};
 use instrukt_core::home::Home;
-use instrukt_core::ids::SessionRef;
+use instrukt_core::ids::{RoleName, SessionRef};
 use jiff::Timestamp;
 
 use crate::interfaces::CompanyPorts;
 use crate::runtime::RuntimeAdapter;
 use crate::sessions::RUNTIME_COMMAND_TIMEOUT;
+use crate::standing::BindingHome;
 
 /// Maximum length in Unicode scalar values for a connector alert summary line.
 pub const MAX_SUMMARY_CHARS: usize = 240;
@@ -27,12 +29,21 @@ pub const MAX_SUMMARY_CHARS: usize = 240;
 /// Structured operator alert payload shared by runner anomalies and the
 /// retained `operator-alert` NATS consumer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OperatorAlert {
-    pub reference: String,
-    pub summary: Option<String>,
-    pub role: Option<String>,
-    pub home: Option<String>,
-    pub deep_link: Option<String>,
+pub enum OperatorAlert {
+    /// Unattended runner anomaly carrying only a session/work reference and
+    /// optional runtime deep link (never failure content).
+    Anomaly {
+        reference: String,
+        deep_link: Option<String>,
+    },
+    /// Bound standing session requesting operator attention.
+    StandingWait {
+        session: SessionRef,
+        role: RoleName,
+        home: BindingHome,
+        summary: String,
+        deep_link: Option<String>,
+    },
 }
 
 /// Outcome of attempting to deliver an [`OperatorAlert`] via `runner.notify`.
@@ -71,23 +82,8 @@ pub fn best_effort_thread_link(
     }
 }
 
-/// Escape Slack `mrkdwn` control characters (`&`, `<`, `>`) so agent-written
-/// text cannot inject mentions, broadcast pings, or spoofed links.
-fn escape_mrkdwn(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// Sanitize a free-text summary for connector display: collapse control
-/// characters, trim, enforce [`MAX_SUMMARY_CHARS`], and escape `mrkdwn`.
+/// characters, trim, and enforce [`MAX_SUMMARY_CHARS`].
 fn sanitize_summary(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
@@ -97,8 +93,7 @@ fn sanitize_summary(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let bounded: String = trimmed.chars().take(MAX_SUMMARY_CHARS).collect();
-    Some(escape_mrkdwn(&bounded))
+    Some(trimmed.chars().take(MAX_SUMMARY_CHARS).collect())
 }
 
 /// Validate a deep link as an `http://` or `https://` URL with a host.
@@ -111,27 +106,37 @@ fn validated_http_link(raw: &str) -> Option<String> {
     }
 }
 
-/// Format a concise, bounded operator-alert message for company connector
-/// delivery (private DM or channel post).
+/// Format a concise, bounded provider-neutral plain-text operator-alert
+/// message for company connector delivery.
 pub(crate) fn format_connector_message(alert: &OperatorAlert) -> String {
-    let header = match (alert.role.as_deref(), alert.home.as_deref()) {
-        (Some(role), Some(home)) => format!(
-            "Instrukt operator attention needed ({} · {})",
-            escape_mrkdwn(role),
-            escape_mrkdwn(home)
-        ),
-        (Some(role), None) => format!(
-            "Instrukt operator attention needed ({})",
-            escape_mrkdwn(role)
-        ),
-        (None, _) => "Instrukt anomaly alert".to_owned(),
+    let mut lines = Vec::with_capacity(4);
+    let deep_link = match alert {
+        OperatorAlert::Anomaly {
+            reference,
+            deep_link,
+        } => {
+            lines.push("Instrukt anomaly alert".to_owned());
+            lines.push(format!("Ref: {reference}"));
+            deep_link.as_deref()
+        }
+        OperatorAlert::StandingWait {
+            session,
+            role,
+            home,
+            summary,
+            deep_link,
+        } => {
+            lines.push(format!(
+                "Instrukt operator attention needed ({role} · {home})"
+            ));
+            if let Some(summary) = sanitize_summary(summary) {
+                lines.push(summary);
+            }
+            lines.push(format!("Ref: {session}"));
+            deep_link.as_deref()
+        }
     };
-    let mut lines = vec![header];
-    if let Some(summary) = alert.summary.as_deref().and_then(sanitize_summary) {
-        lines.push(summary);
-    }
-    lines.push(format!("Ref: {}", escape_mrkdwn(&alert.reference)));
-    if let Some(link) = alert.deep_link.as_deref().and_then(validated_http_link) {
+    if let Some(link) = deep_link.and_then(validated_http_link) {
         lines.push(format!("Link: {link}"));
     }
     lines.join("\n")
@@ -141,8 +146,17 @@ pub(crate) fn format_connector_message(alert: &OperatorAlert) -> String {
 /// reference and optional validated `http(s)` deep link, never free-text
 /// summaries.
 fn shell_operands(alert: &OperatorAlert) -> Vec<String> {
-    let mut operands = vec![alert.reference.clone()];
-    if let Some(link) = alert.deep_link.as_deref().and_then(validated_http_link) {
+    let (reference, deep_link) = match alert {
+        OperatorAlert::Anomaly {
+            reference,
+            deep_link,
+        } => (reference.clone(), deep_link.as_deref()),
+        OperatorAlert::StandingWait {
+            session, deep_link, ..
+        } => (session.to_string(), deep_link.as_deref()),
+    };
+    let mut operands = vec![reference];
+    if let Some(link) = deep_link.and_then(validated_http_link) {
         operands.push(link);
     }
     operands
@@ -204,11 +218,8 @@ pub fn notify(
     deep_link: Option<&str>,
     now: Timestamp,
 ) {
-    let alert = OperatorAlert {
+    let alert = OperatorAlert::Anomaly {
         reference: reference.to_owned(),
-        summary: None,
-        role: None,
-        home: None,
         deep_link: deep_link.map(str::to_owned),
     };
     match deliver(home, config, env, company, &alert, now) {
@@ -238,7 +249,7 @@ mod tests {
     };
     use instrukt_core::fsx;
     use instrukt_core::home::Home;
-    use instrukt_core::ids::{ProjectSlug, SessionRef};
+    use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
     use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
     use instrukt_runtime::{
         Conversation, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
@@ -255,6 +266,7 @@ mod tests {
         CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
         ProposalSource, ProposalStoreCondition, UnestablishedProposal,
     };
+    use crate::standing::BindingHome;
 
     struct RecordingCompany {
         sent: Mutex<Vec<(ConnectorNotify, String)>>,
@@ -439,27 +451,24 @@ mod tests {
     }
 
     #[test]
-    fn format_connector_message_escapes_mrkdwn_and_filters_unsafe_links() {
-        let alert = OperatorAlert {
-            reference: "t3:s1".into(),
-            summary: Some("Check <!channel> & <https://evil.test|spoof>\nline2".into()),
-            role: Some("sdlc-coordinator".into()),
-            home: Some("project:demo".into()),
+    fn format_connector_message_sanitizes_summary_and_filters_unsafe_links() {
+        let alert = OperatorAlert::StandingWait {
+            session: SessionRef::parse("t3:s1").unwrap(),
+            role: RoleName::parse("sdlc-coordinator").unwrap(),
+            home: BindingHome::Project(ProjectSlug::parse("demo").unwrap()),
+            summary: "Check status & review\nline2".into(),
             deep_link: Some("https://example.test/threads/s1".into()),
         };
         let rendered = format_connector_message(&alert);
         insta::assert_snapshot!(rendered, @"
         Instrukt operator attention needed (sdlc-coordinator · project:demo)
-        Check &lt;!channel&gt; &amp; &lt;https://evil.test|spoof&gt; line2
+        Check status & review line2
         Ref: t3:s1
         Link: https://example.test/threads/s1
         ");
 
-        let unsafe_link = OperatorAlert {
+        let unsafe_link = OperatorAlert::Anomaly {
             reference: "t3:s2".into(),
-            summary: None,
-            role: None,
-            home: None,
             deep_link: Some("javascript:alert(1)".into()),
         };
         insta::assert_snapshot!(format_connector_message(&unsafe_link), @"
@@ -472,11 +481,11 @@ mod tests {
     fn deliver_handles_unconfigured_connector_success_and_connector_failure() {
         let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
         let env = Env::default();
-        let alert = OperatorAlert {
-            reference: "t3:s1".into(),
-            summary: Some("Upgrade required".into()),
-            role: Some("installation-inspector".into()),
-            home: Some("platform".into()),
+        let alert = OperatorAlert::StandingWait {
+            session: SessionRef::parse("t3:s1").unwrap(),
+            role: RoleName::parse("installation-inspector").unwrap(),
+            home: BindingHome::Platform,
+            summary: "Upgrade required".into(),
             deep_link: Some("https://example.test/threads/s1".into()),
         };
 
@@ -523,11 +532,11 @@ mod tests {
 
     #[test]
     fn shell_operands_include_only_reference_and_safe_http_link_never_summary() {
-        let with_link = OperatorAlert {
-            reference: "t3:s1".into(),
-            summary: Some("$(touch pwned) summary never passed to shell".into()),
-            role: Some("sdlc-coordinator".into()),
-            home: Some("project:demo".into()),
+        let with_link = OperatorAlert::StandingWait {
+            session: SessionRef::parse("t3:s1").unwrap(),
+            role: RoleName::parse("sdlc-coordinator").unwrap(),
+            home: BindingHome::Project(ProjectSlug::parse("demo").unwrap()),
+            summary: "$(touch pwned) summary never passed to shell".into(),
             deep_link: Some("https://example.test/threads/s1".into()),
         };
         assert_eq!(
@@ -535,11 +544,8 @@ mod tests {
             vec!["t3:s1", "https://example.test/threads/s1"]
         );
 
-        let with_unsafe_link = OperatorAlert {
+        let with_unsafe_link = OperatorAlert::Anomaly {
             reference: "t3:s2".into(),
-            summary: Some("still omitted".into()),
-            role: None,
-            home: None,
             deep_link: Some("javascript:alert(1)".into()),
         };
         assert_eq!(shell_operands(&with_unsafe_link), vec!["t3:s2"]);

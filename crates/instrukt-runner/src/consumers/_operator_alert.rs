@@ -71,11 +71,11 @@ fn react(
             &loaded
         }
     };
-    let alert = OperatorAlert {
-        reference: fact.session.to_string(),
-        summary: Some(fact.summary),
-        role: Some(fact.role.to_string()),
-        home: Some(fact.home.key()),
+    let alert = OperatorAlert::StandingWait {
+        session: fact.session,
+        role: fact.role,
+        home: fact.home,
+        summary: fact.summary,
         deep_link: fact.deep_link,
     };
     match crate::anomaly::deliver(
