@@ -18,11 +18,20 @@ repository's root is rendered.
 A company's repository also carries its CI-published skill, which is no
 instruction file: it is installed from the repository's plugin catalog
 (`project/instrukt/spec/feature/publication/company-plugin`).
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 The project that owns `docs/general/` also renders a user-scope global file
 for each agent runtime the user has configured, found by asking the selected
 runtime: the always-on `general` content where a native loader is
 established, one line per on-demand domain with the command that loads it,
 and that runtime's own `agents` snippets. It sets the one settings key that
+<!-- change:system-bootstrap-and-on-demand-general -->
+The project that owns `docs/system/` also renders a user-scope global file
+for each agent runtime the user has configured, found by asking the selected
+runtime: the always-on `system` content where a native loader is
+established, one line per on-demand domain (including `general`) with the
+command that loads it, and that runtime's own `agents` snippets. It sets the
+one settings key that
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 makes a runtime load `AGENTS.md` files. Every instruction file instrukt
 renders is its own: it opens with the generated line, is written whole each
 time, whatever it held, and no record is kept of what was written. There is no
@@ -56,6 +65,7 @@ forms and closures are
 owns the domain read. This spec owns the grouping and headings. A rendered
 section, in order:
 
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 1. **Heading.** `# <Name>`: the position's name with its first letter
    capitalised (`# General`, `# Sdlc`, `# Project`).
 2. **Expanded.** Each id in `expanded`, in the order listed, in full with its
@@ -69,6 +79,21 @@ section, in order:
    renders `# Project`, `# Sdlc`, `# Project`). `general`'s index names only
    `general` snippets, so a global file's always-on section stays under
    `# General`. Order is never changed to
+<!-- change:system-bootstrap-and-on-demand-general -->
+1. **Heading.** `# <Name>`: the position's name with its first letter
+   capitalised (`# System`, `# General`, `# Sdlc`, `# Project`).
+2. **Expanded.** Each id in `expanded`, in the order listed, in full with its
+   closure: its transitive required reads, each before the snippet that
+   requires it. The traversal order is kept: each snippet sits under the
+   `# <Domain>` heading of the domain it belongs to, so an `sdlc` snippet
+   that a project snippet requires sits under `# Sdlc`, not `# Project`,
+   and when the traversal moves to a snippet of another domain a heading for
+   that domain opens there — a domain's heading appears again when the
+   traversal returns to it (`project/A`, then `sdlc/B`, then `project/C`
+   renders `# Project`, `# Sdlc`, `# Project`). `system`'s index names only
+   `system` snippets, so a global file's always-on section stays under
+   `# System`. Order is never changed to
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    group a domain's snippets together. Every heading of a rendered
    snippet is demoted one level, except inside fenced code; an H6 stays H6.
 3. **Listed.** One listing line per id in `listed`, leading to
@@ -121,10 +146,17 @@ same content with the same instrukt release write the same bytes.
   exactly, that line or the line with which releases that rendered from a
   master opened their renderings. A first line that only resembles one of
   them, another tool's included, marks a file that is not instrukt's.
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - **What the repository holds is inlined.** A snippet in the closure of a
   rendered selection is rendered in full when it belongs to a position the
   repository holds: its own `docs/project/`, and `docs/general/` or a
   `docs/domain/<x>/` in its own tree.
+<!-- change:system-bootstrap-and-on-demand-general -->
+- **What the repository holds is inlined.** A snippet in the closure of a
+  rendered selection is rendered in full when it belongs to a position the
+  repository holds: its own `docs/project/`, and `docs/system/` or a
+  `docs/domain/<x>/` in its own tree.
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - **What another repository publishes is named, not copied.** A required
   read of a snippet whose position the repository does not hold is rendered
   as one reference line, its id followed by `instrukt docs get <id>
@@ -260,6 +292,7 @@ and final-output framing belong to
 `project/instrukt/spec/domain/publication`.
 ### Global agent files
 
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 Rendered from what is published on the computer, and written only by the sync
 of the project that owns `docs/general/`, at the end of a sync that
 publishes. They are the computer's own, never committed anywhere.
@@ -284,6 +317,31 @@ frontmatter of Cursor's rule file does, the generated line follows it.
      closure, appended to that runtime's file only. Claude appends `claude`
      then `claudeAgent`, sharing the shown-id set so closures appear once.
      An ACP registry agent id is diagnostic identity, never a selection alias.
+<!-- change:system-bootstrap-and-on-demand-general -->
+Rendered from what is published on the computer, and written only by the sync
+of the project that owns `docs/system/`, at the end of a sync that
+publishes. They are the computer's own, never committed anywhere.
+
+Every global file opens with the generated line (Committed entrypoints,
+above). Where a runtime's file format puts something of its own first, as the
+frontmatter of Cursor's rule file does, the generated line follows it.
+
+- **Composition**, per agent runtime, in order:
+  1. `system`'s section, rendered from `docs/system/index.yaml`, followed
+     by `system`'s own subscribed procedures under “Configured
+     Responsibilities”. Its `expanded` and `listed` name `system` ids only.
+  2. One group per published domain that has an `index.yaml` (including
+     `general`), ordered by domain name: under `# <Name>`, only the domain's
+     `description` with the command `instrukt docs get --domain <x>`. A
+     domain's `expanded` snippets, `listed` snippets, triggered procedures
+     and configured responsibilities are not rendered here; they are what
+     `instrukt docs get --domain <x>` renders.
+  3. That runtime's `agents` snippets: the ids `docs/system/index.yaml`
+     maps to the driver's exact, case-sensitive name, in full with their
+     closure, appended to that runtime's file only. Claude appends `claude`
+     then `claudeAgent`, sharing the shown-id set so closures appear once.
+     An ACP registry agent id is diagnostic identity, never a selection alias.
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - **Rendering.** Required reads resolve from the documentation published on
   the computer and are inlined; nothing is left for an agent program to
   resolve. `@config` directives resolve against the publishing project's
@@ -340,9 +398,15 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   is recorded (`general/policy/agent-artifact-governance`: a runtime's
   folders are deployment targets, never a source). The adapter
   reports the folders; publication knows nothing else of the runtime.
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - **Nothing is removed.** A global file stays where it is when its runtime is
   no longer configured, when an instance moves to another home, and when the
   project stops publishing `docs/general/`. Nothing records which files
+<!-- change:system-bootstrap-and-on-demand-general -->
+- **Nothing is removed.** A global file stays where it is when its runtime is
+  no longer configured, when an instance moves to another home, and when the
+  project stops publishing `docs/system/`. Nothing records which files
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   instrukt wrote, and nothing is removed on the strength of a memory
   (`general/policy/agent-artifact-governance`: the sync keeps no record of
   what it wrote and never removes a user-scope instruction file).
@@ -412,9 +476,15 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   wrote there is overwritten. Nothing is refused because of what a file holds
   (`general/policy/agent-artifact-governance`: the global agent files are
   instrukt's; what a person writes into one by hand is replaced at the next
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
   sync, and a person's own instructions belong in documentation — a snippet
   `docs/general/index.yaml` selects, or an `agents` snippet for that runtime
   — from which the file is rebuilt every time).
+<!-- change:system-bootstrap-and-on-demand-general -->
+  sync, and a person's own instructions belong in documentation — a snippet
+  `docs/system/index.yaml` selects, or an `agents` snippet for that runtime
+  — from which the file is rebuilt every time).
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - **Settings merge.** Only the entrypoint-loading key is set; every other key
   in the settings file, and its other values, stay as they were. A missing
   settings file is created holding only that key. A settings file that cannot
@@ -596,10 +666,17 @@ Then rendering reports the finding and leaves the existing root instruction file
 
 ## Known caveats
 
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - Global files are never removed. The file of a runtime that is no longer
   configured, of a home an instance no longer uses, or of a project that
   stopped publishing `docs/general/` stays where it is, with the doctrine of
   the last sync that wrote it, until the developer deletes it.
+<!-- change:system-bootstrap-and-on-demand-general -->
+- Global files are never removed. The file of a runtime that is no longer
+  configured, of a home an instance no longer uses, or of a project that
+  stopped publishing `docs/system/` stays where it is, with the doctrine of
+  the last sync that wrote it, until the developer deletes it.
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - A global file the developer edits is overwritten by the next sync that
   publishes; an edit that should last belongs in documentation.
 - A committed rendering names doctrine another repository publishes by its id
@@ -626,10 +703,17 @@ Then rendering reports the finding and leaves the existing root instruction file
   `AGENTS.md` of its own, T3 points the overlay's link at it when it next
   creates the provider, and the instance reads that file until the next sync
   links it again.
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - After a sync during which the selected runtime could not be asked, the
   global files stay as they were until the next sync of the project that owns
   `docs/general/`: a hook trigger there, or `instrukt sync` run in it
   (`project/instrukt/spec/feature/publication/project-publication`).
+<!-- change:system-bootstrap-and-on-demand-general -->
+- After a sync during which the selected runtime could not be asked, the
+  global files stay as they were until the next sync of the project that owns
+  `docs/system/`: a hook trigger there, or `instrukt sync` run in it
+  (`project/instrukt/spec/feature/publication/project-publication`).
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - Native disable switches, size limits and overrides retain their own behavior.
   A file being present does not establish that a session loaded its current bytes.
 - How a runtime combines the rendering with other instruction files in a

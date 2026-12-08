@@ -1,24 +1,24 @@
 ---
-source_sha256: 942ff85fac98bbafd47705578608944b0562164e26a5fa4f9184732defa2ff3d
-model: gpt-6.2-astra
+source_sha256: 7d186f7b32c8c04a503efa18c8a8cb3be9b6ecef7713a547cd14ea8d4c9adfe2
+model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
 ## Positions and identity
-- repo = up to 3 positions: `docs/general/` always-on user-scope instruction files, `general/<taxonomy>/<rest>`; `docs/domain/<x>/` one line global files, full via `instrukt docs get --domain <x>`, `<x>/<taxonomy>/<rest>`; `docs/project/` root `AGENTS.md`, `project/<slug>/<taxonomy>/<rest>`.
-- MUST publish from committed main; project snippets copied/read from `~/.instrukt/docs/project/<slug>/...` like general/domain; checkout authoring only, uncommitted edits not retrieval content.
+- repo = up to 3 positions: `docs/system/` always-on user-scope instruction files, `system/<taxonomy>/<rest>`; `docs/domain/<x>/` one line global files, full via `instrukt docs get --domain <x>`, `<x>/<taxonomy>/<rest>`; `docs/project/` root `AGENTS.md`, `project/<slug>/<taxonomy>/<rest>`.
+- MUST publish from committed main; project snippets copied/read from `~/.instrukt/docs/project/<slug>/...` like system/domain; checkout authoring only, uncommitted edits not retrieval content.
 - <slug> = `instrukt.yaml` (`project`) declared slug, never directory name; id = name not path, domain id no `domain/` prefix; unique single identity, no short/location-relative form.
-- published unit = `docs/general/` | each domain, one owner per computer; second claimant refused naming owner.
+- published unit = `docs/system/` | each domain, one owner per computer; second claimant refused naming owner.
 - MUST derive `id`, `type`, `scope`, `domain` from path at publication into index entry, never author frontmatter; validation checks H1 suffix against taxonomy type.
-- `domain` = id first segment; `scope` = `global` under `docs/general/` | `docs/domain/*/`, `project` under `docs/project/` -- multi-project reads require named project.
+- `domain` = id first segment; `scope` = `global` under `docs/system/` | `docs/domain/*/`, `project` under `docs/project/` -- multi-project reads require named project.
 ## Domains
 - domain = single publisher's knowledge, one owner/computer, own `schema.yaml`, `index.yaml`, optional `docs/domain/<x>/workflow/`; name by topic not category; no tags, discover via index `description`.
 ## Index
 - MUST at most one root `index.yaml` per position; selects rendering, required reads supply depth.
-- allowed keys = `docs/general/index.yaml`: `expanded`, `listed`, `agents`, `compression`; `docs/domain/<x>/index.yaml`: `description`, `expanded`, `listed`, `compression`, `skill`; `docs/project/index.yaml`: `expanded`, `listed`, `compression`.
+- allowed keys = `docs/system/index.yaml`: `expanded`, `listed`, `agents`, `compression`; `docs/domain/<x>/index.yaml`: `description`, `expanded`, `listed`, `compression`, `skill`; `docs/project/index.yaml`: `expanded`, `listed`, `compression`.
 - `expanded` = ids rendered in full with transitive closure once each; `listed` = one line id/description with get command on line or heading; `description` = domain line in every global file naming `instrukt docs get --domain <x>`.
 - `agents` = deployed runtime name -> ordinary `policy` ids appended only to that runtime global file.
-- MUST index only own position snippets, including general (`general/policy/referencing-doc-snippets`); `compression` optional ordered scope selects own position independent of workspace configuration.
-- `instrukt docs validate` and sync findings = disallowed key (incl `agents` outside `docs/general/index.yaml`), id not delivered | other position, undeployed runtime `agents` key, `listed` id already in `expanded` closure, `listed` id naming procedure with `activation_trigger` | `subscriptions`, non-root `index.yaml`; sync refuses; domain missing index = notice, absent global file, found only by `instrukt docs index`.
+- MUST index only own position snippets, including system (`general/policy/referencing-doc-snippets`); `compression` optional ordered scope selects own position independent of workspace configuration.
+- `instrukt docs validate` and sync findings = disallowed key (incl `agents` outside `docs/system/index.yaml`), id not delivered | other position, undeployed runtime `agents` key, `listed` id already in `expanded` closure, `listed` id naming procedure with `activation_trigger` | `subscriptions`, non-root `index.yaml`; sync refuses; domain missing index = notice, absent global file, found only by `instrukt docs index`.
 - rendering content owner = `general/policy/agent-artifact-governance`.
 - company sources = ordinary project position taxonomy, identity, index, optional schema; no separate grammar.
 ## Schema
@@ -29,8 +29,8 @@ model: gpt-6.2-astra
 - task MAY carry agent/model dispatch preference.
 - `description` = short purpose summary, only universally required authored field.
 - `visibility` = public | internal (default), index metadata only, no behavior/classification/filter, every reader reads full.
-- `eval` = optional bool; `true` evaluated doctrine; eval fingerprint every stamp covers raw committed published `docs/general/` and `docs/domain/*/` with `eval: true`, always-on global doctrine and its compressed units.
-- `activation_trigger` = procedure-only nonempty activation description; list id/description/trigger with `instrukt docs get <id> --closure` on line or heading: general section all global files, domain `instrukt docs get --domain <x>`, project root `AGENTS.md`; eligibility per `general/procedure/index-curation`; reject non-procedure.
+- `eval` = optional bool; `true` evaluated doctrine; eval fingerprint every stamp covers raw committed published `docs/system/` and `docs/domain/*/` with `eval: true`, always-on global bootstrap and its compressed units.
+- `activation_trigger` = procedure-only nonempty activation description; list id/description/trigger with `instrukt docs get <id> --closure` on line or heading: system section all global files, domain (incl. `general`) `instrukt docs get --domain <x>`, project root `AGENTS.md`; eligibility per `general/procedure/index-curation`; reject non-procedure.
 - `subscriptions` = procedure-only nonempty event type patterns activating via runner's frontmatter resolution; exact name | whole-segment prefix followed by `.*` | `*`; reject others; never both subscriptions and activation_trigger -- startup responsibility; supporting knowledge neither; subscribed never listed triggered; reject non-procedure/both.
 - `role` = procedure-only launch root role (dispatcher/subscription); required on workflow-dispatched procedures; subscribed omission -> effective `event-handler`; unknown mapping uses `default` retaining explicit name; single key in `~/.instrukt/agents.yaml` for class, scoped capability bundles, model, optional GitHub App identity.
 - MUST interpret entry declarations only as launch root, never on reading dependencies/hats/supporting knowledge; workflow role-list membership checked only workflow-dispatched procedures; subscribed role independent of todos; reject role on non-procedure.
@@ -45,7 +45,7 @@ model: gpt-6.2-astra
 - `date` and `number` = ADR-only required, ISO-8601 recorded date and integer filename prefix respectively.
 ## Event subscriptions
 - MUST subscribed procedure declare `subscription_home`: `project` | `platform` | `company` | `person`; optional `subscription_identity`: `home` default | `subject`; `subscription_attendance`: `attended` default | `unattended`; procedure-only requiring subscriptions, malformed/unknown findings.
-- project position = project home only own project; general/domain reach all homes of declared kind, company runs in each receiving company home; `person` vocabulary no executable home.
+- project position = project home only own project; system/domain reach all homes of declared kind, company runs in each receiving company home; `person` vocabulary no executable home.
 - interpretation = validation/publication; routing forwards resolved facts unchanged; supporting read reconfigures no session.
 ## Event delivery
 - `interruptible` = optional boolean subscribed procedures only, default `true`: ASAP next safe steering point where supported, else queued input now | earliest idle entry; false only-at-entry, finish undisturbed; shipped integrator/upstream-watch explicitly false.
@@ -66,7 +66,7 @@ model: gpt-6.2-astra
 - PREFER Mermaid in design where helpful: flowcharts data flow, sequence diagrams interactions, class diagrams structural relationships.
 ## Layout
 - position = service location/identity, never readership (`general/policy/artifact-scope`).
-- `{position}/{taxonomy}/` = `docs/general/{taxonomy}/`, `docs/domain/{domain}/{taxonomy}/`, `docs/project/{taxonomy}/`; `{position}/index.yaml` and `{position}/schema.yaml` root only; `docs/domain/{domain}/workflow/` per workflow spec; same relative paths across positions distinct ids.
+- `{position}/{taxonomy}/` = `docs/system/{taxonomy}/`, `docs/domain/{domain}/{taxonomy}/`, `docs/project/{taxonomy}/`; `{position}/index.yaml` and `{position}/schema.yaml` root only; `docs/domain/{domain}/workflow/` per workflow spec; same relative paths across positions distinct ids.
 - `docs/project/spec/domain/{context}.md` = bounded-context spec one/context; `{position}/spec/feature/{context}/{concept-name}.md` = concept-named hub per `sdlc/principle/documentation-first-development`, owning bounded context position (project common not sole), Gherkin acceptance scenarios + business value, many-to-many todos via `delivered_by`.
 - `docs/project/design/architecture/<topic>/overview.md` = canonical composite architecture design; named sibling facets independently useful, topic-owned non-Markdown companions allowed.
 - `<stem>.<slug>.md` sibling to `<stem>.md` = delivering todo complete next version, nonempty full snippet shares parent's derived `id`, validator detects sibling filename exempts id/path and collision checks; empty zero-byte companion retirement, accepted without snippet checks, `instrukt docs get <id> --target <slug>` empty pending view.
@@ -74,7 +74,7 @@ model: gpt-6.2-astra
 - `docs/project/adr/{NNNN}-{kebab-case-title}.md` = path-derived `adr`, decisions/why not history in current state docs; peer to `spec/`, `design/`, `policy/`, `procedure/`, `concept/`, not under design; requires date/number; no `delivered_by`, `supersedes`, companion or frontmatter cross-reference; outside pending/delivery.
 - MUST ADR body reference only earlier ADRs; only forward link optional `## Status` supersession pointer (`Superseded by ADR-NNNN` / `Superseded in part by ADR-NNNN` / `Deprecated`) added when later supersedes; only Status mutable after authoring.
 - MUST `planned`, `planned-change`, `change` markers whole lines, only whitespace before `<!--` and after `-->`; no nesting/overlap, plain content only; inline/nested malformed rejected -- accepted markers foldable.
-- `docs/_compressed/` = not position, unit/source selected by own position scope, source path relative to docs: `docs/_compressed/general/<taxonomy>/<rest>.md`, `docs/_compressed/domain/<x>/...`, `docs/_compressed/project/...`; company ordinary project paths only.
+- `docs/_compressed/` = not position, unit/source selected by own position scope, source path relative to docs: `docs/_compressed/system/<taxonomy>/<rest>.md`, `docs/_compressed/domain/<x>/...`, `docs/_compressed/project/...`; company ordinary project paths only.
 - MUST unit frontmatter exactly `source_sha256` digest from `instrukt docs units` and `model` authoring model; body per `general/spec/agent-shorthand`; no index names unit, snippet validation skips folder, sync refuses reserved `_compressed` within position; domain no index selects none; missing/out-of-scope source -> orphan never substituted; author/review per `general/procedure/compressed-unit-authoring`, publication owns currency/findings/per-source fallback.
 - default index = published snippets + current project; other project via named project | `project/<slug>/` identity.
 ## Grouped snippets
@@ -82,7 +82,7 @@ model: gpt-6.2-astra
 - MAY exclusively topic-owned non-Markdown source/render assets beside snippets as companions not members, no taxonomy metadata, never replace `overview.md` or relax same-type rule; architecture may include `canvas.excalidraw` and consumed `canvas.svg`; retain SVG only used by docs/durable surface, no default accumulation.
 ## Allowed values
 - `type` = principle, concept, policy, procedure, design, spec, adr; `scope` = global, project.
-- domain name = any except reserved `general`, `project`; refusal names rule.
-- `agents` keys in `docs/general/index.yaml` = open provider names per validated syntax independent of configured providers/native loaders.
-- `compression` = `off` < `baseline` < `listed` < `everything`, default `baseline`; off none; baseline expanded (+ agents for general) and transitive required reads within position; listed adds delivered listed; everything all delivered position snippets.
+- domain name = any except reserved `system`, `project`; refusal names rule.
+- `agents` keys in `docs/system/index.yaml` = open provider names per validated syntax independent of configured providers/native loaders.
+- `compression` = `off` < `baseline` < `listed` < `everything`, default `baseline`; off none; baseline expanded (+ agents for system) and transitive required reads within position; listed adds delivered listed; everything all delivered position snippets.
 - MUST never hand-edit generated documentation index in instrukt state; publication patches only own project entries; authored `index.yaml` separate sources written by position owner.

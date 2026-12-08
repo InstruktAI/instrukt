@@ -34,8 +34,13 @@ versioning (`project/instrukt/spec/feature/publication/company-plugin`).
 - **Domain positions.** Each domain position (`docs/domain/<x>/`) with an
   `index.yaml` renders as a skill unless its index turns skill publication off
   (`project/instrukt/spec/feature/docs/position-index`).
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - **Excluded positions.** A non-company project position (`docs/project/`)
   and `general` (`docs/general/`) never render as skills of their own.
+<!-- change:system-bootstrap-and-on-demand-general -->
+- **Excluded positions.** A non-company project position (`docs/project/`)
+  and `system` (`docs/system/`) never render as skills of their own.
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - **Distinct from home publication.** Rendering a domain position as a skill
   is distinct from home publication (`project/instrukt/spec/domain/publication`),
   which writes committed positions into `~/.instrukt/docs/`; neither changes

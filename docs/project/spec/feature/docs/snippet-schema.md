@@ -47,8 +47,13 @@ Generic rules, for every type:
 
 ### `schema.yaml`
 
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - At most one per position, at its root: `docs/general/schema.yaml`,
   `docs/domain/<x>/schema.yaml`, `docs/project/schema.yaml`. A `schema.yaml`
+<!-- change:system-bootstrap-and-on-demand-general -->
+- At most one per position, at its root: `docs/system/schema.yaml`,
+  `docs/domain/<x>/schema.yaml`, `docs/project/schema.yaml`. A `schema.yaml`
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   anywhere else is a finding.
 - Each key is a folder path relative to the position root, in whole segments,
   starting with a taxonomy directory (`spec/feature`, `spec/domain`,

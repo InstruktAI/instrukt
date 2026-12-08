@@ -20,7 +20,11 @@ names a home path.
 
 | File | Schema in `.instrukt/schemas/` | Generated from |
 | --- | --- | --- |
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 | `docs/general/index.yaml` | `general-index.schema.json` | the `general` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
+<!-- change:system-bootstrap-and-on-demand-general -->
+| `docs/system/index.yaml` | `system-index.schema.json` | the `system` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 | `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the docs-owned domain-index model, including the domain-only `skill` field of `project/instrukt/spec/feature/docs/position-index` |
 | `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed` |
 | `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |

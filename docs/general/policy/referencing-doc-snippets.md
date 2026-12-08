@@ -19,6 +19,7 @@ visibility: 'public'
 - A required read names only what the snippet needs beyond the closure of its
   other required reads. A read another read already implies is a validation
   finding that names the read implying it.
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - For local retrieval, references run upward only, from a specific body toward
   the generic one. In
   Required reads, a bare domain read included, and in See Also, a `general`
@@ -27,6 +28,17 @@ visibility: 'public'
   project, `general` and any domain, never another project. An `index.yaml`
   names only its own position's snippets
   (`general/spec/snippet-authoring-schema`).
+<!-- change:system-bootstrap-and-on-demand-general -->
+- For local retrieval, references run upward only, from a specific body toward
+  the generic one. In
+  Required reads, a bare domain read included, and in See Also, a `system`
+  snippet names only `system`; a `general` snippet names only `general` and
+  `system`; any other domain snippet names only its own domain, `general` and
+  `system`, never another domain; a project snippet names its own
+  project, `system` and any domain (including `general`), never another
+  project. An `index.yaml` names only its own position's snippets
+  (`general/spec/snippet-authoring-schema`).
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - A published snippet never references project material, neither as a Required
   read nor as a citation. It states the general contract. How one project realizes
   that contract lives in the project's own snippets, which agents working
@@ -99,12 +111,23 @@ visibility: 'public'
   own. A citation into project material is a dead end for every other reader, and
   it ties the general contract to one project's implementation. The dependency runs
   from the specific toward the general, never the reverse.
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - Local domains share the mandatory `general` baseline, and a
   domain is published as one unit by one owner and adopted independently of
   its siblings: a reference from `general` into a domain, or from one domain
   into another, either pulls that domain's doctrine into readers that never
   chose it or dead-ends where it is not adopted. Copying `general` into a
   domain instead would be duplication, so a domain points up at `general`.
+<!-- change:system-bootstrap-and-on-demand-general -->
+- Local domains share the always-on `system` bootstrap and the cross-domain
+  `general` doctrine domain, while every other domain is published as one unit
+  by one owner and adopted independently of its siblings: a reference from
+  `system` into a domain, from `general` into another domain, or from one
+  sibling domain into another either pulls that domain's doctrine into readers
+  that never chose it or dead-ends where it is not adopted. Copying `system`
+  or `general` into a domain instead would be duplication, so a domain points
+  up at `general` and `system`, and `general` points up at `system`.
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 - A skill reaches readers outside the local installation. A single imported
   prerequisite can bring its own transitive prerequisites and local assumptions;
   keeping the prerequisite boundary within the authored body makes package

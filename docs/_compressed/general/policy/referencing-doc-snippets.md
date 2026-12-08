@@ -1,12 +1,12 @@
 ---
-source_sha256: 8928c550a71e216be591330ab40ccd7a85ec8c0252b81b3a6224311a06986ce9
-model: gpt-6.2-sol
+source_sha256: 289435a75ee8450eae3f7344ac11e7afda82bf429e4b5e9c54eabe7c6c7fc98d
+model: gemini-4-neon
 ---
 - MUST cite snippet by id (`general/policy/leadership`, `sdlc/spec/domain-spec`, `project/<slug>/spec/domain/<context>`) in `## Required reads`, See Also and prose; never file path or home location; CLI resolves id; code reference stays repository-relative path.
 - MAY name domain bare (`sdlc`) in `## Required reads` = domain's `expanded` set with closure, as `instrukt docs get --domain <x>` renders in full.
 - Required reads = static declarations, single enforced mandatory-read mechanism for static artifacts; runtime-generated brief/formatter/peer message names id and when needed `instrukt docs get <id>`, receiver reads under own discipline -- no embedded rendering.
 - MUST require only knowledge beyond other required-read closures; redundant read = validation finding naming implying read.
-- MUST for local Required reads (incl. bare domains) and See Also reference upward only: `general` -> `general` only; domain -> own domain and `general`, never sibling; project -> own project, `general`, any domain, never another project; `index.yaml` -> own position only (`general/spec/snippet-authoring-schema`).
+- MUST for local Required reads (incl. bare domains) and See Also reference upward only: `system` -> `system` only; `general` -> `general` and `system`; other domain -> own domain, `general` and `system`, never sibling; project -> own project, `system`, any domain (incl. `general`), never another project; `index.yaml` -> own position only (`general/spec/snippet-authoring-schema`).
 - NEVER reference project material in published snippet, Required read or citation; project implementation lives in its own loaded snippets.
 - reader's own project pattern (project/<slug>/... where <slug> = reader's project) = placeholder, not reference; MAY occur anywhere.
 ## Skill bodies
