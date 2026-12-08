@@ -52,6 +52,96 @@ enum EventsCommand {
         #[arg(long)]
         obligation: String,
     },
+    /// Alert the operator from a bound standing session when human attention
+    /// or action is needed. Deduplicates by `(session, episode)`.
+    Alert {
+        /// Stable deduplication key for this attention episode (1-128 printable non-whitespace ASCII characters).
+        #[arg(long)]
+        episode: String,
+        /// Concise one-line summary for the operator (1-240 characters, no control characters).
+        #[arg(long)]
+        summary: String,
+    },
+}
+
+const MAX_EPISODE_CHARS: usize = 128;
+
+fn validate_episode(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--episode must not be empty");
+    }
+    if trimmed.len() > MAX_EPISODE_CHARS {
+        return Err("--episode must be at most 128 characters");
+    }
+    if !trimmed.chars().all(|ch| ch.is_ascii_graphic()) {
+        return Err("--episode must contain only printable non-whitespace ASCII characters");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_summary(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--summary must not be empty");
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("--summary must be a single line without control characters");
+    }
+    if trimmed.chars().count() > instrukt_runner::anomaly::MAX_SUMMARY_CHARS {
+        return Err("--summary must be at most 240 characters");
+    }
+    Ok(trimmed.to_owned())
+}
+
+struct StandingAlertCaller {
+    session: instrukt_core::ids::SessionRef,
+    role: instrukt_core::ids::RoleName,
+    procedure: String,
+    home: String,
+}
+
+fn standing_alert_caller(
+    session: Option<instrukt_core::ids::SessionRef>,
+    assignment: Option<&instrukt_core::capabilities::Assignment>,
+) -> Result<StandingAlertCaller, &'static str> {
+    let Some(session) = session else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; this caller has no active runtime session",
+        );
+    };
+    let Some(assignment) = assignment else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; this session has no recorded standing assignment",
+        );
+    };
+    if assignment.todo.is_some() {
+        return Err(
+            "todo sessions cannot run `instrukt events alert`; escalate through `instrukt events raise` or return to your dispatcher",
+        );
+    }
+    let Some(procedure) = &assignment.procedure else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; company conversations reply through `instrukt company reply` instead of alerting the operator directly",
+        );
+    };
+    let home = if assignment.platform {
+        "platform".to_owned()
+    } else if let Some(project) = &assignment.project {
+        format!("project:{project}")
+    } else if let Some(company) = &assignment.company {
+        format!("company:{company}")
+    } else {
+        return Err(
+            "this standing session's assignment records no execution home; recover its standing key before alerting the operator",
+        );
+    };
+    Ok(StandingAlertCaller {
+        session,
+        role: assignment.role.clone(),
+        procedure: procedure.to_string(),
+        home,
+    })
 }
 
 /// The project a raise belongs to: a recorded assignment's project, never
@@ -263,6 +353,82 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
             ctx.out.line(&format!("raised {identity}"))?;
         }
+        EventsCommand::Alert { episode, summary } => {
+            let (session, recorded) = crate::authorization::caller_identity(ctx)?;
+            let caller = standing_alert_caller(session, recorded.as_ref().map(|(a, _)| a))
+                .map_err(|door| anyhow::anyhow!(door))?;
+            let episode = validate_episode(&episode).map_err(|err| anyhow::anyhow!(err))?;
+            let summary = validate_summary(&summary).map_err(|err| anyhow::anyhow!(err))?;
+            let env = crate::wiring::environment(ctx)?;
+            let runtimes = crate::runtimes::registry();
+            let (deep_link, run_id) = match runtimes.adapter(caller.session.runtime.as_str(), &env)
+            {
+                Ok(adapter) => {
+                    let deep_link = instrukt_runner::anomaly::best_effort_thread_link(
+                        adapter.as_ref(),
+                        &caller.session,
+                    );
+                    // Proceeding without run_id: operator alert delivery must not be
+                    // blocked when runtime state cannot be read to populate same-run
+                    // suppression metadata.
+                    let run_id = match adapter.read_state(&caller.session) {
+                        Ok(thread) => thread.run_id.filter(|id| !id.trim().is_empty()),
+                        Err(error) => {
+                            tracing::warn!(
+                                event = "operator_alert_run_id_lookup_failed",
+                                session = %caller.session,
+                                error = %error,
+                                "continuing operator alert without runtime run_id"
+                            );
+                            None
+                        }
+                    };
+                    (deep_link, run_id)
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        event = "operator_alert_run_id_lookup_failed",
+                        session = %caller.session,
+                        error = %error,
+                        "runtime adapter unavailable while enriching operator alert"
+                    );
+                    (None, None)
+                }
+            };
+            let now = ctx.clock.now();
+            let context = instrukt_runner::events::EmissionContext {
+                source: instrukt_core::machine::machine_id(&ctx.home)?.to_string(),
+                time: now,
+                project_owner: instrukt_runner::events::EventHomeOwner::Unresolved,
+                caller_session: Some(caller.session.to_string()),
+            };
+            let fact = instrukt_runner::events::OperatorAttentionNeeded {
+                session: caller.session,
+                role: caller.role,
+                procedure: Some(caller.procedure),
+                home: caller.home,
+                episode,
+                summary,
+                run_id,
+                deep_link,
+            };
+            let envelope = fact.envelope(&context)?;
+            let state = instrukt_runner::state::RunnerState::new(&ctx.home);
+            match instrukt_runner::event_log::record_outcome(
+                &state,
+                &envelope,
+                instrukt_runner::transport::EventScope::Local,
+                now,
+            )? {
+                instrukt_runner::events::AppendOutcome::Appended => {
+                    instrukt_runner::transport::announce(&ctx.home, now);
+                    ctx.out.line(&format!("alerted {}", envelope.id))?;
+                }
+                instrukt_runner::events::AppendOutcome::AlreadyLogged => {
+                    ctx.out.line(&format!("already alerted {}", envelope.id))?;
+                }
+            }
+        }
         EventsCommand::Schema { r#type } => {
             let declaration = catalog.get(&r#type).ok_or_else(|| anyhow::anyhow!("unknown event type `{type}`; use `instrukt events list` to discover declared types"))?;
             ctx.out.line(&serde_json::to_string_pretty(declaration)?)?;
@@ -320,5 +486,67 @@ mod tests {
     #[test]
     fn a_session_without_an_assignment_outside_any_project_is_refused() {
         assert!(raise_project(None, None).is_err());
+    }
+
+    #[test]
+    fn alert_episode_and_summary_validation_rejects_bad_input() {
+        assert_eq!(
+            super::validate_episode(" host-upgrade:0.2.0 "),
+            Ok("host-upgrade:0.2.0".into())
+        );
+        assert!(super::validate_episode("   ").is_err());
+        assert!(super::validate_episode("has space").is_err());
+        assert!(super::validate_episode(&"a".repeat(129)).is_err());
+
+        assert_eq!(
+            super::validate_summary(" Host binary upgrade required "),
+            Ok("Host binary upgrade required".into())
+        );
+        assert!(super::validate_summary("   ").is_err());
+        assert!(super::validate_summary("line1\nline2").is_err());
+        assert!(super::validate_summary("line1\rline2").is_err());
+        assert!(super::validate_summary(&"x".repeat(241)).is_err());
+    }
+
+    #[test]
+    fn alert_caller_admits_standing_sessions_and_refuses_todo_conversation_and_unassigned() {
+        let session = instrukt_core::ids::SessionRef::parse("t3:s1").unwrap();
+        let proc_id =
+            instrukt_core::ids::SnippetId::parse("project/instrukt/procedure/host-upgrade")
+                .unwrap();
+
+        let mut standing_platform = assigned(None);
+        standing_platform.platform = true;
+        standing_platform.procedure = Some(proc_id.clone());
+        let caller =
+            super::standing_alert_caller(Some(session.clone()), Some(&standing_platform)).unwrap();
+        assert_eq!(caller.home, "platform");
+
+        let mut standing_project = assigned(Some("demo"));
+        standing_project.procedure = Some(proc_id.clone());
+        let caller =
+            super::standing_alert_caller(Some(session.clone()), Some(&standing_project)).unwrap();
+        assert_eq!(caller.home, "project:demo");
+
+        let mut standing_company = assigned(None);
+        standing_company.company = Some(slug("acme"));
+        standing_company.procedure = Some(proc_id);
+        let caller =
+            super::standing_alert_caller(Some(session.clone()), Some(&standing_company)).unwrap();
+        assert_eq!(caller.home, "company:acme");
+
+        // Todo orchestrator/worker refused.
+        let mut todo_session = assigned(Some("demo"));
+        todo_session.todo = Some("a".repeat(32));
+        assert!(super::standing_alert_caller(Some(session.clone()), Some(&todo_session)).is_err());
+
+        // Company conversation (no procedure) refused.
+        let mut company_conv = assigned(None);
+        company_conv.company = Some(slug("acme"));
+        assert!(super::standing_alert_caller(Some(session.clone()), Some(&company_conv)).is_err());
+
+        // Unassigned callers refused.
+        assert!(super::standing_alert_caller(Some(session), None).is_err());
+        assert!(super::standing_alert_caller(None, None).is_err());
     }
 }

@@ -335,6 +335,7 @@ impl EventCatalog {
         declarations.push(super::DeadLettered::declaration());
         declarations.push(super::EventLost::declaration());
         declarations.push(super::ReleaseHeld::declaration());
+        declarations.push(super::OperatorAttentionNeeded::declaration());
         Self::new(declarations)
     }
 

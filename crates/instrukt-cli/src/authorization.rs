@@ -84,6 +84,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["sessions", "list"] => SessionObserve,
         ["history", "search" | "show" | "extract" | "maintain"] => HistoryRead,
         ["events", "bind"] => StandingBind,
+        ["events", "alert"] => OperatorAlert,
         ["events", "raise"] => AttentionRaise,
         ["events", "list" | "schema" | "status" | "dead-letters"] => EventsRead,
         ["agents", "list" | "availability"] => AgentsRead,
@@ -469,6 +470,9 @@ pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
         // A raise belongs to the project the assignment works in; the
         // command itself refuses every other project.
         AttentionRaise => assignment.project.is_some(),
+        // Operator alerts belong exclusively to standing sessions bound to a
+        // procedure (not todo workers, todo orchestrators, or conversations).
+        OperatorAlert => assignment.procedure.is_some() && assignment.todo.is_none(),
         // `own` reaches the servers of the assignment's own company, which
         // are all that company's sessions see; a machine-wide server that
         // carries a login is a machine-wide object no assignment owns.
@@ -669,5 +673,23 @@ mod tests {
             .unwrap();
         assert!(!read_only(&approve_matches));
         assert_eq!(opening(&approve_matches).unwrap(), Opening::Write);
+    }
+
+    #[test]
+    fn events_alert_maps_to_operator_alert_and_write_opening() {
+        assert_eq!(action(&["events", "alert"]), Some(Action::OperatorAlert));
+        let matches = crate::Cli::command()
+            .try_get_matches_from([
+                "instrukt",
+                "events",
+                "alert",
+                "--episode",
+                "host-upgrade:0.2.0",
+                "--summary",
+                "Host binary upgrade required",
+            ])
+            .unwrap();
+        assert!(!read_only(&matches));
+        assert_eq!(opening(&matches).unwrap(), Opening::Write);
     }
 }

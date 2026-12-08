@@ -827,7 +827,15 @@ fn event_platform(
         state.clone(),
         Arc::clone(&transport),
         computer.as_str(),
-        consumers::runner_consumers(cx.home, state, wakeup)?,
+        consumers::runner_consumers(
+            cx.home,
+            state,
+            wakeup,
+            Some(consumers::OperatorAlertDelivery {
+                env: cx.env.clone(),
+                company: cx.wiring.company.clone(),
+            }),
+        )?,
     )?;
     Ok(Some(EventPlatform {
         transport,
@@ -1016,6 +1024,11 @@ impl EventWake<'_, '_> {
                 clock,
                 now,
             );
+        }
+        if let Err(error) =
+            standing::observe_waiting(cx.home, cx.env, &cx.wiring.runtimes, state, now)
+        {
+            tracing::warn!(event = "standing_wait_observation_failed", error = %error);
         }
         if let Some(platform) = platform {
             if ready {
