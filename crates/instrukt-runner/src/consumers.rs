@@ -4,6 +4,7 @@
 //! repeat dropping. A reaction is acknowledged after it succeeds.
 
 mod _activation;
+mod _change_notices;
 mod _conversation_host;
 mod _keyed;
 mod _parking;
@@ -25,6 +26,7 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
 pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
+pub(crate) use _change_notices::{ChangeNoticeBox, consumer as change_notices_consumer};
 pub(crate) use _conversation_host::{ConversationConsumerHost, LiveConversationPublisher};
 pub use _keyed::{
     CONVERSATION_MAX_ACK_PENDING, CONVERSATION_MAX_DELIVER, DeliveryMode, KeyedConsumerConfig,
@@ -39,10 +41,12 @@ pub(crate) fn runner_consumers(
     home: &instrukt_core::home::Home,
     state: &RunnerState,
     wakeup: tokio::sync::mpsc::Sender<()>,
+    notices: ChangeNoticeBox,
 ) -> Result<Vec<Consumer>, crate::events::TypePatternError> {
     Ok(vec![
         activation_consumer(home, state, wakeup.clone())?,
         review_delivery_consumer(state, wakeup)?,
+        change_notices_consumer(home, notices)?,
     ])
 }
 pub const MAX_HANDLING_ATTEMPTS: u32 = 3;
@@ -231,6 +235,23 @@ impl ConsumerRuntime {
         });
     }
 
+    /// One bounded pending-first opportunity for every reader of `target_scope`.
+    pub fn drain_scope(&self, target_scope: EventScope, now: Timestamp) {
+        std::thread::scope(|threads| {
+            for (consumer, gate, scope) in self.readers() {
+                if scope != target_scope {
+                    continue;
+                }
+                threads.spawn(move || {
+                    let reader = _reader::Reader::new(self, consumer, gate, scope);
+                    if let Err(error) = reader.drain(now, TICK_ENTRY_BUDGET, None) {
+                        tracing::warn!(event = "consumer_drain_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error);
+                    }
+                });
+            }
+        });
+    }
+
     /// Hosted by instrukt run, independent of its source-acquisition wake-ups.
     pub fn start(
         &self,
@@ -353,7 +374,7 @@ fn activation_runtime(
         state.clone(),
         Arc::new(EventTransport::from_config(config)?),
         computer.as_str(),
-        runner_consumers(home, &state, wakeup)?,
+        runner_consumers(home, &state, wakeup, ChangeNoticeBox::default())?,
     )?)
 }
 
@@ -494,7 +515,7 @@ pub(crate) fn inspect(
             state.clone(),
             Arc::clone(&transport),
             computer.as_str(),
-            runner_consumers(home, &state, wakeup)?,
+            runner_consumers(home, &state, wakeup, ChangeNoticeBox::default())?,
         )?;
         for (consumer, gate, scope) in runtime.readers() {
             let slot = scope_slot(scope);

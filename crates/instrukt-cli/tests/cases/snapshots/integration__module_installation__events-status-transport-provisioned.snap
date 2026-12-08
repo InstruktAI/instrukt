@@ -35,5 +35,16 @@ expression: "redact_machine(&status[\"transport\"])"
     "position": 0,
     "pending": 0,
     "lag": 0
+  },
+  {
+    "consumer": "change-notices",
+    "scope": "cluster",
+    "reachable": true,
+    "stream": "INSTRUKT_EVENTS",
+    "reader": "change-notices-<MACHINE_ID>",
+    "dead_letters": 0,
+    "position": 0,
+    "pending": 0,
+    "lag": 0
   }
 ]
