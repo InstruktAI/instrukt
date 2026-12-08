@@ -1,6 +1,6 @@
 ---
-source_sha256: 49e337535a34951729684ef41e13fa0a81432dbe86f67837b4159815533f33c1
-model: gpt-6.2-astra
+source_sha256: 1b2259f494004716bf7fc228e89b746014b35c8338564b628873710b798eddf5
+model: gemini-4-neon
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
 - MUST execute applicable lanes in `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits` (resolves scope intent basis), `sdlc/procedure/lifecycle/prepare/review-prd` and `sdlc/procedure/lifecycle/prepare/review-architecture` through `sdlc/procedure/lifecycle/review`; `sdlc/procedure/lifecycle/prepare/plan-draft` and `sdlc/procedure/lifecycle/prepare/review-plan` MUST anticipate/pre-satisfy build checks.
@@ -47,6 +47,7 @@ model: gpt-6.2-astra
 - MUST adopt maintained off-the-shelf SDK/library for external protocol/API client/auth/OAuth/retry/backoff/general machinery (parsing, encoding, scheduling, schema generation, migrations, storage formats) unless grounded ADR (`general/policy/adr-discipline`) proves concrete gap adoption/bridging cannot meet; external grammar/format uses conforming implementation unless declared project-owned subset rejects everything outside | grounded ADR; reviewing against canonical implementation already identifies existing path.
 - Critical = undeclared parallel, including introducing/extending hand-built outside those bounds without grounded outward assessment and required ADR, in plan (incl. `change`/`bug` skipping `architecture`) and build/commit review; no precedent shield from existing hand-built code or local runtime choices.
 - MUST check durable state introduced/relocated/changed against reviewed design and `sdlc/policy/state-storage` + `sdlc/policy/substrate-anchoring`; Critical = undeclared durable state, no persisted home, inside derived store, unwarranted persistence of transient/diagnostic/IPC state (incl. durable request receipts/queues not required by approved intent), unwarranted local outbox/pre-effect intent store/shadow mirror/additional database for external handoff.
+- MUST for any added/modified caller of an outside service or request-less loop/schedule/retry/sweep verify stated idle/per-change/growth cost, per-caller counting where calls leave, and counted calls matching stated cost (`sdlc/policy/outside-call-cost`); Critical = uncounted caller, idle charged call contradicting stated cost, periodic read replacing available service event without declared fallback; Important = missing cost statement.
 - Critical also = data-layer bypass, backward-compatible branch for owned data, missing forward migration or required old-shape golden fixture.
 - Important minimum = paradigm breach; declared divergence with ungrounded/invalid reason, introduced/worsened path violation, debt on path without deepening/reasoned deferral, copy-pasted parameterizable component, other state-storage breach.
 
