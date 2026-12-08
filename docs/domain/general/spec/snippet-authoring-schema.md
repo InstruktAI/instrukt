@@ -141,10 +141,11 @@ Frontmatter (optional, authored):
   `internal` when omitted. It is recorded in the index and filters nothing:
   every reader reads every snippet in full.
 <!-- change:restore-snippet-visibility-gating -->
-- `visibility` — optional audience gate: `local`, `internal` (default when omitted), or `public`, ordered `local` < `internal` < `public`. Enforced by construction across publication targets and retrieval (`general/policy/artifact-scope`):
-  - `local` — agents running on the computer only; readable by every agent on that computer (global, domain, and own project/company-home snippets alike, with no per-session exceptions), included in the home publication, global agent files, and committed `AGENTS.md`, and never published in a standalone skill (`instrukt docs skills`). Unrestricted platform callers read every level across all projects and companies; company-bound sessions are limited to `public` for other projects and companies.
-  - `internal` — company members and administrators, both on the computer and in published standalone skills; unrestricted platform callers read every level across all projects and companies, while company-bound sessions are limited to `public` for other projects and companies.
-  - `public` — outsiders too (such as help desk visitors); the only level an outsider-facing session reads, and the only level returned to a company-bound session for other projects or companies (unrestricted platform callers read every level across all positions).
+- `visibility` — optional audience gate: `local`, `internal` (default when omitted), or `public`, ordered `local` < `internal` < `public`, enforced by construction across publication targets and retrieval rather than by asking an agent to hide text (see `general/policy/artifact-scope` for classification heuristics and authority):
+  - `local` — agents running on the computer only; included in the home publication, global agent files, and committed `AGENTS.md`, and never published in a standalone skill (`instrukt docs skills`).
+  - `internal` — company members and administrators, both on the computer and in published standalone skills.
+  - `public` — outsiders too (such as help desk visitors); the only level an outsider-facing session reads.
+  - **Cross-position reading:** unrestricted platform callers read every level across all projects and companies. Company-bound sessions read every level (`local`, `internal`, and `public`) for system, domain, and their own project or company-home positions with no per-session exceptions, and are limited to `public` for other projects and companies.
   - **Visibility closure (mechanical):** a snippet's `## Required reads` may name only snippets (directly or through a bare-domain read's `expanded` closure) at its own visibility level or a more public one (`target.visibility >= source.visibility`). A `public` snippet requires only `public` snippets; an `internal` snippet never requires a `local` snippet. Validation and standalone skill admission reject violations.
 <!-- /planned-change:restore-snippet-visibility-gating -->
 
