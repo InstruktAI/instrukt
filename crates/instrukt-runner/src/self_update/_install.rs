@@ -11,7 +11,10 @@ use instrukt_core::config::{Configuration, Env};
 use instrukt_core::fsx;
 use instrukt_core::home::{HOME_DIR_NAME, Home, Opening};
 use instrukt_core::process::Invocation;
-use instrukt_outside::http::{ClientConfig, build_client, read_bounded_body};
+use instrukt_outside::http::{
+    ClientConfig, build_client, read_bounded_body, redact_url, send_metered,
+};
+use instrukt_outside::{CallKey, CallMeter, ChargeRule};
 use sha2::{Digest as _, Sha256};
 
 use super::_admit::{host_target_triple, parse_checksum_for_target};
@@ -224,13 +227,14 @@ pub(crate) fn download_and_install_binary(
     api_url: &str,
     target_path: &Path,
     install_target: &InstallTarget,
+    meter: Option<&CallMeter>,
 ) -> Result<(), String> {
     let target = host_target_triple().map_err(|err| err.to_string())?;
     let checksums_text = match &install_target.preloaded_checksums {
         Some(text) => text.clone(),
         None => {
             check_download_url(&install_target.checksums_url, api_url)?;
-            let bytes = download_bytes(&install_target.checksums_url, MAX_CHECKSUMS_BYTES)?;
+            let bytes = download_bytes(&install_target.checksums_url, MAX_CHECKSUMS_BYTES, meter)?;
             String::from_utf8(bytes)
                 .map_err(|err| format!("downloaded SHA256SUMS is not UTF-8: {err}"))?
         }
@@ -270,7 +274,7 @@ pub(crate) fn download_and_install_binary(
         })?;
     check_download_url(&archive_url, api_url)?;
 
-    let archive_bytes = download_bytes(&archive_url, MAX_ARCHIVE_BYTES)?;
+    let archive_bytes = download_bytes(&archive_url, MAX_ARCHIVE_BYTES, meter)?;
     let actual_sha = hex::encode(Sha256::digest(&archive_bytes));
     if actual_sha != parsed.sha256 {
         return Err(format!(
@@ -446,7 +450,11 @@ pub(crate) fn verify_binary_version(binary: &Path, expected_release: &str) -> Re
     Ok(())
 }
 
-fn download_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+fn download_bytes(
+    url: &str,
+    max_bytes: usize,
+    meter: Option<&CallMeter>,
+) -> Result<Vec<u8>, String> {
     let client = build_client(&ClientConfig {
         connect_timeout: Duration::from_secs(10),
         request_timeout: DOWNLOAD_TIMEOUT,
@@ -456,11 +464,19 @@ fn download_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     .map_err(|err| format!("failed to build download HTTP client: {err}"))?;
 
     instrukt_outside::runtime::block_on(async {
-        let response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|err| format!("download failed: {}", err.without_url()))?;
+        let req = client.get(url);
+        let response = match meter {
+            Some(meter) => {
+                let key = CallKey::new(
+                    "github",
+                    redact_url(url).trim_end_matches('/').to_owned(),
+                    "runner.self_update",
+                );
+                send_metered(req, meter, &key, ChargeRule::AllCharged).await
+            }
+            None => req.send().await,
+        }
+        .map_err(|err| format!("download failed: {}", err.without_url()))?;
         let status = response.status();
         if !status.is_success() {
             return Err(format!("download returned HTTP {}", status.as_u16()));

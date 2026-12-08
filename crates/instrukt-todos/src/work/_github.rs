@@ -113,6 +113,8 @@ pub(crate) struct GitHub {
     clock: super::_apps::Clock,
     apps: Option<std::sync::Arc<super::GitHubAccess>>,
     gate: instrukt_outside::Gate,
+    meter: instrukt_outside::CallMeter,
+    caller: String,
     scoped: bool,
 }
 
@@ -122,6 +124,25 @@ fn default_gate(clock: super::_apps::Clock) -> instrukt_outside::Gate {
         std::sync::Arc::new(Instant::now),
         instrukt_outside::Report::log(),
     )
+}
+
+pub(super) fn meter_raw_response<B>(
+    meter: &instrukt_outside::CallMeter,
+    key: &instrukt_outside::CallKey,
+    result: octocrab::Result<http::Response<B>>,
+) -> octocrab::Result<http::Response<B>> {
+    match &result {
+        Ok(response) => meter.record_http_response(
+            key,
+            instrukt_outside::ChargeRule::GitHub,
+            response.status().as_u16(),
+            response.headers(),
+            meter.now(),
+        ),
+        Err(octocrab::Error::JWT { .. }) => {}
+        Err(_) => meter.record_transport_failure(key, meter.now()),
+    }
+    result
 }
 
 impl GitHub {
@@ -138,6 +159,8 @@ impl GitHub {
             clock,
             apps: None,
             gate: default_gate(clock),
+            meter: instrukt_outside::CallMeter::new(),
+            caller: "work.github".to_owned(),
             scoped: false,
         }
     }
@@ -145,6 +168,24 @@ impl GitHub {
     pub(super) fn with_gate(mut self, gate: instrukt_outside::Gate) -> Self {
         self.gate = gate;
         self
+    }
+
+    pub(super) fn with_meter(
+        mut self,
+        meter: instrukt_outside::CallMeter,
+        caller: impl Into<String>,
+    ) -> Self {
+        self.meter = meter;
+        self.caller = caller.into();
+        self
+    }
+
+    pub(super) fn meter(&self) -> instrukt_outside::CallMeter {
+        self.meter.clone()
+    }
+
+    pub(super) fn call_key(&self) -> instrukt_outside::CallKey {
+        instrukt_outside::CallKey::new("github", self.api.clone(), self.caller.clone())
     }
 
     pub(crate) fn for_app(
@@ -156,9 +197,12 @@ impl GitHub {
         clock: super::_apps::Clock,
     ) -> Result<Self, GitHubError> {
         let gate = access.gate()?;
+        let meter = access.meter();
         let mut gh = Self::new(api, repository, String::new());
         gh.apps = Some(access);
         gh.gate = gate;
+        gh.meter = meter;
+        gh.caller = operation_caller(operation).to_owned();
         gh.clock = clock;
         gh.role = role.map(str::to_owned);
         gh.operation = operation;
@@ -173,6 +217,8 @@ impl GitHub {
         let mut gh = Self::new(&self.api, &self.repository, String::new());
         gh.apps = self.apps.clone();
         gh.gate = self.gate.clone();
+        gh.meter = self.meter.clone();
+        gh.caller = operation_caller(operation).to_owned();
         gh.scoped = true;
         gh.clock = self.clock;
         gh.role = role.map(str::to_owned);
@@ -254,9 +300,15 @@ impl GitHub {
         let crab = self.octocrab()?;
         let route = self.repo_route(path);
         let headers = etag.and_then(if_none_match_header);
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
         let (status, etag, text) = self.call("GET", path, async move {
-            let response = crab._get_with_headers(route, headers).await?;
+            let response = meter_raw_response(
+                &meter,
+                &call_key,
+                crab._get_with_headers(route, headers).await,
+            )?;
             let status = response.status().as_u16();
             if status == 304 {
                 return Ok((status, None, None));
@@ -279,18 +331,23 @@ impl GitHub {
     pub fn read(&self, path: &str) -> Result<Value, GitHubError> {
         let crab = self.octocrab()?;
         let route = self.repo_route(path);
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
-        let body = self.call("GET", path, async move {
-            crab.get::<Value, _, _>(route, None::<&()>).await
+        let (status, answer) = self.call("GET", path, async move {
+            let response = meter_raw_response(&meter, &call_key, crab._get(route).await)?;
+            let status = response.status().as_u16();
+            let response = octocrab::map_github_error(response).await?;
+            Ok((status, crab.body_to_string(response).await?))
         })?;
-        log(200, "GET", path, started);
-        Ok(body)
+        log(status, "GET", path, started);
+        decode(path, &answer)
     }
 
     /// Every item of a list endpoint, validating each `Link` pagination URL's
-    /// scheme and authority against the configured API origin before calling
-    /// [`octocrab::Octocrab::get_page`] so installation tokens can never be
-    /// downgraded to plaintext HTTP or redirected off-origin.
+    /// scheme and authority against the configured API origin before following
+    /// it so installation tokens can never be downgraded to plaintext HTTP or
+    /// redirected off-origin.
     pub fn list(&self, path: &str) -> Result<Vec<Value>, GitHubError> {
         let crab = self.octocrab()?;
         let base_uri: http::Uri = self
@@ -299,12 +356,21 @@ impl GitHub {
             .map_err(|err: http::uri::InvalidUri| GitHubError::Unreachable(err.to_string()))?;
         let sep = if path.contains('?') { '&' } else { '?' };
         let route = format!("{}{sep}per_page=100", self.repo_route(path));
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
-        let mut page: octocrab::Page<Value> =
-            self.call("GET", path, async { crab.get(&route, None::<&()>).await })?;
-        let mut items = page.take_items();
+        let (first_status, mut next_link, first_text) = self.call("GET", path, async move {
+            let response = meter_raw_response(&meter, &call_key, crab._get(route).await)?;
+            let status = response.status().as_u16();
+            let next = super::_github_surfaces::parse_next_link(response.headers());
+            let response = octocrab::map_github_error(response).await?;
+            let text = crab.body_to_string(response).await?;
+            Ok((status, next, text))
+        })?;
+        let mut items = super::_github_surfaces::decode_array(path, &first_text)?;
         let mut pages = 1usize;
-        while let Some(next) = page.next.take() {
+        let mut last_status = first_status;
+        while let Some(next) = next_link.take() {
             if !link_admitted(&base_uri, &next) {
                 return Err(GitHubError::Decode {
                     path: path.to_owned(),
@@ -318,17 +384,23 @@ impl GitHub {
                 });
             }
             pages += 1;
-            let next_opt = Some(next);
-            let Some(next_page) = self.call("GET", path, async {
-                crab.get_page::<Value>(&next_opt).await
-            })?
-            else {
-                break;
-            };
-            page = next_page;
-            items.extend(page.take_items());
+            let crab = self.octocrab()?;
+            let next_route = next.to_string();
+            let meter = self.meter();
+            let call_key = self.call_key();
+            let (page_status, page_next, page_text) = self.call("GET", path, async move {
+                let response = meter_raw_response(&meter, &call_key, crab._get(next_route).await)?;
+                let status = response.status().as_u16();
+                let next = super::_github_surfaces::parse_next_link(response.headers());
+                let response = octocrab::map_github_error(response).await?;
+                let text = crab.body_to_string(response).await?;
+                Ok((status, next, text))
+            })?;
+            last_status = page_status;
+            items.extend(super::_github_surfaces::decode_array(path, &page_text)?);
+            next_link = page_next;
         }
-        log(200, "GET", path, started);
+        log(last_status, "GET", path, started);
         Ok(items)
     }
 
@@ -354,12 +426,15 @@ impl GitHub {
     ) -> Result<Value, GitHubError> {
         let crab = self.octocrab()?;
         let payload = body.cloned();
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
         let (status, answer) = self.call(method, path, async move {
-            let response = match method {
-                "POST" => crab._post(route, payload.as_ref()).await?,
-                _ => crab._patch(route, payload.as_ref()).await?,
+            let raw = match method {
+                "POST" => crab._post(route, payload.as_ref()).await,
+                _ => crab._patch(route, payload.as_ref()).await,
             };
+            let response = meter_raw_response(&meter, &call_key, raw)?;
             let status = response.status().as_u16();
             let response = octocrab::map_github_error(response).await?;
             Ok((status, crab.body_to_string(response).await?))
@@ -383,9 +458,12 @@ impl GitHub {
             None => (self.octocrab()?, "/graphql"),
         };
         let payload = serde_json::json!({ "query": document, "variables": variables });
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
         let (status, headers, answer) = self.call("POST", "/graphql", async move {
-            let response = crab._post(route, Some(&payload)).await?;
+            let response =
+                meter_raw_response(&meter, &call_key, crab._post(route, Some(&payload)).await)?;
             let status = response.status().as_u16();
             let headers = response.headers().clone();
             let response = octocrab::map_github_error(response).await?;
@@ -421,6 +499,8 @@ impl GitHub {
         let token = self.token.borrow().clone();
         let clock = self.clock;
         let gate = self.gate.clone();
+        let meter = self.meter.clone();
+        let call_key = self.call_key();
         let attempted = instrukt_outside::runtime::block_on(gate.attempt_async(
             &key,
             &instrukt_outside::Settings::default(),
@@ -431,7 +511,10 @@ impl GitHub {
                         let now = clock.checked_now().unwrap_or(Timestamp::MAX);
                         map_octocrab_error(err, method, path, now, &token)
                     }
-                    Err(_) => GitHubError::Unreachable("request timed out".to_owned()),
+                    Err(_) => {
+                        meter.record_transport_failure(&call_key, meter.now());
+                        GitHubError::Unreachable("request timed out".to_owned())
+                    }
                 };
                 classify_for_gate(outcome)
             },
@@ -474,6 +557,23 @@ impl GitHub {
         let crab = build_octocrab(&self.api, &token)?;
         *self.client.borrow_mut() = Some((token, crab.clone()));
         Ok(crab)
+    }
+}
+
+pub(super) fn operation_caller(operation: instrukt_core::github::Operation) -> &'static str {
+    use instrukt_core::github::Operation;
+    match operation {
+        Operation::Record => "work.reflection",
+        Operation::Author => "work.author",
+        Operation::Review => "work.review",
+        Operation::Board => "work.board",
+        Operation::Observe => "runner.ci",
+        Operation::ReviewObserve => "runner.review.observe",
+        Operation::ReviewPublish => "work.review.publish",
+        Operation::ReviewReply => "work.review.reply",
+        Operation::ReviewRead => "work.review.read",
+        Operation::CompanyRepository => "work.company_repo",
+        Operation::ProposalOpen => "runner.proposal",
     }
 }
 

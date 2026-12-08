@@ -33,13 +33,15 @@ struct HostedState {
 /// handler.
 pub struct Ports {
     builders: Vec<crate::BuildKind>,
+    meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
 }
 
 impl Ports {
-    pub fn new(builders: Vec<crate::BuildKind>) -> Self {
+    pub fn new(builders: Vec<crate::BuildKind>, meter: instrukt_outside::CallMeter) -> Self {
         Self {
             builders,
+            meter,
             hosted: Mutex::default(),
         }
     }
@@ -171,7 +173,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             .iter()
             .map(|build| {
                 let lookup = |name: &str| start.env.get(name).map(str::to_owned);
-                build(&lookup, gate.clone())
+                build(&lookup, gate.clone(), self.meter.clone())
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| CompanyError(error.cause))?;
@@ -191,6 +193,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             publisher: start.publisher,
             env: start.env.clone(),
             supervise: start.supervise,
+            meter: self.meter.clone(),
         })
         .map(|connections| Box::new(connections) as Box<dyn CompanySupervision>)
         .map_err(company_error)
@@ -203,7 +206,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let (connectors, ephemeral, gate) = self
             .hosted()
             .ok_or_else(|| CompanyError("company connector host has not started yet".into()))?;
-        let transcriber = Arc::new(OpenAiTranscriber::new(gate));
+        let transcriber = Arc::new(OpenAiTranscriber::new(gate, self.meter.clone()));
         Ok(Arc::new(ConversationHandler::new(HandlerArgs {
             home: cx.home,
             current: cx.current,

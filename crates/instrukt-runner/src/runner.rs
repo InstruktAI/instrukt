@@ -147,6 +147,8 @@ pub struct RunnerContext<'a> {
     pub wiring: &'a RunnerWiring,
     /// What this running process already raised of knowledge proposals.
     pub reports: &'a crate::review::ProposalReports,
+    /// Host-made outside-call meter shared across the invocation.
+    pub meter: &'a instrukt_outside::CallMeter,
 }
 
 /// A project the runner considers, with its effective configuration.
@@ -309,7 +311,17 @@ pub fn tick(
     if let Some(deferred) = deferred {
         deferred.run(&mut crate::reclamation::Reported::default(), now);
     }
-    crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock());
+    crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock(), Some(cx.meter));
+    let finish_now = clock();
+    if !cx.meter.is_empty() {
+        crate::outside_calls::record_handover(cx.home, cx.meter.drain(), finish_now);
+        crate::outside_calls::notify_nearing_allowances(
+            cx.home,
+            admitted.global(),
+            cx.env,
+            finish_now,
+        );
+    }
     // The CLI arranges finite retention work in a private process; a tick
     // cannot leave a thread behind when its caller process exits.
     woke?;
@@ -617,6 +629,7 @@ pub fn run(
                 let config = admitted.global().clone();
                 let env = cx.env.clone();
                 let gate = Arc::clone(&self_update_gate);
+                let meter = cx.meter.clone();
                 let restart_tx = self_update_restart_tx.clone();
                 DeferredPass::start(
                     "self-update",
@@ -629,6 +642,7 @@ pub fn run(
                             &env,
                             woke_at,
                             Some(gate.as_ref()),
+                            Some(&meter),
                             service,
                         ) {
                             *restart = true;
@@ -639,6 +653,16 @@ pub fn run(
             }
             Err(running) => running,
         };
+        if !cx.meter.is_empty() {
+            let flush_now = clock();
+            crate::outside_calls::record_handover(cx.home, cx.meter.drain(), flush_now);
+            crate::outside_calls::notify_nearing_allowances(
+                cx.home,
+                admitted.global(),
+                cx.env,
+                flush_now,
+            );
+        }
         // Wait for the interval (in real time, or on a file-overridden clock),
         // an activation wake-up, or a supervised worker's end.
         enum WaitEvent {

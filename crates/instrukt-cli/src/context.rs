@@ -10,6 +10,8 @@ use crate::output::Output;
 
 pub struct Ctx {
     pub github: std::sync::Arc<instrukt_todos::work::GitHubAccess>,
+    /// Host-made outside-call meter shared across the invocation.
+    pub meter: instrukt_outside::CallMeter,
     /// The home (`$HOME/.instrukt`) of this invocation.
     pub home: Home,
     /// The caller's working directory.
@@ -39,9 +41,14 @@ impl Ctx {
             enter_writing(&home, &cwd)?;
         }
         let clock = Clock::from_process()?;
-        let github = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(home.clone()));
+        let meter = instrukt_outside::CallMeter::with_clock(clock.shared());
+        let github = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::with_meter(
+            home.clone(),
+            meter.clone(),
+        ));
         Ok(Self {
             github,
+            meter,
             home,
             cwd,
             out: Output::stdout(),

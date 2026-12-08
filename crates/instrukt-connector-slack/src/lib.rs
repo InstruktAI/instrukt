@@ -16,7 +16,7 @@ use instrukt_connector::{
     Incoming, Kind, Place, ReachableTargets, RefusalReason, ResolvedTarget, Rule, SecretResolver,
     Sender, Status, TargetError, TargetSpec,
 };
-use instrukt_outside::{Gate, Wait};
+use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
 use serde_json::Value;
 use slack_morphism::SlackApiToken;
@@ -193,6 +193,8 @@ fn loopback(uri: &http::Uri) -> bool {
 pub struct SlackEndpoint {
     /// The outside gate every client this endpoint makes judges through.
     gate: Gate,
+    /// Host-made outside-call meter counting Slack Web API, file download, and Socket Mode opens.
+    meter: CallMeter,
     api: String,
     local: bool,
 }
@@ -205,12 +207,22 @@ impl SlackEndpoint {
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
     ) -> Result<Self, SlackError> {
+        Self::from_lookup_metered(lookup, gate, CallMeter::new())
+    }
+
+    /// Like [`Self::from_lookup`], attaching the host-made outside-call `meter`.
+    pub fn from_lookup_metered(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        gate: Gate,
+        meter: CallMeter,
+    ) -> Result<Self, SlackError> {
         match lookup(API_URL_SETTING)
             .as_deref()
             .filter(|url| !url.trim().is_empty())
         {
             None => Ok(Self {
                 gate,
+                meter,
                 api: SLACK_API.into(),
                 local: false,
             }),
@@ -221,6 +233,7 @@ impl SlackEndpoint {
                 }
                 Ok(Self {
                     gate,
+                    meter,
                     api: url.trim_end_matches('/').to_owned(),
                     local: true,
                 })
@@ -517,13 +530,15 @@ impl SlackKind {
     }
 
     /// The Slack kind of a process whose environment `lookup` answers,
-    /// judging through the host's `gate`: its endpoint refuses a Slack API
-    /// address that is neither Slack's own nor a loopback stand-in.
+    /// judging through the host's `gate` and counting calls in `meter`: its
+    /// endpoint refuses a Slack API address that is neither Slack's own nor a
+    /// loopback stand-in.
     pub fn build(
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
+        meter: CallMeter,
     ) -> Result<Box<dyn Kind>, ConnectorError> {
-        SlackEndpoint::from_lookup(lookup, gate)
+        SlackEndpoint::from_lookup_metered(lookup, gate, meter)
             .map(|endpoint| Box::new(Self::new(endpoint)) as Box<dyn Kind>)
             .map_err(|error| ConnectorError::new(error.to_string()))
     }

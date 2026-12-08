@@ -17,6 +17,9 @@ mod _screen;
 
 pub use _client::{
     CONNECT_TIMEOUT, CallDefect, CallOutcome, CallRefusal, DEFAULT_MAX_TOKENS, EntryRefusal,
-    MAX_MAX_TOKENS, MAX_RESPONSE_BODY_BYTES, MIN_MAX_TOKENS, call, call_async,
+    MAX_MAX_TOKENS, MAX_RESPONSE_BODY_BYTES, MIN_MAX_TOKENS, call, call_async, call_async_metered,
 };
-pub use _screen::{MAX_REASON_CHARS, SafeOutcome, UnsafeCause, is_safe, is_safe_async};
+pub use _screen::{
+    MAX_REASON_CHARS, SafeOutcome, UnsafeCause, is_safe, is_safe_async, is_safe_async_metered,
+    is_safe_metered,
+};

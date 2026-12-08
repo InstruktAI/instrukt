@@ -252,6 +252,8 @@ pub struct Request<'a> {
     /// converge units without stopping the active runner service (which exits
     /// cleanly afterward so the service manager restarts onto the new binary).
     pub defer_runner_restart: bool,
+    /// Host-made outside-call meter for installation downloads (such as `nats-server`).
+    pub meter: &'a instrukt_outside::CallMeter,
 }
 
 /// The upgrade boundary of an existing home: backs up, then migrates,

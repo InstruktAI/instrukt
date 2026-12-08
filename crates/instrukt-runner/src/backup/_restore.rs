@@ -87,9 +87,10 @@ pub fn restore(
     options: &RestoreOptions,
     module_stores: ModuleStores<'_>,
     company: Option<&dyn crate::interfaces::CompanyPorts>,
+    meter: &instrukt_outside::CallMeter,
 ) -> Result<RestoreReport, BackupError> {
     let cfg = super::admitted_backup_config(home)?;
-    let storage = S3Storage::new(&cfg);
+    let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.restore");
     restore_with_storage(
         home,
         &cfg,

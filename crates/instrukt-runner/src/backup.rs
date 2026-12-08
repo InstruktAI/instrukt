@@ -59,12 +59,15 @@ pub(crate) fn admitted_backup_config(home: &Home) -> Result<BackupConfig, Backup
 
 /// Lists remote backup generations for this computer's `machine-id`, newest
 /// first. Read-only: never creates `state/machine-id` or `state/backup.lock`.
-pub fn list(home: &Home) -> Result<Vec<BackupGeneration>, BackupError> {
+pub fn list(
+    home: &Home,
+    meter: &instrukt_outside::CallMeter,
+) -> Result<Vec<BackupGeneration>, BackupError> {
     let cfg = admitted_backup_config(home)?;
     let Some(mid) = existing_machine_id(home)? else {
         return Ok(Vec::new());
     };
-    let storage = S3Storage::new(&cfg);
+    let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
     storage.list_generations(&mid)
 }
 
@@ -72,9 +75,14 @@ pub fn list(home: &Home) -> Result<Vec<BackupGeneration>, BackupError> {
 /// `state/backup.lock`, stages and verifies the archive, uploads via staged
 /// verify-promote-validate, prunes excess generations and >24h orphans, updates
 /// `state/backup-state.json`, and raises `runner.notify` on failure.
-pub fn run(home: &Home, env: &Env, now: Timestamp) -> Result<BackupRunReport, BackupError> {
+pub fn run(
+    home: &Home,
+    env: &Env,
+    meter: &instrukt_outside::CallMeter,
+    now: Timestamp,
+) -> Result<BackupRunReport, BackupError> {
     let cfg = admitted_backup_config(home)?;
-    let storage = S3Storage::new(&cfg);
+    let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.run");
     run_with_storage(home, env, &cfg, &storage, now)
 }
 
@@ -392,11 +400,15 @@ mod tests {
         std::fs::create_dir_all(home.root()).unwrap();
         let now: Timestamp = "2030-01-06T03:00:00Z".parse().unwrap();
 
+        let meter = instrukt_outside::CallMeter::new();
         assert!(matches!(
-            run(&home, &Env::default(), now),
+            run(&home, &Env::default(), &meter, now),
             Err(BackupError::Unconfigured)
         ));
-        assert!(matches!(list(&home), Err(BackupError::Unconfigured)));
+        assert!(matches!(
+            list(&home, &meter),
+            Err(BackupError::Unconfigured)
+        ));
         assert!(!home.backup_lock_file().exists());
         assert!(!home.machine_id_file().exists());
     }

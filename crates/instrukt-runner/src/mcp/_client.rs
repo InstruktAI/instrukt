@@ -9,14 +9,15 @@ use std::time::Duration;
 use http::{HeaderName, HeaderValue, header::AUTHORIZATION};
 use rmcp::ServiceExt;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
-    ErrorData, Implementation, ProtocolVersion,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ClientJsonRpcMessage,
+    ContentBlock, ErrorData, Implementation, ProtocolVersion,
 };
 use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
-use rmcp::transport::common::client_side_sse::NeverRetry;
+use rmcp::transport::common::client_side_sse::{BoxedSseResponse, NeverRetry};
 use rmcp::transport::streamable_http_client::{
-    AuthRequiredError, HttpStatusError, StreamableHttpClientTransport,
-    StreamableHttpClientTransportConfig, StreamableHttpError,
+    AuthRequiredError, HttpStatusError, StreamableHttpClient, StreamableHttpClientTransport,
+    StreamableHttpClientTransportConfig, StreamableHttpError, StreamableHttpPostResponse,
+    StreamableHttpResponseLimits,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -104,11 +105,155 @@ pub(super) fn call(target: &Target<'_>, tool: &str, arguments: Value) -> Result<
     })?
 }
 
+#[derive(Clone)]
+struct MeteredStreamableClient {
+    inner: reqwest::Client,
+    meter: Option<instrukt_outside::CallMeter>,
+    key: instrukt_outside::CallKey,
+}
+
+impl MeteredStreamableClient {
+    fn record_request(&self) {
+        if let Some(meter) = &self.meter {
+            meter.record_call(&self.key, "", true, meter.now());
+        }
+    }
+
+    fn record_stream_open(&self) {
+        if let Some(meter) = &self.meter {
+            meter.record_connection_open(&self.key, meter.now());
+        }
+    }
+}
+
+impl StreamableHttpClient for MeteredStreamableClient {
+    type Error = <reqwest::Client as StreamableHttpClient>::Error;
+
+    async fn post_message(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let result = self
+            .inner
+            .post_message(uri, message, session_id, auth_header, custom_headers)
+            .await;
+        self.record_request();
+        result
+    }
+
+    async fn post_message_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let result = self
+            .inner
+            .post_message_with_max_sse_event_size(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            )
+            .await;
+        self.record_request();
+        result
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let result = self
+            .inner
+            .post_message_with_response_limits(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                limits,
+            )
+            .await;
+        self.record_request();
+        result
+    }
+
+    async fn delete_session(
+        &self,
+        uri: Arc<str>,
+        session_id: Arc<str>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<(), StreamableHttpError<Self::Error>> {
+        let result = self
+            .inner
+            .delete_session(uri, session_id, auth_header, custom_headers)
+            .await;
+        self.record_request();
+        result
+    }
+
+    async fn get_stream(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
+        let result = self
+            .inner
+            .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
+            .await;
+        self.record_stream_open();
+        result
+    }
+
+    async fn get_stream_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
+        let result = self
+            .inner
+            .get_stream_with_max_sse_event_size(
+                uri,
+                session_id,
+                last_event_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            )
+            .await;
+        self.record_stream_open();
+        result
+    }
+}
+
 fn prepare_transport(
     target: &Target<'_>,
 ) -> Result<
     (
-        reqwest::Client,
+        MeteredStreamableClient,
         StreamableHttpClientTransportConfig,
         String,
         String,
@@ -122,7 +267,18 @@ fn prepare_transport(
         });
     }
 
-    let client = _http::client(target.name, CONNECT_TIMEOUT, REQUEST_TIMEOUT, false)?;
+    let inner = _http::client(target.name, CONNECT_TIMEOUT, REQUEST_TIMEOUT, false)?;
+    let client = MeteredStreamableClient {
+        inner,
+        meter: target.meter.cloned(),
+        key: instrukt_outside::CallKey::new(
+            "mcp",
+            _http::redact_url(target.url)
+                .trim_end_matches('/')
+                .to_owned(),
+            "mcp.client",
+        ),
+    };
     let mut config = StreamableHttpClientTransportConfig::with_uri(target.url)
         .max_json_response_size(MOST_REPLY_BYTES)
         .max_sse_event_size(MOST_REPLY_BYTES)
@@ -155,7 +311,7 @@ fn prepare_transport(
 }
 
 async fn open_session(
-    client: reqwest::Client,
+    client: MeteredStreamableClient,
     config: StreamableHttpClientTransportConfig,
     server: &str,
     url: &str,

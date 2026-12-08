@@ -102,6 +102,9 @@ async fn open_socket(
                     return Tried::Defect("stopped before Socket Mode connected".into());
                 }
                 res = tokio::time::timeout(WEB_API_TIMEOUT, connect) => {
+                    api.endpoint
+                        .meter
+                        .record_connection_open(&api.call_key(), api.endpoint.meter.now());
                     match res {
                         Ok(Ok((stream, _))) => stream,
                         Ok(Err(error)) => return judged(error),

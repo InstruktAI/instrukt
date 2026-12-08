@@ -54,14 +54,22 @@ pub(super) enum Method {
 /// between work, repository and runner; no credential or key is persisted.
 pub struct GitHubAccess {
     pub(super) home: Home,
+    meter: instrukt_outside::CallMeter,
     state: Mutex<Option<Apps>>,
 }
 impl GitHubAccess {
     pub fn new(home: Home) -> Self {
+        Self::with_meter(home, instrukt_outside::CallMeter::new())
+    }
+    pub fn with_meter(home: Home, meter: instrukt_outside::CallMeter) -> Self {
         Self {
             home,
+            meter,
             state: Mutex::new(None),
         }
+    }
+    pub fn meter(&self) -> instrukt_outside::CallMeter {
+        self.meter.clone()
     }
     pub(super) fn with_apps<T>(
         &self,
@@ -71,7 +79,7 @@ impl GitHubAccess {
             .state
             .lock()
             .map_err(|_| setup("GitHub capability lock failed"))?;
-        let current = Apps::load(&self.home)?;
+        let current = Apps::load(&self.home, self.meter.clone())?;
         if !state
             .as_ref()
             .is_some_and(|apps| apps.api == current.api && apps.identity == current.identity)
@@ -185,7 +193,11 @@ impl GitHubAccess {
             let credential = apps.issue(repository, None, Operation::Record, clock)?;
             Ok(
                 super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone()),
+                    .with_gate(apps.gate.clone())
+                    .with_meter(
+                        apps.meter.clone(),
+                        super::_github::operation_caller(Operation::Record),
+                    ),
             )
         })
     }
@@ -211,7 +223,11 @@ impl GitHubAccess {
             let credential = apps.issue(repository, None, Operation::ReviewObserve, clock)?;
             Ok(
                 super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone()),
+                    .with_gate(apps.gate.clone())
+                    .with_meter(
+                        apps.meter.clone(),
+                        super::_github::operation_caller(Operation::ReviewObserve),
+                    ),
             )
         })
     }
@@ -225,7 +241,11 @@ impl GitHubAccess {
             let credential = apps.issue(repository, None, Operation::ReviewRead, clock)?;
             Ok(
                 super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone()),
+                    .with_gate(apps.gate.clone())
+                    .with_meter(
+                        apps.meter.clone(),
+                        super::_github::operation_caller(Operation::ReviewRead),
+                    ),
             )
         })
     }
@@ -271,7 +291,11 @@ impl GitHubAccess {
             let credential = apps.issue(repository, Some(role), operation, clock)?;
             Ok(
                 super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
-                    .with_gate(apps.gate.clone()),
+                    .with_gate(apps.gate.clone())
+                    .with_meter(
+                        apps.meter.clone(),
+                        super::_github::operation_caller(operation),
+                    ),
             )
         })
     }
@@ -314,7 +338,8 @@ impl instrukt_runner::interfaces::GitHubReadiness for GitHubAccess {
             let record = apps.issue(repository, None, Operation::Record, clock)?;
             apps.verified_bots(repository, clock)?;
             let gh = super::_github::GitHub::new(&apps.api, repository, record.token().into())
-                .with_gate(apps.gate.clone());
+                .with_gate(apps.gate.clone())
+                .with_meter(apps.meter.clone(), "work.readiness");
             let inspect = || -> Result<(), super::GitHubError> {
                 if gh.read("")?["has_issues"] == false {
                     return Err(setup("repository issues are disabled").into());
@@ -332,7 +357,8 @@ impl instrukt_runner::interfaces::GitHubReadiness for GitHubAccess {
             inspect().map_err(readiness_error)?;
             let account = apps.issue(repository, None, Operation::Board, clock)?;
             let gh = super::_github::GitHub::new(&apps.api, repository, account.token().into())
-                .with_gate(apps.gate.clone());
+                .with_gate(apps.gate.clone())
+                .with_meter(apps.meter.clone(), "work.readiness");
             super::_board::inspect(&gh, board).map_err(readiness_error)
         })
     }
@@ -574,13 +600,14 @@ pub(super) struct Apps {
     identity: IdentitySettings,
     gate_clock: Arc<Mutex<Clock>>,
     gate: instrukt_outside::Gate,
+    meter: instrukt_outside::CallMeter,
     actors: BTreeMap<String, Bot>,
     verified_apps: BTreeSet<u64>,
     installations: BTreeMap<(String, u64), Value>,
     credentials: BTreeMap<(String, u64, Operation), Arc<Credential>>,
 }
 impl Apps {
-    pub fn load(home: &Home) -> Result<Self, AppError> {
+    pub fn load(home: &Home, meter: instrukt_outside::CallMeter) -> Result<Self, AppError> {
         let config = Configuration::load_global(home)
             .map_err(|_| setup("cannot read machine-global configuration"))?;
         let identity = IdentitySettings::read(&config, home)?;
@@ -598,11 +625,15 @@ impl Apps {
             identity,
             gate_clock,
             gate,
+            meter,
             actors: Default::default(),
             verified_apps: Default::default(),
             installations: Default::default(),
             credentials: Default::default(),
         })
+    }
+    fn call_key(&self) -> instrukt_outside::CallKey {
+        instrukt_outside::CallKey::new("github", self.api.clone(), "work.github_app")
     }
     pub(super) fn selected(&self, role: Option<&str>) -> &App {
         self.identity.selected(role)
@@ -733,8 +764,9 @@ impl Apps {
         let app_crab = build_octocrab(&self.api, |b| {
             b.app(octocrab::models::AppId(app.app_id), key)
         })?;
+        let call_key = self.call_key();
         if !self.verified_apps.contains(&app.app_id) {
-            let identity = get_json(&app_crab, "/app", clock)?;
+            let identity = get_json(&app_crab, "/app", clock, &self.meter, &call_key)?;
             if identity["id"].as_u64() != Some(app.app_id)
                 || identity["slug"].as_str() != Some(&app.slug)
             {
@@ -752,7 +784,13 @@ impl Apps {
         };
         let installation = match self.installations.get(&(repository.into(), app.app_id)) {
             Some(installation) => installation.clone(),
-            None => get_json(&app_crab, &installation_endpoint, clock)?,
+            None => get_json(
+                &app_crab,
+                &installation_endpoint,
+                clock,
+                &self.meter,
+                &call_key,
+            )?,
         };
         if !installation["suspended_at"].is_null() || !installation["suspended_by"].is_null() {
             return Err(setup("repository installation is suspended"));
@@ -782,6 +820,8 @@ impl Apps {
             &format!("/app/installations/{id}/access_tokens"),
             &token_request,
             clock,
+            &self.meter,
+            &call_key,
         )?;
         check_permissions(&response["permissions"], required_list)?;
         let expires: Timestamp = response["expires_at"]
@@ -799,6 +839,8 @@ impl Apps {
                 &token_crab,
                 "/installation/repositories?per_page=100",
                 clock,
+                &self.meter,
+                &call_key,
             )?;
             if !repos["repositories"].as_array().is_some_and(|rs| {
                 rs.iter()
@@ -845,11 +887,18 @@ impl Apps {
         let credential = self.issue(repository, None, Operation::Record, clock)?;
         let token_crab = build_bearer_octocrab(&self.api, credential.token())?;
         let apps = self.identity.apps.values().cloned().collect::<Vec<_>>();
+        let call_key = self.call_key();
         for app in &apps {
             if self.actors.get(&app.bot.login) == Some(&app.bot) {
                 continue;
             }
-            let bot = get_json(&token_crab, &format!("/users/{}", app.bot.login), clock)?;
+            let bot = get_json(
+                &token_crab,
+                &format!("/users/{}", app.bot.login),
+                clock,
+                &self.meter,
+                &call_key,
+            )?;
             if !app.bot.matches(&bot)
                 || bot["login"].as_str() != Some(&app.bot.login)
                 || bot["type"] != "Bot"
@@ -882,14 +931,17 @@ impl Apps {
         let crab = build_bearer_octocrab(base_uri, bearer)?;
         let route = route.to_owned();
         let payload = body.cloned();
+        let meter = self.meter.clone();
+        let call_key = self.call_key();
         let (status, headers, received, text) = instrukt_outside::runtime::block_on(async move {
             tokio::time::timeout(REQUEST_TIMEOUT, async move {
-                let response = match method {
+                let raw = match method {
                     Method::Post => crab._post(route, payload.as_ref()).await,
                     Method::Patch => crab._patch(route, payload.as_ref()).await,
                     Method::Put => crab._put(route, payload.as_ref()).await,
-                }
-                .map_err(|_| AppError::Unreachable)?;
+                };
+                let response = super::_github::meter_raw_response(&meter, &call_key, raw)
+                    .map_err(|_| AppError::Unreachable)?;
                 let received = clock.now();
                 let status = response.status().as_u16();
                 let headers = response.headers().clone();
@@ -905,7 +957,11 @@ impl Apps {
                 Ok::<_, AppError>((status, headers, received, text))
             })
             .await
-            .map_err(|_| AppError::Unreachable)?
+            .map_err(|_| {
+                self.meter
+                    .record_transport_failure(&self.call_key(), clock.now());
+                AppError::Unreachable
+            })?
         })
         .map_err(|_| AppError::Unreachable)??;
         let body = if text.trim().is_empty() {
@@ -926,11 +982,23 @@ impl Apps {
     }
 }
 
-fn get_json(crab: &octocrab::Octocrab, endpoint: &str, clock: Clock) -> Result<Value, AppError> {
+fn get_json(
+    crab: &octocrab::Octocrab,
+    endpoint: &str,
+    clock: Clock,
+    meter: &instrukt_outside::CallMeter,
+    call_key: &instrukt_outside::CallKey,
+) -> Result<Value, AppError> {
     let (crab, route) = (crab.clone(), endpoint.to_owned());
-    run_octocrab(endpoint, clock, async move {
-        crab.get::<Value, _, _>(route, None::<&()>).await
-    })
+    let meter_inner = meter.clone();
+    let key_inner = call_key.clone();
+    let text = run_octocrab(endpoint, clock, meter, call_key, async move {
+        let response =
+            super::_github::meter_raw_response(&meter_inner, &key_inner, crab._get(route).await)?;
+        let response = octocrab::map_github_error(response).await?;
+        crab.body_to_string(response).await
+    })?;
+    serde_json::from_str::<Value>(&text).map_err(|_| setup("unreadable App API response"))
 }
 
 fn post_json<B: serde::Serialize>(
@@ -938,22 +1006,42 @@ fn post_json<B: serde::Serialize>(
     endpoint: &str,
     body: &B,
     clock: Clock,
+    meter: &instrukt_outside::CallMeter,
+    call_key: &instrukt_outside::CallKey,
 ) -> Result<Value, AppError> {
     let (crab, route) = (crab.clone(), endpoint.to_owned());
     let payload = serde_json::to_value(body).map_err(|_| setup("unreadable App API request"))?;
-    run_octocrab(endpoint, clock, async move {
-        crab.post::<_, Value>(route, Some(&payload)).await
-    })
+    let meter_inner = meter.clone();
+    let key_inner = call_key.clone();
+    let text = run_octocrab(endpoint, clock, meter, call_key, async move {
+        let response = super::_github::meter_raw_response(
+            &meter_inner,
+            &key_inner,
+            crab._post(route, Some(&payload)).await,
+        )?;
+        let response = octocrab::map_github_error(response).await?;
+        crab.body_to_string(response).await
+    })?;
+    serde_json::from_str::<Value>(&text).map_err(|_| setup("unreadable App API response"))
 }
 
-fn run_octocrab<F>(endpoint: &str, clock: Clock, future: F) -> Result<Value, AppError>
+fn run_octocrab<F>(
+    endpoint: &str,
+    clock: Clock,
+    meter: &instrukt_outside::CallMeter,
+    call_key: &instrukt_outside::CallKey,
+    future: F,
+) -> Result<String, AppError>
 where
-    F: std::future::Future<Output = octocrab::Result<Value>> + Send,
+    F: std::future::Future<Output = octocrab::Result<String>> + Send,
 {
     let outcome = instrukt_outside::runtime::block_on(async move {
         tokio::time::timeout(REQUEST_TIMEOUT, future)
             .await
-            .map_err(|_| AppError::Unreachable)
+            .map_err(|_| {
+                meter.record_transport_failure(call_key, clock.now());
+                AppError::Unreachable
+            })
     })
     .map_err(|_| AppError::Unreachable)??;
     match outcome {
@@ -1022,13 +1110,25 @@ pub(super) fn api_base(config: &Configuration) -> Result<String, AppError> {
 
 /// Unauthenticated GET against the configured GitHub API origin through
 /// [`octocrab::Octocrab`], used for public account lookup.
-pub(super) fn public_get(api: &str, route: &str) -> Result<(u16, http::HeaderMap, String), String> {
+pub(super) fn public_get(
+    api: &str,
+    route: &str,
+    meter: &instrukt_outside::CallMeter,
+) -> Result<(u16, http::HeaderMap, String), String> {
     let crab = super::_github::build_octocrab_with(api, |builder| builder)
         .map_err(super::_github::OctocrabBuildError::into_message)?;
     let route = route.to_owned();
+    let call_key = instrukt_outside::CallKey::new("github", api, "work.github_accounts");
+    let meter_inner = meter.clone();
+    let key_inner = call_key.clone();
     instrukt_outside::runtime::block_on(async move {
         tokio::time::timeout(REQUEST_TIMEOUT, async move {
-            let response = crab._get(route).await.map_err(|err| err.to_string())?;
+            let response = super::_github::meter_raw_response(
+                &meter_inner,
+                &key_inner,
+                crab._get(route).await,
+            )
+            .map_err(|err| err.to_string())?;
             let status = response.status().as_u16();
             let headers = response.headers().clone();
             if status == 404
@@ -1044,7 +1144,10 @@ pub(super) fn public_get(api: &str, route: &str) -> Result<(u16, http::HeaderMap
             Ok((status, headers, text))
         })
         .await
-        .map_err(|_| "request timed out".to_owned())?
+        .map_err(|_| {
+            meter.record_transport_failure(&call_key, meter.now());
+            "request timed out".to_owned()
+        })?
     })
     .map_err(|err| err.to_string())?
 }

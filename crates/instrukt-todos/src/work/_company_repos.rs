@@ -49,8 +49,9 @@ impl GitHubAccounts for GitHubAccess {
         let config = Configuration::load_global(&self.home)
             .map_err(|error| unanswered(format!("cannot read the machine layer: {error}")))?;
         let api = api_base(&config).map_err(|error| unanswered(error.to_string()))?;
-        let (status, headers, text) = public_get(&api, &format!("/users/{login}"))
-            .map_err(|error| unanswered(format!("GitHub is unreachable: {error}")))?;
+        let (status, headers, text) =
+            public_get(&api, &format!("/users/{login}"), &self.meter())
+                .map_err(|error| unanswered(format!("GitHub is unreachable: {error}")))?;
         if status == 404 {
             return Ok(AccountKind::Absent);
         }

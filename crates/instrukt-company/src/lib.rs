@@ -8,10 +8,12 @@ pub mod conversations;
 pub mod proposals;
 
 /// How a connector kind is built once for a process, from its environment,
-/// read through a lookup the host makes, and the outside gate the host made
-/// for its hosting; a setting the kind refuses stops the runner at its start.
+/// read through a lookup the host makes, the outside gate, and the outside-call
+/// meter the host made for its hosting; a setting the kind refuses stops the
+/// runner at its start.
 pub type BuildKind =
     fn(
         &dyn Fn(&str) -> Option<String>,
         instrukt_outside::Gate,
+        instrukt_outside::CallMeter,
     ) -> Result<Box<dyn instrukt_connector::Kind>, instrukt_connector::ConnectorError>;
