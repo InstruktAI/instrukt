@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One of instrukt's services as this home names it under one manager.
 #[derive(Clone)]
@@ -681,7 +681,14 @@ fn reconcile_unit(
         return Ok(false);
     }
     let existed = desired.present()?;
+    let write_started = Instant::now();
     desired.write(request.home)?;
+    tracing::debug!(
+        event = "service_definition_written",
+        resource = %desired.name,
+        unit = %desired.unit,
+        duration_ms = u64::try_from(write_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    );
     if desired.name == ResourceKind::WakeUp {
         crate::install::register(request.scheduler, &request.wake)?;
     } else if desired.name == ResourceKind::BackupTimer && desired.scheduler == Scheduler::Crontab {
