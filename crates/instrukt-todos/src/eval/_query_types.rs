@@ -271,13 +271,13 @@ pub struct ActivityData {
     pub entries: Vec<ActivityEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityScopeGroup {
     pub scope: QueryScope,
     pub counts: Vec<ActivityActionCount>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityActionCount {
     pub action: String,
     pub completed: usize,
@@ -369,7 +369,7 @@ pub struct DocsWindow {
     pub unread: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocReadCount {
     pub snippet: String,
     pub reads: usize,
@@ -380,7 +380,7 @@ pub struct RefusalsData {
     pub groups: Vec<RefusalGroupRow>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusalGroupRow {
     pub scope: QueryScope,
     pub action: String,

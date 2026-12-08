@@ -915,3 +915,93 @@ fn unsupported_runtime_states_limitation_and_never_fabricates_zero() {
             .contains("Runtime activity is unavailable")
     }));
 }
+
+#[test]
+fn company_environment_never_contacts_fleet_and_confines_to_own_company() {
+    let env = TestEnv::new();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    std::fs::create_dir_all(home.root()).unwrap();
+    // Mark this home as a company environment for `acme` AND configure an
+    // unreachable NATS endpoint to prove the company home never touches it.
+    std::fs::write(env.home().join("company.yaml"), "company: acme\n").unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats:\n  local: {{url: 'nats://127.0.0.1:1'}}\n  cluster: {{url: 'nats://127.0.0.1:1'}}\n"
+        ),
+    )
+    .unwrap();
+
+    for (scope, action) in [
+        (EntryScope::Company(slug!("acme")), "docs.get"),
+        (EntryScope::Company(slug!("otherco")), "docs.get"),
+        (EntryScope::Project(slug!("demo")), "repo.commit"),
+    ] {
+        ActivityStore::append_governed(
+            &home,
+            &GovernedActionRow {
+                occurred_at: ts!("2026-12-08T10:00:00Z"),
+                machine_id: "aaaaaaaaaaaaaaaa".into(),
+                session_id: Some("t3:s-co".into()),
+                role: Some("company-agent".into()),
+                human_involved: Some(false),
+                scope,
+                eval_fingerprint: Some("sha256:fp-co".into()),
+                action: action.into(),
+                subject: Some("s".into()),
+                outcome: "completed".into(),
+                code: None,
+                result_ref: None,
+            },
+        )
+        .unwrap();
+    }
+
+    let out = env
+        .run(env.home(), ["eval", "query", "activity", "--json"])
+        .success();
+    let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let groups = json["data"]["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["scope"]["kind"], "company");
+    assert_eq!(groups[0]["scope"]["slug"], "acme");
+    let lims: Vec<&str> = json["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        !lims
+            .iter()
+            .any(|l| l.contains("fleet could not be reached")),
+        "company home must never contact fleet: {lims:?}"
+    );
+
+    let named_out = env
+        .run(
+            env.home(),
+            [
+                "eval",
+                "query",
+                "activity",
+                "--computer",
+                "bbbbbbbbbbbbbbbb",
+                "--json",
+            ],
+        )
+        .success();
+    let named_json: Value = serde_json::from_slice(&named_out.get_output().stdout).unwrap();
+    let named_lims: Vec<&str> = named_json["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        named_lims
+            .iter()
+            .any(|l| l.contains("company environment asks no other computer")),
+        "expected company-environment non-pooling limitation, got {named_lims:?}"
+    );
+}
