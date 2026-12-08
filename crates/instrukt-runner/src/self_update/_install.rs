@@ -588,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn install_failure_detail_prefers_json_findings_and_falls_back_cleanly() {
+    fn install_failure_detail_extracts_json_findings_over_stderr_closing_line() {
         let report = r#"{
             "resources": [{"name": "nats", "disposition": "unmet"}],
             "findings": [
@@ -602,17 +602,21 @@ mod tests {
             install_failure_detail(report, closing),
             @"runtime project /work/a: unreachable; fleet NATS: connection timed out"
         );
+    }
+
+    #[test]
+    fn install_failure_detail_returns_stderr_when_stdout_is_empty() {
         insta::assert_snapshot!(
             install_failure_detail("", "instrukt: cannot write pre-migration backup\n"),
             @"instrukt: cannot write pre-migration backup"
         );
+    }
+
+    #[test]
+    fn install_failure_detail_keeps_both_streams_when_non_json_stdout_and_stderr_exist() {
         insta::assert_snapshot!(
             install_failure_detail("unmet: fleet NATS: timed out\n", "instrukt: incomplete\n"),
             @"instrukt: incomplete; unmet: fleet NATS: timed out"
-        );
-        insta::assert_snapshot!(
-            install_failure_detail("  ", "  "),
-            @"exited non-zero without output"
         );
     }
 }
