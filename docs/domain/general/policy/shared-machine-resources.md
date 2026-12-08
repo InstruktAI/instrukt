@@ -1,6 +1,6 @@
 ---
 description: 'Shared disk/CPU/RAM: bound checkouts, build outputs, and ephemeral processes; clean/reap when work ends; keep disk headroom floor before builds.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Shared Machine Resources — Policy

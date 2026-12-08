@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Re-run the reviewer test-quality lane against existing tests and write a durable audit report.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Test Suite Audit — Procedure

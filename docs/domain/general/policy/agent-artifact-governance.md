@@ -1,6 +1,6 @@
 ---
 description: 'Sources/ownership: global files & root AGENTS.md; `index.yaml` is sole authored source; never hand-edit generated entrypoints/runtime homes; knowledge in snippets.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Agent Artifact Governance — Policy

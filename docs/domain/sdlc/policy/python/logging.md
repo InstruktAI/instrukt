@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Python logging standard. Logfmt format, dual-level control, structured pairs, tail-friendly output.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Logging — Policy

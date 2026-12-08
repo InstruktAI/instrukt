@@ -1,6 +1,6 @@
 ---
 description: Project prerequisites, structural group holders, item-level execution claims and auditable dispatch holds.
-visibility: public
+visibility: internal
 ---
 # Dependencies and Holds — Spec
 

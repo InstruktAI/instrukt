@@ -1,6 +1,6 @@
 ---
 description: 'Separate awareness, responsibility, permissions, and handover across agents, and keep a hard wall between company surfaces and platform internals.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Agent Boundaries — Principle

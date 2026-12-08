@@ -1,6 +1,6 @@
 ---
 description: 'When to create an ADR (only for real, contestable architectural forks; default is none).'
-visibility: 'public'
+visibility: internal
 ---
 
 # ADR Discipline — Policy

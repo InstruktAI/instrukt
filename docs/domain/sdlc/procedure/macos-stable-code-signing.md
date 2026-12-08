@@ -1,7 +1,7 @@
 ---
 activation_trigger: 'Use when macOS security or firewall prompts recur after rebuilding a locally built binary or app bundle, or when a build must carry a code identity that survives recompilation'
 description: 'Give locally built macOS artifacts a code identity that survives rebuilds — one machine-local signing authority, a stable unique identifier per executable — so Full Disk Access and firewall grants outlive recompilation.'
-visibility: 'public'
+visibility: internal
 ---
 
 # macOS Stable Code Signing — Procedure

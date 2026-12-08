@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Rust testing patterns: DI via constructor injection, test colocation, sqlx::test when a crate owns a database, the real binary against temporary tool-specific locations for a command-line tool, builders for test data, hand-written doubles by default.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Rust Testing — Policy

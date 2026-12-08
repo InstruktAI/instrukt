@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Plan drafting phase for prepare. Produces implementation plans from the approved intent artifact and the optional reviewer-approved architecture (delivery-reasoning artifact plus the pending design snippets authored in `<slug>/work`).'
-visibility: 'public'
+visibility: internal
 role: planner
 parameters:
   - name: slug

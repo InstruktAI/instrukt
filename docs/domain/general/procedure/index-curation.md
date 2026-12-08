@@ -1,6 +1,6 @@
 ---
 description: Curate a position's index.yaml (expanded, listed, agents), procedure activation triggers, and project extension points without bloating ambient baselines.
-visibility: public
+visibility: internal
 ---
 
 # Index Curation and Triggers — Procedure

@@ -1,6 +1,6 @@
 ---
 description: 'Modular documentation system for selective context delivery to AI agents.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Documentation Snippets — Concept

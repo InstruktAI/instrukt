@@ -1,5 +1,5 @@
 ---
-source_sha256: 7d186f7b32c8c04a503efa18c8a8cb3be9b6ecef7713a547cd14ea8d4c9adfe2
+source_sha256: a313d06cf7d23ca897968b6655089763e8c056b34b71130f79db70b225df7d45
 model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
@@ -28,7 +28,7 @@ model: gemini-4-neon
 ## Frontmatter
 - task MAY carry agent/model dispatch preference.
 - `description` = short purpose summary, only universally required authored field.
-- `visibility` = public | internal (default), index metadata only, no behavior/classification/filter, every reader reads full.
+- `visibility` = optional audience gate: `local` < `internal` (default) < `public`, enforced by construction across publication targets and retrieval rather than asking an agent to hide text (classification heuristics and authority in `general/policy/artifact-scope`): `local` computer agents only (home publication, global agent files, committed `AGENTS.md`, NEVER standalone skills via `instrukt docs skills`); `internal` company members/admins on computer and standalone skills; `public` outsiders too (only level outsider-facing sessions read); cross-position reading: unrestricted platform callers read every level across all projects/companies, while company-bound sessions read every level for system, domain, and own project/company-home with no per-session exceptions and `public` only for other projects/companies; mechanical visibility closure: `Required reads` (direct or bare-domain `expanded` closure) MUST satisfy `target.visibility >= source.visibility` (`public` requires only `public`, `internal` never requires `local`); validation and standalone skill admission reject violations.
 - `eval` = optional bool; `true` evaluated doctrine; eval fingerprint every stamp covers raw committed published `docs/system/` and `docs/domain/*/` with `eval: true`, always-on global bootstrap and its compressed units.
 - `activation_trigger` = procedure-only nonempty activation description; list id/description/trigger with `instrukt docs get <id> --closure` on line or heading: system section all global files, domain (incl. `general`) `instrukt docs get --domain <x>`, project root `AGENTS.md`; eligibility per `general/procedure/index-curation`; reject non-procedure.
 - `subscriptions` = procedure-only nonempty event type patterns activating via runner's frontmatter resolution; exact name | whole-segment prefix followed by `.*` | `*`; reject others; never both subscriptions and activation_trigger -- startup responsibility; supporting knowledge neither; subscribed never listed triggered; reject non-procedure/both.

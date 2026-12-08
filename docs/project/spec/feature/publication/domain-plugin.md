@@ -67,6 +67,13 @@ The company source owner supplies this single inclusion boundary. Ordinary
 domains with standalone skill export disabled retain their normal documentation
 behavior; the domain export toggle is not a visibility policy.
 
+Standalone skills (both domain skills and company skills) target members' own
+AI clients and exclude `visibility: local` snippets by construction through
+docs' standalone-admission verdict
+(`project/instrukt/spec/feature/docs/snippet-validation`). An `internal` or
+`public` snippet requiring or referencing a `local` snippet fails standalone
+admission and leaves existing skill outputs and the catalog untouched.
+
 The company-base index and instructions are the authored source contract of
 `project/instrukt/spec/feature/publication/company-plugin`. Publication reads
 that index rather than embedding its document list or copying its instructions
@@ -353,6 +360,16 @@ And the full prose of that document is written to its reference file inside the 
 And the other expanded document is held in prose inside the main file
 When the domain's index turns compression off and the operator renders the repository's skills again
 Then every expanded document is held in prose inside the main file and no notation legend appears
+```
+
+### UC-DP6: A domain skill excludes local snippets and refuses internal or public dependencies on local snippets
+
+```gherkin
+Given a skill-enabled domain selects `visibility: local`, `visibility: internal`, and `visibility: public` documents in `index.yaml` alongside a triggered `visibility: local` procedure
+When the operator has the repository's skills rendered
+Then the rendered domain skill carries only the `internal` and `public` documents in `SKILL.md` and `references/`, omitting every `visibility: local` document and its reference file
+When an `internal` or `public` domain document requires a `visibility: local` document or cites it in `See Also`
+Then rendering reports the finding and leaves the existing skill and catalog unchanged
 ```
 
 ## Known caveats

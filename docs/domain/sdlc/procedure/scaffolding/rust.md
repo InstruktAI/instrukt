@@ -1,6 +1,6 @@
 ---
 description: 'Rust scaffolding guidance: the systems flavor for long-running, unattended, non-public-facing infrastructure.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Rust Scaffolding — Procedure

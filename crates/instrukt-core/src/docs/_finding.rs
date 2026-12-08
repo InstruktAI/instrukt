@@ -128,6 +128,9 @@ codes! {
     /// snippet may not reference: references run upward only, from a
     /// specific body toward the generic one.
     ReferenceDirection => "reference-direction-invalid",
+    /// A Required reads target (direct snippet id or bare-domain expanded
+    /// closure) whose `visibility` is narrower than the referring snippet's.
+    ReferenceVisibility => "reference-visibility-invalid",
     SkillSource => "skill-source-invalid",
     SkillReference => "skill-reference-invalid",
     SkillConfig => "skill-config-unresolved",

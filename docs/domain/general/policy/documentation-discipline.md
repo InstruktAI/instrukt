@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Doc-driven dev: contract first, deltas reflected, current vs pending explicit; directives anywhere are contract (owner + review).'
-visibility: public
+visibility: internal
 ---
 
 # Documentation Discipline — Policy

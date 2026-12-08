@@ -1,0 +1,386 @@
+---
+source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
+assertion_line: 1359
+expression: "format!(\"=== FULL_OPS_INDEX ===\\n{}\\n=== FULL_BETA_INDEX ===\\n{}\\n=== FULL_GET_ALL ===\\n{}\\n=== ACME_OWN_INDEX ===\\n{}\\n=== ACME_OPS_DOMAIN ===\\n{}\\n=== ACME_OWN_CLOSURE ===\\n{}\\n=== ACME_OPS_CLOSURE ===\\n{}\\n=== ACME_BETA_INDEX ===\\n{}\\n=== ACME_BETA_PUB ===\\n{}\\n=== ACME_BETA_LOC_ERR ===\\n{}\\n=== ACME_BETA_INT_ERR ===\\n{}\\n=== ACME_GAMMA_INDEX ===\\n{}\",\nstdout(&env, &full_ops_index), stdout(&env, &full_beta_index),\nstdout(&env, &full_get_all), stdout(&env, &acme_own_index),\nstdout(&env, &acme_ops_domain), stdout(&env, &acme_own_closure),\nstdout(&env, &acme_ops_closure), stdout(&env, &acme_beta_index),\nstdout(&env, &acme_beta_pub), stderr(&env, &acme_beta_loc),\nstderr(&env, &acme_beta_int), stdout(&env, &acme_gamma_index),)"
+---
+=== FULL_OPS_INDEX ===
+# instrukt docs index: snippet ids with their descriptions
+# Filter with --domain <ops> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
+# Source of ops: [TMP]/platform/docs/domain/ops/ — published commit [SHA] — remote none
+
+ops/policy/int: Internal ops.
+ops/policy/loc: Local ops.
+ops/policy/pub: Public ops.
+ops/procedure/run-loc: Local ops run.
+
+# Read the snippets you need: instrukt docs get <id> [<id>…]
+# Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
+
+=== FULL_BETA_INDEX ===
+# instrukt docs index: snippet ids with their descriptions
+# Filter with --domain <ops> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
+# Source of project company-beta: [TMP]/company-beta/docs/project/ — published commit [SHA] — remote none
+
+project/company-beta/concept/int: Beta internal.
+project/company-beta/concept/loc: Beta local.
+project/company-beta/concept/pub: Beta public.
+
+# Read the snippets you need: instrukt docs get <id> [<id>…]
+# Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
+
+=== FULL_GET_ALL ===
+# instrukt docs get: ops/policy/loc project/company-acme/concept/loc project/company-beta/concept/loc project/company-beta/concept/int project/company-beta/concept/pub
+# Required reads (not loaded) that must have been read at least once: project/company-acme/concept/int, project/company-acme/concept/pub
+
+---
+id: ops/policy/loc
+type: policy
+domain: ops
+scope: global
+description: Local ops.
+source: [TMP]/platform/docs/domain/ops/policy/loc.md
+---
+# Loc — Policy
+
+## Rules
+
+Ops local.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+---
+id: project/company-acme/concept/loc
+type: concept
+domain: project
+scope: project
+description: Acme local.
+source: [TMP]/company-acme/docs/project/concept/loc.md
+---
+# AcmeLoc — Concept
+
+## What
+
+Acme local body.
+
+## Why
+
+Text.
+
+---
+id: project/company-beta/concept/loc
+type: concept
+domain: project
+scope: project
+description: Beta local.
+source: [TMP]/company-beta/docs/project/concept/loc.md
+---
+# BetaLoc — Concept
+
+## What
+
+Beta local body.
+
+## Why
+
+Text.
+
+---
+id: project/company-beta/concept/int
+type: concept
+domain: project
+scope: project
+description: Beta internal.
+source: [TMP]/company-beta/docs/project/concept/int.md
+---
+# BetaInt — Concept
+
+## What
+
+Beta internal body.
+
+## Why
+
+Text.
+
+---
+id: project/company-beta/concept/pub
+type: concept
+domain: project
+scope: project
+description: Beta public.
+source: [TMP]/company-beta/docs/project/concept/pub.md
+---
+# BetaPub — Concept
+
+## What
+
+Beta public body.
+
+## Why
+
+Text.
+
+=== ACME_OWN_INDEX ===
+# instrukt docs index: snippet ids with their descriptions
+# Filter with --domain <ops> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
+# Source of project company-acme: [TMP]/company-acme/docs/project/ — published commit [SHA] — remote none
+
+project/company-acme/concept/int: Acme internal.
+project/company-acme/concept/loc: Acme local.
+project/company-acme/concept/pub: Acme public.
+ops/policy/int: Internal ops.
+ops/policy/loc: Local ops.
+ops/policy/pub: Public ops.
+ops/procedure/run-loc: Local ops run.
+
+# Read the snippets you need: instrukt docs get <id> [<id>…]
+# Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
+
+=== ACME_OPS_DOMAIN ===
+# instrukt docs get --domain ops
+
+# Ops
+
+## Loc — Policy
+
+### Rules
+
+Ops local.
+
+### Rationale
+
+Text.
+
+### Scope
+
+Text.
+
+### Enforcement
+
+Text.
+
+### Exceptions
+
+Text.
+
+## Int — Policy
+
+### Rules
+
+Ops internal.
+
+### Rationale
+
+Text.
+
+### Scope
+
+Text.
+
+### Enforcement
+
+Text.
+
+### Exceptions
+
+Text.
+
+## Pub — Policy
+
+### Rules
+
+Ops public.
+
+### Rationale
+
+Text.
+
+### Scope
+
+Text.
+
+### Enforcement
+
+Text.
+
+### Exceptions
+
+Text.
+
+=== ACME_OWN_CLOSURE ===
+# instrukt docs get --closure: project/company-acme/concept/loc
+# Required reads (included): project/company-acme/concept/int, project/company-acme/concept/pub
+
+---
+id: project/company-acme/concept/int
+type: concept
+domain: project
+scope: project
+description: Acme internal.
+source: [TMP]/company-acme/docs/project/concept/int.md
+---
+# AcmeInt — Concept
+
+## What
+
+Acme internal body.
+
+## Why
+
+Text.
+
+---
+id: project/company-acme/concept/pub
+type: concept
+domain: project
+scope: project
+description: Acme public.
+source: [TMP]/company-acme/docs/project/concept/pub.md
+---
+# AcmePub — Concept
+
+## What
+
+Acme public body.
+
+## Why
+
+Text.
+
+---
+id: project/company-acme/concept/loc
+type: concept
+domain: project
+scope: project
+description: Acme local.
+source: [TMP]/company-acme/docs/project/concept/loc.md
+---
+# AcmeLoc — Concept
+
+## What
+
+Acme local body.
+
+## Why
+
+Text.
+
+=== ACME_OPS_CLOSURE ===
+# instrukt docs get --closure: ops/procedure/run-loc
+# Required reads (included): ops/policy/int
+
+---
+id: ops/policy/int
+type: policy
+domain: ops
+scope: global
+description: Internal ops.
+source: [TMP]/platform/docs/domain/ops/policy/int.md
+---
+# Int — Policy
+
+## Rules
+
+Ops internal.
+
+## Rationale
+
+Text.
+
+## Scope
+
+Text.
+
+## Enforcement
+
+Text.
+
+## Exceptions
+
+Text.
+
+---
+id: ops/procedure/run-loc
+type: procedure
+domain: ops
+scope: global
+description: Local ops run.
+source: [TMP]/platform/docs/domain/ops/procedure/run-loc.md
+---
+# RunLoc — Procedure
+
+## Goal
+
+Run local ops.
+
+## Preconditions
+
+Text.
+
+## Steps
+
+Text.
+
+## Outputs
+
+Text.
+
+## Recovery
+
+Text.
+
+=== ACME_BETA_INDEX ===
+# instrukt docs index: snippet ids with their descriptions
+# Filter with --domain <ops> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
+
+project/company-beta/concept/pub: Beta public.
+
+# Read the snippets you need: instrukt docs get <id> [<id>…]
+# Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
+
+=== ACME_BETA_PUB ===
+# instrukt docs get: project/company-beta/concept/pub
+
+---
+id: project/company-beta/concept/pub
+type: concept
+domain: project
+scope: project
+description: Beta public.
+source: (not recorded)
+---
+# BetaPub — Concept
+
+## What
+
+Beta public body.
+
+## Why
+
+Text.
+
+=== ACME_BETA_LOC_ERR ===
+instrukt: unknown snippet id: project/company-beta/concept/loc
+
+=== ACME_BETA_INT_ERR ===
+instrukt: unknown snippet id: project/company-beta/concept/int
+
+=== ACME_GAMMA_INDEX ===
+# instrukt docs index: snippet ids with their descriptions
+# Filter with --domain <ops> (repeatable), --areas <principle|concept|policy|procedure|design|spec|adr>, --target <slug>, --project <slug>
+
+# No project `company-gamma` has published.

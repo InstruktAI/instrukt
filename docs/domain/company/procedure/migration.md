@@ -1,7 +1,7 @@
 ---
 description: 'Migrate or split off a company Linux guest between host boxes.'
 activation_trigger: 'Moving or splitting off a company guest to another host box.'
-visibility: public
+visibility: internal
 ---
 
 # Company Migration — Procedure
