@@ -518,6 +518,27 @@ enum Held {
     Exclusive(#[allow(dead_code, reason = "held only for its lock")] LockGuard),
 }
 
+/// SQLite durability mode for a write handle opened via
+/// [`StoreDb::open_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    /// `PRAGMA synchronous = FULL` — the default for durable state writes and
+    /// capture batches.
+    Full,
+    /// `PRAGMA synchronous = NORMAL` — WAL-safe lower-latency commits for hot
+    /// append-only activity and session-attribution writes.
+    Normal,
+}
+
+impl SyncMode {
+    fn pragma_value(self) -> &'static str {
+        match self {
+            Self::Full => "FULL",
+            Self::Normal => "NORMAL",
+        }
+    }
+}
+
 /// A store's connection opened for writing, at its current schema version,
 /// with the store's lock held for as long as it lives.
 #[derive(Debug)]
@@ -536,7 +557,23 @@ impl StoreDb {
     /// opened under its lock instead, which rolls the journal back, and is
     /// refused there.
     pub fn open(store: &Store) -> Result<Self, StoreError> {
-        Self::open_with(store, Behind::Refuse, &StateMigrationContext::default())
+        Self::open_with_options(store, SyncMode::Full, BUSY_TIMEOUT)
+    }
+
+    /// Takes the store's lock and opens its file with caller-selected SQLite
+    /// durability and busy-timeout settings.
+    pub fn open_with_options(
+        store: &Store,
+        sync: SyncMode,
+        busy_timeout: Duration,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(
+            store,
+            Behind::Refuse,
+            &StateMigrationContext::default(),
+            sync,
+            busy_timeout,
+        )
     }
 
     /// Takes the store's lock, opens its file and applies every pending
@@ -551,13 +588,15 @@ impl StoreDb {
         store: &Store,
         ctx: &StateMigrationContext<'_>,
     ) -> Result<Self, StoreError> {
-        Self::open_with(store, Behind::Admit, ctx)
+        Self::open_with(store, Behind::Admit, ctx, SyncMode::Full, BUSY_TIMEOUT)
     }
 
     fn open_with(
         store: &Store,
         behind: Behind,
         ctx: &StateMigrationContext<'_>,
+        sync: SyncMode,
+        busy_timeout: Duration,
     ) -> Result<Self, StoreError> {
         // A store this build refuses is refused before its lock is waited
         // for, which an earlier release's running process may hold, also
@@ -596,7 +635,7 @@ impl StoreDb {
         // SQLite gives the files it keeps beside the database the database's
         // own permissions; protecting the database first protects them too.
         protect(&path)?;
-        configure(&conn, store.name, &path)?;
+        configure_with(&conn, store.name, &path, sync, busy_timeout)?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
@@ -768,11 +807,21 @@ fn protect(path: &Path) -> Result<(), StoreError> {
 }
 
 fn configure(conn: &Connection, store: &'static str, path: &Path) -> Result<(), StoreError> {
+    configure_with(conn, store, path, SyncMode::Full, BUSY_TIMEOUT)
+}
+
+fn configure_with(
+    conn: &Connection,
+    store: &'static str,
+    path: &Path,
+    sync: SyncMode,
+    busy_timeout: Duration,
+) -> Result<(), StoreError> {
     let sql = StoreError::sqlite(store, path);
-    conn.busy_timeout(BUSY_TIMEOUT).map_err(&sql)?;
+    conn.busy_timeout(busy_timeout).map_err(&sql)?;
     conn.pragma_update(None, "foreign_keys", true)
         .map_err(&sql)?;
-    conn.pragma_update(None, "synchronous", "FULL")
+    conn.pragma_update(None, "synchronous", sync.pragma_value())
         .map_err(&sql)?;
     Ok(())
 }

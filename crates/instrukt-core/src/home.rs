@@ -414,6 +414,20 @@ impl Home {
         self.state_dir().join("history.db")
     }
 
+    /// `~/.instrukt/state/activity.lock` — the activity store's
+    /// write-isolation unit: every governed-activity, attribution and
+    /// runtime-activity write runs under it, never taking `state/writer.lock`.
+    pub fn activity_lock_file(&self) -> PathBuf {
+        self.state_dir().join("activity.lock")
+    }
+
+    /// `~/.instrukt/state/activity.db` — the activity store: governed actions,
+    /// runner session attribution and captured runtime activity
+    /// (`project/instrukt/spec/domain/work`).
+    pub fn activity_db_file(&self) -> PathBuf {
+        self.state_dir().join("activity.db")
+    }
+
     /// `~/.instrukt/state/company-turn-status/` — single-writer active-turn
     /// status files written atomically by `instrukt company status`.
     pub fn company_turn_status_dir(&self) -> PathBuf {
