@@ -636,3 +636,118 @@ fn sweep_reads_all_reflected_todos_conditionally_with_zero_charged_304()
     );
     Ok(())
 }
+
+#[test]
+fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_core::github::Operation;
+    use instrukt_runner::interfaces::GitHubCredentials;
+
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::with_meter(
+        fixture.home.clone(),
+        meter.clone(),
+    ));
+    let t0 = jiff::Timestamp::now();
+    let t_within_expiry = t0 + jiff::SignedDuration::from_mins(5);
+
+    // First issuance issues once (<= 5 charged requests).
+    let first = access.credential("fixture/project", Operation::Observe, t0)?;
+    let first_snap = meter.drain();
+    let first_charged: u64 = first_snap
+        .counts
+        .iter()
+        .filter(|b| b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert!(
+        (1..=5).contains(&first_charged),
+        "first credential issuance must use 1..=5 charged requests, got {first_charged}: {:?}",
+        first_snap.counts
+    );
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        1
+    );
+
+    // Repeated calls within expiry (and across begin_pass) reuse the live
+    // cached credential with 0 GitHub requests.
+    let reqs_before_reuse = fixture.github.requests().len();
+    let work = fixture.work().with_github(std::sync::Arc::clone(&access));
+    let _pass = work.begin_pass(&fixture.project)?;
+    let second = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
+    assert_eq!(first.token(), second.token());
+    assert_eq!(
+        fixture.github.requests().len(),
+        reqs_before_reuse,
+        "reused credential within expiry must make 0 GitHub calls"
+    );
+    assert!(
+        meter.drain().counts.is_empty(),
+        "reused credential within expiry must record 0 metered calls"
+    );
+
+    // A 401 failure on a GitHub call using the shared GitHubAccess evicts the
+    // cached credential and the next issuance obtains a fresh token.
+    let alpha = TodoSlug::parse("evict-401")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let issue_num = fixture.show_issue(&work, &alpha)?;
+    let token_posts_before_401 = fixture
+        .github
+        .requests_to("POST", "/app/installations/1/access_tokens")
+        .len();
+    // Pre-warm the Reflect credential and confirm it is reused on a normal sweep.
+    let _ = fixture.reflect(&work)?;
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        token_posts_before_401,
+        "second pass must reuse the live Reflect credential"
+    );
+    // Inject a 401 on the issue GET -> GitHub::call evicts the Reflect credential.
+    fixture.github.respond_once(
+        "GET",
+        &format!("/issues/{issue_num}"),
+        github::CannedResponse {
+            status: 401,
+            headers: vec![],
+            body: json!({"message": "Bad credentials"}),
+        },
+    );
+    let _ = fixture.reflect(&work)?;
+    // Next pass must re-issue the evicted Reflect credential cleanly.
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        token_posts_before_401 + 1,
+        "401 failure must evict cached credential so the next call re-issues"
+    );
+
+    // Direct trait eviction (used by runner CI / review observation on 401/403)
+    // also forces re-issuance on the next `credential()` call.
+    let token_posts_before_direct = fixture
+        .github
+        .requests_to("POST", "/app/installations/1/access_tokens")
+        .len();
+    access.evict_credential("fixture/project", Operation::Observe);
+    let _reissued = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        token_posts_before_direct + 1,
+        "evict_credential must force fresh token issuance"
+    );
+    Ok(())
+}

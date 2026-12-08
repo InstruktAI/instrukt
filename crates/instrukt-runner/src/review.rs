@@ -68,10 +68,64 @@ pub(crate) struct ReviewPass<'a> {
     pub env: &'a instrukt_core::config::Env,
     pub runtimes: &'a crate::runtime::RuntimeRegistry,
     pub meter: &'a instrukt_outside::CallMeter,
+    pub credentials: Option<&'a dyn crate::interfaces::GitHubCredentials>,
 }
 
 /// The remote the project's checkout is fetched from.
 const REMOTE: &str = "origin";
+
+/// Pure local check (zero GitHub calls, zero credentials): whether this
+/// opted-in project owes any GitHub read or write in its review pass (open PR
+/// listing, co-review observation, company proposal opening, verdict
+/// publication, candidate status action, or cold-computer recognition).
+pub(crate) fn has_owed_github_work(
+    cx: &crate::runner::RunnerContext<'_>,
+    state: &RunnerState,
+    considered: &crate::runner::Considered,
+    candidate: Option<&CommitSha>,
+    repository: &str,
+    trigger: &crate::runner::RoundTrigger<'_>,
+) -> bool {
+    if trigger.sweep
+        || !trigger.notices.pull_requests.is_empty()
+        || !trigger.notices.review_pulls.is_empty()
+        || !trigger.notices.issues.is_empty()
+        || trigger.owed.review_listing
+        || !trigger.owed.coreview_pulls.is_empty()
+        || trigger.owed.proposals
+    {
+        return true;
+    }
+    let project = &considered.project;
+    let Some(port) = &cx.wiring.review else {
+        return false;
+    };
+    if let Some(company) = cx.wiring.company.as_deref()
+        && instrukt_core::publication::is_company_repository(&project.root).unwrap_or(false)
+        && _proposals::has_new_admitted_proposals(cx.home, state, project, company)
+    {
+        return true;
+    }
+    let pulls = match _observation::load_cached_open_pulls(state, &project.slug) {
+        Ok(pulls) => pulls,
+        Err(_) => return true,
+    };
+    let Ok(identities) = port.identities() else {
+        return true;
+    };
+    let Ok(todo_pulls) = port.todo_pulls(&project.slug) else {
+        return true;
+    };
+    let mut eligible = Vec::new();
+    for pull in &pulls {
+        if let Ok(item) = _eligibility::eligibility(pull, repository, &identities, &todo_pulls) {
+            eligible.push((item.number, item.head));
+        }
+    }
+    let publish_trigger = publish_trigger_from(trigger);
+    port.has_owed_publications(project, &eligible, candidate, &publish_trigger)
+        .unwrap_or(true)
+}
 
 /// Automatic review's part of the GitHub pass, on a project this pass
 /// admitted: its pull requests are observed with the observation
@@ -116,6 +170,7 @@ pub(crate) fn pass(
         env: cx.env,
         runtimes: &cx.wiring.runtimes,
         meter: cx.meter,
+        credentials: cx.wiring.github_credentials.as_deref(),
     };
     if let Err(error) = observe(&pass, trigger) {
         tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
@@ -176,6 +231,19 @@ pub(crate) fn observe(
                 pulls
             }
             Err(error) => {
+                if matches!(
+                    error,
+                    crate::ci::CiError::Status {
+                        status: 401 | 403,
+                        ..
+                    }
+                ) && let Some(credentials) = pass.credentials
+                {
+                    credentials.evict_credential(
+                        pass.repository,
+                        instrukt_core::github::Operation::ReviewObserve,
+                    );
+                }
                 trigger.owed.review_listing = true;
                 return Err(error.to_string());
             }

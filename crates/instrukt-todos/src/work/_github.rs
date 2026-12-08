@@ -520,7 +520,7 @@ impl GitHub {
             },
         ))
         .map_err(|err| GitHubError::Unreachable(err.to_string()))?;
-        match attempted {
+        let result = match attempted {
             instrukt_outside::Attempted::Done(value) => Ok(value),
             instrukt_outside::Attempted::Defect(err) => Err(err),
             instrukt_outside::Attempted::Wait {
@@ -535,7 +535,24 @@ impl GitHub {
                     Err(GitHubError::Unreachable(wait.to_string()))
                 }
             }
+        };
+        if let Err(
+            GitHubError::Unauthorized { status: 401 | 403 }
+            | GitHubError::Status {
+                status: 401 | 403, ..
+            }
+            | GitHubError::Refused {
+                status: 401 | 403, ..
+            },
+        ) = &result
+        {
+            self.credential.borrow_mut().take();
+            self.client.borrow_mut().take();
+            if let Some(apps) = &self.apps {
+                apps.evict_credential(&self.repository, self.role.as_deref(), self.operation);
+            }
         }
+        result
     }
 
     pub(super) fn api(&self) -> &str {
