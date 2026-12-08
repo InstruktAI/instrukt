@@ -140,8 +140,10 @@ pub(super) fn meter_raw_response<B>(
             response.headers(),
             meter.now(),
         ),
-        Err(octocrab::Error::JWT { .. }) => {}
-        Err(_) => meter.record_transport_failure(key, meter.now()),
+        Err(error) if instrukt_runner::outside_calls::octocrab_error_reached_wire(error) => {
+            meter.record_transport_failure(key, meter.now());
+        }
+        Err(_) => {}
     }
     result
 }

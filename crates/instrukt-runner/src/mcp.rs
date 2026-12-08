@@ -215,6 +215,8 @@ pub struct View {
     pub speaker: Option<Speaker>,
     /// Host-made outside-call meter for OAuth / DCR / identity probes.
     pub meter: Option<instrukt_outside::CallMeter>,
+    /// Caller label attributed to OAuth / DCR / identity probes made from this view.
+    pub caller: String,
 }
 
 /// What `caller`, with `--company` given as `asked`, sees.
@@ -254,6 +256,7 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
                 .collect(),
             speaker: None,
             meter: None,
+            caller: "mcp.oauth".to_owned(),
         });
     };
     let own = Configuration::load_company(home, &company)?.mcp_servers(LayerKind::Company)?;
@@ -288,12 +291,18 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
         unbound: None,
         speaker: None,
         meter: None,
+        caller: "mcp.oauth".to_owned(),
     })
 }
 
 impl View {
-    pub fn with_meter(mut self, meter: instrukt_outside::CallMeter) -> Self {
+    pub fn with_meter(
+        mut self,
+        meter: instrukt_outside::CallMeter,
+        caller: impl Into<String>,
+    ) -> Self {
         self.meter = Some(meter);
+        self.caller = caller.into();
         self
     }
     /// The server named `name`, or the refusal naming those this caller
@@ -419,6 +428,7 @@ impl View {
                         .map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
                     now,
                     meter: self.meter.as_ref(),
+                    caller: self.caller.as_str(),
                 })?;
             return Ok((Scrub::new(scrub_items), Some(header.value)));
         }

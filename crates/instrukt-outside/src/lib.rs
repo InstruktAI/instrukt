@@ -34,9 +34,9 @@ pub use _report::{Episode, Record, Report};
 pub mod http {
     pub use crate::_http::{
         BodyReadError, ClientConfig, HttpAnswer, Judgment, Rule, TransportFailure, build_client,
-        ensure_crypto_provider, execute_metered, judge, judge_reqwest_error, judge_response,
-        read_bounded_body, redact_text, redact_url, retry_after, send_metered,
-        shared_no_redirect_client,
+        ensure_crypto_provider, error_chain_reached_wire, execute_metered, judge,
+        judge_reqwest_error, judge_response, read_bounded_body, redact_text, redact_url,
+        reqwest_error_reached_wire, retry_after, send_metered, shared_no_redirect_client,
     };
 }
 

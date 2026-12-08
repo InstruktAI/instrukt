@@ -112,15 +112,36 @@ struct MeteredStreamableClient {
     key: instrukt_outside::CallKey,
 }
 
+fn streamable_outcome_reached_wire<T>(
+    outcome: &Result<T, StreamableHttpError<reqwest::Error>>,
+) -> bool {
+    match outcome {
+        Ok(_) => true,
+        Err(StreamableHttpError::Client(error)) => {
+            instrukt_outside::http::reqwest_error_reached_wire(error)
+        }
+        Err(
+            StreamableHttpError::Auth(_)
+            | StreamableHttpError::TransportChannelClosed
+            | StreamableHttpError::ReservedHeaderConflict(_),
+        ) => false,
+        Err(_) => true,
+    }
+}
+
 impl MeteredStreamableClient {
-    fn record_request(&self) {
-        if let Some(meter) = &self.meter {
+    fn record_request<T>(&self, outcome: &Result<T, StreamableHttpError<reqwest::Error>>) {
+        if let Some(meter) = &self.meter
+            && streamable_outcome_reached_wire(outcome)
+        {
             meter.record_call(&self.key, "", true, meter.now());
         }
     }
 
-    fn record_stream_open(&self) {
-        if let Some(meter) = &self.meter {
+    fn record_stream_open<T>(&self, outcome: &Result<T, StreamableHttpError<reqwest::Error>>) {
+        if let Some(meter) = &self.meter
+            && streamable_outcome_reached_wire(outcome)
+        {
             meter.record_connection_open(&self.key, meter.now());
         }
     }
@@ -141,7 +162,7 @@ impl StreamableHttpClient for MeteredStreamableClient {
             .inner
             .post_message(uri, message, session_id, auth_header, custom_headers)
             .await;
-        self.record_request();
+        self.record_request(&result);
         result
     }
 
@@ -165,7 +186,7 @@ impl StreamableHttpClient for MeteredStreamableClient {
                 max_sse_event_size,
             )
             .await;
-        self.record_request();
+        self.record_request(&result);
         result
     }
 
@@ -189,7 +210,7 @@ impl StreamableHttpClient for MeteredStreamableClient {
                 limits,
             )
             .await;
-        self.record_request();
+        self.record_request(&result);
         result
     }
 
@@ -204,7 +225,7 @@ impl StreamableHttpClient for MeteredStreamableClient {
             .inner
             .delete_session(uri, session_id, auth_header, custom_headers)
             .await;
-        self.record_request();
+        self.record_request(&result);
         result
     }
 
@@ -220,7 +241,7 @@ impl StreamableHttpClient for MeteredStreamableClient {
             .inner
             .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
             .await;
-        self.record_stream_open();
+        self.record_stream_open(&result);
         result
     }
 
@@ -244,7 +265,7 @@ impl StreamableHttpClient for MeteredStreamableClient {
                 max_sse_event_size,
             )
             .await;
-        self.record_stream_open();
+        self.record_stream_open(&result);
         result
     }
 }
@@ -271,7 +292,11 @@ fn prepare_transport(
     let client = MeteredStreamableClient {
         inner,
         meter: target.meter.cloned(),
-        key: instrukt_outside::CallKey::new("mcp", _http::origin_scope(target.url), target.caller),
+        key: instrukt_outside::CallKey::new(
+            target.name,
+            _http::origin_scope(target.url),
+            target.caller,
+        ),
     };
     let mut config = StreamableHttpClientTransportConfig::with_uri(target.url)
         .max_json_response_size(MOST_REPLY_BYTES)
@@ -534,5 +559,64 @@ fn classify_transport_error(
     McpError::Server {
         server: server.to_owned(),
         cause: root.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_servers_on_same_origin_keep_distinct_service_keys_without_path_secrets() {
+        let meter = instrukt_outside::CallMeter::new();
+        let (client_a, _, _, _) = prepare_transport(&Target {
+            name: "alpha-mcp",
+            url: "https://mcp.example.test/secret-token-a/v1?api_key=leak-a",
+            authorization: None,
+            meter: Some(&meter),
+            caller: "mcp.list-tools",
+        })
+        .unwrap();
+        let (client_b, _, _, _) = prepare_transport(&Target {
+            name: "beta-mcp",
+            url: "https://mcp.example.test/secret-token-b/v1?api_key=leak-b",
+            authorization: None,
+            meter: Some(&meter),
+            caller: "mcp.call",
+        })
+        .unwrap();
+
+        assert_eq!(client_a.key.service, "alpha-mcp");
+        assert_eq!(client_a.key.scope, "https://mcp.example.test");
+        assert_eq!(client_a.key.caller, "mcp.list-tools");
+
+        assert_eq!(client_b.key.service, "beta-mcp");
+        assert_eq!(client_b.key.scope, "https://mcp.example.test");
+        assert_eq!(client_b.key.caller, "mcp.call");
+        assert_ne!(client_a.key, client_b.key);
+    }
+
+    #[test]
+    fn pre_wire_connect_refusal_records_zero_mcp_calls() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let meter = instrukt_outside::CallMeter::new();
+        let url = format!("http://127.0.0.1:{closed_port}/mcp");
+        let outcome = list_tools(&Target {
+            name: "unreachable-mcp",
+            url: &url,
+            authorization: None,
+            meter: Some(&meter),
+            caller: "mcp.list-tools",
+        });
+        assert!(outcome.is_err());
+        let snapshot = meter.drain();
+        assert!(
+            snapshot.counts.is_empty(),
+            "connect refusal must record 0 calls, got: {:?}",
+            snapshot.counts
+        );
     }
 }
