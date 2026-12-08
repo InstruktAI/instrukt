@@ -343,17 +343,17 @@ pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode>
             ctx.out.line(&format!("unmet: {finding}"))?;
         }
     }
-    Ok(if healthy {
-        ExitCode::SUCCESS
+    if healthy {
+        Ok(ExitCode::SUCCESS)
     } else if args.check {
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     } else {
-        crate::output::could_not(if args.json {
+        ctx.out.could_not(if args.json {
             "the installation is incomplete; resolve each entry of the output's `findings` and run `instrukt install` again"
         } else {
             "the installation is incomplete; resolve each `unmet:` line above and run `instrukt install` again"
         })
-    })
+    }
 }
 
 pub fn with_installation<T, E>(
