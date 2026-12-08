@@ -17,36 +17,12 @@ use super::{GitHubAccess, GitHubError};
 /// unavailability (sharing [`GitHubError::is_temporary_unavailability`] with
 /// `classify_for_gate`) or [`ProposalAnswer::Refused`] with redacted text.
 pub(super) fn classify_github_error<T>(error: GitHubError) -> ProposalAnswer<T> {
-    let finding = redact_finding(&error.to_string());
+    let finding = instrukt_outside::http::redact_text(&error.to_string());
     if error.is_temporary_unavailability() {
         ProposalAnswer::CannotAsk(finding)
     } else {
         ProposalAnswer::Refused(finding)
     }
-}
-
-fn redact_finding(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for (idx, word) in text.split_whitespace().enumerate() {
-        if idx > 0 {
-            out.push(' ');
-        }
-        let trimmed = word
-            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''));
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            let safe = instrukt_outside::http::redact_url(trimmed);
-            out.push_str(&word.replace(trimmed, &safe));
-        } else if trimmed.starts_with("ghp_")
-            || trimmed.starts_with("gho_")
-            || trimmed.starts_with("ghs_")
-            || trimmed.starts_with("github_pat_")
-        {
-            out.push_str("<redacted>");
-        } else {
-            out.push_str(word);
-        }
-    }
-    out
 }
 
 /// Whether any pull request of `repository`, open or closed, has `head` as
@@ -96,7 +72,11 @@ pub(super) fn open(
     let range = format!("{}..{}", proposal.canonical, proposal.head);
     let messages = match git::run(proposal.root, ["log", "--format=%B", range.as_str()]) {
         Ok(messages) => messages,
-        Err(error) => return ProposalAnswer::CannotAsk(redact_finding(&error.to_string())),
+        Err(error) => {
+            return ProposalAnswer::CannotAsk(instrukt_outside::http::redact_text(
+                &error.to_string(),
+            ));
+        }
     };
     let body = format!(
         "This change to the company's knowledge was asked of the company's agent by an administrator of the company. Its commits:\n\n{}\n",
