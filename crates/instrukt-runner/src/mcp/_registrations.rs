@@ -599,6 +599,19 @@ fn parse_dcr_response(
     })
 }
 
+fn dynamic_client_name(company: &ProjectSlug) -> String {
+    format!("instrukt {company}")
+}
+
+fn dynamic_registration_failed(server: &ProjectSlug, detail: impl std::fmt::Display) -> McpError {
+    McpError::Server {
+        server: server.to_string(),
+        cause: format!(
+            "dynamic client registration failed ({detail}); declare `sign_in.client_ref` or `sign_in.client`"
+        ),
+    }
+}
+
 fn register_dynamic_signed_return(
     server: &ProjectSlug,
     company: &ProjectSlug,
@@ -612,7 +625,7 @@ fn register_dynamic_signed_return(
         false,
     )?;
     let request_body = json!({
-        "client_name": format!("instrukt {company}"),
+        "client_name": dynamic_client_name(company),
         "redirect_uris": [return_address],
         "grant_types": ["authorization_code", "implicit", "refresh_token"],
         "response_types": ["code", "code id_token"],
@@ -621,18 +634,9 @@ fn register_dynamic_signed_return(
     let (status, body) = _http::run_async(server.as_str(), async {
         _http::post_json_text(&http_client, endpoint, &request_body).await
     })?
-    .map_err(|cause| McpError::Server {
-        server: server.to_string(),
-        cause: format!(
-            "dynamic client registration failed ({cause}); declare `sign_in.client_ref` or `sign_in.client`"
-        ),
-    })?;
-    parse_dcr_response(status, &body, return_address).map_err(|cause| McpError::Server {
-        server: server.to_string(),
-        cause: format!(
-            "dynamic client registration failed ({cause}); declare `sign_in.client_ref` or `sign_in.client`"
-        ),
-    })
+    .map_err(|cause| dynamic_registration_failed(server, cause))?;
+    parse_dcr_response(status, &body, return_address)
+        .map_err(|cause| dynamic_registration_failed(server, cause))
 }
 
 /// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`.
@@ -706,19 +710,13 @@ pub(crate) fn ensure_dynamic_registration(
         )
     } else {
         let mut manager = _discover::auth_manager(&auth.report.url, auth)?;
-        let client_name = format!("instrukt {company}");
+        let client_name = dynamic_client_name(company);
         let registered = _http::run_async(server.as_str(), async {
             manager
                 .register_client(&client_name, &return_address, &[])
                 .await
         })?
-        .map_err(|error| McpError::Server {
-            server: server.to_string(),
-            cause: format!(
-                "dynamic client registration failed ({}); declare `sign_in.client_ref` or `sign_in.client`",
-                _http::sanitize_auth_error(&error)
-            ),
-        })?;
+        .map_err(|error| dynamic_registration_failed(server, _http::sanitize_auth_error(&error)))?;
         (registered.client_id, registered.client_secret, None)
     };
     let signed_return_col = signed_return.map(i64::from);
