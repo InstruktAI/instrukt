@@ -1598,35 +1598,18 @@ runner: {{purge_finished_after: {window}}}
     #[test]
     fn runner_notify_admits_off_command_and_connector_mapping_global_only() {
         let global_schema = layer_json_schema(LayerKind::Global);
-        for valid in [
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: 'off'\n"),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: notify-send\n"),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
-            ),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: '#ops'\n"
-            ),
-        ] {
-            assert_eq!(check(&yaml(&valid), LayerKind::Global), [], "{valid}");
-            assert!(fits(&global_schema, &as_json(&valid)), "{valid}");
-        }
-        for invalid in [
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: ''\n"),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: true\n"),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n"
-            ),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n    extra: 1\n"
-            ),
-        ] {
-            assert!(
-                !check(&yaml(&invalid), LayerKind::Global).is_empty(),
-                "{invalid}"
-            );
-            assert!(!fits(&global_schema, &as_json(&invalid)), "{invalid}");
-        }
+        let assert_valid = |body: &str| {
+            let doc = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n{body}");
+            assert_eq!(check(&yaml(&doc), LayerKind::Global), [], "{doc}");
+            assert!(fits(&global_schema, &as_json(&doc)), "{doc}");
+        };
+        assert_valid("  notify: 'off'\n");
+        assert_valid("  notify: notify-send\n");
+        assert_valid(
+            "  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        );
+        assert_valid("  notify:\n    company: acme\n    connector: slack\n    target: '#ops'\n");
+
         let project_doc = format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
         );
@@ -1635,5 +1618,21 @@ runner: {{purge_finished_after: {window}}}
             [("runner.notify", FindingKind::NotPermittedInLayer)]
         );
         assert!(!fits(&editor_schema(), &as_json(&project_doc)));
+    }
+
+    #[test]
+    fn runner_notify_rejects_invalid_global_shapes_in_validator_and_json_schema() {
+        let global_schema = layer_json_schema(LayerKind::Global);
+        let assert_invalid = |body: &str| {
+            let doc = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n{body}");
+            assert!(!check(&yaml(&doc), LayerKind::Global).is_empty(), "{doc}");
+            assert!(!fits(&global_schema, &as_json(&doc)), "{doc}");
+        };
+        assert_invalid("  notify: ''\n");
+        assert_invalid("  notify: true\n");
+        assert_invalid("  notify:\n    company: acme\n    connector: slack\n");
+        assert_invalid(
+            "  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n    extra: 1\n",
+        );
     }
 }
