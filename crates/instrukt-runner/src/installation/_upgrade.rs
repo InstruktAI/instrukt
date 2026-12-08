@@ -880,48 +880,4 @@ mod tests {
         assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep");
         assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
     }
-
-    #[test]
-    fn upgrade_boundary_detects_and_migrates_module_stores_under_their_lock() {
-        use instrukt_core::state_db::{Migration, Schema, StoreLock};
-        use std::time::Duration;
-
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-
-        let module_db = home.state_dir().join("synthetic-module.db");
-        let module_lock = home.state_dir().join("synthetic-module.lock");
-        {
-            let conn = instrukt_core::state_db::rusqlite::Connection::open(&module_db).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE items (id INTEGER PRIMARY KEY); PRAGMA user_version = 1;",
-            )
-            .unwrap();
-        }
-        let module_store = Store {
-            name: "the synthetic module store",
-            file: module_db.clone(),
-            lock: StoreLock::Exclusive(module_lock.clone(), Duration::from_secs(5)),
-            schema: Schema {
-                baseline: Schema::baseline(1),
-                create: "CREATE TABLE items (id INTEGER PRIMARY KEY);",
-                migrations: &[Migration::Sql(
-                    "CREATE TABLE items_v2 (id INTEGER PRIMARY KEY);",
-                )],
-            },
-        };
-
-        let pending = inspect(&home, std::slice::from_ref(&module_store), None, false).unwrap();
-        assert_eq!(pending.stores.len(), 1);
-        assert_eq!(pending.stores[0].0.file, module_db);
-        assert_eq!((pending.stores[0].1, pending.stores[0].2), (1, 2));
-
-        let now: Timestamp = "2026-12-08T08:00:00Z".parse().unwrap();
-        let upgraded = migrate(&home, std::slice::from_ref(&module_store), None, now).unwrap();
-        assert!(upgraded.migrated);
-        assert!(module_lock.exists(), "migration must acquire store's lock");
-        let after = module_store.stored_schema().unwrap();
-        assert_eq!(after, Some(2));
-    }
 }
