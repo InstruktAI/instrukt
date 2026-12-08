@@ -48,10 +48,7 @@ impl SweepRefusal {
     pub(super) fn reason(self) -> String {
         match self {
             Self::Grammar => format!("expected {WHOLE_UNIT_SPAN_GRAMMAR}"),
-            Self::TooShort => format!(
-                "runner.sweep must be at least {}",
-                format_duration(MIN_SWEEP)
-            ),
+            Self::TooShort => format!("must be at least {}", format_duration(MIN_SWEEP)),
             Self::Unrepresentable => UNREPRESENTABLE_SPAN_REASON.into(),
         }
     }
@@ -155,7 +152,7 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].key, RUNNER_SWEEP_KEY);
         assert_eq!(findings[0].kind, FindingKind::InvalidValue);
-        insta::assert_snapshot!(findings[0].message, @"runner.sweep must be at least 1m");
+        insta::assert_snapshot!(findings[0].message, @"must be at least 1m");
         Ok(())
     }
 

@@ -1862,7 +1862,7 @@ fn runner_sweep_patch_refuses_invalid_and_accepts_valid_global_cadence() {
         .failure();
     insta::assert_snapshot!(
         stderr(&env, &too_short),
-        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: runner.sweep: runner.sweep must be at least 1m"
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: runner.sweep: must be at least 1m"
     );
 
     // Project layer placement is refused at `runner.sweep`.

@@ -185,7 +185,7 @@ impl PublicationRecord {
 pub(super) enum DestinationNeed {
     UpToDate,
     WriteDirectly,
-    ReadFirst,
+    ReadFirst { local_matches: bool },
 }
 
 impl DestinationNeed {
@@ -193,9 +193,16 @@ impl DestinationNeed {
         self != Self::UpToDate
     }
 
-    pub(super) fn read_first(self) -> bool {
-        self == Self::ReadFirst
+    pub(super) fn read_first_local_matches(self) -> Option<bool> {
+        match self {
+            Self::ReadFirst { local_matches } => Some(local_matches),
+            Self::UpToDate | Self::WriteDirectly => None,
+        }
     }
+}
+
+fn commit_foreign(commit: &CommitSha, trigger: &PublishTrigger) -> bool {
+    trigger.sweep || trigger.notice_commits.contains(commit)
 }
 
 /// Decides whether a pull-request review destination is up to date, owed a
@@ -209,14 +216,14 @@ pub(super) fn pull_review_need(
     pull_request: u64,
     trigger: &PublishTrigger,
 ) -> DestinationNeed {
-    let foreign = trigger.sweep
-        || trigger.notice_commits.contains(commit)
-        || trigger.notice_pulls.contains(&pull_request);
+    let foreign = commit_foreign(commit, trigger) || trigger.notice_pulls.contains(&pull_request);
     let already_matches = recorded.is_some_and(|row| row.matches(published));
     if already_matches && !foreign {
         DestinationNeed::UpToDate
     } else if recorded.is_none() || foreign {
-        DestinationNeed::ReadFirst
+        DestinationNeed::ReadFirst {
+            local_matches: already_matches,
+        }
     } else {
         DestinationNeed::WriteDirectly
     }
@@ -231,12 +238,14 @@ pub(super) fn commit_status_need(
     commit: &CommitSha,
     trigger: &PublishTrigger,
 ) -> DestinationNeed {
-    let foreign = trigger.sweep || trigger.notice_commits.contains(commit);
+    let foreign = commit_foreign(commit, trigger);
     let already_matches = recorded.is_some_and(|row| row.matches(target, wanted_link));
     if already_matches && !foreign {
         DestinationNeed::UpToDate
     } else if recorded.is_none() || foreign {
-        DestinationNeed::ReadFirst
+        DestinationNeed::ReadFirst {
+            local_matches: already_matches,
+        }
     } else {
         DestinationNeed::WriteDirectly
     }
@@ -262,8 +271,7 @@ pub(super) fn commit_status_presence(
     trigger: &PublishTrigger,
     read_if_unrecorded: bool,
 ) -> StatusPresence {
-    let foreign = trigger.sweep || trigger.notice_commits.contains(commit);
-    if !foreign {
+    if !commit_foreign(commit, trigger) {
         if recorded.is_some_and(|row| row.matches_ignoring_link(target)) {
             return StatusPresence::ConfirmedLocally;
         }

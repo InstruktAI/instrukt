@@ -535,10 +535,7 @@ impl<'a> Publication<'a> {
                 }
                 continue;
             }
-            let already_matches = recorded
-                .as_ref()
-                .is_some_and(|row| row.matches(&target.published));
-            if need.read_first() {
+            if let Some(already_matches) = need.read_first_local_matches() {
                 let latest = match self.latest_review(number, commit, true) {
                     Ok(latest) => latest,
                     Err(error) => {
@@ -682,14 +679,11 @@ impl<'a> Publication<'a> {
         if !need.is_owed() {
             return Ok(());
         }
-        let already_matches = recorded
-            .as_ref()
-            .is_some_and(|row| row.matches(target, link));
 
         let wanted_link = link.and_then(|l| parse_link(l, self.repository));
         let (desired_state, desired_desc) = target.desired_status();
 
-        if need.read_first() {
+        if let Some(already_matches) = need.read_first_local_matches() {
             let newest = self.newest_status(commit, true)?;
             if let Some(status) = newest
                 .as_ref()

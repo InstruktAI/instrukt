@@ -125,7 +125,6 @@ impl SlackApi {
         instrukt_outside::http::ensure_crypto_provider();
         let mut http = HttpConnector::new();
         http.enforce_http(false);
-        http.set_connect_timeout(Some(connect_timeout));
         let tls_builder = HttpsConnectorBuilder::new()
             .with_native_roots()
             .map_err(|error| api_error("client setup", error))?;

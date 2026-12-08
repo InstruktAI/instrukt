@@ -111,6 +111,11 @@ fn owes_derived_delivery(
         .is_owed()
 }
 
+fn head_noticed(trigger: &PublishTrigger, commit: &CommitSha, pulls: &[u64]) -> bool {
+    trigger.notice_commits.contains(commit)
+        || pulls.iter().any(|pr| trigger.notice_pulls.contains(pr))
+}
+
 fn pulls_for_commit(eligible: &[(u64, CommitSha)], commit: &CommitSha) -> Vec<u64> {
     let mut pulls: Vec<u64> = eligible
         .iter()
@@ -241,9 +246,7 @@ pub(super) fn has_owed_publications(
             continue;
         }
         let pulls = pulls_for_commit(eligible, commit);
-        if trigger.notice_commits.contains(commit)
-            || pulls.iter().any(|pr| trigger.notice_pulls.contains(pr))
-        {
+        if head_noticed(trigger, commit, &pulls) {
             return Ok(true);
         }
     }
@@ -408,9 +411,7 @@ pub(super) fn publish(
         }
         current.push(commit.clone());
         let pulls = pulls_for_commit(eligible, commit);
-        let should_recognise_live = trigger.sweep
-            || trigger.notice_commits.contains(commit)
-            || pulls.iter().any(|pr| trigger.notice_pulls.contains(pr));
+        let should_recognise_live = trigger.sweep || head_noticed(trigger, commit, &pulls);
         if !should_recognise_live {
             match publication.recognise_cached(commit, &pulls) {
                 Ok(Some(_)) => {
