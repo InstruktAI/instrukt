@@ -4864,3 +4864,60 @@ fn linux_install_places_no_local_speech_to_text_server() {
         LlmAdmission::Unconfigured
     ));
 }
+
+/// Focused CLI interaction check: on a shared stream where stdout and stderr
+/// interleave (a terminal or `2>&1`), an incomplete `instrukt install` flushes
+/// its `unmet:` lines before emitting the closing stderr directive that points
+/// to `each \`unmet:\` line above`.
+#[test]
+fn incomplete_install_flushes_unmet_lines_before_closing_stderr_line() {
+    let env = TestEnv::new();
+    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        [
+            format!(
+                "schema_version: {}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+            "modules: {history: false}".to_owned(),
+            "backup:".to_owned(),
+            "  endpoint: https://s3.example.test".to_owned(),
+            "  region: auto".to_owned(),
+            "  bucket: bkt".to_owned(),
+            "  access_key_id: ${BK_KEY}".to_owned(),
+            "  secret_access_key: ${BK_SECRET}".to_owned(),
+            format!("  age_recipient: {recipient}"),
+            "  time: '04:15'".to_owned(),
+            String::new(),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+
+    // Redirect stdout and stderr onto the same open file description so write
+    // order matches a shared terminal or `2>&1` stream.
+    let combined_path = env.path("combined.out");
+    let stdout_file = std::fs::File::create(&combined_path).unwrap();
+    let stderr_file = stdout_file.try_clone().unwrap();
+    let status = env
+        .instrukt_process(env.home())
+        .arg("install")
+        .stdout(std::process::Stdio::from(stdout_file))
+        .stderr(std::process::Stdio::from(stderr_file))
+        .status()
+        .unwrap();
+    assert!(!status.success());
+
+    let combined = std::fs::read_to_string(&combined_path).unwrap();
+    insta::assert_snapshot!(
+        masked(&env, &combined),
+        @r"
+    unmet: backup timer | [TMP]/home/.instrukt-crontab | projects:  | backup configuration is withheld; fix findings in ~/.instrukt/instrukt.yaml and rerun `instrukt install`
+    unmet: backup timer: `backup.access_key_id`: `${BK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_KEY`; daily home backup timer is withheld without withdrawing any existing timer
+    unmet: backup timer: `backup.secret_access_key`: `${BK_SECRET}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_SECRET`; daily home backup timer is withheld without withdrawing any existing timer
+    instrukt: the installation is incomplete; resolve each `unmet:` line above and run `instrukt install` again
+    "
+    );
+}
