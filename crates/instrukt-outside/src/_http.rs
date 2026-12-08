@@ -10,6 +10,7 @@ use jiff::Timestamp;
 
 use crate::_gate::Settings;
 use crate::_judgment::{Extent, Named, Reason, Unavailable};
+use crate::_meter::{CallKey, CallMeter, ChargeRule};
 
 /// Configuration for the workspace-shared `reqwest::Client` builder.
 #[derive(Debug, Clone)]
@@ -144,6 +145,59 @@ pub fn shared_no_redirect_client() -> io::Result<reqwest::Client> {
         Err(message) => Err(io::Error::other(format!(
             "cannot build shared HTTP client: {message}"
         ))),
+    }
+}
+
+/// Sends a `reqwest::RequestBuilder` and records the HTTP response (or
+/// transport failure after sending) into `meter`.
+pub async fn send_metered(
+    request: reqwest::RequestBuilder,
+    meter: &CallMeter,
+    key: &CallKey,
+    rule: ChargeRule,
+) -> Result<reqwest::Response, reqwest::Error> {
+    match request.send().await {
+        Ok(response) => {
+            meter.record_http_response(
+                key,
+                rule,
+                response.status().as_u16(),
+                response.headers(),
+                meter.now(),
+            );
+            Ok(response)
+        }
+        Err(error) => {
+            meter.record_transport_failure(key, meter.now());
+            Err(error)
+        }
+    }
+}
+
+/// Executes a `reqwest::Request` through `client` and records the HTTP
+/// response (or transport failure after sending) into `meter`.
+pub async fn execute_metered(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    meter: &CallMeter,
+    key: &CallKey,
+    rule: ChargeRule,
+) -> Result<reqwest::Response, reqwest::Error> {
+    match client.execute(request).await {
+        Ok(response) => {
+            meter.record_http_response(
+                key,
+                rule,
+                response.status().as_u16(),
+                response.headers(),
+                meter.now(),
+            );
+            Ok(response)
+        }
+        Err(error) => {
+            meter.record_transport_failure(key, meter.now());
+            Err(error)
+        }
     }
 }
 
