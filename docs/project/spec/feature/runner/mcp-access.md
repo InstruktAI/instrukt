@@ -651,7 +651,10 @@ signed return when, at the sign-in's start, both hold:
 
 - The authorization server is an OpenID Provider whose discovery document
   lists `code id_token` among its response types, names a key set, and lists
-  the algorithms it signs ID tokens with, at least one of them asymmetric.
+  the algorithms it signs ID tokens with, at least one of them a supported
+  one: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256` or
+  `ES384`. No other algorithm is used for a signed return: not a symmetric
+  `HS*` one, nor `EdDSA` or `ES512`.
 - The client's registration permits `code id_token`: the answer to a dynamic
   registration states it, or, for a declared client, the operator's
   declaration of that client states it (see Registrations).
@@ -659,7 +662,7 @@ signed return when, at the sign-in's start, both hold:
 A sign-in that takes a signed return records with its pending sign-in that
 it does, together with the issuer, the client, that its return comes in the
 fragment, the address of the key set the issuer's metadata names, and the
-asymmetric algorithms the provider lists for ID tokens.
+supported algorithms the provider lists for ID tokens.
 Nothing a return carries changes these, and such a sign-in never accepts a
 return checked less strictly.
 
@@ -1214,6 +1217,10 @@ Then the code is not exchanged, no login is kept, and the agent's call learns th
   for the client fails each sign-in that takes one; the operator's acceptance
   of returns without an issuer, or an authorization server that names itself
   on the return, is then the way to sign in.
+- An authorization server that signs ID tokens only with algorithms outside
+  the supported ones, such as `EdDSA` or `ES512`, does not offer the signed
+  return: its sign-ins are refused unless it names itself on the return or
+  the operator accepts returns without an issuer.
 <!-- /planned:verified-mcp-issuer-profiles -->
 
 ## See Also
