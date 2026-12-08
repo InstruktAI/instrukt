@@ -15,6 +15,8 @@ expression: "redact_machine(&unprovisioned[\"infrastructure\"][\"findings\"])"
   "nats: the cluster endpoint lacks the reader procedure-activation-<MACHINE_ID>; run instrukt install",
   "nats: the local endpoint lacks the reader park-review-delivery-<MACHINE_ID>; run instrukt install",
   "nats: the local endpoint lacks the reader review-delivery-<MACHINE_ID>; run instrukt install",
+  "nats: the local endpoint lacks the reader park-operator-alert-<MACHINE_ID>; run instrukt install",
+  "nats: the local endpoint lacks the reader operator-alert-<MACHINE_ID>; run instrukt install",
   "runtime project [TMP]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
   "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
 ]

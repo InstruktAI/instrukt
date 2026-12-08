@@ -1,11 +1,14 @@
 //! Resolve durably accepted procedure responsibilities and hand over retained events.
 mod _platform;
+mod _wait;
 use crate::inputs::{self, Entry, InputKind, InputOutcome, Intent};
 use crate::keyed::{self, RuntimeInvocation};
 use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart, Thread};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
 pub(crate) use _platform::{ensure_platform_dir, prepare_platform_dir};
+pub(crate) use _wait::observe_waiting;
+pub use _wait::{StandingAlertRequest, alert};
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
@@ -729,7 +732,8 @@ pub(crate) fn settle(state: &RunnerState, now: Timestamp) -> Result<(), StateErr
     })
 }
 
-/// Exact responsibility home addressed by a manual reservation or its retained token.
+/// Exact responsibility home addressed by a manual reservation, standing
+/// session, or operator-attention fact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingHome {
     Project(ProjectSlug),
@@ -737,7 +741,7 @@ pub enum BindingHome {
     Company(ProjectSlug),
 }
 impl BindingHome {
-    fn from_key(value: &str) -> Result<Self, SessionsError> {
+    pub fn from_key(value: &str) -> Result<Self, SessionsError> {
         if value == "platform" {
             return Ok(Self::Platform);
         }
@@ -753,12 +757,35 @@ impl BindingHome {
             ProjectSlug::parse(project).map_err(|e| SessionsError::Refused(e.to_string()))?,
         ))
     }
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         match self {
             Self::Project(project) => format!("project:{project}"),
             Self::Platform => "platform".into(),
             Self::Company(company) => format!("company:{company}"),
         }
+    }
+    pub(crate) fn event_home(&self) -> crate::events::EventHome {
+        match self {
+            Self::Project(project) => crate::events::EventHome::Project(project.clone()),
+            Self::Platform => crate::events::EventHome::None,
+            Self::Company(company) => crate::events::EventHome::Company(company.clone()),
+        }
+    }
+}
+impl std::fmt::Display for BindingHome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.key())
+    }
+}
+impl serde::Serialize for BindingHome {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.key())
+    }
+}
+impl<'de> serde::Deserialize<'de> for BindingHome {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_key(&raw).map_err(serde::de::Error::custom)
     }
 }
 /// The procedure's declared home: the caller's project, the platform, or

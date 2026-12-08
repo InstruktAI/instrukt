@@ -262,7 +262,13 @@ origin's answer, the operator's or an external gate — you are parked: finish
 this thread through the configured `runtime.finish_thread` action under
 `general/procedure/event-handling/overview`. A question you asked the operator
 waits on the hold of the todo it concerns, not on this thread, and does not keep
-you active. The end of an attention episode (`runner.attention.fleet_quiet`) is
+you active.
+Whenever you pause waiting on a human-only operator decision or host-level
+action in this thread, alert the operator with `instrukt events alert` under
+`general/procedure/event-handling/overview` using an episode key scoped to the
+blocker (for example `host-upgrade:<version>` or `operator-decision:<slug>`).
+
+The end of an attention episode (`runner.attention.fleet_quiet`) is
 the event that tells you this has come to hold after you last ended a turn
 active. The next attention event, a hold's release among them, or a message
 wakes this same thread in place with its context.

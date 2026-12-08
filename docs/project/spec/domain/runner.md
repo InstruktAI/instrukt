@@ -842,8 +842,9 @@ runtime supporting two delivery modes
 (`project/instrukt/spec/feature/runner/event-consumers`):
 
 - **Serialized (`max_ack_pending: 1`)** for domain event consumers
-  (`procedure-activation`, `review-delivery`), which `instrukt tick` also
-  drains in bounded pending-then-new passes when `instrukt run` is absent.
+  (`procedure-activation`, `review-delivery`, `operator-alert`), which
+  `instrukt tick` also drains in bounded pending-then-new passes when
+  `instrukt run` is absent.
 - **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
   `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
   only, never `instrukt tick`), executing distinct binding keys concurrently
@@ -1868,6 +1869,13 @@ project origin; which facts count, and from what point, is
 | `runner.attention.fleet_quiet` | While the project's attention episode is open, its last active todo that is unheld and not a structural holder leaves active work or is held | Project, the todo whose change closed the episode | Project, the event that opened the episode | The procedure subscribed to fleet attention in the project |
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 <!-- /planned-change:hold-records-who-it-waits-on -->
+
+Operator attention for standing-agent human waits is an occurrence on the local
+event spine (`project/instrukt/spec/feature/runner/anomaly-notification`):
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.operator_attention_needed` | A bound standing procedure session calls `instrukt events alert --episode <key> --summary <text>` while parking on a human-only operator decision/blocker, or a runner wake observes a bound standing procedure session parked in runtime `needs-input` on a run that has not already alerted | `session`, `role`, optional `procedure`, exact `home`, `episode`, sanitized single-line `summary`, optional `run_id`, optional `deep_link` | Computer machine ID, `session`, and `episode` (with automatic `needs-input` suppressed when `events` already holds a `runner.operator_attention_needed` row for that `(session, run_id)`) | Retained local-scope NATS `operator-alert` consumer (delivering once via `runner.notify` — shell command or company connector through `CompanyPorts::send_operator_alert` — and retrying/dead-lettering on configured delivery failure; no shipped procedure subscribes to this event, while the generic activation matcher retains its ordinary subscription contract) |
 
 The hold, repeated-failure and episode-end types are appended through the
 fleet-attention contract in the transaction of work's record change. A stopped
