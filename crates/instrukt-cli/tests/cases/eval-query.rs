@@ -710,6 +710,22 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
         "demo",
         &[
             (
+                "docs/domain/ideas/index.yaml",
+                "description: Ideas domain.\ncompression: off\nexpanded: [ideas/concept/domain-expanded]\nlisted: [ideas/concept/read-one, ideas/concept/unread-one, ideas/concept/closure-dep, ideas/concept/closure-root]\n"
+                    .to_owned(),
+            ),
+            (
+                "docs/domain/ideas/concept/domain-expanded.md",
+                documented::snippet(
+                    "concept",
+                    "Domain Expanded",
+                    "Delivered via --domain.",
+                    "eval: true\n",
+                    &[],
+                    "Domain expanded body.\n",
+                ),
+            ),
+            (
                 "docs/domain/ideas/concept/read-one.md",
                 documented::snippet(
                     "concept",
@@ -718,6 +734,28 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
                     "eval: true\n",
                     &[],
                     "Body one.\n",
+                ),
+            ),
+            (
+                "docs/domain/ideas/concept/closure-dep.md",
+                documented::snippet(
+                    "concept",
+                    "Closure Dep",
+                    "Transitive prerequisite loaded by --closure.",
+                    "eval: true\n",
+                    &[],
+                    "Closure dependency body.\n",
+                ),
+            ),
+            (
+                "docs/domain/ideas/concept/closure-root.md",
+                documented::snippet(
+                    "concept",
+                    "Closure Root",
+                    "Root snippet requiring closure-dep.",
+                    "eval: true\n",
+                    &["- ideas/concept/closure-dep"],
+                    "Closure root body.\n",
                 ),
             ),
             (
@@ -740,10 +778,20 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
         .unwrap()
         .fingerprint;
 
+    // Direct reads.
     env.run(repo.path(), ["docs", "get", "ideas/concept/read-one"])
         .success();
     env.run(repo.path(), ["docs", "get", "ideas/concept/read-one"])
         .success();
+    // Domain read: delivers `ideas/concept/domain-expanded`, NOT a synthetic `domain:ideas` entry.
+    env.run(repo.path(), ["docs", "get", "--domain", "ideas"])
+        .success();
+    // Closure read: delivers BOTH `ideas/concept/closure-root` AND prerequisite `ideas/concept/closure-dep`.
+    env.run(
+        repo.path(),
+        ["docs", "get", "ideas/concept/closure-root", "--closure"],
+    )
+    .success();
 
     // Also insert one read from an earlier window.
     ActivityStore::append_governed(
@@ -765,7 +813,8 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
     )
     .unwrap();
 
-    // Current window lists both read counts and unread delivered snippets.
+    // Current window lists direct, --domain, and --closure delivered reads,
+    // removes all of them from unread, and never invents a `domain:ideas` snippet.
     let out = env
         .run(
             env.home(),
@@ -778,16 +827,18 @@ fn docs_lens_reports_read_counts_current_unread_and_earlier_window_limitation() 
     assert_eq!(windows[0]["is_current"], true);
     assert_eq!(
         windows[0]["reads"],
-        serde_json::json!([{"snippet": "ideas/concept/read-one", "reads": 2}])
+        serde_json::json!([
+            {"snippet": "ideas/concept/read-one", "reads": 2},
+            {"snippet": "ideas/concept/closure-dep", "reads": 1},
+            {"snippet": "ideas/concept/closure-root", "reads": 1},
+            {"snippet": "ideas/concept/domain-expanded", "reads": 1}
+        ])
     );
     let unread = windows[0]["unread"].as_array().unwrap();
-    assert!(
-        unread.iter().any(|u| u == "ideas/concept/unread-one"),
-        "unread delivered snippet must be listed: {unread:?}"
-    );
-    assert!(
-        !unread.iter().any(|u| u == "ideas/concept/read-one"),
-        "read snippet must not appear in unread"
+    assert_eq!(
+        unread,
+        &vec![serde_json::json!("ideas/concept/unread-one")],
+        "only unread-one should remain unread after direct, --domain, and --closure reads"
     );
 
     // Earlier window omits unread list and states the limitation.

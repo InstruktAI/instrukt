@@ -581,6 +581,9 @@ fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             target: args.target.as_ref(),
         })?,
     };
+    if !reading.delivered_ids.is_empty() {
+        ctx.activity_subject = Some(reading.delivered_ids.join(","));
+    }
     ctx.out.text(&reading.text)?;
     Ok(if reading.unresolved {
         crate::output::could_not(
