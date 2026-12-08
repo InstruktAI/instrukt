@@ -13,7 +13,8 @@ parameters:
 
 ## Required reads
 
-- [general/principle/continuity](../../../../../general/principle/continuity.md)
+- general
+- [general/principle/continuity](../../../../general/principle/continuity.md)
 - [sdlc/spec/todo-kind-task](../../../spec/todo-kind-task.md)
 
 ## Goal
@@ -104,7 +105,7 @@ Use `instrukt <command> -h` for individual commands.
    `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`.
    When an owner approves or requests changes in an addressed GitHub mention on
    the task's reflected issue (a `[GitHub Mention]` turn,
-   `general/policy/message-identity-headers`), verify that `owners_only=true`
+   `system/policy/message-identity-headers`), verify that `owners_only=true`
    and that the decision concerns the current `task-plan` digest, record it
    through
    `instrukt todo stamp {slug} --task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]`

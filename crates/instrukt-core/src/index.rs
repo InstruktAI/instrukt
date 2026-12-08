@@ -139,7 +139,7 @@ pub enum RoleProcedure<'i> {
 }
 
 impl GlobalIndex {
-    /// The procedures of the published positions (`general` and the
+    /// The procedures of the published positions (`system` and the
     /// domains, never a project's) that declare `role`, in index order.
     /// Validation lets one procedure declare a role, so there is at most one.
     pub fn procedures_declaring(&self, role: &RoleName) -> Vec<RoleProcedure<'_>> {

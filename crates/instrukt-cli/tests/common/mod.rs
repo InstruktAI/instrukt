@@ -73,10 +73,10 @@ pub fn mask_published_commits(text: &str) -> String {
 }
 
 /// The repository root of the published position `domain` addresses:
-/// `docs/general` for `general`, `docs/domain/<domain>` for any other.
+/// `docs/system` for `system`, `docs/domain/<domain>` for any other.
 pub fn position_dir(domain: &str) -> String {
-    if domain == "general" {
-        "docs/general".to_owned()
+    if domain == "system" {
+        "docs/system".to_owned()
     } else {
         format!("docs/domain/{domain}")
     }

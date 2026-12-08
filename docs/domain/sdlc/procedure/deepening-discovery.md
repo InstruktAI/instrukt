@@ -8,10 +8,10 @@ activation_trigger: Use when asked to find refactoring or deepening opportunitie
 ## Required reads
 
 - [sdlc/principle/architectural-defaults](../principle/architectural-defaults.md)
-- [general/procedure/visualizing-for-humans](../../../general/procedure/visualizing-for-humans.md)
-- [general/policy/human-contract](../../../general/policy/human-contract.md)
+- [general/procedure/visualizing-for-humans](../../general/procedure/visualizing-for-humans.md)
+- [general/policy/human-contract](../../general/policy/human-contract.md)
 - [sdlc/procedure/lifecycle/review](lifecycle/review.md)
-- [general/policy/adr-discipline](../../../general/policy/adr-discipline.md)
+- [general/policy/adr-discipline](../../general/policy/adr-discipline.md)
 
 ## Goal
 
@@ -174,6 +174,6 @@ handed to the lifecycle, never at code.
 
 - [sdlc/principle/module-depth](../principle/module-depth.md) — the vocabulary and the arbiter this procedure applies.
 - [sdlc/policy/substrate-anchoring](../policy/substrate-anchoring.md) — why every candidate names the module it deepens.
-- [general/procedure/visualizing-for-humans](../../../general/procedure/visualizing-for-humans.md) — how the candidate report is rendered.
-- [general/policy/human-contract](../../../general/policy/human-contract.md) — why selection and design are the agent's decisions.
+- [general/procedure/visualizing-for-humans](../../general/procedure/visualizing-for-humans.md) — how the candidate report is rendered.
+- [general/policy/human-contract](../../general/policy/human-contract.md) — why selection and design are the agent's decisions.
 - https://github.com/mattpocock/skills (MIT) — prior art: the hot-spot scoping, deletion test, dependency categories, and design-it-twice pattern this procedure re-expresses under instrukt doctrine.

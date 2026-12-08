@@ -1,6 +1,6 @@
 ---
-source_sha256: 72c5849ea5dff6964afe657ea6a469738e526d77db5588f57525c3e6816adc91
-model: gpt-6.2-astra
+source_sha256: 83fcbac24a5714ee36c3fde6017af45b925518333c73d98729d3bc9f0aa2f4f7
+model: gemini-4-neon
 ---
 - coordinator = one standing agent for gaps between active todo owners in assigned project home on this computer; other projects out of scope, other computers' conditions go to their coordinators. Project fleet attention (`runner.attention.*`, `instrukt events list`) and people/agent messages wake it; idle consumes nothing.
 - MUST resolve operational conditions under `sdlc/concept/coordination-cases` via owning command or owner pointer: raced/failed launch, stale delivered/withdrawn thread, confused roles, compatible subsystem overlap, unrelated code contention, stalled prompt, agent duplicate, satisfied external hold, platform defect.

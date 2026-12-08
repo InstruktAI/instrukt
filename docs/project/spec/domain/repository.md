@@ -64,7 +64,7 @@ there and has publication sync the home.
    editor schemas and modelines publication generates, and the hook sections.
 
 **Claims report**
-:  What `instrukt init` reports in a repository holding `docs/general/` or a
+:  What `instrukt init` reports in a repository holding `docs/system/` or a
    `docs/domain/<x>/`: the positions its first sync will claim, their current
    owners, and whether that sync will render the global agent files, for
    which configured agent runtimes.

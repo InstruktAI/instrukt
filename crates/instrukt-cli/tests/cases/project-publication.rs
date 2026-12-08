@@ -116,7 +116,7 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
     insta::assert_snapshot!(text(&run.get_output().stdout, &[&sha]), @"
     published demo at [SHA]
     notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
-    .instrukt/schemas/general-index.schema.json: schema written
+    .instrukt/schemas/system-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
@@ -200,7 +200,7 @@ fn a_linked_worktree_publishes_the_committed_main_of_its_project() {
     insta::assert_snapshot!(text(&run.get_output().stdout, &[&main]), @"
     published demo at [SHA]
     notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
-    .instrukt/schemas/general-index.schema.json: schema written
+    .instrukt/schemas/system-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
@@ -262,14 +262,14 @@ fn a_domain_named_after_a_reserved_name_is_refused_naming_its_directory_and_the_
     sync(&env, &repo).success();
     let before = published_tree(&env);
     let before_index = std::fs::read(home(&env).index_file()).unwrap();
-    repo.write("docs/domain/general/policy/x.md", &policy("X", ""))
+    repo.write("docs/domain/system/policy/x.md", &policy("X", ""))
         .write("docs/domain/project/policy/y.md", &policy("Y", ""));
     let sha = repo.commit("reserved names");
 
     let refused = sync(&env, &repo).failure();
     insta::assert_snapshot!(
         text(&refused.get_output().stderr, &[&sha]),
-        @"instrukt: demo at [SHA] is not published: `docs/domain/general/` and `docs/domain/project/` are named after a reserved name: `general` and `project` are reserved, so no domain may take them"
+        @"instrukt: demo at [SHA] is not published: `docs/domain/project/` and `docs/domain/system/` are named after a reserved name: `system` and `project` are reserved, so no domain may take them"
     );
     assert_eq!(published_tree(&env), before);
     assert_eq!(
@@ -317,7 +317,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
         )],
         serde_json::json!({}),
     );
-    let repo = project(&env, "demo", &["acme", "legacy", "general"]);
+    let repo = project(&env, "demo", &["acme", "legacy", "system"]);
     env.run(repo.path(), ["hooks", "install"]).success();
     repo.write("docs/domain/acme/policy/retired.md", &policy("Retired", ""))
         .write(
@@ -344,7 +344,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     // rendering as it is.
     std::fs::remove_file(repo.path().join("docs/domain/acme/policy/retired.md")).unwrap();
     std::fs::remove_dir_all(repo.path().join("docs/domain/legacy")).unwrap();
-    std::fs::remove_dir_all(repo.path().join("docs/general")).unwrap();
+    std::fs::remove_dir_all(repo.path().join("docs/system")).unwrap();
     repo.commit("retire");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
     assert_eq!(repo.read("AGENTS.md"), kept_instructions);
@@ -355,7 +355,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     let docs = env.instrukt_home().join("docs");
     assert!(!docs.join("acme/policy/retired.md").exists());
     assert!(!docs.join("legacy").exists());
-    assert!(!docs.join("general").exists());
+    assert!(!docs.join("system").exists());
     assert_eq!(
         std::fs::read(&global_file).unwrap(),
         global_text,
@@ -636,12 +636,12 @@ fn an_unresolvable_configured_value_fails_the_sync_and_keeps_the_previous_public
     // configuration does not hold.
     repo.write("docs/domain/acme/policy/later.md", &policy("Later", ""))
         .write(
-            "docs/general/policy/house.md",
+            "docs/system/policy/house.md",
             &policy("House", "").replace("Follow House.", "<!-- @config: no.such.setting -->"),
         )
         .write(
-            "docs/general/index.yaml",
-            "compression: off\nexpanded:\n  - general/policy/house\n",
+            "docs/system/index.yaml",
+            "compression: off\nexpanded:\n  - system/policy/house\n",
         );
     repo.commit("unresolvable value");
 
@@ -678,7 +678,7 @@ fn an_output_that_is_a_symbolic_link_is_replaced_and_its_target_left_alone() {
     published demo at [SHA]
     notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
     .instrukt/schemas: a symbolic link, replaced; what it pointed to is left as it is
-    .instrukt/schemas/general-index.schema.json: schema written
+    .instrukt/schemas/system-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written

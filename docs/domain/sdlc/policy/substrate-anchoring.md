@@ -124,5 +124,5 @@ with what already exists.
 
 - [sdlc/principle/module-depth](../principle/module-depth.md) — the one-sentence contract an anchor names.
 - [sdlc/principle/architectural-defaults](../principle/architectural-defaults.md) — the ownership invariants that decide extend versus stand beside.
-- [general/policy/human-contract](../../../general/policy/human-contract.md) — why the input author carries no anchoring burden.
-- [general/principle/grounding](../../../general/principle/grounding.md) — solution truth and outward prior-art grounding.
+- [general/policy/human-contract](../../general/policy/human-contract.md) — why the input author carries no anchoring burden.
+- [general/principle/grounding](../../general/principle/grounding.md) — solution truth and outward prior-art grounding.

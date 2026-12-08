@@ -259,15 +259,15 @@ fn claims_lines(claims: &ClaimsPreview) -> Vec<String> {
     }
     for dir in &claims.reserved {
         lines.push(format!(
-            "  {dir}: refused: a reserved name; no domain may be called `general` or `project`"
+            "  {dir}: refused: a reserved name; no domain may be called `system` or `project`"
         ));
     }
     match &claims.global_files {
         GlobalFiles::NotHeld => lines.push(
-            "  global agent files: not written; the repository holds no docs/general/".to_owned(),
+            "  global agent files: not written; the repository holds no docs/system/".to_owned(),
         ),
         GlobalFiles::OwnedElsewhere(owner) => lines.push(format!(
-            "  global agent files: not written; docs/general/ is owned by project `{owner}`"
+            "  global agent files: not written; docs/system/ is owned by project `{owner}`"
         )),
         GlobalFiles::Rendered { files, targets } => {
             if files.is_empty() && targets.is_empty() {

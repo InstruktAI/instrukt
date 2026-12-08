@@ -17,7 +17,7 @@ use super::_tx::{Transaction, confined, own_destination};
 use super::PublicationError;
 use crate::config::{self, CONFIG_FILE_NAME};
 use crate::docs::{
-    DomainIndex, GeneralIndex, INDEX_FILE, Position, PositionSchema, ProjectIndex, SCHEMA_FILE,
+    DomainIndex, INDEX_FILE, Position, PositionSchema, ProjectIndex, SCHEMA_FILE, SystemIndex,
     is_reserved_domain_folder,
 };
 use crate::ids::DomainName;
@@ -29,7 +29,7 @@ pub const SCHEMAS_DIR: &str = ".instrukt/schemas";
 /// One generated schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorSchema {
-    GeneralIndex,
+    SystemIndex,
     DomainIndex,
     ProjectIndex,
     Snippets,
@@ -38,7 +38,7 @@ enum EditorSchema {
 
 impl EditorSchema {
     const ALL: [EditorSchema; 5] = [
-        EditorSchema::GeneralIndex,
+        EditorSchema::SystemIndex,
         EditorSchema::DomainIndex,
         EditorSchema::ProjectIndex,
         EditorSchema::Snippets,
@@ -47,7 +47,7 @@ impl EditorSchema {
 
     fn file_name(self) -> &'static str {
         match self {
-            EditorSchema::GeneralIndex => "general-index.schema.json",
+            EditorSchema::SystemIndex => "system-index.schema.json",
             EditorSchema::DomainIndex => "domain-index.schema.json",
             EditorSchema::ProjectIndex => "project-index.schema.json",
             EditorSchema::Snippets => "snippet-schema.schema.json",
@@ -58,7 +58,7 @@ impl EditorSchema {
     /// The schema's bytes: pretty JSON with a final newline.
     fn bytes(self) -> Vec<u8> {
         let value = match self {
-            EditorSchema::GeneralIndex => GeneralIndex::editor_schema(),
+            EditorSchema::SystemIndex => SystemIndex::editor_schema(),
             EditorSchema::DomainIndex => DomainIndex::editor_schema(),
             EditorSchema::ProjectIndex => ProjectIndex::editor_schema(),
             EditorSchema::Snippets => PositionSchema::editor_schema(),
@@ -72,7 +72,7 @@ impl EditorSchema {
     /// The index schema of `position`.
     fn index_of(position: &Position) -> Self {
         match position {
-            Position::General => EditorSchema::GeneralIndex,
+            Position::System => EditorSchema::SystemIndex,
             Position::Domain(_) => EditorSchema::DomainIndex,
             Position::Project => EditorSchema::ProjectIndex,
         }
@@ -229,8 +229,8 @@ fn described_by(rel: &Path) -> Option<EditorSchema> {
     }
     let file = rel.file_name()?.to_str()?;
     let dir = rel.parent()?;
-    let position = if dir == Path::new(&Position::General.dir()) {
-        Position::General
+    let position = if dir == Path::new(&Position::System.dir()) {
+        Position::System
     } else if dir == Path::new(&Position::Project.dir()) {
         Position::Project
     } else {
@@ -263,7 +263,7 @@ fn exists(path: &Path) -> Result<bool, PublicationError> {
 /// Every file below `root` an editor schema describes, with its schema:
 /// the project layer, and each position's `index.yaml` and `schema.yaml`.
 fn described(root: &Path) -> Result<Vec<(PathBuf, EditorSchema)>, PublicationError> {
-    let mut positions = vec![Position::General];
+    let mut positions = vec![Position::System];
     let domains = root.join("docs/domain");
     match std::fs::read_dir(&domains) {
         Ok(entries) => {

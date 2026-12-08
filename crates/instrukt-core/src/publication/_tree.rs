@@ -18,8 +18,8 @@ use crate::ids::{DomainName, ProjectSlug};
 /// position on this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ClaimRecord {
-    /// The position, by the domain name it is addressed by (`general` for
-    /// `docs/general/`).
+    /// The position, by the domain name it is addressed by (`system` for
+    /// `docs/system/`).
     pub position: DomainName,
     pub owner: ProjectSlug,
 }
@@ -65,17 +65,17 @@ pub(super) fn claims(home: &Home) -> Result<BTreeMap<DomainName, ProjectSlug>, P
 }
 
 /// The published positions the committed tree holds, by the domain name
-/// each is addressed by: `general` for `docs/general/`, `<x>` for each
+/// each is addressed by: `system` for `docs/system/`, `<x>` for each
 /// `docs/domain/<x>/`. Folders with a reserved name come back apart, for
 /// the sync to refuse; a folder whose name is no domain name is left to
 /// validation, which reports its files.
 pub(super) fn held_positions(committed: &Committed) -> (Vec<DomainName>, Vec<String>) {
     let mut held = std::collections::BTreeSet::new();
     let mut reserved = std::collections::BTreeSet::new();
-    if committed.below("docs/general/").next().is_some()
-        && let Ok(general) = DomainName::parse(crate::docs::GENERAL)
+    if committed.below("docs/system/").next().is_some()
+        && let Ok(system) = DomainName::parse(crate::docs::SYSTEM)
     {
-        held.insert(general);
+        held.insert(system);
     }
     for (rel, _) in committed.below("docs/domain/") {
         let Some((folder, _)) = rel.split_once('/') else {

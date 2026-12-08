@@ -1,5 +1,5 @@
 ---
-description: A project publishes only its own general, domain and project positions from committed canonical main, claimed by owner, index entries patched into the global index by owner, with duplicate-id, ownership and reserved-name refusals, retraction of what it no longer owns, and a sync that always converges, writing what is missing or different whether or not main has moved.
+description: A project publishes only its own system, domain and project positions from committed canonical main, claimed by owner, index entries patched into the global index by owner, with duplicate-id, ownership and reserved-name refusals, retraction of what it no longer owns, and a sync that always converges, writing what is missing or different whether or not main has moved.
 ---
 # Project Publication — Spec
 
@@ -36,8 +36,9 @@ everything a forced one did.
   sync publishes the same canonical main. Uncommitted and unmerged changes are
   never published.
 - **Which positions.** The admitted ordinary source inventory decides what
-  the project publishes: `docs/general/`, its ordinary domain positions and
-  `docs/project/`. Company-only source admission is defined by
+  the project publishes: `docs/system/`, its ordinary domain positions
+  (including `docs/domain/general/` when present) and `docs/project/`.
+  Company-only source admission is defined by
   `project/instrukt/spec/domain/publication`. No setting declares the ordinary
   positions. Project documentation is published under
   `~/.instrukt/docs/project/<slug>/…`, where its ids remain
@@ -75,15 +76,15 @@ everything a forced one did.
 
 | Output | Where | Content |
 | --- | --- | --- |
-| `general` | `~/.instrukt/docs/general/` | the snippets of `docs/general/`, published raw, with its `index.yaml` and `schema.yaml` when present |
+| `system` | `~/.instrukt/docs/system/` | the snippets of `docs/system/`, published raw, with its `index.yaml` and `schema.yaml` when present |
 | Domains | `~/.instrukt/docs/<x>/` | for each `docs/domain/<x>/`: its snippets, published raw, with its `index.yaml` and `schema.yaml` when present |
 | Workflow flavor | `~/.instrukt/docs/<x>/workflow/` | the owning project's `docs/domain/<x>/workflow/` definitions, actions and templates, copied with the domain and retracted by the same owner rules; not snippet index entries |
 | Claims | the ownership record under `~/.instrukt/state/publication/` | the project as owner of each position it publishes |
 | Compressed units | the home, with the position they belong to | the committed compressed units of each published position (`project/instrukt/spec/feature/publication/compressed-units`) |
 | Published entries | the global index `~/.instrukt/state/index.yaml` | one entry per published snippet, owned by the project, carrying the snippet's lineage digests (`project/instrukt/spec/feature/publication/compressed-units`) |
 | Project position and entries | `~/.instrukt/docs/project/<slug>/…` and the global index | committed `docs/project/` content, including pending companions and its position files; entries owned by that project, ids `project/<slug>/…`, resolving to published files with source checkout provenance |
-| Global agent files | the homes of the configured agent runtimes | only from the owner of `docs/general/` (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
-| Uncompressed global copies | the home, where no agent runtime loads them | only from the owner of `docs/general/` (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
+| Global agent files | the homes of the configured agent runtimes | only from the owner of `docs/system/` (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
+| Uncompressed global copies | the home, where no agent runtime loads them | only from the owner of `docs/system/` (`project/instrukt/spec/feature/publication/agent-entrypoints`) |
 | Editor schemas and modelines | the project's primary worktree | `project/instrukt/spec/feature/publication/editor-schemas` |
 | Publication state | `~/.instrukt/state/publication/` | the project's published commit and checkout path; no record of the files a sync wrote outside the home |
 | Eval fingerprint | `~/.instrukt/state/eval-fingerprint/` | digest associated with the published commit; `project/instrukt/spec/feature/publication/eval-fingerprint` |
@@ -127,7 +128,7 @@ to `event-handler`; explicit roles remain independent of workflow role lists.
 Role class and scoped grants are read from the machine's `agents.yaml`, not
 copied into a second publication role catalog. Pending entries retain their
 pending marker and are excluded by activation. Project-local subscription reach is preserved for
-the owning project; general/domain entries reach all origins of their declared
+the owning project; system/domain entries reach all origins of their declared
 kind. Index rendering lists subscribed procedures as configured responsibilities
 with patterns, never self-service triggered procedures. Events-off leaves those
 entries present and inert.
@@ -149,14 +150,14 @@ of other projects are carried over unchanged.
 
 | Refusal | Condition | Outcome |
 | --- | --- | --- |
-| Reserved name | a directory `docs/domain/general/` or `docs/domain/project/` | sync refused, naming the directory and the rule that `general` and `project` are reserved and no domain may take them |
-| Position owned by another project | `docs/general/`, or a `docs/domain/<x>/`, already claimed on this computer by another project | sync refused, naming the position and its current owner |
+| Reserved name | a directory `docs/domain/system/` or `docs/domain/project/` | sync refused, naming the directory and the rule that `system` and `project` are reserved and no domain may take them |
+| Position owned by another project | `docs/system/`, or a `docs/domain/<x>/`, already claimed on this computer by another project | sync refused, naming the position and its current owner |
 | Duplicate id | a new entry's id is already held by another project's entry | sync refused, naming the id and its owner |
 
 A refused sync changes no publication output,
 records no published commit, and exits non-zero. A position becomes free to
 claim once its owner's
-sync retracts it. No name is reserved beyond `general` and `project`, and no
+sync retracts it. No name is reserved beyond `system` and `project`, and no
 claim is curated.
 
 ### What publication renders and refuses by
@@ -312,10 +313,10 @@ Then the leftover is gone
 ### UC-PUB9: A developer who names a domain after a reserved name is told why it is refused
 
 ```gherkin
-Given a developer's project that commits a domain named general or project
+Given a developer's project that commits a domain named system or project
 When publication runs for the project
 Then publication is refused and names the domain's directory
-And it says that general and project are reserved and no domain may take them
+And it says that system and project are reserved and no domain may take them
 And the previously published documentation is unchanged
 ```
 

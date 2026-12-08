@@ -8,7 +8,7 @@ visibility: 'public'
 
 ## Required reads
 
-- [general/policy/shared-machine-resources](../../../general/policy/shared-machine-resources.md)
+- [general/policy/shared-machine-resources](../../general/policy/shared-machine-resources.md)
 
 ## Rules
 

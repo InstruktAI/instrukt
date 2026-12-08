@@ -2,6 +2,33 @@
 
 ## 0.1.0
 
+### Always-on `docs/system/` bootstrap position and on-demand `docs/domain/general/`
+
+The always-on documentation position moves from `docs/general/` to
+`docs/system/` (carrying only the minimal bootstrap policies and per-runtime
+`agents` entries), and `general` becomes an ordinary on-demand domain under
+`docs/domain/general/` (`skill: false`). Reserved domain folder names change
+from `general` and `project` to `system` and `project`, and the generated
+editor schema renames from `.instrukt/schemas/general-index.schema.json` to
+`.instrukt/schemas/system-index.schema.json`.
+
+There is no automatic forward migration or compatibility reader for pre-cutover
+`~/.instrukt/docs/general/index.yaml`. Complete this one-time ordered manual
+cutover on each computer:
+
+1. **Install the new release binary and run `instrukt install`.**
+   Upgrade the host through the authorized release path so the installed binary
+   recognizes `docs/system/` and `docs/domain/general/`.
+2. **Pull `main` and sync the `docs/system/` owner repository first.**
+   In the repository that publishes `docs/system/` (such as `instrukt`), pull
+   `main` and run `instrukt sync` first so `~/.instrukt/docs/system/` is
+   published, `~/.instrukt/docs/general/index.yaml` is replaced with the new
+   `DomainIndex`, and each configured runtime's global instruction file is
+   re-rendered cleanly under the `# System` bootstrap heading.
+3. **Sync other adopted repositories as normal.**
+   Once the `docs/system/` owner repository has synced, run `instrukt sync` in
+   every other adopted repository on the computer.
+
 ### Pull-request co-review, owner gate, and GitHub App permission updates (schema v53)
 
 Pull-request co-review observation, reviewer replies (`instrukt review reply`),
