@@ -9,6 +9,7 @@
 mod _client;
 mod _discover;
 mod _http;
+mod _id_token;
 mod _logins;
 mod _oauth;
 mod _obo;
