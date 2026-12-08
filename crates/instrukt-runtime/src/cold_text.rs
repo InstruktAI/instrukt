@@ -45,6 +45,10 @@ impl SourceIncarnation {
     pub fn new(reference: String) -> Self {
         Self(reference)
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Opaque state of the complete consumed conversation, never an incremental position.

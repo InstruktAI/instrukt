@@ -2009,12 +2009,63 @@ pub fn real(root: &Path) -> Result<()> {
         again["loaded"] == 0,
         "unchanged history extraction loaded again"
     );
+    let behavioral_activity = behavioral_activity(&root.join("project"), id)?;
     fs::write(
         root.join("real.json"),
-        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"behavioral_activity":behavioral_activity})
             .to_string(),
     )?;
     Ok(())
+}
+
+pub fn behavioral_activity(project: &Path, expected_thread: &str) -> Result<Value> {
+    let adapter = T3::default();
+    let home = Home::from_env()?;
+    let env = instrukt_core::config::Env::from_process();
+    ensure!(
+        adapter.supports(Capability::BehavioralActivity),
+        "T3 adapter must advertise BehavioralActivity"
+    );
+    let source = adapter.behavioral_activity_source(&home, &env)?;
+    ensure!(
+        !source.source_identity().is_empty(),
+        "behavioral activity source identity must be non-empty"
+    );
+    let checkouts = [project.to_path_buf()];
+    let mut position = None;
+    let mut sessions = Vec::new();
+    let incarnation = loop {
+        let batch = source.read_changes(&checkouts, position.as_ref(), 100)?;
+        position = Some(batch.next_position);
+        sessions.extend(batch.sessions);
+        if !batch.more {
+            break batch.incarnation;
+        }
+    };
+    let expected = SessionRef::parse(&format!("t3:{expected_thread}"))?;
+    let found = sessions
+        .iter()
+        .find(|session| session.session == expected)
+        .context("behavioral activity read omitted the contract thread")?;
+    ensure!(
+        !found.execution_revision.as_str().is_empty(),
+        "behavioral activity session omitted execution_revision"
+    );
+    ensure!(
+        !incarnation.as_str().is_empty(),
+        "behavioral activity batch omitted incarnation"
+    );
+    let unchanged = source.read_changes(&checkouts, position.as_ref(), 100)?;
+    ensure!(
+        unchanged.sessions.is_empty() && !unchanged.more,
+        "unchanged behavioral activity read duplicated sessions"
+    );
+    Ok(json!({
+        "supports": true,
+        "observed_thread": true,
+        "execution_revision_present": true,
+        "unchanged_empty": true
+    }))
 }
 
 pub fn overlay(root: &Path) -> Result<()> {
