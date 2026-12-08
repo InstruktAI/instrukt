@@ -1630,4 +1630,56 @@ runner: {{purge_finished_after: {window}}}
             &as_json(&invalid)
         ));
     }
+
+    #[test]
+    fn runner_notify_command_string_fits_global_validator_and_json_schema() {
+        let valid =
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: notify-send\n");
+        assert_eq!(check(&yaml(&valid), LayerKind::Global), []);
+        assert!(fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&valid)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_blank_string_fails_global_validator_and_json_schema() {
+        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: ''\n");
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.notify", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_unknown_connector_key_fails_global_validator_and_json_schema() {
+        let invalid = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n    extra: 1\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.notify.extra", FindingKind::UnknownKey)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_non_string_or_mapping_fails_global_validator_and_json_schema() {
+        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: true\n");
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.notify", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
+    }
 }
