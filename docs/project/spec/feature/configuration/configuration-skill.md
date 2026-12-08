@@ -140,8 +140,9 @@ that pointing `llm.transcription` at a cloud endpoint sends members' voice
 messages off the computer while a local model keeps them on it.
 <!-- change:local-transcription-server -->
 For voice-message speech-to-text, ask the operator which service transcribes
-for the computer whenever `instrukt config validate --company <name>` reports
-the company's speech-to-text prerequisite finding
+for the computer whenever `instrukt config validate --global` or
+`instrukt config validate --company <name>` reports a company's speech-to-text
+prerequisite finding
 (`project/instrukt/spec/feature/configuration/company-homes`):
 on macOS the local service installation keeps
 (`project/instrukt/spec/feature/runner/local-speech-to-text`) or an endpoint

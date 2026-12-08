@@ -249,10 +249,13 @@ offers: on macOS, record the local speech-to-text service and run
 `instrukt install`
 (`project/instrukt/spec/feature/runner/local-speech-to-text`), or declare an
 endpoint the operator brings as `llm.transcription`; on Linux, company guests
-included, declare an endpoint the operator brings. Unlike the prerequisites
-above it withholds no connector and refuses no write: until the choice is
-recorded, voice messages reach the agent as ones that could not be
-transcribed.
+included, declare an endpoint the operator brings. `instrukt config validate
+--global` reports the same need naming the company
+(`project/instrukt/spec/feature/configuration/layered-configuration`). Unlike
+the prerequisites above it withholds no connector and refuses no write: the
+connector keeps answering, and until the choice is recorded a voice message
+reaches the agent saying that speech recognition is not set up on this
+computer yet (`project/instrukt/spec/feature/company/message-attachments`).
 <!-- /planned:local-transcription-server -->
 
 ### Members

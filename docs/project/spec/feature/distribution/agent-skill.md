@@ -131,13 +131,14 @@ instrukt cannot answer: which runtime to call (no code detects or chooses
 one), which docs repository to adopt when the computer publishes none, the
 agent preferences and git authors, which modules, the values a module
 needs, and, when `instrukt config validate` reports a company's speech-to-text
-prerequisite finding, which service transcribes company voice messages: on
+prerequisite finding (global validation names every company it concerns), which service transcribes company voice messages: on
 macOS the local service instrukt keeps or an endpoint they bring, on Linux an
 endpoint they bring
 (`project/instrukt/spec/feature/configuration/company-homes`).
 Everything instrukt can answer comes from status, `instrukt config validate`
 and `-h`, never from the human. After each batch of writes the agent runs
-`instrukt config validate` again (global, and for each company it touched) and
+`instrukt config validate` again for every layer it touched (global, each
+project, each company) and
 asks only about what its findings still name, until none remain, because a
 write can make a question needed or moot. Layered settings and secrets use instrukt's CLI; model profiles and
 role orders use the configuration skill's `agents.yaml` contract
