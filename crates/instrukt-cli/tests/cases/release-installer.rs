@@ -825,7 +825,14 @@ impl EdgeFixture {
         extra: &[(&str, &str)],
     ) -> (std::process::Output, Option<EdgeDecision>) {
         let out = self.env.path("github-output");
-        let _ = std::fs::remove_file(&out);
+        if let Err(err) = std::fs::remove_file(&out) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::NotFound,
+                "failed to reset {}: {err}",
+                out.display()
+            );
+        }
         let output = self
             .env
             .command(Path::new("/bin/sh"), self.repo.path())
