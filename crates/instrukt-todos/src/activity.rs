@@ -9,10 +9,12 @@
 //! upgrade-boundary migrations open with `SyncMode::Full` and a 5 s lock wait.
 
 mod _attribution;
+mod _capture;
 mod _record;
 mod _schema;
 
 pub use _attribution::WorkSessionAttribution;
+pub use _capture::WorkBehavioralExtraction;
 pub use _record::{ActionOutcome, GovernedAction, GovernedEntry, OutcomeCode, record_best_effort};
 
 use std::path::Path;
@@ -394,6 +396,28 @@ impl ActivityStore {
         Ok(pos)
     }
 
+    /// Reads the most recently updated `(incarnation, position)` cursor for
+    /// `source` lock-free; returns `Ok(None)` when absent.
+    pub fn latest_capture_position(
+        home: &Home,
+        source: &str,
+    ) -> Result<Option<(String, String)>, ActivityError> {
+        let Some(conn) = Self::read_snapshot(home)? else {
+            return Ok(None);
+        };
+        let pos = conn
+            .query_row(
+                "SELECT incarnation, position FROM capture_positions
+                 WHERE source = ?1
+                 ORDER BY updated_at DESC
+                 LIMIT 1",
+                params![source],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(pos)
+    }
+
     /// Looks up the examined revision for one `(home, source, incarnation, session)`
     /// lock-free.
     pub fn examined_revision(
@@ -406,6 +430,18 @@ impl ActivityStore {
         let Some(conn) = Self::read_snapshot(home)? else {
             return Ok(None);
         };
+        Self::examined_revision_on(&conn, home_root, source, incarnation, session_id)
+    }
+
+    /// Looks up the examined revision for one `(home, source, incarnation, session)`
+    /// using an already-open read-only snapshot connection.
+    pub fn examined_revision_on(
+        conn: &Connection,
+        home_root: &Path,
+        source: &str,
+        incarnation: &str,
+        session_id: &str,
+    ) -> Result<Option<ExaminedRevisionRow>, ActivityError> {
         let home_str = home_root.to_string_lossy();
         let row = conn
             .query_row(

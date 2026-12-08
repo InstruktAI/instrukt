@@ -1172,6 +1172,60 @@ impl FakeT3 {
         self.store().execute("INSERT INTO orchestration_v2_projection_context_transfers VALUES (?1,?2,?3,'fork','pending','{}')",
             [format!("fork:{id}"),source.to_owned(),id.to_owned()]).unwrap();
     }
+    /// Inserts one synthetic `orchestration_v2_projection_turn_items` row
+    /// using the qualified T3 snake_case types (`command_execution`,
+    /// `file_change`, `file_search`, `web_search`, `dynamic_tool`), taking the
+    /// row `type` column from `payload["type"]`.
+    pub fn add_turn_item(
+        &self,
+        thread_id: &str,
+        turn_item_id: &str,
+        ordinal: i64,
+        status: &str,
+        updated_at: &str,
+        payload: serde_json::Value,
+    ) {
+        let item_type = payload["type"].as_str().unwrap();
+        let resolved = self.native_id(thread_id);
+        let db = self.store();
+        db.execute(
+            "INSERT OR REPLACE INTO orchestration_v2_projection_turn_items(turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            instrukt_core::state_db::rusqlite::params![
+                turn_item_id,
+                resolved,
+                ordinal,
+                item_type,
+                status,
+                updated_at,
+                payload.to_string(),
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE orchestration_v2_projection_threads
+             SET updated_at = CASE WHEN COALESCE(updated_at, '') < ?2 THEN ?2 ELSE updated_at END,
+                 payload_json = json_set(payload_json, '$.updatedAt', CASE WHEN COALESCE(updated_at, '') < ?2 THEN ?2 ELSE updated_at END)
+             WHERE thread_id = ?1",
+            [resolved.as_str(), updated_at],
+        )
+        .unwrap();
+    }
+    /// Marks a thread as deleted in `orchestration_v2_projection_threads`
+    /// while leaving its retained projection rows in place (representing a
+    /// deleted fork-source ancestor whose content is still retained).
+    pub fn mark_thread_deleted(&self, thread_id: &str, deleted_at: &str) {
+        let resolved = self.native_id(thread_id);
+        let db = self.store();
+        db.execute(
+            "UPDATE orchestration_v2_projection_threads
+             SET deleted_at = ?2, updated_at = ?2,
+                 payload_json = json_set(payload_json, '$.deletedAt', ?2, '$.updatedAt', ?2)
+             WHERE thread_id = ?1",
+            [resolved.as_str(), deleted_at],
+        )
+        .unwrap();
+    }
     /// The native ids `t3 thread list --project <checkout> --json` lists.
     pub fn listed(&self, checkout: &std::path::Path) -> Vec<String> {
         let out = std::process::Command::new(&self.script)

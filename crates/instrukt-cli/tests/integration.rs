@@ -128,6 +128,8 @@ mod review_conversation;
 mod roles_and_capabilities;
 #[path = "cases/runner-readiness.rs"]
 mod runner_readiness;
+#[path = "cases/runtime-activity.rs"]
+mod runtime_activity;
 #[path = "cases/screening.rs"]
 mod screening;
 #[path = "cases/self-update.rs"]
