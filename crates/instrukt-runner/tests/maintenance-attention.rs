@@ -1,0 +1,357 @@
+//! Isolated-store integration tests for maintenance-attention event-log
+//! standing lookup, restart survival, concurrent duplicate idempotency, and
+//! `runner.runtime` gating (`project/instrukt/spec/domain/runner`).
+
+use std::error::Error;
+
+use instrukt_core::config::{Configuration, GLOBAL_SCHEMA_VERSION};
+use instrukt_core::fsx;
+use instrukt_core::home::Home;
+use instrukt_core::ids::ProjectSlug;
+use instrukt_core::machine::machine_id;
+use instrukt_core::state_db::StateDbError;
+use instrukt_runner::event_log::{self, LastStanding};
+use instrukt_runner::events::{
+    EmissionContext, EventEnvelope, EventHomeOwner, EventRef, ReferenceKind,
+};
+use instrukt_runner::maintenance::{
+    AnnouncePolicy, BackupObstructionStanding, BackupStalled, EvalContext, ReviewReadinessStalled,
+    UpkeepArea, UpkeepFact, UpkeepObservation, evaluate,
+};
+use instrukt_runner::state::{RunnerState, StateError};
+use jiff::Timestamp;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+fn write_global_config(home: &Home, body: &str) -> TestResult {
+    fsx::create_dir_all(home.root())?;
+    fsx::write(home.global_config(), body)?;
+    Ok(())
+}
+
+fn configured_runtime(home: &Home) -> TestResult<Configuration> {
+    write_global_config(
+        home,
+        &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n"),
+    )?;
+    Ok(Configuration::load_global(home)?)
+}
+
+fn unconfigured_runtime(home: &Home) -> TestResult<Configuration> {
+    write_global_config(home, &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"))?;
+    Ok(Configuration::load_global(home)?)
+}
+
+fn count_events(state: &RunnerState) -> TestResult<usize> {
+    Ok(state
+        .read(|conn, path| {
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+                .map_err(StateDbError::sqlite(path))?;
+            Ok(count as usize)
+        })?
+        .unwrap_or(0))
+}
+
+fn list_event_types_and_ids(state: &RunnerState) -> TestResult<Vec<(String, String)>> {
+    Ok(state
+        .read(|conn, path| {
+            let mut stmt = conn
+                .prepare("SELECT name, id FROM events ORDER BY seq ASC")
+                .map_err(StateDbError::sqlite(path))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(StateDbError::sqlite(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StateDbError::sqlite(path))?;
+            Ok(rows)
+        })?
+        .unwrap_or_default())
+}
+
+#[test]
+fn project_and_install_standing_survive_restart_and_suppress_repeats() -> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let config = configured_runtime(&home)?;
+    let now: Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let slug = ProjectSlug::parse("acme")?;
+
+    let stuck_project = || {
+        UpkeepObservation::stuck(
+            "unmet-v1".into(),
+            UpkeepFact::ReviewReadinessStalled(ReviewReadinessStalled {
+                project: slug.clone(),
+                stuck_state: "unmet-v1".into(),
+                finding: "app not installed".into(),
+            }),
+        )
+    };
+
+    // First wake emits stalled.
+    let state1 = RunnerState::new(&home);
+    let cx1 = EvalContext::new(&home, &state1, &config, now, AnnouncePolicy::DeferToWake);
+    assert!(evaluate(
+        &cx1,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        stuck_project(),
+    ));
+
+    // Fresh RunnerState simulating runner restart sees same stuck_state and suppresses.
+    let state2 = RunnerState::new(&home);
+    let cx2 = EvalContext::new(&home, &state2, &config, now, AnnouncePolicy::DeferToWake);
+    assert!(!evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        stuck_project(),
+    ));
+    assert_eq!(count_events(&state2)?, 1);
+
+    // Clear emits recovered once, and a second clear emits nothing.
+    assert!(evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        UpkeepObservation::Clear,
+    ));
+    assert!(!evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        UpkeepObservation::Clear,
+    ));
+
+    // Recurrence emits a new stalled event with a distinct occurrence ID.
+    assert!(evaluate(
+        &cx2,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        stuck_project(),
+    ));
+    let rows = list_event_types_and_ids(&state2)?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].0, "instrukt.upkeep.review_readiness.stalled");
+    assert_eq!(rows[1].0, "instrukt.upkeep.review_readiness.recovered");
+    assert_eq!(rows[2].0, "instrukt.upkeep.review_readiness.stalled");
+    assert_ne!(rows[0].1, rows[2].1);
+
+    // Installation area (project IS NULL) tracks its own standing independently.
+    let stuck_backup = || {
+        UpkeepObservation::stuck(
+            "stale".into(),
+            UpkeepFact::BackupStalled(BackupStalled {
+                stuck_state: "stale".into(),
+                standing: BackupObstructionStanding::Stale,
+                stale: true,
+                last_success: Some(now),
+                failure: None,
+            }),
+        )
+    };
+    assert!(evaluate(&cx2, UpkeepArea::Backup, None, stuck_backup()));
+    assert!(!evaluate(&cx2, UpkeepArea::Backup, None, stuck_backup()));
+    assert!(evaluate(
+        &cx2,
+        UpkeepArea::Backup,
+        None,
+        UpkeepObservation::Clear,
+    ));
+    assert_eq!(count_events(&state2)?, 5);
+    Ok(())
+}
+
+#[test]
+fn latest_standing_ignores_other_sources_and_uses_events_name_project_index() -> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let config = configured_runtime(&home)?;
+    let now: Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let state = RunnerState::new(&home);
+    let local_id = machine_id(&home)?.to_string();
+    let cx = EvalContext::new(&home, &state, &config, now, AnnouncePolicy::DeferToWake);
+
+    // Emit local backup stalled first.
+    assert!(evaluate(
+        &cx,
+        UpkeepArea::Backup,
+        None,
+        UpkeepObservation::stuck(
+            "failed".into(),
+            UpkeepFact::BackupStalled(BackupStalled {
+                stuck_state: "failed".into(),
+                standing: BackupObstructionStanding::Failed,
+                stale: false,
+                last_success: None,
+                failure: Some("bucket error".into()),
+            }),
+        ),
+    ));
+
+    // Materialize a newer backup.recovered row from a different computer.
+    let remote_ctx = EmissionContext {
+        source: "other-computer".into(),
+        time: now,
+        project_owner: EventHomeOwner::None,
+        caller_session: None,
+    };
+    let remote_fact = UpkeepFact::InstallRecovered {
+        area: UpkeepArea::Backup,
+        payload: instrukt_runner::maintenance::InstallUpkeepRecovered {
+            stuck_state: "failed".into(),
+        },
+    };
+    let remote_env: EventEnvelope =
+        remote_fact.envelope(&remote_ctx, "remote-recovery-id".into())?;
+    let encoded = remote_env.encode()?;
+    let db_path = home.state_db_file();
+    state.write::<_, StateError>(|tx| {
+        tx.execute(
+            "INSERT INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state)
+             VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?1, ?2, NULL, '{}', ?3, ?1, ?4, 'local', 'confirmed')",
+            instrukt_core::state_db::rusqlite::params![
+                remote_env.id,
+                remote_env.event_type,
+                encoded,
+                now.to_string()
+            ],
+        )
+        .map_err(StateDbError::sqlite(&db_path))?;
+        Ok(())
+    })?;
+
+    // Local computer's standing must still see its own Stuck fact by stepping past the remote row.
+    let expected_subject = EventRef::new(ReferenceKind::Install, &format!("{local_id}/instrukt"))?;
+    let standing = event_log::latest_upkeep_standing(
+        &state,
+        UpkeepArea::Backup.stalled_type(),
+        UpkeepArea::Backup.recovered_type(),
+        None,
+        &local_id,
+        &expected_subject,
+    )?;
+    assert!(matches!(
+        standing,
+        LastStanding::Stuck { ref stuck_state, .. } if stuck_state == "failed"
+    ));
+
+    // Verify EXPLAIN QUERY PLAN uses the existing events_name_project index without a temp B-tree.
+    let plan: String = state
+        .read(|conn, path| {
+            let detail: String = conn
+                .query_row(
+                    "EXPLAIN QUERY PLAN SELECT seq, envelope FROM events WHERE name = ?1 AND project IS NULL ORDER BY seq DESC LIMIT 1",
+                    [UpkeepArea::Backup.stalled_type()],
+                    |row| row.get(3),
+                )
+                .map_err(StateDbError::sqlite(path))?;
+            Ok(detail)
+        })?
+        .ok_or("expected database to exist")?;
+    assert!(
+        plan.contains("events_name_project"),
+        "expected events_name_project index, got: {plan}"
+    );
+    assert!(
+        !plan.contains("TEMP B-TREE"),
+        "expected no temp B-tree, got: {plan}"
+    );
+    Ok(())
+}
+
+#[test]
+fn concurrent_duplicate_transition_inserts_once_and_unconfigured_runtime_appends_nothing()
+-> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let unconfigured = unconfigured_runtime(&home)?;
+    let now: Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let slug = ProjectSlug::parse("acme")?;
+    let state = RunnerState::new(&home);
+
+    let obs = || {
+        UpkeepObservation::stuck(
+            "unmet".into(),
+            UpkeepFact::ReviewReadinessStalled(ReviewReadinessStalled {
+                project: slug.clone(),
+                stuck_state: "unmet".into(),
+                finding: "missing app".into(),
+            }),
+        )
+    };
+
+    // Unconfigured runner.runtime appends nothing and creates no events.
+    let cx_unconfigured = EvalContext::new(
+        &home,
+        &state,
+        &unconfigured,
+        now,
+        AnnouncePolicy::DeferToWake,
+    );
+    assert!(!evaluate(
+        &cx_unconfigured,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        obs(),
+    ));
+    assert_eq!(count_events(&state)?, 0);
+
+    // Unreadable runner.runtime (invalid type) fails closed and appends nothing.
+    write_global_config(
+        &home,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime:\n    nested: true\n"
+        ),
+    )?;
+    let invalid_runtime = Configuration::load_global(&home)?;
+    let cx_invalid = EvalContext::new(
+        &home,
+        &state,
+        &invalid_runtime,
+        now,
+        AnnouncePolicy::DeferToWake,
+    );
+    assert!(!evaluate(
+        &cx_invalid,
+        UpkeepArea::ReviewReadiness,
+        Some(&slug),
+        obs(),
+    ));
+    assert_eq!(count_events(&state)?, 0);
+
+    // Concurrent writers racing on the same initial observation produce one row.
+    let configured = configured_runtime(&home)?;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            let barrier = std::sync::Arc::clone(&barrier);
+            let home = home.clone();
+            let state = state.clone();
+            let configured = configured.clone();
+            let slug = slug.clone();
+            scope.spawn(move || {
+                barrier.wait();
+                let cx =
+                    EvalContext::new(&home, &state, &configured, now, AnnouncePolicy::DeferToWake);
+                evaluate(
+                    &cx,
+                    UpkeepArea::ReviewReadiness,
+                    Some(&slug),
+                    UpkeepObservation::stuck(
+                        "unmet".into(),
+                        UpkeepFact::ReviewReadinessStalled(ReviewReadinessStalled {
+                            project: slug.clone(),
+                            stuck_state: "unmet".into(),
+                            finding: "missing app".into(),
+                        }),
+                    ),
+                );
+            });
+        }
+    });
+    let db_log = event_log::DbEventLog::new(state.clone(), now);
+    assert_eq!(db_log.unconfirmed()?.len(), 1);
+    assert_eq!(count_events(&state)?, 1);
+    Ok(())
+}
