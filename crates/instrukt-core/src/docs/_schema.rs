@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::_finding::{Finding, FindingCode};
 use super::_identity::Taxonomy;
-use super::_position::{GENERAL, Position, PositionSchema, SCHEMA_FILE, is_reserved_domain_folder};
+use super::_position::{Position, PositionSchema, SCHEMA_FILE, SYSTEM, is_reserved_domain_folder};
 use super::_text::normalize_title;
 use super::DocsError;
 use crate::ids::DomainName;
@@ -233,7 +233,7 @@ impl Schemas {
 /// The position whose root is `dir` (relative to the repository root).
 fn position_at_root(dir: &str) -> Option<Position> {
     match dir.split('/').collect::<Vec<_>>().as_slice() {
-        ["docs", GENERAL] => Some(Position::General),
+        ["docs", SYSTEM] => Some(Position::System),
         ["docs", "project"] => Some(Position::Project),
         ["docs", "domain", name] if !is_reserved_domain_folder(name) => {
             DomainName::parse(name).ok().map(Position::Domain)
@@ -501,7 +501,7 @@ fn resolve(path: &Path) -> Result<PathBuf, DocsError> {
 fn split_position(rel: &str) -> Option<(Position, String)> {
     let parts: Vec<&str> = rel.split('/').collect();
     let (position, depth) = match parts.as_slice() {
-        ["docs", GENERAL, ..] => (Position::General, 2),
+        ["docs", SYSTEM, ..] => (Position::System, 2),
         ["docs", "project", ..] => (Position::Project, 2),
         ["docs", "domain", name, ..] if !is_reserved_domain_folder(name) => {
             (Position::Domain(DomainName::parse(name).ok()?), 3)
@@ -592,7 +592,7 @@ mod tests {
     #[test]
     fn a_schema_never_reaches_another_position() {
         let effective =
-            schemas(FEATURE).effective(&Position::General, Taxonomy::Spec, "spec/feature");
+            schemas(FEATURE).effective(&Position::System, Taxonomy::Spec, "spec/feature");
         assert!(!effective.allows("Use cases"));
     }
 

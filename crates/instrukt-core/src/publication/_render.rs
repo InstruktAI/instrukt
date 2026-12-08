@@ -127,7 +127,7 @@ pub(super) struct Renderer<'a> {
     /// The global index as this sync leaves it.
     pub index: &'a GlobalIndex,
     /// Every published position's `index.yaml` as this sync leaves the
-    /// computer, by the domain name it is addressed by (`general`
+    /// computer, by the domain name it is addressed by (`system`
     /// included); a position without one is absent.
     pub indexes: &'a BTreeMap<DomainName, PositionIndex>,
     pub values: &'a Values<'a>,
@@ -218,8 +218,8 @@ pub(super) struct Rendering<'r> {
 }
 
 impl Rendering<'_> {
-    /// The global agent file of `cli`: `general`'s section, one group per
-    /// other published domain with an `index.yaml`, by name, then the
+    /// The global agent file of `cli`: `system`'s section, one group per
+    /// published domain with an `index.yaml`, by name, then the
     /// CLI's `agents` snippets in full with their closure.
     /// The global file of `cli`, with the references it keeps for an agent
     /// program to resolve: a global file is written as rendered and each
@@ -229,10 +229,10 @@ impl Rendering<'_> {
         cli: &str,
         indexes: &BTreeMap<DomainName, PositionIndex>,
     ) -> Result<GlobalFile, PublicationError> {
-        let file = "docs/general/index.yaml";
-        let general =
-            DomainName::parse(docs::GENERAL).map_err(|e| render_error(file, &e.to_string()))?;
-        let index = indexes.get(&general);
+        let file = "docs/system/index.yaml";
+        let system =
+            DomainName::parse(docs::SYSTEM).map_err(|e| render_error(file, &e.to_string()))?;
+        let index = indexes.get(&system);
         let mut expansion = Expansion::default();
         let mut listed = Vec::new();
         if let Some(index) = index {
@@ -240,12 +240,12 @@ impl Rendering<'_> {
             listed = self.listings(index.listed(), file, &mut expansion)?;
         }
         let shown: BTreeSet<SnippetId> = expansion.shown().into_iter().cloned().collect();
-        let triggered = self.triggered(|e| global_of(e, &general), &shown);
+        let triggered = self.triggered(|e| global_of(e, &system), &shown);
         // A global file heads its listing lines with their command
         // (`project/instrukt/spec/feature/publication/agent-entrypoints`).
         let mut blocks = vec![
             Selection {
-                position: general.as_str().to_owned(),
+                position: system.as_str().to_owned(),
                 in_full: expansion.order.clone(),
                 references: expansion.references.clone(),
                 listed,
@@ -257,12 +257,12 @@ impl Rendering<'_> {
             self.index
                 .snippets
                 .iter()
-                .filter(|entry| global_of(entry, &general)),
+                .filter(|entry| global_of(entry, &system)),
         ) {
             blocks.push(format!("{configured}\n"));
         }
         for (domain, index) in indexes {
-            if domain == &general {
+            if domain == &system {
                 continue;
             }
             let PositionIndex::Domain(domain_index) = index else {
@@ -275,8 +275,8 @@ impl Rendering<'_> {
             ));
         }
         let mut own_units = 0;
-        if let Some(PositionIndex::General(general_index)) = index {
-            // What the general section holds in full is not repeated.
+        if let Some(PositionIndex::System(system_index)) = index {
+            // What the system section holds in full is not repeated.
             let mut own = Expansion {
                 order: Vec::new(),
                 seen: expansion.seen.clone(),
@@ -290,7 +290,7 @@ impl Rendering<'_> {
                 &[cli]
             };
             for name in names {
-                if let Some(ids) = general_index.agents.get(*name) {
+                if let Some(ids) = system_index.agents.get(*name) {
                     self.expand(ids, file, &mut own)?;
                 }
             }
@@ -634,7 +634,7 @@ impl Source for Published<'_> {
     fn unit(&self, id: &SnippetId) -> Result<UnitText, PublicationError> {
         if self.units == UnitRendering::Prose
             || self.indexes.iter().any(|(domain, index)| {
-                domain.as_str() == docs::GENERAL && index.compression() == CompressionScope::Off
+                domain.as_str() == docs::SYSTEM && index.compression() == CompressionScope::Off
             })
         {
             return Ok(UnitText::Prose);
@@ -803,7 +803,7 @@ impl Source for Published<'_> {
 
 /// The repository source: one tree of the repository and nothing from the
 /// computer. It holds the positions the tree holds — its own
-/// `docs/project/`, `docs/general/` and each `docs/domain/<x>/` — and
+/// `docs/project/`, `docs/system/` and each `docs/domain/<x>/` — and
 /// reads their snippets, and an `index.yaml` when a rendering asks for it,
 /// from the tree alone. A document it would hold that carries an `@exec`
 /// or `@include` directive is refused, as validation reports it.

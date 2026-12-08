@@ -12,7 +12,8 @@ interruptible: false
 
 ## Required reads
 
-- [general/procedure/event-handling/overview](../../../../../general/procedure/event-handling/overview.md)
+- general
+- [general/procedure/event-handling/overview](../../../../general/procedure/event-handling/overview.md)
 
 ## Goal
 

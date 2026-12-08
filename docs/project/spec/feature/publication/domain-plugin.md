@@ -35,7 +35,7 @@ versioning (`project/instrukt/spec/feature/publication/company-plugin`).
   `index.yaml` renders as a skill unless its index turns skill publication off
   (`project/instrukt/spec/feature/docs/position-index`).
 - **Excluded positions.** A non-company project position (`docs/project/`)
-  and `general` (`docs/general/`) never render as skills of their own.
+  and `system` (`docs/system/`) never render as skills of their own.
 - **Distinct from home publication.** Rendering a domain position as a skill
   is distinct from home publication (`project/instrukt/spec/domain/publication`),
   which writes committed positions into `~/.instrukt/docs/`; neither changes

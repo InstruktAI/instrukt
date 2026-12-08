@@ -7,7 +7,7 @@ project docs (docs/project/): created
 project index (docs/project/index.yaml): created
 project schema (docs/project/schema.yaml): not written: sdlc is not published on this computer, so the project follows the root rules only
 editor schemas (.instrukt/schemas/): created
-  .instrukt/schemas/general-index.schema.json: schema written
+  .instrukt/schemas/system-index.schema.json: schema written
   .instrukt/schemas/domain-index.schema.json: schema written
   .instrukt/schemas/project-index.schema.json: schema written
   .instrukt/schemas/snippet-schema.schema.json: schema written
@@ -25,4 +25,4 @@ hook sections: created
   pre-push: written
 claims of the first sync (nothing is published until it runs):
   docs/domain/runbooks/: free; the sync claims it
-  global agent files: not written; the repository holds no docs/general/
+  global agent files: not written; the repository holds no docs/system/

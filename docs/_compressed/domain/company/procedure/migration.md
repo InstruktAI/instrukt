@@ -1,8 +1,8 @@
 ---
-source_sha256: 0adf380dabffd50a213ab2224870b9ff1754610c213587c46021e5a3011ad503
+source_sha256: 953e4163b15dc9dab63933342551da23022e872da5e33eff13f9f1b3655cf67a
 model: gemini-4-neon
 ---
-- Required reads = [general/policy/onboarding](../../../general/policy/onboarding.md).
+- Required reads = [general/policy/onboarding](../../general/policy/onboarding.md).
 - goal = move one hosted company cleanly between host boxes across one single quiesced cutover boundary preserving acknowledged `instrukt` state, conversations, runtime threads, provider logins, and git work with zero dual-active connector overlap.
 - preconditions = operator access on source and destination host boxes; source guest running | storage readable; destination host box satisfies `company/procedure/hosting` (incl. verified filesystem and egress isolation); secrets/backup credentials/age private identity move only via owner-only storage | private secret entry (`general/policy/onboarding`), NEVER chat or committed files.
 ## Steps
@@ -18,7 +18,7 @@ model: gemini-4-neon
   - Route B (no offsite backup configured) -> verify `PRAGMA integrity_check` on every `*.db` and `*.sqlite` under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`; stage encrypted direct transfer (e.g. `scp`/`rsync` over private overlay) of irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, company home local files `secrets.env` and `.instrukt/` -- `company.yaml` travels in company repo git commits), omitting regenerable caches and published docs.
 - state-bundle mode (runtime + logins from same quiesced cut point) -> copy runtime data dir (e.g. `~/.t3/userdata`) and provider CLI login dirs (e.g. `~/.claude`, `~/.codex`) over encrypted host-to-host channel preserving `0700`/`0600` perms.
 4. MUST restore state bundle into destination guest (state-bundle mode only):
-- Route A -> with runner stopped, read `instrukt config -h`, `instrukt secrets -h`, `instrukt backup restore -h` (`general/policy/context-retrieval`); configure matching offsite `backup` settings and store bucket credentials via private secret entry; run `instrukt backup restore` targeting recorded source machine ID or exact generation key with age private identity via private path/stdin; confirm every restored SQLite DB passed integrity verification.
+- Route A -> with runner stopped, read `instrukt config -h`, `instrukt secrets -h`, `instrukt backup restore -h` (`system/policy/context-retrieval`); configure matching offsite `backup` settings and store bucket credentials via private secret entry; run `instrukt backup restore` targeting recorded source machine ID or exact generation key with age private identity via private path/stdin; confirm every restored SQLite DB passed integrity verification.
 - Route B -> place copied `~/.instrukt/` preserving `0700`/`0600` perms; run `PRAGMA integrity_check` on every restored `*.db` and `*.sqlite` before continuing; NEVER invoke `instrukt backup restore` on Route B.
 - runtime + logins -> place transferred dirs preserving owner-only perms.
 - git checkouts -> reconstruct company (carrying committed `company.yaml`) and project repos to recorded HEADs without overwriting restored gitignored local files (`secrets.env`, `.instrukt/`); confirm clean tracked trees matching recorded HEADs.

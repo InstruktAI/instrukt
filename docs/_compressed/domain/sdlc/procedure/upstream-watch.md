@@ -1,6 +1,6 @@
 ---
-source_sha256: db1a8068ead1d779120cb4c1c887219a87df5f7da650f1c276e9eb589ea8a912
-model: gpt-6.2-sol
+source_sha256: 21614ce78fa1a089b555637ad249db5bcd5cff57dcf6235d490dc67a89dbe311
+model: gemini-4-neon
 ---
 - goal = assess upstream changes against project contracts, route warranted work to owning delivery path, report assessment/disposition.
 - preconditions = runner delivered `runner.upstream_changed` for project, remote, ref, observed revision; project checkout and relevant upstream history accessible.

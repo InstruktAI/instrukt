@@ -1,5 +1,5 @@
 ---
-source_sha256: a89dd8c03f5fb70977c1d4886b5f3b6b9fc61b09cde4bbb894396304a51e7db4
+source_sha256: 5478b43bcd6e09d3d2c88e1f9a159fa4603e7f413084db7870de4224abbf3148
 model: gpt-6.2-astra
 ---
 - MUST load hub-and-spoke placement (`sdlc/principle/documentation-first-development`) and pending mechanics (`general/procedure/doc-snippet-authoring`); concept-name spec at `spec/feature/<context>/<concept-name>.md` in owning context's scope (usually `docs/project/`), never slug-name.

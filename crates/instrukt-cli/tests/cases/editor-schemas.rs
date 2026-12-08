@@ -14,11 +14,11 @@ use std::path::PathBuf;
 
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
-use instrukt_core::docs::{DomainIndex, GeneralIndex, PositionSchema, ProjectIndex};
+use instrukt_core::docs::{DomainIndex, PositionSchema, ProjectIndex, SystemIndex};
 
 /// The schema files instrukt generates.
 const SCHEMAS: [&str; 5] = [
-    "general-index.schema.json",
+    "system-index.schema.json",
     "domain-index.schema.json",
     "project-index.schema.json",
     "snippet-schema.schema.json",
@@ -64,7 +64,7 @@ fn without_temporary_names(text: &str) -> String {
 /// A repository holding a file of every kind an editor schema describes.
 fn authored(env: &TestEnv, name: &str) -> Repo {
     let repo = env.git_repo(name);
-    repo.write("docs/general/index.yaml", "expanded: []\n");
+    repo.write("docs/system/index.yaml", "expanded: []\n");
     repo.write(
         "docs/domain/sdlc/index.yaml",
         "description: How code is built.\n",
@@ -118,7 +118,7 @@ fn schemas(repo: &Repo) -> Vec<(String, Vec<u8>)> {
 
 const DESCRIBED: [&str; 5] = [
     "instrukt.yaml",
-    "docs/general/index.yaml",
+    "docs/system/index.yaml",
     "docs/domain/sdlc/index.yaml",
     "docs/domain/sdlc/schema.yaml",
     "docs/project/index.yaml",
@@ -153,7 +153,7 @@ fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
     // validators. Check the actual editor targets, not just a schema directory.
     for (file, expected) in DESCRIBED.into_iter().zip([
         instrukt_core::config::editor_schema(),
-        GeneralIndex::editor_schema(),
+        SystemIndex::editor_schema(),
         DomainIndex::editor_schema(),
         PositionSchema::editor_schema(),
         ProjectIndex::editor_schema(),
@@ -180,7 +180,7 @@ fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
             );
         }
     }
-    // A project index cannot declare the general index's agents key.
+    // A project index cannot declare the system index's agents key.
     let file = "docs/project/index.yaml";
     let schema: serde_json::Value =
         serde_json::from_slice(&std::fs::read(schema_of(&repo, file)).unwrap()).unwrap();
@@ -357,21 +357,21 @@ fn a_refresh_that_cannot_write_fails_the_sync_and_the_next_sync_tries_again() {
 
     // A refresh that fails part-way puts back what it changed before: the
     // schema it replaced is the link again, pointing where it pointed.
-    let moved = env.path("general-index.schema.json");
-    std::fs::rename(dir.join("general-index.schema.json"), &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, dir.join("general-index.schema.json")).unwrap();
+    let moved = env.path("system-index.schema.json");
+    std::fs::rename(dir.join("system-index.schema.json"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, dir.join("system-index.schema.json")).unwrap();
     let moved_bytes = std::fs::read(&moved).unwrap();
     std::fs::remove_file(dir.join("domain-index.schema.json")).unwrap();
     std::fs::create_dir(dir.join("domain-index.schema.json")).unwrap();
     env.run(repo.path(), ["sync"]).failure();
     assert_eq!(
-        std::fs::read_link(dir.join("general-index.schema.json")).unwrap(),
+        std::fs::read_link(dir.join("system-index.schema.json")).unwrap(),
         moved
     );
     assert_eq!(std::fs::read(&moved).unwrap(), moved_bytes);
     std::fs::remove_dir(dir.join("domain-index.schema.json")).unwrap();
-    std::fs::remove_file(dir.join("general-index.schema.json")).unwrap();
-    std::fs::rename(&moved, dir.join("general-index.schema.json")).unwrap();
+    std::fs::remove_file(dir.join("system-index.schema.json")).unwrap();
+    std::fs::rename(&moved, dir.join("system-index.schema.json")).unwrap();
     env.run(repo.path(), ["sync"]).success();
 
     // A sync that fails after the refresh puts the schemas' directory back

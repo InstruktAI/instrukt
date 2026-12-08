@@ -1,5 +1,5 @@
 ---
-description: Rendered agent instructions — a repository's rendered `AGENTS.md` is committed, rendered at each commit from the repository's committed content alone (a project's root file renders `docs/project/index.yaml`, doctrine another repository publishes named by the command that reads it; a company home's file is the company's own knowledge), a check in CI catches a commit made without the hook; and the owner of `docs/general/` renders a global file for each agent runtime the selected runtime reports as configured, in that runtime's own home, with per-runtime `agents` snippets, written whole on every sync with no record of what was written, merging exactly the entrypoint-loading settings keys.
+description: Rendered agent instructions — a repository's rendered `AGENTS.md` is committed, rendered at each commit from the repository's committed content alone (a project's root file renders `docs/project/index.yaml`, doctrine another repository publishes named by the command that reads it; a company home's file is the company's own knowledge), a check in CI catches a commit made without the hook; and the owner of `docs/system/` renders a global file for each agent runtime the selected runtime reports as configured, in that runtime's own home, with per-runtime `agents` snippets, written whole on every sync with no record of what was written, merging exactly the entrypoint-loading settings keys.
 ---
 # Agent Entrypoints — Spec
 
@@ -18,11 +18,12 @@ repository's root is rendered.
 A company's repository also carries its CI-published skill, which is no
 instruction file: it is installed from the repository's plugin catalog
 (`project/instrukt/spec/feature/publication/company-plugin`).
-The project that owns `docs/general/` also renders a user-scope global file
+The project that owns `docs/system/` also renders a user-scope global file
 for each agent runtime the user has configured, found by asking the selected
-runtime: the always-on `general` content where a native loader is
-established, one line per on-demand domain with the command that loads it,
-and that runtime's own `agents` snippets. It sets the one settings key that
+runtime: the always-on `system` content where a native loader is
+established, one line per on-demand domain (including `general`) with the
+command that loads it, and that runtime's own `agents` snippets. It sets the
+one settings key that
 makes a runtime load `AGENTS.md` files. Every instruction file instrukt
 renders is its own: it opens with the generated line, is written whole each
 time, whatever it held, and no record is kept of what was written. There is no
@@ -57,7 +58,7 @@ owns the domain read. This spec owns the grouping and headings. A rendered
 section, in order:
 
 1. **Heading.** `# <Name>`: the position's name with its first letter
-   capitalised (`# General`, `# Sdlc`, `# Project`).
+   capitalised (`# System`, `# General`, `# Sdlc`, `# Project`).
 2. **Expanded.** Each id in `expanded`, in the order listed, in full with its
    closure: its transitive required reads, each before the snippet that
    requires it. The traversal order is kept: each snippet sits under the
@@ -66,9 +67,9 @@ section, in order:
    and when the traversal moves to a snippet of another domain a heading for
    that domain opens there — a domain's heading appears again when the
    traversal returns to it (`project/A`, then `sdlc/B`, then `project/C`
-   renders `# Project`, `# Sdlc`, `# Project`). `general`'s index names only
-   `general` snippets, so a global file's always-on section stays under
-   `# General`. Order is never changed to
+   renders `# Project`, `# Sdlc`, `# Project`). `system`'s index names only
+   `system` snippets, so a global file's always-on section stays under
+   `# System`. Order is never changed to
    group a domain's snippets together. Every heading of a rendered
    snippet is demoted one level, except inside fenced code; an H6 stays H6.
 3. **Listed.** One listing line per id in `listed`, leading to
@@ -123,7 +124,7 @@ same content with the same instrukt release write the same bytes.
   them, another tool's included, marks a file that is not instrukt's.
 - **What the repository holds is inlined.** A snippet in the closure of a
   rendered selection is rendered in full when it belongs to a position the
-  repository holds: its own `docs/project/`, and `docs/general/` or a
+  repository holds: its own `docs/project/`, and `docs/system/` or a
   `docs/domain/<x>/` in its own tree.
 - **What another repository publishes is named, not copied.** A required
   read of a snippet whose position the repository does not hold is rendered
@@ -261,7 +262,7 @@ and final-output framing belong to
 ### Global agent files
 
 Rendered from what is published on the computer, and written only by the sync
-of the project that owns `docs/general/`, at the end of a sync that
+of the project that owns `docs/system/`, at the end of a sync that
 publishes. They are the computer's own, never committed anywhere.
 
 Every global file opens with the generated line (Committed entrypoints,
@@ -269,17 +270,16 @@ above). Where a runtime's file format puts something of its own first, as the
 frontmatter of Cursor's rule file does, the generated line follows it.
 
 - **Composition**, per agent runtime, in order:
-  1. `general`'s section, rendered from `docs/general/index.yaml`, followed
-     by `general`'s own subscribed procedures under “Configured
-     Responsibilities”. Its `expanded` and `listed` may name ids of any
-     published domain.
-  2. One group per other published domain that has an `index.yaml`, ordered
-     by domain name: under `# <Name>`, only the domain's `description` with
-     the command `instrukt docs get --domain <x>`. A domain's `expanded`
-     snippets, `listed` snippets, triggered procedures and configured
-     responsibilities are not rendered here; they are what
+  1. `system`'s section, rendered from `docs/system/index.yaml`, followed
+     by `system`'s own subscribed procedures under “Configured
+     Responsibilities”. Its `expanded` and `listed` name `system` ids only.
+  2. One group per published domain that has an `index.yaml` (including
+     `general`), ordered by domain name: under `# <Name>`, only the domain's
+     `description` with the command `instrukt docs get --domain <x>`. A
+     domain's `expanded` snippets, `listed` snippets, triggered procedures
+     and configured responsibilities are not rendered here; they are what
      `instrukt docs get --domain <x>` renders.
-  3. That runtime's `agents` snippets: the ids `docs/general/index.yaml`
+  3. That runtime's `agents` snippets: the ids `docs/system/index.yaml`
      maps to the driver's exact, case-sensitive name, in full with their
      closure, appended to that runtime's file only. Claude appends `claude`
      then `claudeAgent`, sharing the shown-id set so closures appear once.
@@ -342,7 +342,7 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   reports the folders; publication knows nothing else of the runtime.
 - **Nothing is removed.** A global file stays where it is when its runtime is
   no longer configured, when an instance moves to another home, and when the
-  project stops publishing `docs/general/`. Nothing records which files
+  project stops publishing `docs/system/`. Nothing records which files
   instrukt wrote, and nothing is removed on the strength of a memory
   (`general/policy/agent-artifact-governance`: the sync keeps no record of
   what it wrote and never removes a user-scope instruction file).
@@ -413,7 +413,7 @@ frontmatter of Cursor's rule file does, the generated line follows it.
   (`general/policy/agent-artifact-governance`: the global agent files are
   instrukt's; what a person writes into one by hand is replaced at the next
   sync, and a person's own instructions belong in documentation — a snippet
-  `docs/general/index.yaml` selects, or an `agents` snippet for that runtime
+  `docs/system/index.yaml` selects, or an `agents` snippet for that runtime
   — from which the file is rebuilt every time).
 - **Settings merge.** Only the entrypoint-loading key is set; every other key
   in the settings file, and its other values, stay as they were. A missing
@@ -598,7 +598,7 @@ Then rendering reports the finding and leaves the existing root instruction file
 
 - Global files are never removed. The file of a runtime that is no longer
   configured, of a home an instance no longer uses, or of a project that
-  stopped publishing `docs/general/` stays where it is, with the doctrine of
+  stopped publishing `docs/system/` stays where it is, with the doctrine of
   the last sync that wrote it, until the developer deletes it.
 - A global file the developer edits is overwritten by the next sync that
   publishes; an edit that should last belongs in documentation.
@@ -628,7 +628,7 @@ Then rendering reports the finding and leaves the existing root instruction file
   links it again.
 - After a sync during which the selected runtime could not be asked, the
   global files stay as they were until the next sync of the project that owns
-  `docs/general/`: a hook trigger there, or `instrukt sync` run in it
+  `docs/system/`: a hook trigger there, or `instrukt sync` run in it
   (`project/instrukt/spec/feature/publication/project-publication`).
 - Native disable switches, size limits and overrides retain their own behavior.
   A file being present does not establish that a session loaded its current bytes.

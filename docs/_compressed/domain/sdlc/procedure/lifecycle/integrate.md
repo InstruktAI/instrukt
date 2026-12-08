@@ -1,5 +1,5 @@
 ---
-source_sha256: 521a1be528cbbe519982f321abc7bbdc6c9e28cd26a75872424e534ad2b2d549
+source_sha256: 9c6eaf9545ad7063f173ca0ba041484eafddd5b280f6817f5061d332b86deb77
 model: gemini-4-neon
 ---
 - goal = standing integrator composes finalized work, ready one-off heads, approved company knowledge proposals into verified candidate (company rendered agent material included), advances canonical main to exact commit, restores red baseline before cause repair, assesses failed dependency updates; owns composition/failure interpretation/promotion/recovery.

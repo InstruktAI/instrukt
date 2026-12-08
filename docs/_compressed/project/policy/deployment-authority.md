@@ -1,5 +1,5 @@
 ---
-source_sha256: 18b91838b52eb80c980289e836bf9bf316365cc43d4a584c77fce22aa4dae79d
+source_sha256: f05b579d80f7088e170cc52f9724b2efd305a65134818d1061728e69a72853e1
 model: gpt-6.2-sol
 ---
 - release binaries = exclusively CI release automation, compiles with `INSTRUKT_RELEASE_BUILD=1` on release profile; every other build incl. local `cargo build --release` = development.
