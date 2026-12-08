@@ -39,10 +39,19 @@ reading past it. Which provider records count as files, and how a file is
 fetched from the provider, is each connector's own contract
 (`project/instrukt/spec/feature/company/slack-connector`).
 
+<!-- planned-change:restore-company-analysis -->
 The reference travels with the message; a file's content does not. A file
 stays with its provider: instrukt fetches it only while preparing the turn
 that delivers its message, holds it in memory for that turn only, and keeps
 no copy of it anywhere.
+<!-- change:restore-company-analysis -->
+The reference travels with the message; a file's content does not. A file
+stays with its provider: instrukt fetches it only while preparing the turn
+that delivers its message, holds it in memory for that turn only, and writes
+no copy of it and keeps none anywhere it stores. A file delivered to a turn
+is kept by the runtime with the conversation's thread, as the runtime keeps
+the turn's text.
+<!-- /planned-change:restore-company-analysis -->
 
 ### What reaches the agent
 
@@ -67,11 +76,14 @@ named and reaches the agent readable.
   text the member typed in the same message. A message carrying several voice
   messages delivers each transcript in the order the message lists them.
 - **Other file:** it is named in the member envelope by its name and media
-  type, and its content reaches the agent readable in the same turn. A PDF, a
-  markdown or plain text file, an office document and a zip each reach the
-  agent readable. A file that cannot be delivered — larger than the size the
-  fetch allows, or one the connector is not permitted to fetch — is named
-  and marked as not delivered, so the agent can tell the member.
+  type, and its content reaches the agent readable, as a file of the same
+  turn. A PDF, a markdown or plain text file, an office document and a zip
+  each reach the agent this way. A file that cannot be delivered is named
+  and marked as not delivered with its cause, so the agent can tell the
+  member: it is larger than the size the fetch allows, the connector is not
+  permitted to fetch it, the runtime the conversation runs on takes no
+  files with a turn, or the message carries more files or more bytes than
+  one turn takes.
 - A message that carried only files starts its turn with them named, read or
   transcribed; no turn starts with empty text and no sign of what was sent.
 <!-- /planned-change:restore-company-analysis -->
@@ -163,7 +175,7 @@ Given a company member can address the company's agent in a connected channel
 When they address it with a message that carries a file that is not audio, with or without text
 Then the agent receives the message with the file named by its name and type
 And the agent can read the file's content
-And instrukt keeps no copy of the file beyond that turn
+And instrukt writes no copy of the file and keeps none
 But when the file cannot be delivered
 Then the agent receives it named and marked as not delivered
 ```

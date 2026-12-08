@@ -85,7 +85,7 @@ Each workspace folder holds:
   graded by the CLI.
 <!-- change:restore-company-analysis -->
 - **`.meta.yaml`** (hidden, written atomically and exclusively by
-  `instrukt workspace`): typed metadata envelope (`schema_version: 1`, unknown
+  `instrukt workspace`): typed metadata envelope (`schema_version: 2`, unknown
   fields refused) carrying:
   - `title` — human-readable title;
   - `summary` — concise one-line summary;
@@ -96,7 +96,12 @@ Each workspace folder holds:
     (`<host>/<owner>/<repo>`);
   - `revisions` — revision counter initialized to `1` on creation and
     incremented on every `update`;
-  - `created_at` and `updated_at` — RFC 3339 timestamps.
+  - `created_at` and `updated_at` — RFC 3339 timestamps;
+  - `sources` — the workspace's source record: its extraction and
+    repository-read entries (Source records).
+
+  Every workspace command refuses a version 1 envelope and names
+  `instrukt install`, the upgrade boundary that converts it once.
 - **`index.md`** — the single conventional living prose entry point and file
   map, created with a minimal starter template by `init` only when absent and
   revised in place by agents (carrying no duplicate `Status:` metadata header).
@@ -135,9 +140,10 @@ shared fields; its entries are of two kinds.
   (`general/procedure/git-repo-ingestion`), never by the workspace; the
   workspace's linked repositories stay the discovery link to it.
 - **Asking changes nothing.** Asked for its record, the workspace lists every
-  entry with what it produced, reports an extraction whose note's content now
-  differs from its recorded identity as changed since extraction and one
-  whose note is gone as removed, and alters neither files nor record.
+  entry with what it produced and reports each extraction unchanged, changed
+  since extraction when its note's content now differs from its recorded
+  identity, removed when its note is gone, or unknown when it was carried
+  forward without a known source, and alters neither files nor record.
 - **Recording is explicit.** An entry enters the record only when an agent
   records it, with what it produced, so the record is the workspace's one
   account of what was extracted or read and when.
@@ -165,8 +171,9 @@ prose, which stays native files
 | --- | --- |
 | `instrukt workspace init <slug> [--title <title>] [--summary <summary>] [--tag <tag>...] [--repo <repo>...] [--global \| --project <slug>]` | Idempotent join-or-create: when absent, requires `--title` and `--summary` (refusing non-zero naming both if omitted), creates the workspace folder, writes `.meta.yaml` atomically, and creates starter `index.md` if absent; when already present, `--title` and `--summary` are optional and ignored, existing metadata and files are preserved unchanged, and its path, metadata, and file listing are printed. |
 | `instrukt workspace update <slug> [--title <title>] [--summary <summary>] [--status active\|archived] [--tag <tag>...] [--untag <tag>...] [--repo <repo>...] [--unrepo <repo>...] [--global \| --project <slug>]` | Atomically updates `.meta.yaml`, increments `revisions`, and refreshes `updated_at` without touching prose files; refuses non-zero if the workspace does not exist or has invalid metadata. |
-| `instrukt workspace show <slug> [--global \| --project <slug>]` | Read-only inspection printing `.meta.yaml` metadata, absolute folder path, and directory file listing without modifying any file; refuses non-zero if missing. |
-| `instrukt workspace list [--status active\|archived\|all] [--tag <tag>] [--repo <repo>] [--global \| --project <slug>] [--json]` | Read-only listing over the single selected scope (defaulting to `active` status), headed by the live tag cloud with counts across that scope; supports filtering by status, tag, and repository reference. |
+| `instrukt workspace show <slug> [--global \| --project <slug>]` | Read-only inspection printing `.meta.yaml` metadata, absolute folder path, directory file listing, and the source record with each extraction's status (unchanged, changed since extraction, removed, or unknown) without modifying any file; refuses non-zero if missing. |
+| `instrukt workspace record <slug> (--note <path> \| --repo <repo> --revision <rev>) [--produced <id>...] [--global \| --project <slug>]` | Records one source-record entry and changes no prose: `--note` records an extraction from a note inside the workspace, whose content identity the command computes from the file itself; `--repo` with `--revision` records a read of that external repository at that full commit revision; `--produced` names the canonical snippet identities the entry produced, none when omitted. An entry whose identity and kind are already recorded adds only what it newly produced. Increments `revisions` and refreshes `updated_at`; refuses non-zero, changing nothing, if the workspace does not exist or has invalid metadata, the note is missing or outside the workspace, the revision is not a full commit revision, or the envelope would exceed its bound. |
+| `instrukt workspace list [--status active\|archived\|all] [--tag <tag>] [--repo <repo>] [--global \| --project <slug>] [--json]` | Read-only listing over the single selected scope (defaulting to `active` status), headed by the live tag cloud with counts across that scope; supports filtering by status, tag, and repository reference; with `--json`, each workspace carries its source-record entries. |
 | `instrukt workspace rm <slug> [--global \| --project <slug>]` | Soft-removes the named workspace from the selected scope, hiding it from `list` and `show` while retaining its folder and files intact for a fixed seven-day recovery window (`general/principle/trust-and-guardrails`), and reports the recovery command and window; refuses non-zero if missing. Subsequent mutating workspace commands purge retained removals past the seven-day window; recovery after expiry is not promised. |
 | `instrukt workspace restore <slug> [--global \| --project <slug>]` | Restores a retained soft-removed workspace to its original scope and slug within the seven-day recovery window; refuses non-zero if no retained removal matches or if a live workspace with `<slug>` already exists in that scope. |
 <!-- /planned-change:restore-company-analysis -->
