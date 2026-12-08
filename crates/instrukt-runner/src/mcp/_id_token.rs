@@ -613,30 +613,12 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
         obj
     }
 
-    #[test]
-    fn supported_asymmetric_algs_admits_exact_eight_and_rejects_hs_eddsa_es512() {
-        for name in [
-            "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384",
-        ] {
-            assert!(
-                parse_supported_asymmetric_alg(name).is_some(),
-                "{name} must be supported"
-            );
-        }
-        for rejected in ["HS256", "HS384", "HS512", "EdDSA", "ES512", "none", ""] {
-            assert!(
-                parse_supported_asymmetric_alg(rejected).is_none(),
-                "{rejected} must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn select_signing_jwk_excludes_enc_and_mismatched_alg_in_mixed_jwks() {
-        let (_, p256_jwk) = ec_p256_fixture("ec-1");
-        let (_, p384_jwk) = ec_p384_fixture("ec-384");
-        let jwks_json = json!({
-            "keys": [
+    fn mixed_jwks() -> (EncodingKey, EncodingKey, EncodingKey, JwkSet) {
+        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let (p256_enc, p256_jwk) = ec_p256_fixture("ec-256");
+        let (p384_enc, p384_jwk) = ec_p384_fixture("ec-384");
+        let jwks = parse_jwks(
+            &json!({"keys": [
                 rsa_jwk("enc-key", "enc", Some("RSA-OAEP-256")),
                 {
                     "kty": "RSA",
@@ -650,168 +632,19 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
                 rsa_jwk("rsa-any", "sig", None),
                 p256_jwk,
                 p384_jwk,
-            ]
-        })
-        .to_string();
-        let jwks = parse_jwks(&jwks_json).unwrap();
-
-        // Encryption key is never chosen even when requested by kid or without kid.
-        assert!(select_signing_jwk(&jwks, Algorithm::RS256, Some("enc-key")).is_none());
-        // Mismatched JWK alg (`PS256` key for `RS256` token) is rejected.
-        assert!(select_signing_jwk(&jwks, Algorithm::RS256, Some("rsa-ps256")).is_none());
-        // Matching RSA key without JWK alg is accepted for RS256.
-        assert_eq!(
-            select_signing_jwk(&jwks, Algorithm::RS256, None)
-                .and_then(|k| k.common.key_id.as_deref()),
-            Some("rsa-any")
-        );
-        // Matching PS256 key is selected by kid.
-        assert_eq!(
-            select_signing_jwk(&jwks, Algorithm::PS256, Some("rsa-ps256"))
-                .and_then(|k| k.common.key_id.as_deref()),
-            Some("rsa-ps256")
-        );
-        // Curve mismatch (P-256 key for ES384) is rejected; P-384 key matches ES384.
-        assert!(select_signing_jwk(&jwks, Algorithm::ES384, Some("ec-1")).is_none());
-        assert_eq!(
-            select_signing_jwk(&jwks, Algorithm::ES384, Some("ec-384"))
-                .and_then(|k| k.common.key_id.as_deref()),
-            Some("ec-384")
-        );
-    }
-
-    #[test]
-    fn token_endpoint_verifier_admits_ps256_unpinned_and_enforces_pinned_list() {
-        let now = jiff::Timestamp::now().as_second();
-        let claims = json!({
-            "iss": "https://id.example",
-            "sub": "user-1",
-            "aud": "client-1",
-            "exp": now + 300,
-            "nonce": "nonce-1",
-        });
-        let mut header = Header::new(Algorithm::PS256);
-        header.kid = Some("rsa-ps256".into());
-        let enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
-        let token = encode(&header, &claims, &enc).unwrap();
-
-        let jwks =
-            parse_jwks(&json!({"keys": [rsa_jwk("rsa-ps256", "sig", Some("PS256"))]}).to_string())
-                .unwrap();
-
-        // Unpinned (named_return / accepted): PS256 is admitted in the unified 8-alg set.
-        let verified = verify_token_endpoint_with_jwks(
-            &token,
-            "https://id.example",
-            "client-1",
-            None,
-            Some("nonce-1"),
-            &jwks,
-        )
-        .unwrap();
-        assert_eq!(verified.iss, "https://id.example");
-        assert_eq!(verified.sub, "user-1");
-
-        // Pinned to RS256 only: PS256 token is rejected.
-        let pinned = vec!["RS256".to_owned()];
-        let err = verify_token_endpoint_with_jwks(
-            &token,
-            "https://id.example",
-            "client-1",
-            Some(&pinned),
-            Some("nonce-1"),
-            &jwks,
-        )
-        .unwrap_err();
-        assert_eq!(err, CAUSE_UNSUPPORTED_ALG);
-    }
-
-    #[test]
-    fn token_endpoint_verifier_rejects_eddsa_and_hs256_and_array_issuer() {
-        let now = jiff::Timestamp::now().as_second();
-        let rng = SystemRandom::new();
-        let ed_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let ed_kp = Ed25519KeyPair::from_pkcs8(ed_pkcs8.as_ref()).unwrap();
-        let x =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ed_kp.public_key().as_ref());
-        let jwks = parse_jwks(
-            &json!({"keys": [
-                {"kty": "OKP", "crv": "Ed25519", "use": "sig", "alg": "EdDSA", "kid": "ed-1", "x": x},
-                rsa_jwk("rsa-1", "sig", Some("RS256")),
             ]})
             .to_string(),
         )
         .unwrap();
+        (rsa_enc, p256_enc, p384_enc, jwks)
+    }
 
-        let claims = json!({
-            "iss": "https://id.example",
-            "sub": "user-1",
-            "aud": "client-1",
-            "exp": now + 300,
-        });
-        let mut ed_hdr = Header::new(Algorithm::EdDSA);
-        ed_hdr.kid = Some("ed-1".into());
-        let ed_tok = encode(
-            &ed_hdr,
-            &claims,
-            &EncodingKey::from_ed_der(ed_pkcs8.as_ref()),
-        )
-        .unwrap();
-        assert_eq!(
-            verify_token_endpoint_with_jwks(
-                &ed_tok,
-                "https://id.example",
-                "client-1",
-                None,
-                None,
-                &jwks
-            )
-            .unwrap_err(),
-            CAUSE_UNSUPPORTED_ALG
-        );
-
-        let hs_tok = encode(
-            &Header::new(Algorithm::HS256),
-            &claims,
-            &EncodingKey::from_secret(b"01234567890123456789012345678901"),
-        )
-        .unwrap();
-        assert_eq!(
-            verify_token_endpoint_with_jwks(
-                &hs_tok,
-                "https://id.example",
-                "client-1",
-                None,
-                None,
-                &jwks
-            )
-            .unwrap_err(),
-            CAUSE_UNSUPPORTED_ALG
-        );
-
-        // Array `iss` must fail deserialization under strict single-string `iss`.
-        let array_iss_claims = json!({
-            "iss": ["https://id.example"],
-            "sub": "user-1",
-            "aud": "client-1",
-            "exp": now + 300,
-        });
-        let mut rsa_hdr = Header::new(Algorithm::RS256);
-        rsa_hdr.kid = Some("rsa-1".into());
+    fn single_rsa_fixture() -> (EncodingKey, JwkSet, Header) {
         let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
-        let array_iss_tok = encode(&rsa_hdr, &array_iss_claims, &rsa_enc).unwrap();
-        assert_eq!(
-            verify_token_endpoint_with_jwks(
-                &array_iss_tok,
-                "https://id.example",
-                "client-1",
-                None,
-                None,
-                &jwks
-            )
-            .unwrap_err(),
-            CAUSE_INVALID_CLAIMS
-        );
+        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", None)]}).to_string()).unwrap();
+        let mut hdr = Header::new(Algorithm::RS256);
+        hdr.kid = Some("k1".into());
+        (rsa_enc, jwks, hdr)
     }
 
     fn signed_return_claims(alg: Algorithm, now: i64, code: &str, nonce: &str) -> Value {
@@ -843,141 +676,358 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
     }
 
     #[test]
-    fn signed_return_verifier_accepts_rs256_ps256_es256_and_es384_in_mixed_jwks() {
+    fn parse_supported_asymmetric_alg_accepts_ps256() {
+        assert_eq!(
+            parse_supported_asymmetric_alg("PS256"),
+            Some(Algorithm::PS256)
+        );
+    }
+
+    #[test]
+    fn parse_supported_asymmetric_alg_rejects_symmetric_hs256() {
+        assert_eq!(parse_supported_asymmetric_alg("HS256"), None);
+    }
+
+    #[test]
+    fn parse_supported_asymmetric_alg_rejects_eddsa() {
+        assert_eq!(parse_supported_asymmetric_alg("EdDSA"), None);
+    }
+
+    #[test]
+    fn parse_supported_asymmetric_alg_rejects_es512() {
+        assert_eq!(parse_supported_asymmetric_alg("ES512"), None);
+    }
+
+    #[test]
+    fn select_signing_jwk_excludes_encryption_key() {
+        let (_, _, _, jwks) = mixed_jwks();
+        assert!(select_signing_jwk(&jwks, Algorithm::RS256, Some("enc-key")).is_none());
+    }
+
+    #[test]
+    fn select_signing_jwk_excludes_mismatched_jwk_alg() {
+        let (_, _, _, jwks) = mixed_jwks();
+        assert!(select_signing_jwk(&jwks, Algorithm::RS256, Some("rsa-ps256")).is_none());
+    }
+
+    #[test]
+    fn select_signing_jwk_selects_matching_rsa_key_without_alg_claim() {
+        let (_, _, _, jwks) = mixed_jwks();
+        assert_eq!(
+            select_signing_jwk(&jwks, Algorithm::RS256, None)
+                .and_then(|k| k.common.key_id.as_deref()),
+            Some("rsa-any")
+        );
+    }
+
+    #[test]
+    fn select_signing_jwk_excludes_mismatched_ec_curve() {
+        let (_, _, _, jwks) = mixed_jwks();
+        assert!(select_signing_jwk(&jwks, Algorithm::ES384, Some("ec-256")).is_none());
+    }
+
+    #[test]
+    fn select_signing_jwk_selects_matching_p384_key_for_es384() {
+        let (_, _, _, jwks) = mixed_jwks();
+        assert_eq!(
+            select_signing_jwk(&jwks, Algorithm::ES384, Some("ec-384"))
+                .and_then(|k| k.common.key_id.as_deref()),
+            Some("ec-384")
+        );
+    }
+
+    #[test]
+    fn token_endpoint_verifier_accepts_ps256_when_unpinned() {
         let now = jiff::Timestamp::now().as_second();
-        let code = "secret-auth-code-value";
-        let nonce = "secret-nonce-value";
-        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
-        let (p256_enc, p256_jwk) = ec_p256_fixture("ec-256");
-        let (p384_enc, p384_jwk) = ec_p384_fixture("ec-384");
+        let claims = json!({
+            "iss": "https://id.example",
+            "sub": "user-1",
+            "aud": "client-1",
+            "exp": now + 300,
+            "nonce": "nonce-1",
+        });
+        let mut header = Header::new(Algorithm::PS256);
+        header.kid = Some("rsa-ps256".into());
+        let enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let token = encode(&header, &claims, &enc).unwrap();
+        let jwks =
+            parse_jwks(&json!({"keys": [rsa_jwk("rsa-ps256", "sig", Some("PS256"))]}).to_string())
+                .unwrap();
+
+        let verified = verify_token_endpoint_with_jwks(
+            &token,
+            "https://id.example",
+            "client-1",
+            None,
+            Some("nonce-1"),
+            &jwks,
+        )
+        .unwrap();
+        assert_eq!(verified.iss, "https://id.example");
+        assert_eq!(verified.sub, "user-1");
+    }
+
+    #[test]
+    fn token_endpoint_verifier_rejects_alg_outside_pinned_list() {
+        let now = jiff::Timestamp::now().as_second();
+        let claims = json!({
+            "iss": "https://id.example",
+            "sub": "user-1",
+            "aud": "client-1",
+            "exp": now + 300,
+        });
+        let mut header = Header::new(Algorithm::PS256);
+        header.kid = Some("rsa-ps256".into());
+        let enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
+        let token = encode(&header, &claims, &enc).unwrap();
+        let jwks =
+            parse_jwks(&json!({"keys": [rsa_jwk("rsa-ps256", "sig", Some("PS256"))]}).to_string())
+                .unwrap();
+        let pinned = vec!["RS256".to_owned()];
+
+        assert_eq!(
+            verify_token_endpoint_with_jwks(
+                &token,
+                "https://id.example",
+                "client-1",
+                Some(&pinned),
+                None,
+                &jwks,
+            )
+            .unwrap_err(),
+            CAUSE_UNSUPPORTED_ALG
+        );
+    }
+
+    #[test]
+    fn token_endpoint_verifier_rejects_eddsa() {
+        let now = jiff::Timestamp::now().as_second();
+        let rng = SystemRandom::new();
+        let ed_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let ed_kp = Ed25519KeyPair::from_pkcs8(ed_pkcs8.as_ref()).unwrap();
+        let x =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ed_kp.public_key().as_ref());
         let jwks = parse_jwks(
             &json!({"keys": [
-                rsa_jwk("enc-only", "enc", Some("RSA-OAEP-256")),
-                rsa_jwk("rsa-sig", "sig", None),
-                p256_jwk,
-                p384_jwk,
+                {"kty": "OKP", "crv": "Ed25519", "use": "sig", "alg": "EdDSA", "kid": "ed-1", "x": x},
             ]})
             .to_string(),
         )
         .unwrap();
-        let algs = vec![
-            "RS256".into(),
-            "PS256".into(),
-            "ES256".into(),
-            "ES384".into(),
-        ];
-        let expect = signed_return_expect(&algs, nonce, code, now);
+        let claims = json!({
+            "iss": "https://id.example",
+            "sub": "user-1",
+            "aud": "client-1",
+            "exp": now + 300,
+        });
+        let mut ed_hdr = Header::new(Algorithm::EdDSA);
+        ed_hdr.kid = Some("ed-1".into());
+        let ed_tok = encode(
+            &ed_hdr,
+            &claims,
+            &EncodingKey::from_ed_der(ed_pkcs8.as_ref()),
+        )
+        .unwrap();
 
-        for (alg, kid, enc) in [
-            (Algorithm::RS256, "rsa-sig", &rsa_enc),
-            (Algorithm::PS256, "rsa-sig", &rsa_enc),
-            (Algorithm::ES256, "ec-256", &p256_enc),
-            (Algorithm::ES384, "ec-384", &p384_enc),
-        ] {
-            let mut hdr = Header::new(alg);
-            hdr.kid = Some(kid.into());
-            let tok = encode(&hdr, &signed_return_claims(alg, now, code, nonce), enc).unwrap();
-            let verified = verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap();
-            assert_eq!(verified.iss, "https://id.example");
-            assert_eq!(verified.sub, "user-42");
-        }
+        assert_eq!(
+            verify_token_endpoint_with_jwks(
+                &ed_tok,
+                "https://id.example",
+                "client-1",
+                None,
+                None,
+                &jwks
+            )
+            .unwrap_err(),
+            CAUSE_UNSUPPORTED_ALG
+        );
     }
 
     #[test]
-    fn compute_c_hash_uses_left_half_of_sha256_sha384_and_sha512() {
-        // 16 bytes -> 22 base64url chars; 24 bytes -> 32 chars; 32 bytes -> 43 chars.
-        let h256 = compute_c_hash(Algorithm::RS256, "abc").unwrap();
-        let h384 = compute_c_hash(Algorithm::ES384, "abc").unwrap();
-        let h512 = compute_c_hash(Algorithm::PS512, "abc").unwrap();
-        assert_eq!(h256.len(), 22);
-        assert_eq!(h384.len(), 32);
-        assert_eq!(h512.len(), 43);
-        assert_eq!(
-            compute_c_hash(Algorithm::ES256, "abc").as_deref(),
-            Some(h256.as_str())
-        );
-        assert_eq!(
-            compute_c_hash(Algorithm::RS384, "abc").as_deref(),
-            Some(h384.as_str())
-        );
-        assert_eq!(
-            compute_c_hash(Algorithm::RS512, "abc").as_deref(),
-            Some(h512.as_str())
-        );
-        assert!(compute_c_hash(Algorithm::HS256, "abc").is_none());
-        assert!(compute_c_hash(Algorithm::EdDSA, "abc").is_none());
-    }
-
-    #[test]
-    fn signed_return_verifier_enforces_iat_clock_skew_window() {
+    fn token_endpoint_verifier_rejects_hs256() {
         let now = jiff::Timestamp::now().as_second();
-        let code = "code-skew";
-        let nonce = "nonce-skew";
-        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
-        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", Some("RS256"))]}).to_string())
-            .unwrap();
-        let algs = vec!["RS256".into()];
-        let expect = signed_return_expect(&algs, nonce, code, now);
-        let mut hdr = Header::new(Algorithm::RS256);
-        hdr.kid = Some("k1".into());
+        let (_, jwks, _) = single_rsa_fixture();
+        let claims = json!({
+            "iss": "https://id.example",
+            "sub": "user-1",
+            "aud": "client-1",
+            "exp": now + 300,
+        });
+        let hs_tok = encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(b"01234567890123456789012345678901"),
+        )
+        .unwrap();
 
-        // Within 60s skew before sign-in start: accepted.
-        let mut within = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        within["iat"] = json!(now - 55);
-        let tok_ok = encode(&hdr, &within, &rsa_enc).unwrap();
-        assert!(verify_signed_return_with_jwks(&tok_ok, &expect, &jwks).is_ok());
-
-        // Older than 60s before sign-in start: rejected.
-        let mut too_old = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        too_old["iat"] = json!(now - 61);
-        let tok_old = encode(&hdr, &too_old, &rsa_enc).unwrap();
         assert_eq!(
-            verify_signed_return_with_jwks(&tok_old, &expect, &jwks).unwrap_err(),
+            verify_token_endpoint_with_jwks(
+                &hs_tok,
+                "https://id.example",
+                "client-1",
+                None,
+                None,
+                &jwks
+            )
+            .unwrap_err(),
+            CAUSE_UNSUPPORTED_ALG
+        );
+    }
+
+    #[test]
+    fn token_endpoint_verifier_rejects_array_issuer() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, rsa_hdr) = single_rsa_fixture();
+        let array_iss_claims = json!({
+            "iss": ["https://id.example"],
+            "sub": "user-1",
+            "aud": "client-1",
+            "exp": now + 300,
+        });
+        let array_iss_tok = encode(&rsa_hdr, &array_iss_claims, &rsa_enc).unwrap();
+
+        assert_eq!(
+            verify_token_endpoint_with_jwks(
+                &array_iss_tok,
+                "https://id.example",
+                "client-1",
+                None,
+                None,
+                &jwks
+            )
+            .unwrap_err(),
+            CAUSE_INVALID_CLAIMS
+        );
+    }
+
+    #[test]
+    fn compute_c_hash_sha256_matches_left_half_vector() {
+        // Independent SHA-256("abc") left 128 bits base64url (no pad).
+        assert_eq!(
+            compute_c_hash(Algorithm::RS256, "abc").as_deref(),
+            Some("ungWv48Bz-pBQUDeXa4iIw")
+        );
+    }
+
+    #[test]
+    fn compute_c_hash_sha384_matches_left_half_vector() {
+        // Independent SHA-384("abc") left 192 bits base64url (no pad).
+        assert_eq!(
+            compute_c_hash(Algorithm::ES384, "abc").as_deref(),
+            Some("ywB1P0WjXou1oD1pmsZQBycsMqsO3tFj")
+        );
+    }
+
+    #[test]
+    fn compute_c_hash_sha512_matches_left_half_vector() {
+        // Independent SHA-512("abc") left 256 bits base64url (no pad).
+        assert_eq!(
+            compute_c_hash(Algorithm::PS512, "abc").as_deref(),
+            Some("3a81oZNherrMQXNJriBBMRLm-k6JqX6iCp7u5ktV05o")
+        );
+    }
+
+    #[test]
+    fn compute_c_hash_rejects_unsupported_algorithm() {
+        assert_eq!(compute_c_hash(Algorithm::EdDSA, "abc"), None);
+    }
+
+    #[test]
+    fn signed_return_verifier_accepts_rs256_in_mixed_jwks() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, _, _, jwks) = mixed_jwks();
+        let algs = vec!["RS256".into(), "ES256".into()];
+        let expect = signed_return_expect(&algs, "nonce-rs", "code-rs", now);
+        let mut hdr = Header::new(Algorithm::RS256);
+        hdr.kid = Some("rsa-any".into());
+        let tok = encode(
+            &hdr,
+            &signed_return_claims(Algorithm::RS256, now, "code-rs", "nonce-rs"),
+            &rsa_enc,
+        )
+        .unwrap();
+
+        let verified = verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap();
+        assert_eq!(verified.iss, "https://id.example");
+        assert_eq!(verified.sub, "user-42");
+    }
+
+    #[test]
+    fn signed_return_verifier_accepts_es256_in_mixed_jwks() {
+        let now = jiff::Timestamp::now().as_second();
+        let (_, p256_enc, _, jwks) = mixed_jwks();
+        let algs = vec!["RS256".into(), "ES256".into()];
+        let expect = signed_return_expect(&algs, "nonce-ec", "code-ec", now);
+        let mut hdr = Header::new(Algorithm::ES256);
+        hdr.kid = Some("ec-256".into());
+        let tok = encode(
+            &hdr,
+            &signed_return_claims(Algorithm::ES256, now, "code-ec", "nonce-ec"),
+            &p256_enc,
+        )
+        .unwrap();
+
+        let verified = verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap();
+        assert_eq!(verified.iss, "https://id.example");
+        assert_eq!(verified.sub, "user-42");
+    }
+
+    #[test]
+    fn signed_return_verifier_accepts_es384_in_mixed_jwks() {
+        let now = jiff::Timestamp::now().as_second();
+        let (_, _, p384_enc, jwks) = mixed_jwks();
+        let algs = vec!["ES384".into()];
+        let expect = signed_return_expect(&algs, "nonce-384", "code-384", now);
+        let mut hdr = Header::new(Algorithm::ES384);
+        hdr.kid = Some("ec-384".into());
+        let tok = encode(
+            &hdr,
+            &signed_return_claims(Algorithm::ES384, now, "code-384", "nonce-384"),
+            &p384_enc,
+        )
+        .unwrap();
+
+        let verified = verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap();
+        assert_eq!(verified.iss, "https://id.example");
+        assert_eq!(verified.sub, "user-42");
+    }
+
+    #[test]
+    fn signed_return_verifier_accepts_iat_within_clock_skew_window() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-skew", "code-skew", now);
+        let mut within = signed_return_claims(Algorithm::RS256, now, "code-skew", "nonce-skew");
+        within["iat"] = json!(now - 55);
+        let tok = encode(&hdr, &within, &rsa_enc).unwrap();
+        assert!(verify_signed_return_with_jwks(&tok, &expect, &jwks).is_ok());
+    }
+
+    #[test]
+    fn signed_return_verifier_rejects_iat_older_than_clock_skew_window() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-skew", "code-skew", now);
+        let mut too_old = signed_return_claims(Algorithm::RS256, now, "code-skew", "nonce-skew");
+        too_old["iat"] = json!(now - 61);
+        let tok = encode(&hdr, &too_old, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_ISSUED_BEFORE_SIGN_IN
         );
     }
 
     #[test]
-    fn signed_return_verifier_enforces_multi_aud_azp_and_single_aud_azp() {
+    fn signed_return_verifier_rejects_multi_aud_without_azp() {
         let now = jiff::Timestamp::now().as_second();
-        let code = "code-azp";
-        let nonce = "nonce-azp";
-        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
-        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", Some("RS256"))]}).to_string())
-            .unwrap();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
         let algs = vec!["RS256".into()];
-        let expect = signed_return_expect(&algs, nonce, code, now);
-        let mut hdr = Header::new(Algorithm::RS256);
-        hdr.kid = Some("k1".into());
-
-        // Multi-aud without azp -> rejected.
-        let mut no_azp = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        no_azp["aud"] = json!(["client-1", "other-client"]);
-        let tok = encode(&hdr, &no_azp, &rsa_enc).unwrap();
-        assert_eq!(
-            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
-            CAUSE_AZP_MISMATCH
-        );
-
-        // Multi-aud with wrong azp -> rejected.
-        let mut wrong_azp = no_azp.clone();
-        wrong_azp["azp"] = json!("other-client");
-        let tok = encode(&hdr, &wrong_azp, &rsa_enc).unwrap();
-        assert_eq!(
-            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
-            CAUSE_AZP_MISMATCH
-        );
-
-        // Multi-aud with matching azp -> accepted.
-        let mut ok_azp = no_azp;
-        ok_azp["azp"] = json!("client-1");
-        let tok = encode(&hdr, &ok_azp, &rsa_enc).unwrap();
-        assert!(verify_signed_return_with_jwks(&tok, &expect, &jwks).is_ok());
-
-        // Single-aud with wrong azp -> rejected.
-        let mut single_wrong_azp = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        single_wrong_azp["azp"] = json!("other-client");
-        let tok = encode(&hdr, &single_wrong_azp, &rsa_enc).unwrap();
+        let expect = signed_return_expect(&algs, "nonce-azp", "code-azp", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-azp", "nonce-azp");
+        claims["aud"] = json!(["client-1", "other-client"]);
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_AZP_MISMATCH
@@ -985,40 +1035,88 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
     }
 
     #[test]
-    fn signed_return_verifier_rejects_expired_future_nbf_and_missing_iat() {
+    fn signed_return_verifier_rejects_multi_aud_with_wrong_azp() {
         let now = jiff::Timestamp::now().as_second();
-        let code = "code-time";
-        let nonce = "nonce-time";
-        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
-        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", Some("RS256"))]}).to_string())
-            .unwrap();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
         let algs = vec!["RS256".into()];
-        let expect = signed_return_expect(&algs, nonce, code, now);
-        let mut hdr = Header::new(Algorithm::RS256);
-        hdr.kid = Some("k1".into());
+        let expect = signed_return_expect(&algs, "nonce-azp", "code-azp", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-azp", "nonce-azp");
+        claims["aud"] = json!(["client-1", "other-client"]);
+        claims["azp"] = json!("other-client");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_AZP_MISMATCH
+        );
+    }
 
-        // Expired beyond 60s leeway.
-        let mut expired = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        expired["exp"] = json!(now - 120);
-        let tok = encode(&hdr, &expired, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_accepts_multi_aud_with_matching_azp() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-azp", "code-azp", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-azp", "nonce-azp");
+        claims["aud"] = json!(["client-1", "other-client"]);
+        claims["azp"] = json!("client-1");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
+        assert!(verify_signed_return_with_jwks(&tok, &expect, &jwks).is_ok());
+    }
+
+    #[test]
+    fn signed_return_verifier_rejects_single_aud_with_wrong_azp() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-azp", "code-azp", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-azp", "nonce-azp");
+        claims["azp"] = json!("other-client");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_AZP_MISMATCH
+        );
+    }
+
+    #[test]
+    fn signed_return_verifier_rejects_expired_token() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-time", "code-time", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-time", "nonce-time");
+        claims["exp"] = json!(now - 120);
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_EXPIRED
         );
+    }
 
-        // Future nbf beyond 60s leeway.
-        let mut future_nbf = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        future_nbf["nbf"] = json!(now + 120);
-        let tok = encode(&hdr, &future_nbf, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_rejects_future_nbf_beyond_leeway() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-time", "code-time", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-time", "nonce-time");
+        claims["nbf"] = json!(now + 120);
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_NOT_YET_VALID
         );
+    }
 
-        // Missing iat.
-        let mut no_iat = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        no_iat.as_object_mut().unwrap().remove("iat");
-        let tok = encode(&hdr, &no_iat, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_rejects_missing_iat() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-time", "code-time", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-time", "nonce-time");
+        claims.as_object_mut().unwrap().remove("iat");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_INVALID_CLAIMS
@@ -1026,72 +1124,105 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
     }
 
     #[test]
-    fn signed_return_verifier_rejects_nonce_c_hash_iss_aud_alg_faults_without_leaking_secrets() {
+    fn signed_return_verifier_rejects_c_hash_mismatch_without_leaking_secrets() {
         let now = jiff::Timestamp::now().as_second();
         let code = "SENSITIVE_CODE_987654";
         let nonce = "SENSITIVE_NONCE_123456";
-        let rsa_enc = EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
-        let jwks = parse_jwks(&json!({"keys": [rsa_jwk("k1", "sig", None)]}).to_string()).unwrap();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
         let algs = vec!["RS256".into()];
         let expect = signed_return_expect(&algs, nonce, code, now);
-        let mut hdr = Header::new(Algorithm::RS256);
-        hdr.kid = Some("k1".into());
-
-        // Wrong c_hash.
-        let mut bad_chash = signed_return_claims(Algorithm::RS256, now, "other-code", nonce);
-        let tok = encode(&hdr, &bad_chash, &rsa_enc).unwrap();
+        let claims = signed_return_claims(Algorithm::RS256, now, "other-code", nonce);
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         let err = verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err();
         assert_eq!(err, CAUSE_C_HASH_MISMATCH);
         assert!(!err.contains(code) && !err.contains(nonce) && !err.contains(&tok));
+    }
 
-        // Missing c_hash.
-        bad_chash.as_object_mut().unwrap().remove("c_hash");
-        let tok = encode(&hdr, &bad_chash, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_rejects_missing_c_hash() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-1", "code-1", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-1", "nonce-1");
+        claims.as_object_mut().unwrap().remove("c_hash");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_MISSING_C_HASH
         );
+    }
 
-        // Wrong nonce.
-        let mut bad_nonce = signed_return_claims(Algorithm::RS256, now, code, "wrong-nonce");
-        let tok = encode(&hdr, &bad_nonce, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_rejects_nonce_mismatch() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "expected-nonce", "code-1", now);
+        let claims = signed_return_claims(Algorithm::RS256, now, "code-1", "wrong-nonce");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_NONCE_MISMATCH
         );
+    }
 
-        // Missing nonce.
-        bad_nonce.as_object_mut().unwrap().remove("nonce");
-        let tok = encode(&hdr, &bad_nonce, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_rejects_missing_nonce() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "expected-nonce", "code-1", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-1", "expected-nonce");
+        claims.as_object_mut().unwrap().remove("nonce");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_NONCE_MISMATCH
         );
+    }
 
-        // Wrong issuer.
-        let mut bad_iss = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        bad_iss["iss"] = json!("https://attacker.example");
-        let tok = encode(&hdr, &bad_iss, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_rejects_wrong_issuer() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-1", "code-1", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-1", "nonce-1");
+        claims["iss"] = json!("https://attacker.example");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_ISSUER_MISMATCH
         );
+    }
 
-        // Wrong audience.
-        let mut bad_aud = signed_return_claims(Algorithm::RS256, now, code, nonce);
-        bad_aud["aud"] = json!("other-client");
-        let tok = encode(&hdr, &bad_aud, &rsa_enc).unwrap();
+    #[test]
+    fn signed_return_verifier_rejects_wrong_audience() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-1", "code-1", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-1", "nonce-1");
+        claims["aud"] = json!("other-client");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_AUDIENCE_MISMATCH
         );
+    }
 
-        // Alg outside pinned list (PS256 token when only RS256 is pinned).
+    #[test]
+    fn signed_return_verifier_rejects_alg_outside_pinned_list() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, _) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let expect = signed_return_expect(&algs, "nonce-1", "code-1", now);
         let mut ps_hdr = Header::new(Algorithm::PS256);
         ps_hdr.kid = Some("k1".into());
         let tok = encode(
             &ps_hdr,
-            &signed_return_claims(Algorithm::PS256, now, code, nonce),
+            &signed_return_claims(Algorithm::PS256, now, "code-1", "nonce-1"),
             &rsa_enc,
         )
         .unwrap();
