@@ -64,12 +64,21 @@ listed in `instrukt events status` with its real cause and door, whether or not
 a notification command is configured, so the operator sees what automation
 cannot resolve even when the runtime offers no notification.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 For a stopped execution, `instrukt events status` lists its work item,
 session, workflow state and whether a notification command is configured.
 A recovery input that ends unconfirmed raises the stopped-execution anomaly,
 except while its todo waits on a person
 (`project/instrukt/spec/feature/runner/session-continuity`).
 The finding persists until the workflow advances or the execution is released.
+<!-- change:hold-records-who-it-waits-on -->
+For a stopped execution, `instrukt events status` lists its work item,
+session, workflow state and whether a notification command is configured.
+A recovery input that ends unconfirmed raises the stopped-execution anomaly,
+except while its todo is held or waits on a person
+(`project/instrukt/spec/feature/runner/session-continuity`).
+The finding persists until the workflow advances or the execution is released.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 When a home backup run fails (`project/instrukt/spec/feature/runner/home-backup`),
 `instrukt backup run` invokes `runner.notify` directly on every host (including
