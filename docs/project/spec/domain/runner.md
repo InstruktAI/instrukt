@@ -375,6 +375,18 @@ own global `channel` configuration schema, layer rules, or validation
 `installation-inspector` procedure's breaking-upgrade choreography (`sdlc`
 maintenance procedures, `general/principle/intelligence-boundaries`).
 
+<!-- planned:local-transcription-server -->
+The runner also owns the local speech-to-text server on macOS: while a company
+home on the computer declares a connector, installation places its program and
+model, keeps it running under an owned unit, checks and repairs it, withdraws
+it when that demand ends, and writes the global layer's `llm.transcription`
+entry naming it through configuration's revision-checked patch
+(`project/instrukt/spec/feature/runner/module-installation`, Local
+speech-to-text server). It does not own `llm.transcription`'s schema or
+validation (configuration) or what a voice message becomes (company,
+`project/instrukt/spec/feature/company/message-attachments`).
+<!-- /planned:local-transcription-server -->
+
 The runner also owns carrying a company's knowledge proposals to review and
 integration, and what of them reaches the operator, in a company home
 admitted for automatic review. Its review observation's fetch of a company
