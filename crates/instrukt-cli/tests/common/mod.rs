@@ -623,8 +623,6 @@ impl TestEnv {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        // Keep INSTRUKT_LOG_DIR inside TestEnv's own TempDir so live_fence
-        // never sees a write under $HOME when INSTRUKT_STT_TIMINGS_DIR is set.
         let args: Vec<std::ffi::OsString> = args
             .into_iter()
             .map(|arg| arg.as_ref().to_os_string())
