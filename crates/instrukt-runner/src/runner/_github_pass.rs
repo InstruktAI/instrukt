@@ -116,8 +116,8 @@ fn plan_ci_reads(
 
 /// The project's GitHub pass: canonical, candidate and dependency heads read
 /// in one conditional pass when triggered, and what they found appended.
-/// Returns `true` when the pass completed without deferrals or transient
-/// errors that left sweep reads unfinished.
+/// Returns `true` when every scheduled GitHub read completed without error or
+/// deferral.
 pub(super) fn github_pass(
     cx: &RunnerContext<'_>,
     state: &RunnerState,

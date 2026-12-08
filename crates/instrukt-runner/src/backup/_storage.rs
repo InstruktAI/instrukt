@@ -1532,19 +1532,24 @@ mod tests {
     #[test]
     fn meter_counts_post_send_connection_drop_after_request_reaches_wire() {
         use std::io::Read as _;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let accepted_server = Arc::clone(&accepted);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = Arc::clone(&stop);
         let drop_thread = thread::spawn(move || {
-            // Standard AWS retry runs up to 3 attempts; accept and drop each
-            // connection only after receiving the client's request bytes.
-            for _ in 0..3 {
+            // Accept and drop each connection only after receiving the client's
+            // request bytes until the test signals completion.
+            loop {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
+                if stop_server.load(Ordering::SeqCst) {
+                    break;
+                }
                 let mut buf = [0u8; 512];
                 let _ = stream.read(&mut buf);
                 accepted_server.fetch_add(1, Ordering::SeqCst);
@@ -1558,6 +1563,8 @@ mod tests {
         let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
 
         assert!(storage.head_object("missing-key").is_err());
+        stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(addr);
         let _ = drop_thread.join();
 
         let attempts = accepted.load(Ordering::SeqCst) as u64;
