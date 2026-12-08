@@ -478,20 +478,38 @@ mod tests {
 
     #[test]
     fn closed_vocabularies_round_trip_and_reject_unknown_values() {
-        for action in [
+        let actions = [
             GovernedAction::DocsGet,
             GovernedAction::RepoCommit,
             GovernedAction::TodoArtifactsWrite,
             GovernedAction::EvalQuery,
             GovernedAction::IsSafe,
-        ] {
+        ];
+        for action in actions {
             let parsed: GovernedAction = action.as_str().parse().unwrap();
             assert_eq!(parsed, action);
             let wire = serde_json::to_string(&action).unwrap();
-            assert_eq!(wire, format!("\"{}\"", action.as_str()));
             let back: GovernedAction = serde_json::from_str(&wire).unwrap();
             assert_eq!(back, action);
         }
+        insta::assert_json_snapshot!(
+            "closed-vocabularies-wire",
+            serde_json::json!({
+                "actions": actions,
+                "outcomes": [ActionOutcome::Completed, ActionOutcome::Refused, ActionOutcome::Failed],
+                "codes": [
+                    OutcomeCode::RoleScopeRefused,
+                    OutcomeCode::CompanyBoundaryRefused,
+                    OutcomeCode::ObjectClaimRefused,
+                    OutcomeCode::CatalogDefect,
+                    OutcomeCode::PhaseConflict,
+                    OutcomeCode::ClaimConflict,
+                    OutcomeCode::NotFound,
+                    OutcomeCode::InvalidInput,
+                    OutcomeCode::Unknown,
+                ],
+            })
+        );
         assert!("bogus.action".parse::<GovernedAction>().is_err());
         assert!("permission_denied".parse::<OutcomeCode>().is_err());
         assert!("command_failed".parse::<OutcomeCode>().is_err());

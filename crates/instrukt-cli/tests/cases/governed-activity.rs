@@ -421,7 +421,7 @@ fn producing_commands_record_result_ref_and_non_producing_leave_it_none() {
         .success();
 
     // Producing todo lifecycle: create, artifacts write, stamp.
-    project
+    let create_out = project
         .env
         .run(
             repo_path,
@@ -436,6 +436,13 @@ fn producing_commands_record_result_ref_and_non_producing_leave_it_none() {
             ],
         )
         .success();
+    let create_stdout = String::from_utf8_lossy(&create_out.get_output().stdout);
+    let created_todo_id = create_stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().last())
+        .expect("todo create must print produced todo identity")
+        .to_owned();
     project
         .env
         .run(
@@ -498,54 +505,58 @@ fn producing_commands_record_result_ref_and_non_producing_leave_it_none() {
         .to_owned();
     assert_eq!(commit_sha.len(), 40);
 
-    let home = Home::at_user_home(project.env.home().to_path_buf());
-    let snap = ActivityStore::read_all(&home).unwrap();
+    // Inspect recorded `result_ref` values through the CLI output boundary.
+    let activity_out = project
+        .env
+        .run(repo_path, ["eval", "query", "activity", "--json"])
+        .success();
+    let activity_json: serde_json::Value =
+        serde_json::from_slice(&activity_out.get_output().stdout).unwrap();
+    let entries = activity_json["data"]["entries"].as_array().unwrap();
 
-    let find = |action: GovernedAction| {
-        snap.governed_actions
+    let find_ref = |action: GovernedAction| -> Option<String> {
+        let wanted = action.as_str();
+        entries
             .iter()
             .rev()
-            .find(|r| r.action == action && r.outcome == ActionOutcome::Completed)
-            .unwrap_or_else(|| panic!("missing completed row for {action}"))
+            .find(|e| e["action"] == wanted && e["outcome"] == ActionOutcome::Completed.as_str())
+            .unwrap_or_else(|| panic!("missing completed entry for {wanted}"))["result_ref"]
+            .as_str()
+            .map(ToOwned::to_owned)
     };
 
+    // Exact runtime-produced identity checks (dynamic git SHAs and todo id).
     assert_eq!(
-        find(GovernedAction::Sync).result_ref.as_deref(),
+        find_ref(GovernedAction::Sync).as_deref(),
         Some(head_before.as_str())
     );
     assert_eq!(
-        find(GovernedAction::WorkspaceInit).result_ref.as_deref(),
-        Some("project/demo/result-ref-ws")
-    );
-    assert!(
-        find(GovernedAction::TodoCreate)
-            .result_ref
-            .as_deref()
-            .is_some_and(|r| !r.is_empty()),
-        "todo.create must populate result_ref with produced todo id"
-    );
-    assert!(
-        find(GovernedAction::TodoArtifactsWrite)
-            .result_ref
-            .as_deref()
-            .is_some_and(|r| r.starts_with("prd@sha256:")),
-        "todo.artifacts.write must populate result_ref with <name>@<digest>, got {:?}",
-        find(GovernedAction::TodoArtifactsWrite).result_ref
-    );
-    assert!(
-        find(GovernedAction::TodoStamp)
-            .result_ref
-            .as_deref()
-            .is_some_and(|r| r.starts_with("stamp:ref-todo:")),
-        "todo.stamp must populate result_ref with stamp ref, got {:?}",
-        find(GovernedAction::TodoStamp).result_ref
+        find_ref(GovernedAction::TodoCreate).as_deref(),
+        Some(created_todo_id.as_str())
     );
     assert_eq!(
-        find(GovernedAction::RepoCommit).result_ref.as_deref(),
+        find_ref(GovernedAction::RepoCommit).as_deref(),
         Some(commit_sha.as_str())
     );
 
-    // Non-producing commands leave result_ref empty.
-    assert_eq!(find(GovernedAction::DocsGet).result_ref, None);
-    assert_eq!(find(GovernedAction::TodoList).result_ref, None);
+    // Snapshot the full `(action, result_ref)` CLI surface with the three dynamic
+    // identities normalized after exact equality verification above.
+    let normalize = |value: Option<String>| -> Option<String> {
+        value.map(|s| {
+            s.replace(&head_before, "[HEAD_SHA]")
+                .replace(&commit_sha, "[COMMIT_SHA]")
+                .replace(&created_todo_id, "[TODO_ID]")
+        })
+    };
+    let observed = serde_json::json!([
+        {"action": "sync", "result_ref": normalize(find_ref(GovernedAction::Sync))},
+        {"action": "workspace.init", "result_ref": normalize(find_ref(GovernedAction::WorkspaceInit))},
+        {"action": "todo.create", "result_ref": normalize(find_ref(GovernedAction::TodoCreate))},
+        {"action": "todo.artifacts.write", "result_ref": normalize(find_ref(GovernedAction::TodoArtifactsWrite))},
+        {"action": "todo.stamp", "result_ref": normalize(find_ref(GovernedAction::TodoStamp))},
+        {"action": "repo.commit", "result_ref": normalize(find_ref(GovernedAction::RepoCommit))},
+        {"action": "docs.get", "result_ref": normalize(find_ref(GovernedAction::DocsGet))},
+        {"action": "todo.list", "result_ref": normalize(find_ref(GovernedAction::TodoList))},
+    ]);
+    insta::assert_json_snapshot!("producing-commands-result-refs", observed);
 }

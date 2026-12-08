@@ -1064,12 +1064,7 @@ mod tests {
         assert_eq!(act.groups[0].counts[0].refused, 1);
         assert_eq!(act.groups[0].counts[0].total, 6);
         assert_eq!(act.entries.len(), 1, "entries stay strictly local");
-        assert!(
-            merged
-                .limitations
-                .iter()
-                .any(|l| l.contains("reflect this computer alone"))
-        );
+        insta::assert_json_snapshot!("fleet-activity-merge-limitations", merged.limitations);
     }
 
     #[test]
@@ -1145,12 +1140,7 @@ mod tests {
         };
         assert_eq!(docs.windows[0].reads.len(), 2);
         assert_eq!(docs.windows[0].unread, Some(vec!["c".to_owned()]));
-        assert!(
-            merged
-                .limitations
-                .iter()
-                .any(|l| l.contains("answered without docs lens counts"))
-        );
+        insta::assert_json_snapshot!("fleet-docs-older-peer-limitations", merged.limitations);
 
         let merged_ref = merge_fleet_query(
             Some(QueryResult {
@@ -1203,11 +1193,9 @@ mod tests {
             panic!("expected refusals");
         };
         assert_eq!(refs.groups[0].count, 3);
-        assert!(
-            merged_ref
-                .limitations
-                .iter()
-                .any(|l| l.contains("answered without refusal lens counts"))
+        insta::assert_json_snapshot!(
+            "fleet-refusals-older-peer-limitations",
+            merged_ref.limitations
         );
     }
 
@@ -1288,11 +1276,6 @@ mod tests {
         assert_eq!(win.models[0].delivery.todos, 1);
         assert_eq!(win.models[0].behavior.governed_actions, 5);
         assert_eq!(win.models[0].behavior.runtime_sessions, Some(2));
-        assert!(
-            merged
-                .limitations
-                .iter()
-                .any(|l| l.contains("answered without behavior measures"))
-        );
+        insta::assert_json_snapshot!("fleet-summary-older-peer-limitations", merged.limitations);
     }
 }

@@ -1,0 +1,29 @@
+---
+source: crates/instrukt-todos/src/activity/_record.rs
+expression: "serde_json::json!({\n    \"actions\": actions, \"outcomes\":\n    [ActionOutcome::Completed, ActionOutcome::Refused, ActionOutcome::Failed],\n    \"codes\":\n    [OutcomeCode::RoleScopeRefused, OutcomeCode::CompanyBoundaryRefused,\n    OutcomeCode::ObjectClaimRefused, OutcomeCode::CatalogDefect,\n    OutcomeCode::PhaseConflict, OutcomeCode::ClaimConflict,\n    OutcomeCode::NotFound, OutcomeCode::InvalidInput, OutcomeCode::Unknown,],\n})"
+---
+{
+  "actions": [
+    "docs.get",
+    "repo.commit",
+    "todo.artifacts.write",
+    "eval.query",
+    "is-safe"
+  ],
+  "outcomes": [
+    "completed",
+    "refused",
+    "failed"
+  ],
+  "codes": [
+    "role_scope_refused",
+    "company_boundary_refused",
+    "object_claim_refused",
+    "catalog_defect",
+    "phase_conflict",
+    "claim_conflict",
+    "not_found",
+    "invalid_input",
+    "unknown"
+  ]
+}

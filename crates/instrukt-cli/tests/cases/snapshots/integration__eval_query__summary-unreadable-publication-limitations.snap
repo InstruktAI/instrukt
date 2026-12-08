@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: corrupt_lims
+---
+[
+  "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted.",
+  "Which projects this home publishes cannot be read: [PUB_FILE] is not a valid publication record: did not find expected ',' or ']' at line 2 column 1, while parsing a flow sequence at line 1 column 6."
+]

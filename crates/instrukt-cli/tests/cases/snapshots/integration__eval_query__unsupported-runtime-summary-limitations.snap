@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: "summary[\"limitations\"]"
+---
+[
+  "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted.",
+  "Some evidence came from sessions whose model was not reported; those rows appear under `unknown`."
+]

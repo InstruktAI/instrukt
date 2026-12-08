@@ -1008,23 +1008,9 @@ mod tests {
             &rd,
             Wording::Public,
         );
-        let serialized = serde_json::to_string(&answered).unwrap();
-        assert!(
-            !serialized.contains("acme"),
-            "company slug leaked: {serialized}"
-        );
-        assert!(
-            !serialized.contains("t3:secret-session"),
-            "company session leaked: {serialized}"
-        );
-        assert!(
-            !serialized.contains("t3:proj-session"),
-            "project session id leaked: {serialized}"
-        );
-        assert!(
-            !serialized.contains("ref-secret-123"),
-            "individual entry result_ref leaked: {serialized}"
-        );
+        // Full wire snapshot proves company slugs, session ids, and individual
+        // result_refs never leave the computer while aggregate project counts do.
+        insta::assert_json_snapshot!("public-answer-activity-redaction", answered);
         let lens_counts = answered.lens_counts.as_ref().expect("activity lens counts");
         assert_eq!(lens_counts.activity.len(), 1);
         assert_eq!(lens_counts.activity[0].counts[0].total, 1);
