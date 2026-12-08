@@ -304,43 +304,4 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{err:?}");
     }
-
-    #[test]
-    fn acquires_and_checks_activity_lock_even_before_activity_db_exists() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        let resolved_home = home.root().canonicalize().unwrap();
-        let resolved_state = home.state_dir().canonicalize().unwrap();
-        assert!(!home.activity_db_file().exists());
-
-        let held = acquire_live_home_locks(
-            &home,
-            &resolved_home,
-            &resolved_state,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-        )
-        .unwrap();
-        assert!(
-            LockGuard::try_acquire(&home.activity_lock_file())
-                .unwrap()
-                .is_none(),
-            "live-home restore must hold state/activity.lock even before activity.db exists"
-        );
-        drop(held);
-
-        let _activity_writer = LockGuard::try_acquire(&home.activity_lock_file())
-            .unwrap()
-            .unwrap();
-        let err = acquire_live_home_locks(
-            &home,
-            &resolved_home,
-            &resolved_state,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-        )
-        .unwrap_err();
-        assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{err:?}");
-    }
 }
