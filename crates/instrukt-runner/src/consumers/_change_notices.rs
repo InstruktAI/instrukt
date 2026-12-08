@@ -5,8 +5,9 @@
 //!
 //! The reaction makes zero GitHub calls and starts no sessions: it verifies
 //! the webhook's repository against the project's configured GitHub repository,
-//! maps the 9 supported GitHub event types into in-memory subject sets, and
-//! returns `Ok` so `ConsumerRuntime` acknowledges the message once noted.
+//! maps each supported GitHub event type in [`map_github_view`] into in-memory
+//! subject sets, and returns `Ok` so `ConsumerRuntime` acknowledges the message
+//! once noted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -98,12 +99,12 @@ impl ChangeNoticeBox {
 
 fn failure(error: &dyn std::fmt::Display) -> ReactionError {
     ReactionError {
-        stage: "change-notices".into(),
+        stage: CHANGE_NOTICES_CONSUMER.into(),
         detail: error.to_string(),
     }
 }
 
-/// Builds the retained `change-notices` consumer running on the unchanged
+/// Builds the retained `change-notices` consumer hosted by
 /// [`super::ConsumerRuntime`].
 ///
 /// Selects every inbound source event for a project home on the cluster stream
@@ -161,10 +162,29 @@ fn resolve_project_repo(
     let Some(entry) = admitted.projects().iter().find(|p| &p.slug == project) else {
         return Ok(None);
     };
-    let Ok(api_url) = github::api_url(home) else {
-        return Ok(None);
+    let api_url = match github::api_url(home) {
+        Ok(url) => url,
+        Err(error) => {
+            tracing::warn!(
+                event = "change_notice_github_api_url_unreadable",
+                project = %project,
+                error = %error
+            );
+            return Ok(None);
+        }
     };
-    Ok(github::repository(&entry.config, &api_url, &entry.checkout).ok())
+    match github::code_host(&entry.config, &api_url, &entry.checkout) {
+        Ok(github::CodeHost::GitHub { repository }) => Ok(Some(repository)),
+        Ok(github::CodeHost::Elsewhere { .. }) => Ok(None),
+        Err(error) => {
+            tracing::warn!(
+                event = "change_notice_repository_unresolved",
+                project = %project,
+                error = %error
+            );
+            Ok(None)
+        }
+    }
 }
 
 fn note_for_repo(

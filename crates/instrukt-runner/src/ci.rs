@@ -346,31 +346,25 @@ fn load_validators(state: &RunnerState, project: &ProjectSlug) -> Result<Validat
     Ok(loaded.unwrap_or_default())
 }
 
-/// Lock-free read of a commit's previously cached CI state from
-/// `request_validators` (zero GitHub calls). Returns `Ok(None)` when any
-/// required status or check-run page has not been cached yet.
-pub fn cached_commit_checks(
-    state: &RunnerState,
-    project: &ProjectSlug,
-    api_url: &str,
-    repository: &str,
-    commit: &CommitSha,
+/// Shared status + check-run page walk for one commit (`base` =
+/// `{api_url}/repos/{repository}/commits/{commit}`), parameterized over how a
+/// single page URL is fetched (`Some(body)` when available, `None` when absent
+/// from the local cache). Owned here once so live reads (`CiClient::read`) and
+/// lock-free cached reads (`cached_commit_checks`) cannot diverge.
+fn walk_commit_checks(
+    base: &str,
     reviewer: Option<&instrukt_core::github::Bot>,
+    mut fetch_page: impl FnMut(&str) -> Result<Option<String>, CiError>,
 ) -> Result<Option<CommitChecks>, CiError> {
-    let validators = load_validators(state, project)?;
-    let base = format!(
-        "{}/repos/{repository}/commits/{commit}",
-        api_url.trim_end_matches('/')
-    );
     let (status, review_status) = match reviewer {
         Some(bot) => {
             let mut all: Vec<StatusEntry> = Vec::new();
             for page in 1.. {
                 let paged = format!("{base}/statuses?per_page={STATUS_PAGE}&page={page}");
-                let Some(entry) = validators.answers.get(&paged) else {
+                let Some(body) = fetch_page(&paged)? else {
                     return Ok(None);
                 };
-                let items: Vec<StatusEntry> = parse(&paged, &entry.body)?;
+                let items: Vec<StatusEntry> = parse(&paged, &body)?;
                 let full = items.len() == STATUS_PAGE;
                 all.extend(items);
                 if !full {
@@ -381,26 +375,29 @@ pub fn cached_commit_checks(
         }
         None => {
             let url = format!("{base}/status");
-            let Some(entry) = validators.answers.get(&url) else {
+            let Some(body) = fetch_page(&url)? else {
                 return Ok(None);
             };
-            (parse(&url, &entry.body)?, None)
+            (parse(&url, &body)?, None)
         }
     };
     let checks_url = format!("{base}/check-runs");
-    let Some(first_checks) = validators.answers.get(&checks_url) else {
+    let Some(first_body) = fetch_page(&checks_url)? else {
         return Ok(None);
     };
-    let mut checks: CheckRuns = parse(&checks_url, &first_checks.body)?;
+    let mut checks: CheckRuns = parse(&checks_url, &first_body)?;
     let mut page = 2;
     while checks.check_runs.len() < checks.total_count {
         let next_url = format!("{checks_url}?page={page}");
-        let Some(entry) = validators.answers.get(&next_url) else {
+        let Some(next_body) = fetch_page(&next_url)? else {
             return Ok(None);
         };
-        let next: CheckRuns = parse(&next_url, &entry.body)?;
+        let next: CheckRuns = parse(&next_url, &next_body)?;
         if next.check_runs.is_empty() {
-            return Ok(None);
+            return Err(CiError::Body {
+                url: next_url,
+                message: "check-run pagination ended before its reported total".to_owned(),
+            });
         }
         checks.total_count = checks.total_count.max(next.total_count);
         checks.check_runs.extend(next.check_runs);
@@ -417,6 +414,27 @@ pub fn cached_commit_checks(
         failed_checks,
         review_status,
     }))
+}
+
+/// Lock-free read of a commit's previously cached CI state from
+/// `request_validators` (zero GitHub calls). Returns `Ok(None)` when any
+/// required status or check-run page has not been cached yet.
+pub fn cached_commit_checks(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    api_url: &str,
+    repository: &str,
+    commit: &CommitSha,
+    reviewer: Option<&instrukt_core::github::Bot>,
+) -> Result<Option<CommitChecks>, CiError> {
+    let validators = load_validators(state, project)?;
+    let base = format!(
+        "{}/repos/{repository}/commits/{commit}",
+        api_url.trim_end_matches('/')
+    );
+    walk_commit_checks(&base, reviewer, |url| {
+        Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
+    })
 }
 
 /// Replaces `project`'s validators and poll deferral in one transaction.
@@ -523,29 +541,24 @@ impl<'a> CiClient<'a> {
         }
         let mut interval = None;
         validators.cause = None;
-        let mut bodies = Vec::with_capacity(commits.len());
+        let mut states = Vec::with_capacity(commits.len());
         let mut failure = None;
         for commit in commits {
             let base = format!(
                 "{}/repos/{}/commits/{commit}",
                 self.api_url, self.repository
             );
-            let status = match &self.reviewer {
-                Some(_) => {
-                    self.status_listing(&format!("{base}/statuses"), &mut validators, &mut interval)
+            match walk_commit_checks(&base, self.reviewer.as_ref(), |url| {
+                self.get(url, &mut validators, &mut interval).map(Some)
+            }) {
+                Ok(Some(checks)) => states.push(checks),
+                Ok(None) => {
+                    failure = Some(CiError::Body {
+                        url: base,
+                        message: "live CI read returned no page body".to_owned(),
+                    });
+                    break;
                 }
-                None => self.get(&format!("{base}/status"), &mut validators, &mut interval),
-            };
-            let read = status.and_then(|status| {
-                self.check_runs(
-                    &format!("{base}/check-runs"),
-                    &mut validators,
-                    &mut interval,
-                )
-                .map(|checks| (base, status, checks))
-            });
-            match read {
-                Ok(read) => bodies.push(read),
                 Err(err) => {
                     failure = Some(err);
                     break;
@@ -561,78 +574,7 @@ impl<'a> CiClient<'a> {
         if let Some(err) = failure {
             return Err(err);
         }
-        let mut states = Vec::with_capacity(bodies.len());
-        for (base, status_body, checks_body) in bodies {
-            let (status, review_status) = match &self.reviewer {
-                Some(reviewer) => {
-                    let listing: Vec<StatusEntry> =
-                        parse(&format!("{base}/statuses"), &status_body)?;
-                    reduce(&listing, reviewer)
-                }
-                None => (parse(&format!("{base}/status"), &status_body)?, None),
-            };
-            let checks = checks_body;
-            states.push(CommitChecks {
-                review_status,
-                state: classify(&status, &checks),
-                failed_checks: checks
-                    .check_runs
-                    .into_iter()
-                    .filter(CheckRun::failed)
-                    .collect(),
-            });
-        }
         Ok(CiRead::States(states))
-    }
-
-    /// Every status of a commit, newest first, read page by page under the
-    /// pass's validators until a short page ends it; the pages joined as one
-    /// JSON list.
-    fn status_listing(
-        &self,
-        url: &str,
-        validators: &mut Validators,
-        interval: &mut Option<i64>,
-    ) -> Result<String, CiError> {
-        let mut all: Vec<serde_json::Value> = Vec::new();
-        for page in 1.. {
-            let paged = format!("{url}?per_page={STATUS_PAGE}&page={page}");
-            let items: Vec<serde_json::Value> =
-                parse(&paged, &self.get(&paged, validators, interval)?)?;
-            let full = items.len() == STATUS_PAGE;
-            all.extend(items);
-            if !full {
-                break;
-            }
-        }
-        serde_json::to_string(&all).map_err(|err| CiError::Body {
-            url: url.to_owned(),
-            message: err.to_string(),
-        })
-    }
-
-    fn check_runs(
-        &self,
-        url: &str,
-        validators: &mut Validators,
-        interval: &mut Option<i64>,
-    ) -> Result<CheckRuns, CiError> {
-        let mut checks: CheckRuns = parse(url, &self.get(url, validators, interval)?)?;
-        let mut page = 2;
-        while checks.check_runs.len() < checks.total_count {
-            let next_url = format!("{url}?page={page}");
-            let next: CheckRuns = parse(&next_url, &self.get(&next_url, validators, interval)?)?;
-            if next.check_runs.is_empty() {
-                return Err(CiError::Body {
-                    url: next_url,
-                    message: "check-run pagination ended before its reported total".to_owned(),
-                });
-            }
-            checks.total_count = checks.total_count.max(next.total_count);
-            checks.check_runs.extend(next.check_runs);
-            page += 1;
-        }
-        Ok(checks)
     }
 
     fn get(

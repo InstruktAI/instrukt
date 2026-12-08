@@ -18,8 +18,10 @@ use crate::state::{
     record_read_heads,
 };
 
-const CANDIDATE_SUBJECT_KEY: &str = "integrate";
-const CANONICAL_SUBJECT_KEY: &str = "main";
+/// Empty `subject_key` for single-subject candidate and canonical rows in
+/// `read_heads` (`state-database`, `read_heads`).
+const CANDIDATE_SUBJECT_KEY: &str = "";
+const CANONICAL_SUBJECT_KEY: &str = "";
 
 pub(super) struct CandidateObservation<'a> {
     pub(super) observed: &'a sources::MainObservation,
@@ -35,8 +37,87 @@ pub(crate) struct RoundTrigger<'a> {
     pub(crate) owed: &'a mut ProjectOwedSources,
 }
 
+/// Single-owner CI read plan built once before `port.readiness` and consumed
+/// by both the pre-readiness gate and [`ci_read`].
+struct CiPlan {
+    read_heads: BTreeMap<(ReadSubjectKind, String), CommitSha>,
+    dependencies: Option<Vec<(String, CommitSha)>>,
+    wanted: BTreeSet<CommitSha>,
+}
+
+fn plan_ci_reads(
+    state: &RunnerState,
+    project: &instrukt_core::ids::ProjectSlug,
+    observed: &sources::MainObservation,
+    dependencies: Option<Vec<(String, CommitSha)>>,
+    trigger: &mut RoundTrigger<'_>,
+) -> CiPlan {
+    let read_heads = match load_read_heads(state, project) {
+        Ok(heads) => heads,
+        Err(error) => {
+            tracing::warn!(event = "read_heads_unreadable", project = %project, error = %error);
+            BTreeMap::new()
+        }
+    };
+    let candidate = observed.candidate.as_ref();
+    let head = observed.remote_main.as_ref();
+    let mut active_commits = BTreeSet::new();
+    let mut git_found_new = BTreeSet::new();
+    if let Some(sha) = candidate {
+        active_commits.insert(sha.clone());
+        if read_heads.get(&(ReadSubjectKind::Candidate, CANDIDATE_SUBJECT_KEY.to_owned()))
+            != Some(sha)
+        {
+            git_found_new.insert(sha.clone());
+        }
+    }
+    if let Some(sha) = head {
+        active_commits.insert(sha.clone());
+        if read_heads.get(&(ReadSubjectKind::Canonical, CANONICAL_SUBJECT_KEY.to_owned()))
+            != Some(sha)
+        {
+            git_found_new.insert(sha.clone());
+        }
+    }
+    if let Some(deps) = &dependencies {
+        for (branch, sha) in deps {
+            active_commits.insert(sha.clone());
+            if read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha) {
+                git_found_new.insert(sha.clone());
+            }
+        }
+        // Only drop stale owed commits when dependency discovery succeeded; a
+        // failed dependency read must leave owed dependency commits intact.
+        trigger
+            .owed
+            .ci_commits
+            .retain(|sha| active_commits.contains(sha));
+    }
+
+    let wanted: BTreeSet<CommitSha> = if trigger.sweep {
+        active_commits
+    } else {
+        trigger
+            .notices
+            .commits
+            .iter()
+            .chain(git_found_new.iter())
+            .chain(trigger.owed.ci_commits.iter())
+            .filter(|sha| active_commits.contains(*sha))
+            .cloned()
+            .collect()
+    };
+    CiPlan {
+        read_heads,
+        dependencies,
+        wanted,
+    }
+}
+
 /// The project's GitHub pass: canonical, candidate and dependency heads read
 /// in one conditional pass when triggered, and what they found appended.
+/// Returns `true` when the pass completed without deferrals or transient
+/// errors that left sweep reads unfinished.
 pub(super) fn github_pass(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
@@ -45,7 +126,7 @@ pub(super) fn github_pass(
     candidate_obs: CandidateObservation<'_>,
     trigger: &mut RoundTrigger<'_>,
     clock: &dyn Fn() -> Timestamp,
-) {
+) -> bool {
     let now = log.now();
     let observed = candidate_obs.observed;
     let gate_hold = candidate_obs.gate_hold;
@@ -56,35 +137,38 @@ pub(super) fn github_pass(
     let api_url = match github::api_url(cx.home) {
         Ok(url) => url,
         Err(err) => {
+            trigger.owed.retain_notices(trigger.notices, trigger.sweep);
             tracing::warn!(event = "github_api_url_unreadable", error = %err);
-            return;
+            return false;
         }
     };
-    let repository = match github::repository(&considered.config, &api_url, &project.root) {
-        Ok(repository) => repository,
+    let repository = match github::code_host(&considered.config, &api_url, &project.root) {
+        Ok(github::CodeHost::GitHub { repository }) => repository,
+        Ok(github::CodeHost::Elsewhere { .. }) => {
+            return true;
+        }
         Err(err) => {
+            trigger.owed.retain_notices(trigger.notices, trigger.sweep);
             tracing::debug!(event = "ci_repository_unresolved", project = %project.slug, error = %err);
-            return;
+            return false;
         }
     };
     match ci::credential_deferral(state, &project.slug, now) {
         Ok(Some(until)) => {
+            trigger.owed.retain_notices(trigger.notices, trigger.sweep);
             tracing::debug!(event="ci_app_deferred",project=%project.slug,until=%until);
-            return;
+            return false;
         }
         Ok(None) => {}
         Err(error) => {
+            trigger.owed.retain_notices(trigger.notices, trigger.sweep);
             tracing::warn!(event="ci_observation_state_failed",error=%error);
-            return;
+            return false;
         }
     }
-    // Project-level readiness/credential gate (`event-activation`, `github-apps`):
-    // before asking `port.readiness` (which issues installation credentials),
-    // check locally whether this project owes ANY GitHub read or write in CI
-    // observation, review observation, proposals, or verdict publication.
-    // When nothing is owed on an idle round between sweeps, skip `port.readiness`
-    // and `credentials.credential` completely while still running every-round
-    // local acting from cached pages, cached CI, and local `review_publications`.
+    // Canonical/candidate CI still progresses when dependency discovery fails;
+    // keep `None` distinct from an empty list so a read failure never prunes
+    // dependency `read_heads` or drops owed dependency commits.
     let dependencies = match considered
         .config
         .dependency_branch_prefixes()
@@ -92,31 +176,42 @@ pub(super) fn github_pass(
         .and_then(|prefixes| {
             sources::dependency_heads(&project.root, &prefixes).map_err(|error| error.to_string())
         }) {
-        Ok(heads) => heads,
+        Ok(heads) => Some(heads),
         Err(error) => {
             tracing::warn!(event="dependency_heads_unreadable", project=%project.slug, error=%error);
-            Vec::new()
+            None
         }
     };
-    let ci_owed = has_owed_ci_work(state, &project.slug, observed, &dependencies, trigger);
-    let review_owed = considered.review
-        && crate::review::has_owed_github_work(
+
+    // Single-owner local planners built once before `port.readiness` and
+    // consumed directly by `ci_read` and `review::pass`.
+    let ci_plan = plan_ci_reads(state, &project.slug, observed, dependencies, trigger);
+    let prepared_review = if considered.review {
+        Some(crate::review::prepare(
             cx,
             state,
             considered,
             observed.candidate.as_ref(),
             &repository,
             trigger,
-        );
+        ))
+    } else {
+        None
+    };
+    let ci_owed = !ci_plan.wanted.is_empty();
+    let review_owed = prepared_review
+        .as_ref()
+        .is_some_and(|prepared| prepared.github_owed);
     if considered.review && !ci_owed && !review_owed {
-        ci_read(
+        let unmet = trigger.owed.review_readiness_unmet;
+        let ci_ok = ci_read(
             cx,
             state,
             log,
             considered,
             observed,
-            &dependencies,
-            true,
+            ci_plan,
+            !unmet,
             gate_hold,
             trigger,
             &api_url,
@@ -124,19 +219,26 @@ pub(super) fn github_pass(
             clock,
             now,
         );
-        crate::review::pass(
-            cx,
-            state,
-            log,
-            considered,
-            observed.candidate.as_ref(),
-            "",
-            &api_url,
-            &repository,
-            trigger,
-            clock,
-        );
-        return;
+        let review_ok = if unmet {
+            true
+        } else if let Some(prepared) = prepared_review {
+            crate::review::pass(
+                cx,
+                state,
+                log,
+                considered,
+                observed.candidate.as_ref(),
+                "",
+                &api_url,
+                &repository,
+                prepared,
+                trigger,
+                clock,
+            )
+        } else {
+            true
+        };
+        return ci_ok && review_ok;
     }
 
     // An opted-in project's admission is asked once, before CI is read: a
@@ -152,13 +254,13 @@ pub(super) fn github_pass(
         }
         (false, _) => None,
     };
-    ci_read(
+    let ci_ok = ci_read(
         cx,
         state,
         log,
         considered,
         observed,
-        &dependencies,
+        ci_plan,
         readiness.as_ref().is_some_and(gates_ci),
         gate_hold,
         trigger,
@@ -179,33 +281,55 @@ pub(super) fn github_pass(
         &project.slug,
         readiness.as_ref(),
     );
-    match readiness {
+    let review_ok = match readiness {
         Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
-            crate::review::pass(
-                cx,
-                state,
-                log,
-                considered,
-                observed.candidate.as_ref(),
-                observation.token(),
-                &api_url,
-                &repository,
-                trigger,
-                clock,
-            )
+            trigger.owed.review_readiness_unmet = false;
+            if let Some(prepared) = prepared_review {
+                crate::review::pass(
+                    cx,
+                    state,
+                    log,
+                    considered,
+                    observed.candidate.as_ref(),
+                    observation.token(),
+                    &api_url,
+                    &repository,
+                    prepared,
+                    trigger,
+                    clock,
+                )
+            } else {
+                true
+            }
         }
         Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {
+            trigger.owed.review_readiness_unmet = true;
             tracing::warn!(event = "review_readiness_unmet", project = %project.slug, finding = %finding);
+            true
         }
         Some(instrukt_core::interfaces::ReviewReadiness::CannotAsk(cause)) => {
             // Recorded after the CI read, which would otherwise clear it.
             if let Err(error) = ci::record_source_cause(state, &project.slug, &cause, clock()) {
                 tracing::warn!(event = "ci_observation_state_failed", error = %error);
             }
+            trigger
+                .owed
+                .retain_review_notices(trigger.notices, trigger.sweep);
             tracing::warn!(event = "review_readiness_unavailable", project = %project.slug, cause = %cause);
+            false
         }
-        None => {}
-    }
+        None => {
+            if considered.review {
+                trigger
+                    .owed
+                    .retain_review_notices(trigger.notices, trigger.sweep);
+                false
+            } else {
+                true
+            }
+        }
+    };
+    ci_ok && review_ok
 }
 
 /// Whether the CI read sets the review status apart and holds the candidate
@@ -219,59 +343,9 @@ fn gates_ci(readiness: &instrukt_core::interfaces::ReviewReadiness) -> bool {
     )
 }
 
-/// Pure local check (zero GitHub calls): whether any live CI commit
-/// (candidate, canonical head, or selected dependency head) owes a GitHub CI
-/// read on this round.
-fn has_owed_ci_work(
-    state: &RunnerState,
-    project: &instrukt_core::ids::ProjectSlug,
-    observed: &sources::MainObservation,
-    dependencies: &[(String, CommitSha)],
-    trigger: &RoundTrigger<'_>,
-) -> bool {
-    let candidate = observed.candidate.as_ref();
-    let head = observed.remote_main.as_ref();
-    if candidate.is_none() && head.is_none() && dependencies.is_empty() {
-        return false;
-    }
-    if trigger.sweep {
-        return true;
-    }
-    let read_heads = load_read_heads(state, project).unwrap_or_default();
-    let mut active_commits = BTreeSet::new();
-    if let Some(sha) = candidate {
-        active_commits.insert(sha);
-        if read_heads.get(&(ReadSubjectKind::Candidate, CANDIDATE_SUBJECT_KEY.to_owned()))
-            != Some(sha)
-        {
-            return true;
-        }
-    }
-    if let Some(sha) = head {
-        active_commits.insert(sha);
-        if read_heads.get(&(ReadSubjectKind::Canonical, CANONICAL_SUBJECT_KEY.to_owned()))
-            != Some(sha)
-        {
-            return true;
-        }
-    }
-    for (branch, sha) in dependencies {
-        active_commits.insert(sha);
-        if read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha) {
-            return true;
-        }
-    }
-    trigger
-        .notices
-        .commits
-        .iter()
-        .chain(trigger.owed.ci_commits.iter())
-        .any(|sha| active_commits.contains(sha))
-}
-
 /// The CI read of the GitHub pass: canonical, candidate and selected
-/// dependency heads, gated between sweeps by change notices, Git-found new
-/// heads (via durable `read_heads`), and transient in-process owed commits.
+/// dependency heads, consuming the pre-built [`CiPlan`]. Returns `true` when
+/// all planned reads completed without deferral or error.
 #[allow(
     clippy::too_many_arguments,
     reason = "one pass over the project's resolved GitHub source"
@@ -282,7 +356,7 @@ fn ci_read(
     log: &DbEventLog,
     considered: &Considered,
     observed: &sources::MainObservation,
-    dependencies: &[(String, CommitSha)],
+    plan: CiPlan,
     review_gate: bool,
     gate_hold: Option<crate::events::GateHoldCause>,
     trigger: &mut RoundTrigger<'_>,
@@ -290,7 +364,7 @@ fn ci_read(
     repository: &str,
     clock: &dyn Fn() -> Timestamp,
     now: Timestamp,
-) {
+) -> bool {
     let project = &considered.project;
     let append = |event: &Event| match log.log(event) {
         Ok(_) => true,
@@ -301,15 +375,15 @@ fn ci_read(
     };
     let candidate = observed.candidate.clone();
     let head = observed.remote_main.clone();
-    let read_heads = match load_read_heads(state, &project.slug) {
-        Ok(heads) => heads,
-        Err(error) => {
-            tracing::warn!(event = "read_heads_unreadable", project = %project.slug, error = %error);
-            BTreeMap::new()
-        }
-    };
+    let CiPlan {
+        read_heads,
+        dependencies,
+        mut wanted,
+    } = plan;
     // Prune durable `read_heads` only when loaded rows contain a subject key
     // absent from live Git observation (zero writer-lock writes on idle rounds).
+    // When dependency discovery failed (`dependencies.is_none()`), skip
+    // `Dependency` pruning so failed discovery never erases known heads.
     let live_candidate: BTreeSet<String> = candidate
         .as_ref()
         .map(|_| CANDIDATE_SUBJECT_KEY.to_owned())
@@ -320,14 +394,9 @@ fn ci_read(
         .map(|_| CANONICAL_SUBJECT_KEY.to_owned())
         .into_iter()
         .collect();
-    let live_deps: BTreeSet<String> = dependencies
-        .iter()
-        .map(|(branch, _)| branch.clone())
-        .collect();
     for (kind, live) in [
         (ReadSubjectKind::Candidate, &live_candidate),
         (ReadSubjectKind::Canonical, &live_canonical),
-        (ReadSubjectKind::Dependency, &live_deps),
     ] {
         if read_heads_need_prune(&read_heads, kind, live)
             && let Err(error) = prune_read_heads(state, &project.slug, kind, live)
@@ -335,53 +404,23 @@ fn ci_read(
             tracing::warn!(event = "read_heads_prune_failed", project = %project.slug, kind = kind.as_str(), error = %error);
         }
     }
-    if candidate.is_none() && head.is_none() && dependencies.is_empty() {
+    if let Some(deps) = &dependencies {
+        let live_deps: BTreeSet<String> = deps.iter().map(|(branch, _)| branch.clone()).collect();
+        if read_heads_need_prune(&read_heads, ReadSubjectKind::Dependency, &live_deps)
+            && let Err(error) = prune_read_heads(
+                state,
+                &project.slug,
+                ReadSubjectKind::Dependency,
+                &live_deps,
+            )
+        {
+            tracing::warn!(event = "read_heads_prune_failed", project = %project.slug, kind = ReadSubjectKind::Dependency.as_str(), error = %error);
+        }
+    }
+    if candidate.is_none() && head.is_none() && dependencies.as_ref().is_some_and(Vec::is_empty) {
         trigger.owed.ci_commits.clear();
-        return;
+        return true;
     }
-
-    let mut active_commits = BTreeSet::new();
-    let mut git_found_new = BTreeSet::new();
-    if let Some(sha) = &candidate {
-        active_commits.insert(sha.clone());
-        if read_heads.get(&(ReadSubjectKind::Candidate, CANDIDATE_SUBJECT_KEY.to_owned()))
-            != Some(sha)
-        {
-            git_found_new.insert(sha.clone());
-        }
-    }
-    if let Some(sha) = &head {
-        active_commits.insert(sha.clone());
-        if read_heads.get(&(ReadSubjectKind::Canonical, CANONICAL_SUBJECT_KEY.to_owned()))
-            != Some(sha)
-        {
-            git_found_new.insert(sha.clone());
-        }
-    }
-    for (branch, sha) in dependencies {
-        active_commits.insert(sha.clone());
-        if read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha) {
-            git_found_new.insert(sha.clone());
-        }
-    }
-    trigger
-        .owed
-        .ci_commits
-        .retain(|sha| active_commits.contains(sha));
-
-    let mut wanted: BTreeSet<CommitSha> = if trigger.sweep {
-        active_commits.clone()
-    } else {
-        trigger
-            .notices
-            .commits
-            .iter()
-            .chain(git_found_new.iter())
-            .chain(trigger.owed.ci_commits.iter())
-            .filter(|sha| active_commits.contains(*sha))
-            .cloned()
-            .collect()
-    };
 
     // On a project admitted for automatic review, the reviewer bot's review
     // status is no CI result: classification must tell it apart, or the
@@ -390,14 +429,22 @@ fn ci_read(
     // enables local candidate-gate re-evaluation against cached CI state.
     let (review, reviewer_bot) = if review_gate {
         let Some(port) = &cx.wiring.review else {
+            trigger.owed.ci_commits.extend(wanted);
+            if trigger.sweep {
+                trigger.owed.sweep = true;
+            }
             tracing::warn!(event = "review_unavailable", project = %project.slug, cause = "work's automatic review capability unavailable");
-            return;
+            return false;
         };
         match port.identities() {
             Ok(identities) => (Some(port), Some(identities.reviewer)),
             Err(error) => {
+                trigger.owed.ci_commits.extend(wanted);
+                if trigger.sweep {
+                    trigger.owed.sweep = true;
+                }
                 tracing::warn!(event = "review_identities_unreadable", project = %project.slug, error = %error);
-                return;
+                return false;
             }
         }
     } else {
@@ -440,8 +487,11 @@ fn ci_read(
                         status: cached_cand.review_status.clone(),
                     }),
                     Err(error) => {
+                        if trigger.sweep {
+                            trigger.owed.sweep = true;
+                        }
                         tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
-                        return;
+                        return false;
                     }
                 },
                 None => gate_hold.map(|hold| ci::ReviewGate {
@@ -464,7 +514,7 @@ fn ci_read(
                 }
             }
         }
-        return;
+        return true;
     }
 
     // When the candidate is read between sweeps for `no_ci` classification and
@@ -493,7 +543,10 @@ fn ci_read(
     let Some(credentials) = &cx.wiring.github_credentials else {
         tracing::warn!(event="ci_app_unavailable",project=%project.slug,cause="work credential capability unavailable");
         trigger.owed.ci_commits.extend(wanted);
-        return;
+        if trigger.sweep {
+            trigger.owed.sweep = true;
+        }
+        return false;
     };
     // Issuance dates GitHub's answers from the moment it begins, so it reads
     // the clock then, not when this wake began: discovery above may have
@@ -507,7 +560,10 @@ fn ci_read(
             }
             tracing::warn!(event="ci_app_unavailable",project=%project.slug,error=%error);
             trigger.owed.ci_commits.extend(wanted);
-            return;
+            if trigger.sweep {
+                trigger.owed.sweep = true;
+            }
+            return false;
         }
     };
     let mut client = CiClient::new(
@@ -546,11 +602,14 @@ fn ci_read(
             {
                 to_record.push((ReadSubjectKind::Canonical, CANONICAL_SUBJECT_KEY, sha));
             }
-            for (branch, sha) in dependencies {
-                if results.contains_key(sha)
-                    && read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha)
-                {
-                    to_record.push((ReadSubjectKind::Dependency, branch.as_str(), sha));
+            if let Some(deps) = &dependencies {
+                for (branch, sha) in deps {
+                    if results.contains_key(sha)
+                        && read_heads.get(&(ReadSubjectKind::Dependency, branch.clone()))
+                            != Some(sha)
+                    {
+                        to_record.push((ReadSubjectKind::Dependency, branch.as_str(), sha));
+                    }
                 }
             }
             if let Err(error) = record_read_heads(state, &project.slug, &to_record, now) {
@@ -591,8 +650,11 @@ fn ci_read(
                             status: read.review_status.clone(),
                         }),
                         Err(error) => {
+                            if trigger.sweep {
+                                trigger.owed.sweep = true;
+                            }
                             tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -618,24 +680,31 @@ fn ci_read(
                     append(&event);
                 }
             }
-            for (branch, dep_sha) in dependencies {
-                if let Some(observed) = results.get(dep_sha) {
-                    for check in &observed.failed_checks {
-                        append(&Event::DependencyFailing {
-                            project: project.slug.clone(),
-                            branch: branch.clone(),
-                            head: dep_sha.clone(),
-                            check_run_id: check.id,
-                            check_name: check.name.clone(),
-                            conclusion: check.conclusion.clone(),
-                        });
+            if let Some(deps) = &dependencies {
+                for (branch, dep_sha) in deps {
+                    if let Some(observed) = results.get(dep_sha) {
+                        for check in &observed.failed_checks {
+                            append(&Event::DependencyFailing {
+                                project: project.slug.clone(),
+                                branch: branch.clone(),
+                                head: dep_sha.clone(),
+                                check_run_id: check.id,
+                                check_name: check.name.clone(),
+                                conclusion: check.conclusion.clone(),
+                            });
+                        }
                     }
                 }
             }
+            true
         }
         Ok(CiRead::Deferred(until)) => {
             trigger.owed.ci_commits.extend(wanted);
+            if trigger.sweep {
+                trigger.owed.sweep = true;
+            }
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
+            false
         }
         Err(err) => {
             match err {
@@ -658,7 +727,11 @@ fn ci_read(
                 _ => {}
             }
             trigger.owed.ci_commits.extend(wanted);
+            if trigger.sweep {
+                trigger.owed.sweep = true;
+            }
             tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err);
+            false
         }
     }
 }

@@ -8,6 +8,7 @@ mod _asks;
 mod _eligibility;
 mod _held;
 mod _observation;
+mod _prepare;
 mod _presence;
 mod _proposals;
 mod _requests;
@@ -24,6 +25,7 @@ use crate::interfaces::{AutomaticReview, ProjectRef};
 use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
+pub(crate) use _prepare::{PreparedReview, classify_eligible_heads, prepare, publish_trigger_from};
 pub use _presence::RuntimePresence;
 pub use _proposals::ProposalReports;
 pub use _requests::{Disposition, Request, Standing, observed_red, requests};
@@ -74,63 +76,10 @@ pub(crate) struct ReviewPass<'a> {
 /// The remote the project's checkout is fetched from.
 const REMOTE: &str = "origin";
 
-/// Pure local check (zero GitHub calls, zero credentials): whether this
-/// opted-in project owes any GitHub read or write in its review pass (open PR
-/// listing, co-review observation, company proposal opening, verdict
-/// publication, candidate status action, or cold-computer recognition).
-pub(crate) fn has_owed_github_work(
-    cx: &crate::runner::RunnerContext<'_>,
-    state: &RunnerState,
-    considered: &crate::runner::Considered,
-    candidate: Option<&CommitSha>,
-    repository: &str,
-    trigger: &crate::runner::RoundTrigger<'_>,
-) -> bool {
-    if trigger.sweep
-        || !trigger.notices.pull_requests.is_empty()
-        || !trigger.notices.review_pulls.is_empty()
-        || !trigger.notices.issues.is_empty()
-        || trigger.owed.review_listing
-        || !trigger.owed.coreview_pulls.is_empty()
-        || trigger.owed.proposals
-    {
-        return true;
-    }
-    let project = &considered.project;
-    let Some(port) = &cx.wiring.review else {
-        return false;
-    };
-    if let Some(company) = cx.wiring.company.as_deref()
-        && instrukt_core::publication::is_company_repository(&project.root).unwrap_or(false)
-        && _proposals::has_new_admitted_proposals(cx.home, state, project, company)
-    {
-        return true;
-    }
-    let pulls = match _observation::load_cached_open_pulls(state, &project.slug) {
-        Ok(pulls) => pulls,
-        Err(_) => return true,
-    };
-    let Ok(identities) = port.identities() else {
-        return true;
-    };
-    let Ok(todo_pulls) = port.todo_pulls(&project.slug) else {
-        return true;
-    };
-    let mut eligible = Vec::new();
-    for pull in &pulls {
-        if let Ok(item) = _eligibility::eligibility(pull, repository, &identities, &todo_pulls) {
-            eligible.push((item.number, item.head));
-        }
-    }
-    let publish_trigger = publish_trigger_from(trigger);
-    port.has_owed_publications(project, &eligible, candidate, &publish_trigger)
-        .unwrap_or(true)
-}
-
 /// Automatic review's part of the GitHub pass, on a project this pass
-/// admitted: its pull requests are observed with the observation
-/// credential readiness issued, and publication issues its own credential
-/// on `clock`.
+/// admitted: consumes [`PreparedReview`] without repeating Git fetches or
+/// local reads. Returns `true` when the pass completed without a transient
+/// failure that leaves sweep/notice reads unfinished.
 #[allow(
     clippy::too_many_arguments,
     reason = "one pass over the project's resolved GitHub source"
@@ -144,12 +93,16 @@ pub(crate) fn pass(
     token: &str,
     api_url: &str,
     repository: &str,
+    prepared: PreparedReview,
     trigger: &mut crate::runner::RoundTrigger<'_>,
     clock: &dyn Fn() -> Timestamp,
-) {
+) -> bool {
     let project = &considered.project;
     let Some(port) = &cx.wiring.review else {
-        return;
+        trigger
+            .owed
+            .retain_review_notices(trigger.notices, trigger.sweep);
+        return false;
     };
     let pass = ReviewPass {
         home: cx.home,
@@ -172,8 +125,15 @@ pub(crate) fn pass(
         meter: cx.meter,
         credentials: cx.wiring.github_credentials.as_deref(),
     };
-    if let Err(error) = observe(&pass, trigger) {
-        tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
+    match observe(&pass, prepared, trigger) {
+        Ok(completed) => completed,
+        Err(error) => {
+            trigger
+                .owed
+                .retain_review_notices(trigger.notices, trigger.sweep);
+            tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
+            false
+        }
     }
 }
 
@@ -182,25 +142,19 @@ pub(crate) fn pass(
 /// requests, One review per commit).
 pub(crate) fn observe(
     pass: &ReviewPass<'_>,
+    prepared: PreparedReview,
     trigger: &mut crate::runner::RoundTrigger<'_>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let project = &pass.project.slug;
-    // A company home's knowledge proposals are opened before the listing,
-    // so a pull request opened in this pass is listed and reviewed in it;
-    // their pruning fetch stands in for the pass's own.
-    let proposals = pass.company.filter(|_| {
-        instrukt_core::publication::is_company_repository(&pass.project.root).unwrap_or_else(
-            |error| {
-                tracing::warn!(event = "proposal_home_unknown", project = %project, error = %error);
-                false
-            },
-        )
-    });
+    let proposals = pass.company.filter(|_| prepared.is_company_repo);
     let mut fetched = false;
     let mut proposal_obs = None;
     let mut opened_any = false;
-    if let Some(company) = proposals {
-        let (obs, opened) = _proposals::open(pass, trigger, company)?;
+    if proposals.is_some()
+        && let Some(plan_result) = prepared.proposal_plan
+    {
+        let plan = plan_result?;
+        let (obs, opened) = _proposals::open(pass, plan, trigger)?;
         proposal_obs = Some(obs);
         opened_any = opened;
         fetched = true;
@@ -256,24 +210,21 @@ pub(crate) fn observe(
                 return Err(error.to_string());
             }
         }
+    } else if let Some(cached) = prepared.cached_pulls {
+        cached
     } else {
         _observation::load_cached_open_pulls(pass.state, project)
             .map_err(|error| error.to_string())?
     };
-    let identities = pass.port.identities()?;
-    let todo_pulls = pass.port.todo_pulls(project)?;
-    let mut heads: BTreeMap<CommitSha, Vec<_eligibility::Eligible>> = BTreeMap::new();
-    for pull in &pulls {
-        match _eligibility::eligibility(pull, pass.repository, &identities, &todo_pulls) {
-            Ok(eligible) => heads
-                .entry(eligible.head.clone())
-                .or_default()
-                .push(eligible),
-            Err(reason) => {
-                tracing::debug!(event = "review_pull_ineligible", project = %project, pull = pull["number"].as_u64(), reason = ?reason);
-            }
-        }
-    }
+    let identities = match prepared.identities {
+        Some(identities) => identities,
+        None => pass.port.identities()?,
+    };
+    let todo_pulls = match prepared.todo_pulls {
+        Some(todo_pulls) => todo_pulls,
+        None => pass.port.todo_pulls(project)?,
+    };
+    let heads = classify_eligible_heads(project, &pulls, pass.repository, &identities, &todo_pulls);
     let eligible: Vec<(u64, CommitSha)> = heads
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
@@ -364,7 +315,10 @@ pub(crate) fn observe(
     if let Some(owed) = owed_candidates(pass.candidate, finding.as_ref()) {
         _requests::end_unowed_candidates(pass.state, project, &owed).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    let completed = !trigger.owed.review_listing
+        && trigger.owed.coreview_pulls.is_empty()
+        && !trigger.owed.proposals;
+    Ok(completed)
 }
 
 /// Observes pull-request co-review input on open eligible pull requests and
@@ -603,18 +557,6 @@ fn owed_candidates(
         }
         (_, Some(CandidateFinding::Held(held))) if held.asks.is_empty() => None,
         _ => Some(BTreeSet::new()),
-    }
-}
-
-pub(crate) fn publish_trigger_from(
-    trigger: &crate::runner::RoundTrigger<'_>,
-) -> crate::interfaces::PublishTrigger {
-    let mut notice_pulls = trigger.notices.pull_requests.clone();
-    notice_pulls.extend(trigger.notices.review_pulls.iter().copied());
-    crate::interfaces::PublishTrigger {
-        sweep: trigger.sweep,
-        notice_commits: trigger.notices.commits.clone(),
-        notice_pulls,
     }
 }
 
