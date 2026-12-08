@@ -171,9 +171,12 @@ todo reflection reads only the todos in this computer's record.
 A subject the runner's own Git observation finds new — an integrate
 candidate, a new head of remote canonical main or of a selected
 dependency-update branch, a company home's knowledge-proposal head not yet
-opened — is read once when it is found; its later changes arrive as events.
-A read a round could not finish stays owed to the next round, after any wait
-the outside gate set.
+opened — is read once when it is found, in a long-lived service and across
+bounded ticks alike, because the runner records the head it last read for
+each such subject (`project/instrukt/spec/domain/runner`, Change notices and
+the sweep). Its later changes arrive as events. A read a round could not
+finish stays owed to the next round, after any wait the outside gate set:
+its notice is delivered again, or its head is still unrecorded.
 
 A sweep is the safety net for a missed delivery
 (`sdlc/policy/outside-call-cost`). It runs when the runner service starts and
