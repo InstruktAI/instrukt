@@ -56,6 +56,32 @@ pub fn redact_url(url: &str) -> String {
     }
 }
 
+/// Scrubs URL credentials/queries/fragments and common GitHub bearer tokens
+/// from diagnostic text without imposing any length truncation.
+pub fn redact_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (idx, word) in text.split_whitespace().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let trimmed = word
+            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''));
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            let safe = redact_url(trimmed);
+            out.push_str(&word.replace(trimmed, &safe));
+        } else if trimmed.starts_with("ghp_")
+            || trimmed.starts_with("gho_")
+            || trimmed.starts_with("ghs_")
+            || trimmed.starts_with("github_pat_")
+        {
+            out.push_str("<redacted>");
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
 /// Failure while streaming a bounded HTTP response body.
 #[derive(Debug, thiserror::Error)]
 pub enum BodyReadError {

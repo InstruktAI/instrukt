@@ -138,74 +138,110 @@ pub enum WorktreeMoveError {
     Git(#[from] GitError),
 }
 
+/// Why the move-aside → recheck → remove → restore protocol kept a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveAsideKeep<K> {
+    StagingOccupied(PathBuf),
+    WorktreeListFailed(String),
+    StagingMissing,
+    Recheck(K),
+    RemoveFailed(String),
+}
+
+impl<K: std::fmt::Display> std::fmt::Display for MoveAsideKeep<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StagingOccupied(staging) => {
+                write!(
+                    f,
+                    "something is at {}, where it is moved to",
+                    staging.display()
+                )
+            }
+            Self::WorktreeListFailed(error) => {
+                write!(f, "git's worktree list could not be read: {error}")
+            }
+            Self::StagingMissing => f.write_str("git no longer lists it where it was moved to"),
+            Self::Recheck(cause) => write!(f, "{cause}"),
+            Self::RemoveFailed(error) => f.write_str(error),
+        }
+    }
+}
+
 /// Outcome of the move-aside → recheck → remove → restore protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MoveRemoveOutcome {
+pub enum MoveRemoveOutcome<K> {
     Removed,
-    Kept(String),
+    Kept {
+        cause: MoveAsideKeep<K>,
+        restore_note: Option<String>,
+    },
 }
 
 /// Moves `original` aside to `staging` (unless `already_staged`), re-locates
 /// it in Git's worktree list, invokes `recheck` on the staged worktree, and
 /// runs `git worktree remove`. Any failure after move-aside restores the
-/// worktree to `original` when free and reports the combined cause in
-/// [`MoveRemoveOutcome::Kept`].
-pub fn move_aside_and_remove(
+/// worktree to `original` when free and reports the typed cause plus any
+/// restore note in [`MoveRemoveOutcome::Kept`].
+pub fn move_aside_and_remove<K>(
     root: &Path,
     original: &Path,
     staging: &Path,
     already_staged: bool,
-    mut recheck: impl FnMut(&Worktree) -> Result<(), String>,
-) -> Result<MoveRemoveOutcome, WorktreeMoveError> {
+    mut recheck: impl FnMut(&Worktree) -> Result<(), K>,
+) -> Result<MoveRemoveOutcome<K>, WorktreeMoveError> {
     if !already_staged {
         if path_exists(staging).map_err(|source| WorktreeMoveError::Io {
             path: staging.to_path_buf(),
             source,
         })? {
-            return Ok(MoveRemoveOutcome::Kept(format!(
-                "something is at {}, where it is moved to",
-                staging.display()
-            )));
+            return Ok(MoveRemoveOutcome::Kept {
+                cause: MoveAsideKeep::StagingOccupied(staging.to_path_buf()),
+                restore_note: None,
+            });
         }
         run(root, worktree_command("move", original, Some(staging)))?;
     }
 
     let expected_staging = canonical_path(staging);
-    let removal = (|| -> Result<(), String> {
+    let removal = (|| -> Result<(), MoveAsideKeep<K>> {
         let staged = worktrees(root)
-            .map_err(|error| format!("git's worktree list could not be read: {error}"))?
+            .map_err(|error| MoveAsideKeep::WorktreeListFailed(error.to_string()))?
             .into_iter()
             .skip(1)
             .filter(|listed| !listed.prunable)
             .find(|listed| canonical_path(&listed.path) == expected_staging)
-            .ok_or_else(|| "git no longer lists it where it was moved to".to_owned())?;
-        recheck(&staged)?;
+            .ok_or(MoveAsideKeep::StagingMissing)?;
+        recheck(&staged).map_err(MoveAsideKeep::Recheck)?;
         run(root, worktree_command("remove", &staged.path, None))
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| MoveAsideKeep::RemoveFailed(error.to_string()))
     })();
 
     match removal {
         Ok(()) => Ok(MoveRemoveOutcome::Removed),
         Err(cause) => {
-            let back = match path_exists(original) {
-                Ok(true) => format!(
+            let restore_note = match path_exists(original) {
+                Ok(true) => Some(format!(
                     "; it stays at {} since something is at its path",
                     staging.display()
-                ),
+                )),
                 Ok(false) => match run(root, worktree_command("move", staging, Some(original))) {
-                    Ok(_) => String::new(),
-                    Err(error) => format!(
+                    Ok(_) => None,
+                    Err(error) => Some(format!(
                         "; moving it back from {} failed, so it stays there: {error}",
                         staging.display()
-                    ),
+                    )),
                 },
-                Err(error) => format!(
+                Err(error) => Some(format!(
                     "; whether its path is free could not be read ({error}), so it stays at {}",
                     staging.display()
-                ),
+                )),
             };
-            Ok(MoveRemoveOutcome::Kept(format!("{cause}{back}")))
+            Ok(MoveRemoveOutcome::Kept {
+                cause,
+                restore_note,
+            })
         }
     }
 }

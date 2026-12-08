@@ -1,5 +1,5 @@
 ---
-source_sha256: e2891653c25f2378a84022c34bd8cc91cda31f7e8c0498b71b104291b3714c36
+source_sha256: 86a98b29674fb013dcfbe9b68b83994f8b17748e3fff78f0e8c7d4fa642bb549
 model: gemini-4-neon
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
@@ -10,6 +10,7 @@ model: gemini-4-neon
 - NEVER pass secrets (token/key/password) through conversation; human uses runtime private secret entry -> file; store with `instrukt secrets set --company <key> <NAME> --from-file <file>` (`sdlc/policy/security-awareness`).
 - NEVER name service/provider company has not named.
 - MUST state only caveat once in step 1; no other claim about computer, isolation or company count.
+- MUST after every configuration or secret write run `instrukt config validate` for written global | company layer and ask again what is still needed.
 - preconditions = platform onboarding stands: `instrukt status --json` reports `machine.configured: true`, no `machine.findings`, selected `runtime`, `modules.features.standing_agents.available: true`; `instrukt agents list` reports configured profiles; work on target home computer; operator or their named company knower answers intake and is available for their steps.
 
 ## Steps
@@ -36,6 +37,7 @@ model: gemini-4-neon
 - MUST when matching kind exists prepare app from setup, lead workspace administrator one action at a time through creating/installing it with what prepared and visible completion; each provider token entered via private secret entry, store under setup's name; human done when provider shows app installed in workspace and all tokens stored.
 - MUST declare connector via `instrukt config patch --company <key> --revision <rev>` from `instrukt config get --company <key> --revision`, supplying required channel `handle` (e.g. `@agent`) and optional plain-language `purpose`; Slack bot scopes include `channels:read`, `groups:read`, `im:read`; adding scope to installed app -> administrator reinstalls in workspace and enters newly issued bot token.
 - MUST run `instrukt config validate --company <key>`, have named missing/blank tokens entered and stored, validate again; once valid commit `company.yaml` (with `pre-commit`-rendered `AGENTS.md`) and push `main` via normal `git` -- serving checkout stays clean and CI updates `SKILL.md` on push.
+- MUST on Linux and in company guests (not macOS, where `instrukt install` places local speech-to-text server without asking) ask operator whether to bring public OpenAI-compatible speech-to-text endpoint (e.g. OpenAI's) for company messaging voice messages and state voice message then leaves computer; if brought -> store any API key via private secret entry (`instrukt secrets set <NAME> --from-file <file>`), record `llm.transcription` globally via `instrukt config patch --global --revision <rev>`, run `instrukt config validate --global` and ask again what is still missing; if declined -> leave `llm.transcription` unset and continue.
 - no matching kind = company unreachable in messaging yet; report unfinished and continue services.
 6. MUST for each used service needing company setup first run its own procedure; read `company/procedure/onboarding/service-connection` and matching guide if any in `company/procedure/onboarding/services/overview`; run for every company-enabled core service (own-procedure provisioned during onboarding and external services named in intake) -> each enabled service declared in company `mcp` config and appears in `instrukt mcp list`; each person signs in per service with own account (`speaker_login: sign-in`), canonical email matching messaging workspace.
 7. MUST ensure computer publishes role `company-agent` procedure by reading `company/procedure/assistance`; if absent clone publishing docs repository, adopt with `instrukt init`, run `instrukt sync` there; then `instrukt install` -> `instrukt install --check` and `instrukt events status`; correct named unmet/unconnected items and rerun.

@@ -449,15 +449,15 @@ fn render(args: &RenderArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             ctx.out.line(&format!("notice: {notice}"))?;
         }
     }
-    Ok(if !failed {
-        ExitCode::SUCCESS
+    if !failed {
+        Ok(ExitCode::SUCCESS)
     } else if args.check {
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     } else {
-        crate::output::could_not(
+        ctx.out.could_not(
             "the findings above leave their files as they were; fix them and run `instrukt docs render` again",
         )
-    })
+    }
 }
 
 /// Renders every skill of the repository from its working tree (the hidden
@@ -505,24 +505,24 @@ fn skills(args: &SkillsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 .line(&format!("{}: {what}", effect.path().display()))?;
         }
         if let Some(failure) = failure {
-            return Ok(crate::output::could_not(&format!(
+            return ctx.out.could_not(&format!(
                 "{}; the files listed above were changed before it, and a rerun plans from what the tree now holds",
                 failure.error
-            )));
+            ));
         }
     }
     for finding in &plan.findings {
         ctx.out.line(&finding.to_string())?;
     }
-    Ok(if !failed {
-        ExitCode::SUCCESS
+    if !failed {
+        Ok(ExitCode::SUCCESS)
     } else if args.check || args.validate {
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     } else {
-        crate::output::could_not(&format!(
+        ctx.out.could_not(&format!(
             "the findings above left every skill and the catalog as they were; fix them and run `{COMMAND}` again"
         ))
-    })
+    }
 }
 
 /// One line per file whose content differs from its rendering or is
@@ -581,14 +581,17 @@ fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             target: args.target.as_ref(),
         })?,
     };
+    if !reading.delivered_ids.is_empty() {
+        ctx.activity_subject = Some(reading.delivered_ids.join(","));
+    }
     ctx.out.text(&reading.text)?;
-    Ok(if reading.unresolved {
-        crate::output::could_not(
+    if reading.unresolved {
+        ctx.out.could_not(
             "a configured value in what was asked could not be resolved; the output says where",
         )
     } else {
-        ExitCode::SUCCESS
-    })
+        Ok(ExitCode::SUCCESS)
+    }
 }
 
 fn repo_root(cwd: &Path) -> anyhow::Result<PathBuf> {
@@ -651,9 +654,9 @@ fn schema(args: SchemaArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         for finding in &folder.findings {
             ctx.out.line(&finding.to_string())?;
         }
-        return Ok(crate::output::could_not(
-            "the folder's schema cannot be shown until the findings above are fixed",
-        ));
+        return ctx
+            .out
+            .could_not("the folder's schema cannot be shown until the findings above are fixed");
     }
     let mut text = String::new();
     for (index, effective) in folder.types.iter().enumerate() {

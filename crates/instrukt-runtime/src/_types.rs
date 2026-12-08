@@ -314,6 +314,7 @@ pub enum Capability {
     ConfiguredRuntimes,
     Purge,
     WorktreeActivity,
+    BehavioralActivity,
 }
 
 impl fmt::Display for Capability {
@@ -330,6 +331,7 @@ impl fmt::Display for Capability {
             Self::ConfiguredRuntimes => "configured agent runtimes",
             Self::Purge => "guarded thread content purge",
             Self::WorktreeActivity => "worktree-activity",
+            Self::BehavioralActivity => "behavioral activity",
         })
     }
 }

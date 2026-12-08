@@ -29,3 +29,7 @@ Cap local SQLite storage at **two databases**:
 - **Positive:** Eliminates database and lock-file sprawl, shrinks backup and pre-migration upgrade surfaces, removes cross-database synchronization boilerplate, and establishes a clear structural ceiling enforceable in architecture, plan, build, and commit reviews.
 - **Negative:** All operational writers sharing `state/instrukt.db` must keep SQLite write transactions short and never hold a database lock or transaction across network I/O.
 - **Migration cost:** Existing satellite SQLite stores fenced as known divergences in `project/instrukt/design/architecture/homes` require explicit consolidation into `state/instrukt.db` (or `state/history.db` for history-owned state) with clean forward migration on upgrade before the runtime reaches the two-store steady state.
+
+## Status
+
+Superseded in part by ADR-0007: the ceiling also admits `state/activity.db` for evaluation evidence.

@@ -1788,9 +1788,11 @@ fn project_listing_action_resolves_from_shipped_t3_and_respects_global_only_over
     let shipped_config = read_config();
     let shipped_doc = read_doc();
     assert!(
-        before.changed().is_empty(),
+        before
+            .changed_excluding_activity(&env.instrukt_home())
+            .is_empty(),
         "reading runtime.list_projects changed {:?}",
-        before.changed()
+        before.changed_excluding_activity(&env.instrukt_home())
     );
     insta::assert_snapshot!("list-projects-shipped-config", shipped_config);
     insta::assert_snapshot!("list-projects-shipped-doc", shipped_doc);

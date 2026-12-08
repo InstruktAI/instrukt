@@ -49,6 +49,25 @@ pub enum GitHubError {
     IncompleteOrDeletedEditor { node_id: String, detail: String },
 }
 
+impl GitHubError {
+    /// Whether this error represents temporary unavailability of GitHub or its
+    /// App API (waited out under the outside gate, never published as a refusal
+    /// or maintenance obstruction). Shared by `classify_for_gate` and
+    /// `work/_proposals.rs`.
+    pub(super) fn is_temporary_unavailability(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable(_)
+                | Self::RateLimited { .. }
+                | Self::Status { status: 500.., .. }
+                | Self::App(
+                    instrukt_core::github::AppError::Unreachable
+                        | instrukt_core::github::AppError::RateLimited { .. }
+                )
+        )
+    }
+}
+
 /// Why one todo's operation-selected App cannot serve its operation. Only
 /// [`GitHub::app_failure`] makes one, so it never holds an unreachable,
 /// throttled or unavailable App API.
@@ -475,15 +494,21 @@ pub(super) fn link_admitted(base: &http::Uri, next: &http::Uri) -> bool {
 }
 
 fn classify_for_gate<T>(error: GitHubError) -> instrukt_outside::Tried<T, GitHubError> {
+    if !error.is_temporary_unavailability() {
+        return instrukt_outside::Tried::Defect(error);
+    }
     match &error {
-        GitHubError::RateLimited { until } => instrukt_outside::Tried::Unavailable(
-            instrukt_outside::Unavailable {
-                reason: instrukt_outside::Reason::RateLimited,
-                extent: instrukt_outside::Extent::Key,
-                named: until.map(instrukt_outside::Named::At),
-            },
-            error,
-        ),
+        GitHubError::RateLimited { until }
+        | GitHubError::App(instrukt_core::github::AppError::RateLimited { until }) => {
+            instrukt_outside::Tried::Unavailable(
+                instrukt_outside::Unavailable {
+                    reason: instrukt_outside::Reason::RateLimited,
+                    extent: instrukt_outside::Extent::Key,
+                    named: until.map(instrukt_outside::Named::At),
+                },
+                error,
+            )
+        }
         GitHubError::Unreachable(msg) => instrukt_outside::Tried::Unavailable(
             instrukt_outside::Unavailable {
                 reason: if msg.contains("timed out") {
@@ -496,6 +521,16 @@ fn classify_for_gate<T>(error: GitHubError) -> instrukt_outside::Tried<T, GitHub
             },
             error,
         ),
+        GitHubError::App(instrukt_core::github::AppError::Unreachable) => {
+            instrukt_outside::Tried::Unavailable(
+                instrukt_outside::Unavailable {
+                    reason: instrukt_outside::Reason::Unreachable,
+                    extent: instrukt_outside::Extent::Scope,
+                    named: None,
+                },
+                error,
+            )
+        }
         GitHubError::Status { status, .. } if *status >= 500 => {
             instrukt_outside::Tried::Unavailable(
                 instrukt_outside::Unavailable {

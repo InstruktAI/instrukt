@@ -890,16 +890,42 @@ impl std::fmt::Display for DeliveredResource {
     }
 }
 
+/// Structured cause for a delivered todo resource kept during release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveredKeepKind {
+    Uncommitted,
+    Locked,
+    OpenAttempt,
+    NotOurs,
+    BranchCheckedOut,
+    BranchAdvanced,
+    TransientFailure,
+}
+
+/// A delivered todo resource kept during release, with its closed cause kind
+/// and human-readable detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredKept {
+    pub kind: DeliveredKeepKind,
+    pub detail: String,
+}
+
+impl std::fmt::Display for DeliveredKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
 /// What a delivered release did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveredRelease {
     /// Another delivered release runs on this computer: nothing was done
     /// and the cleanup stays owed.
     Busy,
-    /// What was released, and what stays with its cause.
+    /// What was released, and what stays with its structured cause.
     Done {
         released: Vec<DeliveredResource>,
-        kept: Vec<(DeliveredResource, String)>,
+        kept: Vec<(DeliveredResource, DeliveredKept)>,
     },
 }
 
@@ -1180,11 +1206,43 @@ pub enum BehavioralCompletion {
     },
 }
 
-/// Read-only owner query. Completed means durable, revision-specific work,
-/// including an explicit examined-empty result; absence never means completion.
-/// The owner returns within its bounded local inspection and starts no work.
+/// One registered project or company checkout targeted by background
+/// runtime-activity capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureTarget {
+    pub checkout: PathBuf,
+    pub scope: AttributionScope,
+}
+
+/// Bounded pass budget for background runtime-activity capture.
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureBudget {
+    pub max_sessions: usize,
+    pub deadline: std::time::Instant,
+}
+
+/// Outcome of one background runtime-activity capture pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSummary {
+    Completed { sessions: usize, acts: usize },
+    Unsupported,
+}
+
+/// Read-only owner query plus background capture entry point. Completed means
+/// durable, revision-specific work, including an explicit examined-empty
+/// result; absence never means completion. `completion` returns within its
+/// bounded local inspection and starts no work.
 pub trait BehavioralExtraction: Send + Sync {
     fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion;
+
+    fn capture(
+        &self,
+        home: &instrukt_core::home::Home,
+        env: &instrukt_core::config::Env,
+        runtimes: &crate::runtime::RuntimeRegistry,
+        targets: &[CaptureTarget],
+        budget: CaptureBudget,
+    ) -> Result<CaptureSummary, String>;
 }
 
 #[derive(Clone, Default)]
@@ -1198,6 +1256,20 @@ impl BehavioralExtractionPort {
         match self {
             Self::Unavailable => BehavioralCompletion::Unavailable,
             Self::Owner(owner) => owner.completion(request),
+        }
+    }
+
+    pub fn capture(
+        &self,
+        home: &instrukt_core::home::Home,
+        env: &instrukt_core::config::Env,
+        runtimes: &crate::runtime::RuntimeRegistry,
+        targets: &[CaptureTarget],
+        budget: CaptureBudget,
+    ) -> Result<CaptureSummary, String> {
+        match self {
+            Self::Unavailable => Ok(CaptureSummary::Unsupported),
+            Self::Owner(owner) => owner.capture(home, env, runtimes, targets, budget),
         }
     }
 }
@@ -1223,6 +1295,72 @@ pub trait TodoWorkspaceOwnership: Send + Sync {
     ) -> Result<bool, WorkInterfaceError>;
 }
 
+/// Scope recorded on a runner session attribution entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttributionScope {
+    Project(instrukt_core::ids::ProjectSlug),
+    Company(instrukt_core::ids::ProjectSlug),
+    Platform,
+}
+
+/// Role, model, scope, and doctrine window attributed to a runner-started or
+/// rolled-over session (`project/instrukt/spec/feature/work/governed-activity`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionAttributionRecord {
+    pub session: SessionRef,
+    pub attributed_at: jiff::Timestamp,
+    pub role: instrukt_core::ids::RoleName,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub model_version: Option<String>,
+    pub scope: AttributionScope,
+    pub eval_fingerprint: Option<String>,
+}
+
+/// Runner → work seam for recording session attribution outside runner DB
+/// transactions. Implementations fail open with a diagnostic log and never
+/// delay or fail session startup.
+pub trait SessionAttribution: Send + Sync {
+    fn record(&self, record: &SessionAttributionRecord);
+}
+
+/// Convenience helper invoking `attribution` when wired, reading the current
+/// eval fingerprint once from `home` without runtime I/O.
+pub fn record_session_attribution(
+    attribution: Option<&dyn SessionAttribution>,
+    home: &instrukt_core::home::Home,
+    session: SessionRef,
+    role: instrukt_core::ids::RoleName,
+    selection: Option<&instrukt_core::config::AgentSelection>,
+    scope: AttributionScope,
+    attributed_at: jiff::Timestamp,
+) {
+    let Some(attribution) = attribution else {
+        return;
+    };
+    let eval_fingerprint = instrukt_core::publication::EvalFingerprint::current(home)
+        .ok()
+        .flatten()
+        .map(|fp| fp.fingerprint);
+    let (provider, model) = match selection {
+        Some(sel) => (
+            Some(sel.instance.as_str().to_owned()),
+            Some(sel.model.clone()),
+        ),
+        None => (None, None),
+    };
+    attribution.record(&SessionAttributionRecord {
+        session,
+        attributed_at,
+        role,
+        provider,
+        model,
+        model_version: None,
+        scope,
+        eval_fingerprint,
+    });
+}
+
 /// What the CLI wired into the runner for this invocation. The
 /// implementations serve any project; the runner itself decides per
 /// project whether `modules.todos` is on (`work-dispatch`, "Execution
@@ -1231,8 +1369,11 @@ pub trait TodoWorkspaceOwnership: Send + Sync {
 /// slot means this computer answers no evaluation requests.
 #[derive(Clone, Default)]
 pub struct RunnerWiring {
-    /// Independent behavioral extraction; this build installs no collector.
+    /// Work's behavioral-activity extractor for runtime capture and retention
+    /// completion; `Unavailable` when a harness omits the work owner.
     pub behavioral_extraction: BehavioralExtractionPort,
+    /// Work's session-attribution sink for runner-started/woken/rolled-over sessions.
+    pub session_attribution: Option<Arc<dyn SessionAttribution>>,
     /// Compiled runtime adapters registered at the CLI composition root.
     pub runtimes: crate::runtime::RuntimeRegistry,
     pub github_credentials: Option<Arc<dyn GitHubCredentials>>,
@@ -1273,6 +1414,7 @@ pub struct ConversationConsumerContext {
     pub env: instrukt_core::config::Env,
     pub runtimes: crate::runtime::RuntimeRegistry,
     pub clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+    pub session_attribution: Option<Arc<dyn SessionAttribution>>,
 }
 
 /// The environment whose cold dialogue a company owner can classify.
@@ -1673,14 +1815,14 @@ pub trait AutomaticReview: Send + Sync {
         repository: &str,
         head: &instrukt_core::ids::CommitSha,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<bool, String>;
+    ) -> ProposalAnswer<bool>;
     /// Opens the pull request of the knowledge proposal `proposal` under the
     /// proposal credential, unless one is open with its branch as head.
     fn open_proposal(
         &self,
         proposal: &ProposalPull<'_>,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<ProposalOpening, String>;
+    ) -> ProposalAnswer<ProposalOpening>;
     /// Observes pull-request co-review surfaces for `pulls` and returns
     /// coordinates-only wakes plus an in-memory cursor confirmation handle.
     fn observe_coreview(
@@ -1716,6 +1858,16 @@ pub struct ProposalPull<'a> {
     /// from.
     pub canonical: &'a str,
     pub head: &'a instrukt_core::ids::CommitSha,
+}
+
+/// Work's answer on the proposal GitHub boundary, distinguishing a temporary
+/// unavailability ("GitHub cannot be asked") from a refusal
+/// (`project/instrukt/spec/domain/work`, *Answers*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalAnswer<T> {
+    Answered(T),
+    CannotAsk(String),
+    Refused(String),
 }
 
 /// What opening a proposal's pull request did.

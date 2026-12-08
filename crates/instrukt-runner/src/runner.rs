@@ -238,7 +238,9 @@ pub fn tick(
     // Evaluate local home backup staleness under the runner lock independently
     // of event-platform or wake failures.
     crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, now);
-    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)? else {
+    let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)?
+        .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+    else {
         tracing::info!(event = "tick_runner_busy");
         return Ok(TickOutcome::Busy);
     };
@@ -255,13 +257,20 @@ pub fn tick(
         _readiness::refresh(cx.home, readiness.as_mut(), clock, &mut true);
     }
     let considered = considered(&admitted);
+    let git_gate = instrukt_outside::Gate::new(
+        Arc::new(move || now),
+        Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    );
     let woke = event_platform(cx, &state, &admitted).and_then(|platform| {
         wake(
             cx,
             &state,
             now,
             clock,
+            &admitted,
             &considered,
+            &git_gate,
             platform.as_ref(),
             true,
             &invocation,
@@ -274,8 +283,16 @@ pub fn tick(
     }
     drop(invocation);
     let mut staged = crate::reclamation::Reported::default();
-    let standings = crate::reclamation::read_standings(&considered, cx.wiring, &mut staged);
-    crate::reclamation::stage_idle(&considered, &standings, cx.wiring, &mut staged);
+    let mut observations = crate::reclamation::PassObservations::default();
+    let standings =
+        crate::reclamation::read_standings(&considered, cx.wiring, &mut staged, &mut observations);
+    crate::reclamation::stage_idle(
+        &considered,
+        &standings,
+        cx.wiring,
+        &mut staged,
+        &mut observations,
+    );
     let deferred = crate::reclamation::Deferred::prepare(
         cx.home,
         cx.env,
@@ -283,13 +300,14 @@ pub fn tick(
         &considered,
         standings,
         cx.wiring,
+        observations,
     );
     // Deleting staged output and releasing delivered worktrees runs once the
     // runner lock is released, so the next invocation and every command are
     // not held up by it; this tick itself returns only once it is done.
     drop(runner);
     if let Some(deferred) = deferred {
-        deferred.run(&mut crate::reclamation::Reported::default());
+        deferred.run(&mut crate::reclamation::Reported::default(), now);
     }
     crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock());
     // The CLI arranges finite retention work in a private process; a tick
@@ -429,8 +447,15 @@ pub fn run(
     // Thread retention: the thread its passes run on, carrying what they
     // reported across wakes.
     let mut retention = DeferredPass::Idle(crate::thread_retention::Reported::default());
+    // Runtime-activity capture: bounded background pass off the command path.
+    let mut activity_capture = DeferredPass::Idle(());
     // Self-update: periodic GitHub Releases polling and verified binary updates.
     let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
+    let git_gate = instrukt_outside::Gate::new(
+        Arc::clone(&clock),
+        Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    );
     let (self_update_restart_tx, mut self_update_restart_rx) = tokio::sync::mpsc::channel::<()>(1);
     let mut self_update = DeferredPass::Idle(false);
     tracing::info!(event = "runner_started");
@@ -539,7 +564,9 @@ pub fn run(
         });
         // A dispatch lock held past its wait skips this wake; the relay,
         // connections, readers and history go on in their own threads.
-        match crate::keyed::RuntimeInvocation::acquire(cx.home, RUN_LOCK_WAIT) {
+        match crate::keyed::RuntimeInvocation::acquire(cx.home, RUN_LOCK_WAIT)
+            .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+        {
             Ok(invocation) => {
                 if std::mem::take(&mut skipped) {
                     crate::state::skipped_wake(cx.home, None);
@@ -549,7 +576,9 @@ pub fn run(
                     &state,
                     clock(),
                     &*clock,
+                    &admitted,
                     &considered,
+                    &git_gate,
                     enabled_platform,
                     false,
                     &invocation,
@@ -558,14 +587,15 @@ pub fn run(
                 }
                 drop(invocation);
                 deferred = reclaim(
-                    cx.home,
-                    cx.env,
+                    cx,
                     &admitted,
                     &considered,
-                    cx.wiring,
                     &mut reclaimed,
                     deferred,
+                    woke_at,
                 );
+                activity_capture =
+                    capture_activity(cx.home, cx.env, &admitted, cx.wiring, activity_capture);
                 retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
             }
             Err(error) => {
@@ -651,7 +681,10 @@ pub fn run(
                 // waits for its minute.
                 // A held dispatch lock leaves it to the round: the loop never
                 // waits on it here.
-                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home) {
+                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home)
+                    .map(|opt| {
+                        opt.map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+                    }) {
                     Ok(Some(invocation)) => {
                         if let Err(error) = deliver(cx, &state, clock(), &invocation) {
                             tracing::error!(event = "runner_delivery_failed", %error);
@@ -726,30 +759,128 @@ impl<R: Default + Send + 'static> DeferredPass<R> {
 /// the other observed. A thread that ended by a panic is logged and its
 /// report is lost; the next one starts.
 fn reclaim(
-    home: &Home,
-    env: &Env,
+    cx: &RunnerContext<'_>,
     admitted: &Admitted,
     considered: &[Considered],
-    wiring: &RunnerWiring,
     staged: &mut crate::reclamation::Reported,
     pass: DeferredPass<crate::reclamation::Reported>,
+    now: Timestamp,
 ) -> DeferredPass<crate::reclamation::Reported> {
-    let standings = crate::reclamation::read_standings(considered, wiring, staged);
-    crate::reclamation::stage_idle(considered, &standings, wiring, staged);
+    let mut observations = crate::reclamation::PassObservations::default();
+    let standings =
+        crate::reclamation::read_standings(considered, cx.wiring, staged, &mut observations);
+    crate::reclamation::stage_idle(considered, &standings, cx.wiring, staged, &mut observations);
     let reported = match pass.settled("worktree_reclamation_thread_ended") {
         Ok(reported) => reported,
         Err(running) => return running,
     };
-    let Some(deferred) =
-        crate::reclamation::Deferred::prepare(home, env, admitted, considered, standings, wiring)
-    else {
+    let Some(deferred) = crate::reclamation::Deferred::prepare(
+        cx.home,
+        cx.env,
+        admitted,
+        considered,
+        standings,
+        cx.wiring,
+        observations,
+    ) else {
         return DeferredPass::Idle(reported);
     };
     DeferredPass::start(
         "worktree-reclamation",
         "worktree_reclamation_unstarted",
         reported,
-        move |carried| deferred.run(carried),
+        move |carried| deferred.run(carried, now),
+    )
+}
+
+/// Time budget for one background runtime-activity capture pass.
+const ACTIVITY_CAPTURE_BUDGET: Duration = Duration::from_secs(60);
+
+/// Session cap per background runtime-activity capture pass.
+const ACTIVITY_CAPTURE_MAX_SESSIONS: usize = 256;
+
+/// Collects every registered project checkout and hosted company home on this
+/// computer as runtime-activity capture targets.
+pub fn activity_capture_targets(admitted: &Admitted) -> Vec<crate::interfaces::CaptureTarget> {
+    let mut targets = Vec::with_capacity(admitted.projects().len() + admitted.companies().len());
+    for project in admitted.projects() {
+        targets.push(crate::interfaces::CaptureTarget {
+            checkout: project.checkout.clone(),
+            scope: crate::interfaces::AttributionScope::Project(project.slug.clone()),
+        });
+    }
+    for company in admitted.companies() {
+        targets.push(crate::interfaces::CaptureTarget {
+            checkout: company.dir.clone(),
+            scope: crate::interfaces::AttributionScope::Company(company.name.clone()),
+        });
+    }
+    targets
+}
+
+/// Runs one bounded background runtime-activity capture pass, logging via
+/// `tracing` only (no persisted worker failure files under `state/runner-workers/`).
+pub fn run_activity_capture(home: &Home, env: &Env, admitted: &Admitted, wiring: &RunnerWiring) {
+    let targets = activity_capture_targets(admitted);
+    if !targets.is_empty() {
+        run_activity_capture_targets(home, env, wiring, &targets);
+    }
+}
+
+fn run_activity_capture_targets(
+    home: &Home,
+    env: &Env,
+    wiring: &RunnerWiring,
+    targets: &[crate::interfaces::CaptureTarget],
+) {
+    let budget = crate::interfaces::CaptureBudget {
+        max_sessions: ACTIVITY_CAPTURE_MAX_SESSIONS,
+        deadline: std::time::Instant::now() + ACTIVITY_CAPTURE_BUDGET,
+    };
+    match wiring
+        .behavioral_extraction
+        .capture(home, env, &wiring.runtimes, targets, budget)
+    {
+        Ok(crate::interfaces::CaptureSummary::Completed { sessions, acts }) => {
+            if sessions > 0 {
+                tracing::info!(event = "runtime_activity_captured", sessions, acts);
+            } else {
+                tracing::debug!(event = "runtime_activity_up_to_date");
+            }
+        }
+        Ok(crate::interfaces::CaptureSummary::Unsupported) => {
+            tracing::debug!(event = "runtime_activity_capture_unsupported");
+        }
+        Err(error) => {
+            tracing::warn!(event = "runtime_activity_capture_failed", %error);
+        }
+    }
+}
+
+/// Background runtime-activity capture after a run-loop wake: starts on its own
+/// thread once the previous pass has settled.
+fn capture_activity(
+    home: &Home,
+    env: &Env,
+    admitted: &Admitted,
+    wiring: &RunnerWiring,
+    pass: DeferredPass<()>,
+) -> DeferredPass<()> {
+    if let Err(running) = pass.settled("activity_capture_thread_ended") {
+        return running;
+    }
+    let targets = activity_capture_targets(admitted);
+    if targets.is_empty() {
+        return DeferredPass::Idle(());
+    }
+    let home = home.clone();
+    let env = env.clone();
+    let wiring = wiring.clone();
+    DeferredPass::start(
+        "activity-capture",
+        "activity_capture_unstarted",
+        (),
+        move |()| run_activity_capture_targets(&home, &env, &wiring, &targets),
     )
 }
 
@@ -827,7 +958,9 @@ fn wake(
     state: &RunnerState,
     now: Timestamp,
     clock: &(dyn Fn() -> Timestamp + Sync),
+    admitted: &Admitted,
     considered: &[Considered],
+    git_gate: &instrukt_outside::Gate,
     platform: Option<&EventPlatform>,
     drain: bool,
     invocation: &crate::keyed::RuntimeInvocation,
@@ -844,23 +977,72 @@ fn wake(
         previous_wake: previous,
         state,
     };
+    let maintenance_cx = crate::maintenance::EvalContext::new(
+        cx.home,
+        state,
+        admitted.global(),
+        now,
+        crate::maintenance::AnnouncePolicy::DeferToWake,
+    );
     // Observe once before dispatch so all local readers see an integrated revision.
     // Synchronization is independent of event-module enablement and emits no main-ahead event.
     let mut mains = std::collections::BTreeMap::new();
     for considered in considered {
         let project = &considered.project;
-        match sources::observe_main(&project.root) {
-            Ok(observed) => {
-                if let Err(error) = sources::synchronize_main(&project.root, &observed) {
-                    tracing::warn!(event = "canonical_checkout_sync_failed", project = %project.slug, error = %error);
+        match sources::observe_main_gated(&project.root, git_gate) {
+            sources::MainObserveOutcome::Observed(observed) => {
+                match sources::synchronize_main(&project.root, &observed) {
+                    Ok(()) => {
+                        crate::maintenance::evaluate(
+                            &maintenance_cx,
+                            crate::maintenance::UpkeepArea::Checkout,
+                            Some(&project.slug),
+                            crate::maintenance::UpkeepObservation::Clear,
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(event = "canonical_checkout_sync_failed", project = %project.slug, error = %error);
+                        if let Some(obs) = crate::maintenance::observe_checkout_sync_error(
+                            &project.slug,
+                            &project.root,
+                            &observed,
+                            &error,
+                        ) {
+                            crate::maintenance::evaluate(
+                                &maintenance_cx,
+                                crate::maintenance::UpkeepArea::Checkout,
+                                Some(&project.slug),
+                                obs,
+                            );
+                        }
+                    }
                 }
                 mains.insert(project.slug.clone(), observed);
             }
-            Err(error) => {
-                tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error)
+            sources::MainObserveOutcome::Waiting { error } => {
+                if let Some(error) = error {
+                    tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error);
+                }
+            }
+            sources::MainObserveOutcome::Defect(error) => {
+                tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error);
+                if let Some(obs) = crate::maintenance::observe_checkout_remote_defect(
+                    &project.slug,
+                    &project.root,
+                    &error,
+                ) {
+                    crate::maintenance::evaluate(
+                        &maintenance_cx,
+                        crate::maintenance::UpkeepArea::Checkout,
+                        Some(&project.slug),
+                        obs,
+                    );
+                }
             }
         }
+        crate::maintenance::observe_project_hooks(&maintenance_cx, considered);
     }
+    crate::maintenance::observe_installation(&maintenance_cx);
     let mut todo_events_appended = false;
     std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
@@ -1218,6 +1400,18 @@ fn github_pass(
         &repository,
         clock,
         now,
+    );
+    let maintenance_cx = crate::maintenance::EvalContext::new(
+        cx.home,
+        state,
+        &considered.config,
+        now,
+        crate::maintenance::AnnouncePolicy::DeferToWake,
+    );
+    crate::maintenance::observe_review_readiness(
+        &maintenance_cx,
+        &project.slug,
+        readiness.as_ref(),
     );
     match readiness {
         Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {

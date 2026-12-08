@@ -1,6 +1,6 @@
 ---
-source_sha256: 441cd07e03d7a88e6258d9bc3937281647b6c4d0d6ad72e9195e47079d651011
-model: gpt-6.2-sol
+source_sha256: cfc11e2ba272ed50a1503f7bc3b9abd6b939d7bdbf582ab23824d973e7241396
+model: gemini-4-neon
 ---
 ## Dispatch Rules
 - MUST classify change for reviewer selection only, never in brief: code, mixed code/docs, directive docs and other substantive changes -> stronger; docs changing what snippet establishes but directing no agent differently -> lighter (`general/policy/documentation-discipline`); reviewer sizes review from diff (`sdlc/procedure/lifecycle/review`).
@@ -57,7 +57,7 @@ model: gpt-6.2-sol
 ## When Worker Needs Help
 1. MUST classify remaining decision under `general/policy/human-contract`; technical recovery to agent owner with evidence/governing addresses; never author worker code/tests.
 2. MUST record next contribution/owner; plan defect -> work kickback; unresolved technical question -> evidence.
-3. MUST responsible session ask human-owned question in own thread; child native input-wait reaches parent, read question/apply existing mandate; recorded approval/request-changes reaches live claim-holding orchestrator as direct attention, re-derive obligation from updated record.
+3. MUST responsible session ask human-owned question in own thread; child native input-wait reaches parent, read question/apply existing mandate; recorded approval/request-changes reaches live claim-holding orchestrator as direct attention, re-derive obligation from updated record; MUST keep scheduled reply check armed while child attempt remains open and NEVER clear it or park waiting on human question without first closing/failing attempt, recording hold or raising obligation with `instrukt events raise` -- open child attempt mutes runner recovery.
 4. MUST raise what no todo session can settle, not wait or ask in unread thread: worker question orchestrator cannot answer, another live todo converging/overlapping/conflicting, outside-project existing solution already providing what this todo builds, decision owned by person not reached in todo threads (approval gates aside); `instrukt events raise <todo>... --obligation <text>` for concerned active todos, name obligation no conversation content; coordinator returns to origin (`general/principle/origin-routing`); continue unaffected work, follow coordinator pause on arrival.
 5. unattended failure = anomaly; notification runner's decision; only anomaly session or dispatch hold reference may be delivered.
 ## Agent Degradation Handling (Orchestrator-Owned)

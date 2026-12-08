@@ -127,7 +127,7 @@ pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
     instrukt_core::fsx::rename(&extracted, &installed)?;
     Ok(installed)
 }
-fn on_path(name: &str, path_env: &str) -> Option<PathBuf> {
+pub(super) fn on_path(name: &str, path_env: &str) -> Option<PathBuf> {
     std::env::split_paths(path_env)
         .map(|d| d.join(name))
         .find(|p| p.is_file())

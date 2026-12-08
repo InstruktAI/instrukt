@@ -14,28 +14,36 @@ or opt-out setting. Reporting is an on-demand view of that evidence.
 
 ### Evidence source
 
-`instrukt eval report` produces HTML from the work record of each computer the
+`instrukt eval report` produces HTML from the work record, governed activity
+(`project/instrukt/spec/feature/work/governed-activity`) and runtime activity
+(`project/instrukt/spec/feature/work/runtime-activity`) of each computer the
 report covers. The report uses recorded evidence rather than a separate eval
-log. There is only something to evaluate where
-work passes through the record.
+log. Delivery outcomes exist only where work passes through the record;
+behavior measures exist wherever agents act.
 
 `--since <date>` selects the history range. `--out <path>` selects the HTML
 destination, defaulting to the current project’s
-`.instrukt/eval/index.html`. With no recorded work, the report says
-so.
+`.instrukt/eval/index.html`; outside a project checkout the report needs
+`--out`. With no recorded evidence, the report says so.
 
 One report covers every project known to the publication state of each
-contributing computer, grouped by project, with the current project first. A
+contributing computer, grouped by project, with the current project first,
+and each company whose governed or runtime activity this computer holds,
+grouped by company. A
 project recorded on several computers under the same project slug is one
 project in the report. Each computer's part of a project's record is read
-from that computer's own work record; the report reads nothing from GitHub,
-from an agent runtime's own state or from history. Beyond `--since` and
+from that computer's own work record, governed activity and runtime activity;
+the report reads nothing from GitHub, from an agent runtime's own store or
+from history. Beyond `--since` and
 `--out`, the report takes only the computers to narrow it to, named by their
 instrukt computer identities.
 
-Model identity, version and eval fingerprint come from the stamps owned by
-`project/instrukt/spec/feature/work/stamps`. Report generation does not
-invent missing observations or require conversation transcripts.
+For delivery outcomes, model identity, version and eval fingerprint come from
+the stamps owned by `project/instrukt/spec/feature/work/stamps`; for behavior
+measures, from the attribution governed activity records. Report generation
+does not invent missing observations or require conversation transcripts.
+Who may request a report covering a company is
+`project/instrukt/spec/feature/work/eval-query`, Computers and companies.
 
 ### Evaluation windows
 
@@ -48,10 +56,12 @@ A change of fingerprint starts a distinct comparison window. Model and version
 remain separate dimensions, so a model change is distinguishable from a
 process-document change.
 
-The report aggregates recorded work by project and evaluation window. It
+The report aggregates recorded work and activity by project and evaluation
+window. Governed activity carries the fingerprint in force, so activity
+without stamps forms a window too. It
 shows the available review verdicts, rounds and findings, returns for repair,
 and human intervention over time. Over time means the windows in order, each
-with the time of its first and last stamp; the report adds no finer time
+with the time of its first and last stamp or activity entry; the report adds no finer time
 buckets. Windows follow time order, not fingerprint identity: a set that
 changes and is later restored yields a window for each period, and the
 restoration is a process change of its own, annotated with the commit that
@@ -81,6 +91,13 @@ separate logging service.
 - **Human intervention:** stamps marked `human_involved`, human approvals,
   change requests, and acts whose actor is a person or a GitHub actor.
 
+- **Behavior:** governed actions taken, the share of sessions with runtime
+  activity in which no governed action preceded their first runtime act, and
+  the refusal and failure rates of governed actions, per model, as
+  `project/instrukt/spec/feature/work/eval-query` defines them for its
+  `summary` lens. A computer or runtime without runtime activity is a
+  limitation of the measures that need it, never a zero.
+
 ### Computers in a report
 
 A report covers the whole fleet unless computers are named: every computer
@@ -103,30 +120,33 @@ whether or not history is switched on there; a covered computer without a
 cluster endpoint of its own does not answer.
 For each project it counts its outcomes per eval set and model across all of
 its stamps under that eval set, counting each todo, review and findings report
-once per eval set. Its answer holds only the project slugs, eval sets and
-model identities, those measures, the earliest and latest stamp time of each
-project, eval set and model, the commits that computer records setting each
-eval set, and the limitations it found, each worded as a safe diagnostic
-that carries no URL, credential, checkout path or raw error text, the detail
-staying in that computer's own logs. No stamp, artifact,
-findings report or conversation leaves the computer, and no computer but the
-requesting one writes a report. The requesting computer's own limitations read
-as in a report covering only this computer.
+once per eval set, and its behavior measures per eval set and model across its
+governed and runtime activity under that eval set. Its answer holds only the
+project slugs, eval sets and model identities, those measures, the earliest
+and latest stamp or activity time of each project, eval set and model, the
+commits that computer records setting each eval set, and the limitations it
+found, each worded as a safe diagnostic that carries no URL, credential,
+checkout path or raw error text, the detail staying in that computer's own
+logs. No stamp, artifact, findings report, conversation, governed or runtime
+activity entry, or company's evidence leaves the computer, and no computer but
+the requesting one writes a report. The requesting computer's own limitations
+read as in a report covering only this computer.
 
 A report covering any other computer pools by eval set, whether or not any
 other computer answers. Within each project it shows one window per eval set,
 holding the outcomes of every answering computer it covers, this one when it
 is covered: the
-window spans the earliest to the latest stamp under that eval set across
-those computers, its measures add per model and in the human row, and it
+window spans the earliest to the latest stamp or activity time under that
+eval set across those computers, its measures add per model and in the human row, and it
 names the commits those computers record setting that eval set; where none
 records one, the window carries the limitation that the commit setting it is
 unknown. A todo's
 record is held on one computer only
 (`project/instrukt/spec/feature/work/state-database`); no todo, review or
-findings report is counted twice. Stamps that copied no eval fingerprint form
-one window per project, with the limitation that their process-document set is
-unknown. The windows are listed by earliest stamp, and the report names no
+findings report is counted twice. Stamps that copied no eval fingerprint, and
+activity recorded without one, form one window per project, with the
+limitation that their process-document set is unknown. The windows are listed
+by earliest stamp or activity time, and the report names no
 process change and no restoration between them; a restored eval set's periods
 form its one window. Model and version remain rows within each window, so a
 model change stays distinguishable from a process-document change.
@@ -177,6 +197,14 @@ written from the answers it has.
   But when one of their computers is offline
   Then the report is still written from the computers that answered
   And it names the offline computer, with when it was last seen, as a limitation of the comparison
+```
+
+### UC-ER3: Compare agent behavior beside delivery outcomes
+
+```gherkin
+  Given a developer's agents worked across two process fingerprints on a runtime that offers behavioral activity
+  When they request an evaluation report
+  Then each window shows, beside its delivery outcomes and per model, the governed actions taken, the share of sessions acting before any governed step and the refusal rate
 ```
 
 ## See Also

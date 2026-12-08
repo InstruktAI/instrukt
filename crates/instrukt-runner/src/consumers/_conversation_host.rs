@@ -148,6 +148,7 @@ impl ConversationConsumerHost {
                     env: cx.env.clone(),
                     runtimes: cx.wiring.runtimes.clone(),
                     clock: Arc::clone(clock),
+                    session_attribution: cx.wiring.session_attribution.clone(),
                 })
                 .map_err(|e| e.to_string())?;
             let mut consumer_config = KeyedConsumerConfig::conversations();

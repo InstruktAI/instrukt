@@ -28,10 +28,17 @@ entry, initial state and first input version in one transaction. Omitting
 grouping refuses the write. `--kind bug` is refused with the address of the
 bug-report command. `--human-involved true|false` records audit attribution.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 `--after <slugs>` records prerequisites. `--hold --reason <text>` records a
 dispatch hold in the creation transaction. `--icebox` sets the initial status
 to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
 sets an optional agent preference.
+<!-- change:hold-records-who-it-waits-on -->
+`--after <slugs>` records prerequisites. `--hold --reason <text> --needs-human <true|false>`
+records a dispatch hold in the creation transaction. `--icebox` sets the initial status
+to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
+sets an optional agent preference.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 ### Kinds
 
@@ -180,6 +187,7 @@ retained failure. A refusal leaves the attempt open.
 
 ### Supported metadata and listing selections
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 `instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
 `--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
 `--hold --reason <text>`, `--release`, `--unclaim` and, for a task,
@@ -189,6 +197,18 @@ permanent orphan-artifact handling during a kind migration; it grants no
 general bypass of claims, holds or review.
 Listing selections expose the iceboxed, removed and delivered sets described
 above; the active set remains the default.
+<!-- change:hold-records-who-it-waits-on -->
+`instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
+`--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
+`--hold --reason <text> --needs-human <true|false>`, `--needs-human <true|false>`
+alone on a held todo, `--release`, `--unclaim` and, for a task,
+`--agent <name> [--tier light|standard|strong|premium]`. Relationship and hold
+semantics remain in the dependencies-and-holds spec. `--force` permits
+permanent orphan-artifact handling during a kind migration; it grants no
+general bypass of claims, holds or review.
+Listing selections expose the iceboxed, removed and delivered sets described
+above; the active set remains the default.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 ### Parking, withdrawal and delivery
 

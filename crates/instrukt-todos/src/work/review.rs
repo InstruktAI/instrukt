@@ -751,7 +751,7 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         repository: &str,
         head: &CommitSha,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<bool, String> {
+    ) -> instrukt_runner::interfaces::ProposalAnswer<bool> {
         super::_proposals::heads_pull(&self.access, repository, head, clock)
     }
 
@@ -759,7 +759,8 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         &self,
         proposal: &instrukt_runner::interfaces::ProposalPull<'_>,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<instrukt_runner::interfaces::ProposalOpening, String> {
+    ) -> instrukt_runner::interfaces::ProposalAnswer<instrukt_runner::interfaces::ProposalOpening>
+    {
         super::_proposals::open(&self.access, proposal, clock)
     }
 

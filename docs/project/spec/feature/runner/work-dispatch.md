@@ -142,8 +142,10 @@ A receiver or wake-up another enabled project needs stays installed.
 Before dispatch on each tick, the runner observes and fetches remote canonical
 main and fast-forwards a clean canonical project checkout when it is behind.
 Its post-merge hook publishes docs and hands the revision to enabled blueprint.
-Dirty or non-fast-forward checkouts are reported and preserved; no force, stash
-or branch switch is used. The operation runs for considered todo/event projects
+Dirty, misplaced or diverged checkouts are preserved untouched — no force, stash
+or branch switch is used — and persistent refusals or remote observation defects
+become maintenance obstructions (`project/instrukt/spec/feature/runner/maintenance-attention`).
+The operation runs for considered todo/event projects
 with events independently switchable and consumes no GitHub API quota.
 Every new phase branch starts only after a fresh origin fetch, from origin/main;
 local main is never its base. An outstanding runner.main_failing event wakes

@@ -754,39 +754,36 @@ fn host_search_attributes_companies_without_writes() {
     }
     // Neither refusal reached the cluster endpoint's fleet query.
     assert!(server.stream_info("INSTRUKT_FLEET").unwrap().is_none());
-    // A company owner may keep other fleet traffic; history itself never joins.
+    // Neither history nor evaluation joins the operator fleet in a company
+    // environment (`history`, `eval-query`, `eval-report` AD-11): neither
+    // `instrukt tick` nor `instrukt run` creates `INSTRUKT_FLEET` or advertises
+    // a fleet membership entry on the cluster endpoint.
     let mut tenant = TestEnv::new();
     tenant.set_env(
         "INSTRUKT_HOME",
         &acme.join(".instrukt").display().to_string(),
     );
+    tenant.set_env("INSTRUKT_LOG_LEVEL", "debug");
+    tenant.run(&acme, ["tick"]).success();
     let mut runner = fixture::local_runner(&tenant);
-    let mut identity = None;
     common::wait_until(
-        "the company runner's permitted fleet membership",
+        "the company runner's first wake to finish",
         Duration::from_secs(20),
         || {
             assert!(
                 runner.running().is_some(),
-                "company runner stopped before advertising its membership"
+                "company runner stopped during its first wake"
             );
-            let Ok(id) = std::fs::read_to_string(acme.join(".instrukt/state/machine-id")) else {
-                return false;
-            };
-            let members = server.entries("instrukt_fleet_members").unwrap_or_default();
-            if !members.iter().any(|(key, _)| key == id.trim()) {
-                return false;
-            }
-            identity = Some(id.trim().to_owned());
-            true
+            std::fs::read_to_string(tenant.log_dir().join("run.log"))
+                .is_ok_and(|log| log.contains("event=runner_wakeup_done"))
         },
     );
-    let id = identity.unwrap();
+    assert!(server.stream_info("INSTRUKT_FLEET").unwrap().is_none());
     assert!(
         server
-            .consumer_info("INSTRUKT_FLEET", &format!("fleet-history-{id}"))
-            .unwrap()
-            .is_none()
+            .entries("instrukt_fleet_members")
+            .unwrap_or_default()
+            .is_empty()
     );
     drop(runner);
 }
