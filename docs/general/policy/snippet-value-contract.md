@@ -159,10 +159,17 @@ The default is **skip unless justified**, not "produce when applicable."
 
 ### Commands and placeholders in shared doctrine
 
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - **No redundant retrieval commands.** How to retrieve snippets is stated once
   per target (`general/policy/context-retrieval` locally; `SKILL.md` in
   published skills). Outside the baseline and schema snippets that define local
   retrieval (`general/policy/context-retrieval`,
+<!-- change:system-bootstrap-and-on-demand-general -->
+- **No redundant retrieval commands.** How to retrieve snippets is stated once
+  per target (`system/policy/context-retrieval` locally; `SKILL.md` in
+  published skills). Outside the baseline and schema snippets that define local
+  retrieval (`system/policy/context-retrieval`,
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   `general/policy/agent-artifact-governance`,
   `general/spec/snippet-authoring-schema`,
   `general/policy/referencing-doc-snippets`,

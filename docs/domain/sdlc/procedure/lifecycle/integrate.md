@@ -20,6 +20,9 @@ interruptible: false
 
 ## Required reads
 
+<!-- planned:system-bootstrap-and-on-demand-general -->
+- general
+<!-- /planned:system-bootstrap-and-on-demand-general -->
 - [general/policy/commits](../../../../general/policy/commits.md)
 - [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)
 - [general/procedure/event-handling/overview](../../../../general/procedure/event-handling/overview.md)

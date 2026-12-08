@@ -1,5 +1,5 @@
 ---
-source_sha256: a03861cb8d42accb498b6f1dafb9a3e01baf6517fc88a12e750cb7818cde3262
+source_sha256: e4801ba0c689134ee4081466965307043b9792db2a9a95bdcb1f4ff6899c3255
 model: gemini-4-neon
 ---
 - entry = active undelivered slug, approved independently reviewed and human-approved PRD (`instrukt todo artifacts read {slug} prd`), architecture exists (`instrukt todo artifacts read {slug} architecture`).

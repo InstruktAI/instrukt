@@ -1,6 +1,6 @@
 ---
-source_sha256: a8985cd9b89e709b1f18c086ae484cb3bf46464da6187186a0c9441e82d5a259
-model: gpt-6.2-sol
+source_sha256: 7d83cd6c98972eb351295d3d731b3f9d00e6d8865c8e723452f20285015abb58
+model: gemini-4-neon
 ---
 - goal = execute authorized `kind=task` against durable `task-plan`, continuity via `log`, predictable workspace outputs and task-record outcome per firing; non-SDLC, no build/review/finalize/repository commit or implementation.
 - preconditions = prepared, authorized, not held `kind=task`; eligible runner occurrence under `runner.autostart` (boolean | per-kind map) | deliberate dispatch; due time not authorization/pickup policy; human approved plan against current `input`, creation alone authorizes nothing; `task-plan` exists, `log` may hold prior firing evidence; recorded session binding/current firing available; runner never refires in-flight occurrence, failed dispatch not fired.

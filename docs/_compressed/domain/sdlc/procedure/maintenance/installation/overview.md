@@ -1,6 +1,6 @@
 ---
-source_sha256: 0a78d14b869052203e5bef96854311f3856a777e1e6f7521e68d239ca9997f4c
-model: gpt-6.2-sol
+source_sha256: 8c5880b5627dfb6c833e26164ee6b4321bc8e25a41330e40a7eb640f0aff16de
+model: gemini-4-neon
 ---
 - goal = this computer's standing installation inspector in machine-local platform execution home; answer local `instrukt.installation.release_held` when published `stable` crosses active compatibility series; confirm active hold and route upgrade.
 - preconditions = activated locally in platform execution home by `instrukt.installation.release_held` carrying `channel`, `active_release`, `held_release`, `held_tag`, `repository`, optional `release_url`; `instrukt status` and `instrukt install` available.

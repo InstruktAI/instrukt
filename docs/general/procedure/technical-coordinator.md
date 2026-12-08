@@ -83,7 +83,11 @@ coordination:
 1. **Anchor home scope and shared technical state.** Identify whether this
    session operates for a company home or at platform level. Where relayed
    messages arrive inside platform-framed envelopes, read speaker and context
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
    from the envelopes (`general/policy/message-identity-headers`). Before
+<!-- change:system-bootstrap-and-on-demand-general -->
+   from the envelopes (`system/policy/message-identity-headers`). Before
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
    proposing a solution or opening work, ground in the live shared state
    (`general/principle/grounding`):
    - the home's git-backed `docs/` (recorded systems, architectural decisions,

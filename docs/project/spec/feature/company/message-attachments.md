@@ -52,7 +52,11 @@ named.
 
 A file's name and a transcript are the member's content, inside the member
 envelope's boundary like the text they typed
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 (`general/policy/message-identity-headers`); a line in either that looks like
+<!-- change:system-bootstrap-and-on-demand-general -->
+(`system/policy/message-identity-headers`); a line in either that looks like
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 an opening or a closing stays content.
 
 ### When a voice message cannot be transcribed

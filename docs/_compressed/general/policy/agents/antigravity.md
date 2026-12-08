@@ -1,5 +1,5 @@
 ---
-source_sha256: f91b84db28c8c2d3c9535cbfab1b3f32e14aa8f8ef65813c45cdfdf3470a74c0
+source_sha256: ef82ee419e645d1a2744307e9ce35c662dd1ed0d2b6a880915bed02fa306b4ae
 model: gemini-4-neon
 ---
 - NEVER change files, state, config or other sessions while asked to think, reason, analyze or plan; ground read-only until the human moves to execution -- training's pull.

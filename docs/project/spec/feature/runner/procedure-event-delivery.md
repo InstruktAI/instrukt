@@ -114,7 +114,11 @@ A `github_mention` entry is never combined with another `github_mention` or
 with any other input kind, and never carries the trailing unframed delivery-log
 line above (which would sit outside registered boundary-token envelopes and
 contradict `[GitHub Mention]` directing action under
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 `general/policy/message-identity-headers`): each admitted GitHub mention is
+<!-- change:system-bootstrap-and-on-demand-general -->
+`system/policy/message-identity-headers`): each admitted GitHub mention is
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 selected as a single-entry turn, dispatched through the runtime's idempotent
 command-dispatch path under a recorded durable `dispatch_command_id` (never
 downgraded to an untracked send), and ends at the closing `<boundary>` token of

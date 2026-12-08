@@ -1,8 +1,8 @@
 ---
-source_sha256: 71d5d460a90c13c62bdef91a7ac09666bc2753e8b4b24e314a74c94b5ffc17d5
-model: gpt-6.2-sol
+source_sha256: 263b487965caabe2b035381db93fb67b61e88c1521ef925806a2a1208d8649e3
+model: gemini-4-neon
 ---
-- MUST read general/procedure/doc-snippet-authoring, general/procedure/living-workspace, general/policy/command-contract-read.
+- MUST read general, general/procedure/doc-snippet-authoring, general/procedure/living-workspace, general/policy/command-contract-read.
 - Goal = human-held knowledge organized into taxonomy/schema-conforming snippet batch; human present, topic supplied | asked.
 ## 1.
 - MUST start at topic argument if given, else ask human area to document.

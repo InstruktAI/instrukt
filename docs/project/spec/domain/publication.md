@@ -1037,9 +1037,18 @@ name begins with an underscore.
   reporting owned by
   `project/instrukt/spec/feature/repository/hook-sections`; the
   behind-main warning belongs to `project/instrukt/spec/domain/docs`.
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 - There is no backward compatibility for the pre-release layout:
   `docs/global/`, `docs/local/`, `publishes` and per-domain `publisher.yaml`
   are not read.
+<!-- change:system-bootstrap-and-on-demand-general -->
+- There is no backward compatibility for pre-cutover layouts: `docs/global/`,
+  `docs/local/`, `docs/general/` as an always-on position, `publishes`, and
+  per-domain `publisher.yaml` are not read. Moving a host published under the
+  prior `docs/general/` layout is a one-time ordered manual cutover: install
+  the new binary, sync the `docs/system/` owner first, and then sync other
+  adopted repositories.
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 
 ## See Also
 

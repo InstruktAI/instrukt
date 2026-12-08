@@ -1,6 +1,6 @@
 ---
-source_sha256: 95ce1baf4ce188658028197adc0cecd030a759cc3edd8715f230dd8116b0633e
-model: gpt-6.2-sol
+source_sha256: 64e89278bfdecb0188f4cfe52ca7c001d5a7f6c835e58cc4fd658a0d3b59502e
+model: gemini-4-neon
 ---
 ## Required reads
 
@@ -34,7 +34,7 @@ model: gpt-6.2-sol
   - pending status/provenance -> `delivered_by` frontmatter only, never delivering slug in body; pending body present-tense contract (`general/principle/documentation-first-development`).
   - future framing -> present-tense intended shape, not forecast.
 ## Commands and placeholders
-- MUST retrieval mechanics stated once per target (`general/policy/context-retrieval` local; `SKILL.md` published); outside baseline/schema snippets defining local retrieval (`general/policy/context-retrieval`, `general/policy/agent-artifact-governance`, `general/spec/snippet-authoring-schema`, `general/policy/referencing-doc-snippets`, `general/concept/documentation-snippets`) name snippet ID only rather than repeat `instrukt docs get`.
+- MUST retrieval mechanics stated once per target (`system/policy/context-retrieval` local; `SKILL.md` published); outside baseline/schema snippets defining local retrieval (`system/policy/context-retrieval`, `general/policy/agent-artifact-governance`, `general/spec/snippet-authoring-schema`, `general/policy/referencing-doc-snippets`, `general/concept/documentation-snippets`) name snippet ID only rather than repeat `instrukt docs get`.
 - MUST local-only shared doctrine anchor exact `instrukt <subcommand>`; no copied `--flag` recipes, leave syntax to `<command> -h` (`general/policy/command-contract-read`).
 - MUST multi-target snippets (local runtimes + published skills/remote) place target-specific steps behind `<!-- @config: ... -->` placeholders filled per target, not vague prose replacing commands.
 - MUST CLI commands in inline code spans or fenced blocks (`general/spec/snippet-authoring-schema`); project snippets exempt shared retrieval/`--flag` restrictions.
