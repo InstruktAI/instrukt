@@ -77,7 +77,7 @@ enum Command {
     Blueprint(blueprint::BlueprintArgs),
     /// The work record and workflow (todos module).
     Todo(todo::TodoArgs),
-    /// Evaluation reports from the work record.
+    /// Evaluation reports and read-only queries over recorded evidence.
     Eval(eval::EvalArgs),
     /// Independent review evidence of exact commits, and moving it between computers.
     Review(review::ReviewArgs),

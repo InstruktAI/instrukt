@@ -154,11 +154,6 @@ fn query(args: QueryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 }
 
 fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let Some(root) = git::worktree_root(&ctx.cwd)? else {
-        bail!(
-            "an evaluation report reads a project's work record; run this inside its git repository"
-        );
-    };
     let home_scope = resolve_home_eval_scope(ctx)?;
     let work = Work::new(
         ctx.home.clone(),
@@ -166,32 +161,51 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ctx.clock.shared(),
         crate::runtimes::registry(),
     );
-    let project = work.project_at(&root)?;
+    let current = match git::worktree_root(&ctx.cwd)? {
+        Some(root) => match work.project_at(&root) {
+            Ok(project) => Some((project.slug, root)),
+            Err(instrukt_todos::work::WorkError::NoProject) if args.out.is_some() => None,
+            Err(error) => return Err(error.into()),
+        },
+        None => None,
+    };
+    let out = match args.out {
+        Some(path) if path.is_absolute() => path,
+        Some(path) => ctx.cwd.join(path),
+        None => match &current {
+            Some((_, root)) => root.join(DEFAULT_REPORT_PATH),
+            None => {
+                bail!("outside a project checkout, `instrukt eval report` requires `--out <path>`")
+            }
+        },
+    };
     let report = eval::covering(&eval::Asked {
         home: &ctx.home,
         work: &work,
-        current: (project.slug.clone(), root.clone()),
+        current: current.clone(),
         computers: &args.computers,
         since: args.since,
         now: ctx.clock.now(),
         home_scope,
     })?;
-    let out = match args.out {
-        Some(path) if path.is_absolute() => path,
-        Some(path) => ctx.cwd.join(path),
-        None => root.join(DEFAULT_REPORT_PATH),
-    };
     write(&out, &eval::render_html(&report))?;
+    let total_windows = report
+        .projects
+        .iter()
+        .chain(report.companies.iter())
+        .chain(report.global.iter())
+        .map(|p| p.windows.len())
+        .sum::<usize>();
     tracing::info!(
         event = "eval_report_written",
-        project = %project.slug,
+        project = current.as_ref().map_or("none", |(slug, _)| slug.as_str()),
         path = %out.display(),
-        windows = report.projects.iter().map(|p| p.windows.len()).sum::<usize>(),
+        windows = total_windows,
         "evaluation report written"
     );
     if report.is_empty() {
         ctx.out
-            .line("no recorded work: there is nothing to compare yet")?;
+            .line("no recorded evidence: there is nothing to compare yet")?;
     }
     for limitation in &report.limitations {
         ctx.out.line(&format!("limitation: {limitation}"))?;
@@ -207,6 +221,27 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             ctx.out
                 .line(&format!("{}: limitation: {limitation}", project.project))?;
         }
+    }
+    for company in &report.companies {
+        ctx.out.line(&format!(
+            "company {}: {} evaluation window{}",
+            company.project,
+            company.windows.len(),
+            if company.windows.len() == 1 { "" } else { "s" }
+        ))?;
+        for limitation in &company.limitations {
+            ctx.out.line(&format!(
+                "company {}: limitation: {limitation}",
+                company.project
+            ))?;
+        }
+    }
+    if let Some(global) = &report.global {
+        ctx.out.line(&format!(
+            "global: {} evaluation window{}",
+            global.windows.len(),
+            if global.windows.len() == 1 { "" } else { "s" }
+        ))?;
     }
     ctx.out.line(&format!("report: {}", out.display()))?;
     Ok(ExitCode::SUCCESS)

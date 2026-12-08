@@ -13,6 +13,7 @@
 
 mod _answer;
 mod _coverage;
+mod _html;
 mod _pool;
 mod _query;
 mod _query_format;
@@ -28,6 +29,7 @@ use instrukt_core::publication::EvalFingerprint;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::activity::ActivitySnapshot;
 use crate::evidence::{
     Actor, ApprovedBy, BuildVerdict, ModelProvenance, PreparationReview, ReviewVerdict, StampFact,
     StampRecord,
@@ -39,6 +41,7 @@ pub use _answer::{
     ProjectAnswer, Request, SetAnswer, Unreadable, Wording, answer, answer_known, decode,
 };
 pub use _coverage::{Asked, Refused, covering, query_covering};
+pub use _html::render_html;
 pub use _pool::{Part, Pooling, pool};
 pub use _query::{
     ActivityActionCount, ActivityData, ActivityEntry, ActivityScopeGroup, BehaviorCounts,
@@ -71,6 +74,12 @@ pub struct Inputs<'a> {
     pub since: Option<Timestamp>,
     /// When the report is made.
     pub now: Timestamp,
+    /// Local activity snapshot (`None` when unreadable or not supplied).
+    pub activity: Option<&'a ActivitySnapshot>,
+    /// Whether this computer's selected runtime offers behavioral activity.
+    pub runtime_activity_supported: bool,
+    /// Home-level tenant isolation boundary.
+    pub home_scope: &'a HomeEvalScope,
 }
 
 /// The evaluation report.
@@ -80,6 +89,12 @@ pub struct Report {
     pub since: Option<Timestamp>,
     /// Per project, in report order.
     pub projects: Vec<ProjectReport>,
+    /// Per hosted company held on this computer, in slug order. Never pooled
+    /// across computers or mixed with projects.
+    pub companies: Vec<ProjectReport>,
+    /// Operator-scope governed/runtime activity outside any project or company
+    /// (present only in operator scope when such activity exists).
+    pub global: Option<ProjectReport>,
     /// Limitations on every comparison in the report.
     pub limitations: Vec<String>,
     /// The computers whose answers the report holds; empty for a report
@@ -99,9 +114,11 @@ pub struct ReportComputer {
 }
 
 impl Report {
-    /// Whether no recorded work entered the report.
+    /// Whether no recorded evidence entered the report.
     pub fn is_empty(&self) -> bool {
         self.projects.iter().all(|p| p.windows.is_empty())
+            && self.companies.iter().all(|c| c.windows.is_empty())
+            && self.global.as_ref().is_none_or(|g| g.windows.is_empty())
     }
 }
 
@@ -199,31 +216,326 @@ pub fn report(inputs: Inputs<'_>) -> Report {
     if changes.untimed > 0 {
         limitations.push(_read::untimed(changes.untimed));
     }
-    let projects = inputs
-        .projects
-        .iter()
-        .map(|input| {
-            let stamps: Vec<(&TodoRecord, &StampRecord)> = input
-                .records
+
+    let activity_by_scope = inputs
+        .activity
+        .map(|snap| collect_activity_events(snap, inputs.runtime_activity_supported, inputs.since));
+    let activity_present = inputs.activity.is_some();
+
+    let (projects, companies, global) = match inputs.home_scope {
+        HomeEvalScope::Operator => {
+            let mut seen_projects: BTreeSet<ProjectSlug> = BTreeSet::new();
+            let mut projects: Vec<ProjectReport> = inputs
+                .projects
                 .iter()
-                .flat_map(|record| record.stamps.iter().map(move |stamp| (record, stamp)))
-                .filter(|(_, stamp)| inputs.since.is_none_or(|since| stamp.at >= since))
+                .map(|input| {
+                    seen_projects.insert(input.project.clone());
+                    let stamps: Vec<(&TodoRecord, &StampRecord)> = input
+                        .records
+                        .iter()
+                        .flat_map(|record| record.stamps.iter().map(move |stamp| (record, stamp)))
+                        .filter(|(_, stamp)| inputs.since.is_none_or(|since| stamp.at >= since))
+                        .collect();
+                    let events = activity_by_scope
+                        .as_ref()
+                        .and_then(|m| m.get(&QueryScope::Project(input.project.clone())))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    ProjectReport {
+                        project: input.project.clone(),
+                        windows: windows(
+                            &stamps,
+                            events,
+                            &changes,
+                            activity_present,
+                            inputs.runtime_activity_supported,
+                        ),
+                        limitations: input.limitations.clone(),
+                    }
+                })
                 .collect();
-            ProjectReport {
-                project: input.project.clone(),
-                windows: windows(&stamps, &changes),
-                limitations: input.limitations.clone(),
+
+            let mut companies = Vec::new();
+            let mut global = None;
+            if let Some(by_scope) = &activity_by_scope {
+                for (scope, events) in by_scope {
+                    match scope {
+                        QueryScope::Project(slug) => {
+                            if seen_projects.contains(slug) {
+                                continue;
+                            }
+                            let wins = windows(
+                                &[],
+                                events,
+                                &changes,
+                                activity_present,
+                                inputs.runtime_activity_supported,
+                            );
+                            if !wins.is_empty() {
+                                projects.push(ProjectReport {
+                                    project: slug.clone(),
+                                    windows: wins,
+                                    limitations: Vec::new(),
+                                });
+                            }
+                        }
+                        QueryScope::Company(slug) => {
+                            let wins = windows(
+                                &[],
+                                events,
+                                &changes,
+                                activity_present,
+                                inputs.runtime_activity_supported,
+                            );
+                            if !wins.is_empty() {
+                                companies.push(ProjectReport {
+                                    project: slug.clone(),
+                                    windows: wins,
+                                    limitations: Vec::new(),
+                                });
+                            }
+                        }
+                        QueryScope::Global => {
+                            let wins = windows(
+                                &[],
+                                events,
+                                &changes,
+                                activity_present,
+                                inputs.runtime_activity_supported,
+                            );
+                            if !wins.is_empty()
+                                && let Ok(slug) = ProjectSlug::parse("global")
+                            {
+                                global = Some(ProjectReport {
+                                    project: slug,
+                                    windows: wins,
+                                    limitations: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                }
             }
-        })
-        .collect();
-    Report {
+            (projects, companies, global)
+        }
+        HomeEvalScope::Company(own) => {
+            let mut companies = Vec::new();
+            if let Some(events) = activity_by_scope
+                .as_ref()
+                .and_then(|m| m.get(&QueryScope::Company(own.clone())))
+            {
+                let wins = windows(
+                    &[],
+                    events,
+                    &changes,
+                    activity_present,
+                    inputs.runtime_activity_supported,
+                );
+                if !wins.is_empty() {
+                    companies.push(ProjectReport {
+                        project: own.clone(),
+                        windows: wins,
+                        limitations: Vec::new(),
+                    });
+                }
+            }
+            (Vec::new(), companies, None)
+        }
+    };
+
+    let mut made = Report {
         generated: inputs.now,
         since: inputs.since,
         projects,
+        companies,
+        global,
         limitations,
         computers: Vec::new(),
         pooled: false,
+    };
+    if activity_present && !inputs.runtime_activity_supported && !made.is_empty() {
+        made.limitations
+            .push(Limitation::RuntimeActivityUnavailable.local());
     }
+    made
+}
+
+/// Builds local-only `companies` and `global` sections from an operator
+/// computer's own `ActivitySnapshot` so a pooled report still displays this
+/// computer's hosted companies and global activity separately without pooling
+/// them across the fleet.
+pub(crate) fn local_non_project_sections(
+    reading: &Reading,
+    since: Option<Timestamp>,
+) -> (Vec<ProjectReport>, Option<ProjectReport>) {
+    let Ok(snap) = &reading.activity else {
+        return (Vec::new(), None);
+    };
+    let changes = match &reading.fingerprints {
+        Ok(fps) => change_points(fps),
+        Err(_) => change_points(&[]),
+    };
+    let by_scope = collect_activity_events(snap, reading.runtime_activity_supported, since);
+    let mut companies = Vec::new();
+    let mut global = None;
+    for (scope, events) in &by_scope {
+        match scope {
+            QueryScope::Company(slug) => {
+                let wins = windows(
+                    &[],
+                    events,
+                    &changes,
+                    true,
+                    reading.runtime_activity_supported,
+                );
+                if !wins.is_empty() {
+                    companies.push(ProjectReport {
+                        project: slug.clone(),
+                        windows: wins,
+                        limitations: Vec::new(),
+                    });
+                }
+            }
+            QueryScope::Global => {
+                let wins = windows(
+                    &[],
+                    events,
+                    &changes,
+                    true,
+                    reading.runtime_activity_supported,
+                );
+                if !wins.is_empty()
+                    && let Ok(slug) = ProjectSlug::parse("global")
+                {
+                    global = Some(ProjectReport {
+                        project: slug,
+                        windows: wins,
+                        limitations: Vec::new(),
+                    });
+                }
+            }
+            QueryScope::Project(_) => {}
+        }
+    }
+    (companies, global)
+}
+
+#[derive(Debug, Clone)]
+enum ActivityEvent {
+    Governed {
+        at: Timestamp,
+        fingerprint: Option<String>,
+        model: Model,
+        outcome: String,
+    },
+    RuntimeSession {
+        first_act: Timestamp,
+        last_act: Timestamp,
+        fingerprint: Option<String>,
+        model: Model,
+        ungoverned_first: bool,
+    },
+}
+
+impl ActivityEvent {
+    fn at(&self) -> Timestamp {
+        match self {
+            Self::Governed { at, .. } => *at,
+            Self::RuntimeSession { first_act, .. } => *first_act,
+        }
+    }
+
+    fn last_at(&self) -> Timestamp {
+        match self {
+            Self::Governed { at, .. } => *at,
+            Self::RuntimeSession { last_act, .. } => *last_act,
+        }
+    }
+
+    fn fingerprint(&self) -> Option<&str> {
+        match self {
+            Self::Governed { fingerprint, .. } | Self::RuntimeSession { fingerprint, .. } => {
+                fingerprint.as_deref()
+            }
+        }
+    }
+}
+
+fn collect_activity_events(
+    snap: &ActivitySnapshot,
+    runtime_supported: bool,
+    since: Option<Timestamp>,
+) -> BTreeMap<QueryScope, Vec<ActivityEvent>> {
+    let sessions = _query::index_sessions(snap);
+    let mut by_scope: BTreeMap<QueryScope, Vec<ActivityEvent>> = BTreeMap::new();
+
+    let mut earliest_governed: BTreeMap<&str, Timestamp> = BTreeMap::new();
+    for row in &snap.governed_actions {
+        if let Some(sid) = row.session_id.as_deref() {
+            earliest_governed
+                .entry(sid)
+                .and_modify(|ts| *ts = (*ts).min(row.occurred_at))
+                .or_insert(row.occurred_at);
+        }
+    }
+
+    for row in &snap.governed_actions {
+        if since.is_some_and(|s| row.occurred_at < s) {
+            continue;
+        }
+        let scope = QueryScope::from_entry(&row.scope);
+        let model = _query::governed_row_model(row, &sessions);
+        by_scope
+            .entry(scope)
+            .or_default()
+            .push(ActivityEvent::Governed {
+                at: row.occurred_at,
+                fingerprint: row.eval_fingerprint.clone(),
+                model,
+                outcome: row.outcome.clone(),
+            });
+    }
+
+    if runtime_supported {
+        let mut acts_by_session: BTreeMap<&str, (Timestamp, Timestamp)> = BTreeMap::new();
+        for act in &snap.runtime_acts {
+            if since.is_some_and(|s| act.occurred_at < s) {
+                continue;
+            }
+            acts_by_session
+                .entry(act.session_id.as_str())
+                .and_modify(|(first, last)| {
+                    *first = (*first).min(act.occurred_at);
+                    *last = (*last).max(act.occurred_at);
+                })
+                .or_insert((act.occurred_at, act.occurred_at));
+        }
+        for (sid, (first_act, last_act)) in acts_by_session {
+            let (scope, fp, model) = match sessions.get(sid) {
+                Some(meta) => (
+                    meta.scope.clone(),
+                    meta.eval_fingerprint.clone(),
+                    meta.model.clone(),
+                ),
+                None => (QueryScope::Global, None, Model::Unknown),
+            };
+            let ungoverned_first = earliest_governed
+                .get(sid)
+                .is_none_or(|g_at| *g_at > first_act);
+            by_scope
+                .entry(scope)
+                .or_default()
+                .push(ActivityEvent::RuntimeSession {
+                    first_act,
+                    last_act,
+                    fingerprint: fp,
+                    model,
+                    ungoverned_first,
+                });
+        }
+    }
+
+    by_scope
 }
 
 /// The limitation of a report whose range starts at `since`.
@@ -241,19 +553,30 @@ const UNFINGERPRINTED: &str = "These stamps copied no eval fingerprint: they wer
 /// unknown time.
 const ORDER_UNKNOWN: &str = "A published commit recorded with this eval set carries no recording time: the order of its commits is unknown, so the one that set it is not named.";
 
-/// The limitation counting a window's stamps by agent sessions whose
-/// runtime did not report its model; `None` when there are none.
+/// The limitation counting a window's stamps or activity by agent sessions
+/// whose runtime did not report its model; `None` when there are none.
 fn unknown_model(models: &[ModelRow]) -> Option<String> {
-    let unknown: usize = models
+    let unknown_stamps: usize = models
         .iter()
         .filter(|row| row.model == Model::Unknown)
         .map(|row| row.tally.stamps)
         .sum();
-    (unknown > 0).then(|| {
-        format!(
-            "{unknown} stamp{} by an agent session whose runtime did not report its model.",
-            if unknown == 1 { "" } else { "s" }
-        )
+    if unknown_stamps > 0 {
+        return Some(format!(
+            "{unknown_stamps} stamp{} by an agent session whose runtime did not report its model.",
+            if unknown_stamps == 1 { "" } else { "s" }
+        ));
+    }
+    let has_unknown_activity = models.iter().any(|row| {
+        row.model == Model::Unknown
+            && row
+                .behavior
+                .as_ref()
+                .is_some_and(|b| b.governed_actions > 0 || b.runtime_sessions.unwrap_or(0) > 0)
+    });
+    has_unknown_activity.then(|| {
+        "Some activity in this window came from an agent session whose model was not reported."
+            .to_owned()
     })
 }
 
@@ -314,18 +637,62 @@ impl ChangePoints {
     }
 }
 
-/// The project's stamps grouped into windows in time order: each window a
-/// period in which every stamp copied the same eval fingerprint. A set that
-/// changes and is later restored starts a window of its own each time.
-fn windows(stamps: &[(&TodoRecord, &StampRecord)], changes: &ChangePoints) -> Vec<Window> {
-    let mut ordered: Vec<(&TodoRecord, &StampRecord)> = stamps.to_vec();
-    ordered.sort_by(|a, b| (a.1.at, &a.0.id, a.1.sequence).cmp(&(b.1.at, &b.0.id, b.1.sequence)));
-    let mut periods: Vec<Vec<(&TodoRecord, &StampRecord)>> = Vec::new();
+enum TimedEvidence<'a> {
+    Stamp(&'a TodoRecord, &'a StampRecord),
+    Activity(&'a ActivityEvent),
+}
+
+impl<'a> TimedEvidence<'a> {
+    fn at(&self) -> Timestamp {
+        match self {
+            Self::Stamp(_, s) => s.at,
+            Self::Activity(e) => e.at(),
+        }
+    }
+
+    fn last_at(&self) -> Timestamp {
+        match self {
+            Self::Stamp(_, s) => s.at,
+            Self::Activity(e) => e.last_at(),
+        }
+    }
+
+    fn fingerprint(&self) -> Option<&str> {
+        match self {
+            Self::Stamp(_, s) => s.eval_fingerprint.as_deref(),
+            Self::Activity(e) => e.fingerprint(),
+        }
+    }
+}
+
+/// The scope's stamps and activity grouped into windows in time order: each
+/// window a period in which every entry copied the same eval fingerprint. A
+/// set that changes and is later restored starts a window of its own each time.
+fn windows(
+    stamps: &[(&TodoRecord, &StampRecord)],
+    activity: &[ActivityEvent],
+    changes: &ChangePoints,
+    activity_present: bool,
+    runtime_supported: bool,
+) -> Vec<Window> {
+    let mut ordered: Vec<TimedEvidence<'_>> = Vec::with_capacity(stamps.len() + activity.len());
+    for &(record, stamp) in stamps {
+        ordered.push(TimedEvidence::Stamp(record, stamp));
+    }
+    for event in activity {
+        ordered.push(TimedEvidence::Activity(event));
+    }
+    ordered.sort_by(|a, b| {
+        a.at()
+            .cmp(&b.at())
+            .then_with(|| a.fingerprint().cmp(&b.fingerprint()))
+    });
+
+    let mut periods: Vec<Vec<TimedEvidence<'_>>> = Vec::new();
     for entry in ordered {
         match periods.last_mut() {
             Some(period)
-                if period.last().map(|(_, s)| &s.eval_fingerprint)
-                    == Some(&entry.1.eval_fingerprint) =>
+                if period.last().map(TimedEvidence::fingerprint) == Some(entry.fingerprint()) =>
             {
                 period.push(entry);
             }
@@ -334,16 +701,21 @@ fn windows(stamps: &[(&TodoRecord, &StampRecord)], changes: &ChangePoints) -> Ve
     }
     periods
         .into_iter()
-        .filter_map(|period| window(&period, changes))
+        .filter_map(|period| window(&period, changes, activity_present, runtime_supported))
         .collect()
 }
 
 /// One period's window.
-fn window(period: &[(&TodoRecord, &StampRecord)], changes: &ChangePoints) -> Option<Window> {
-    let (_, opening) = period.first()?;
-    let fingerprint = opening.eval_fingerprint.clone();
-    let first = opening.at;
-    let last = period.last().map_or(first, |(_, s)| s.at);
+fn window(
+    period: &[TimedEvidence<'_>],
+    changes: &ChangePoints,
+    activity_present: bool,
+    runtime_supported: bool,
+) -> Option<Window> {
+    let opening = period.first()?;
+    let fingerprint = opening.fingerprint().map(str::to_owned);
+    let first = period.iter().map(TimedEvidence::at).min()?;
+    let last = period.iter().map(TimedEvidence::last_at).max()?;
     let order_unknown = fingerprint
         .as_deref()
         .is_some_and(|f| changes.untimed_fingerprints.contains(f));
@@ -352,7 +724,7 @@ fn window(period: &[(&TodoRecord, &StampRecord)], changes: &ChangePoints) -> Opt
         .and_then(|f| changes.setting(f, first))
         .into_iter()
         .collect();
-    let models = rows(period);
+    let models = rows(period, activity_present, runtime_supported);
     let mut limitations = Vec::new();
     match &fingerprint {
         None => limitations.push(UNFINGERPRINTED.to_owned()),
@@ -374,21 +746,92 @@ fn window(period: &[(&TodoRecord, &StampRecord)], changes: &ChangePoints) -> Opt
     })
 }
 
-/// The window's outcomes per model, and the human row.
-fn rows(stamps: &[(&TodoRecord, &StampRecord)]) -> Vec<ModelRow> {
-    let mut by_model: BTreeMap<Model, Vec<(&TodoRecord, &StampRecord)>> = BTreeMap::new();
-    for (record, stamp) in stamps {
-        by_model
-            .entry(model_of(stamp))
-            .or_default()
-            .push((record, stamp));
+/// The window's outcomes and behavior measures per model, and the human row.
+fn rows(
+    period: &[TimedEvidence<'_>],
+    activity_present: bool,
+    runtime_supported: bool,
+) -> Vec<ModelRow> {
+    let mut stamps_by_model: BTreeMap<Model, Vec<(&TodoRecord, &StampRecord)>> = BTreeMap::new();
+    let mut behavior_by_model: BTreeMap<Model, BehaviorCounts> = BTreeMap::new();
+    let mut all_models: BTreeSet<Model> = BTreeSet::new();
+
+    for item in period {
+        match item {
+            TimedEvidence::Stamp(record, stamp) => {
+                let model = model_of(stamp);
+                all_models.insert(model.clone());
+                stamps_by_model
+                    .entry(model)
+                    .or_default()
+                    .push((record, stamp));
+            }
+            TimedEvidence::Activity(event) => {
+                match event {
+                    ActivityEvent::Governed { model, outcome, .. } => {
+                        all_models.insert(model.clone());
+                        let counts = behavior_by_model.entry(model.clone()).or_insert_with(|| {
+                            BehaviorCounts {
+                                runtime_sessions: runtime_supported.then_some(0),
+                                ungoverned_first_sessions: runtime_supported.then_some(0),
+                                ..BehaviorCounts::default()
+                            }
+                        });
+                        counts.governed_actions += 1;
+                        if outcome == "refused" {
+                            counts.refused_actions += 1;
+                        } else if outcome == "failed" {
+                            counts.failed_actions += 1;
+                        }
+                    }
+                    ActivityEvent::RuntimeSession {
+                        model,
+                        ungoverned_first,
+                        ..
+                    } => {
+                        all_models.insert(model.clone());
+                        let counts = behavior_by_model.entry(model.clone()).or_insert_with(|| {
+                            BehaviorCounts {
+                                runtime_sessions: runtime_supported.then_some(0),
+                                ungoverned_first_sessions: runtime_supported.then_some(0),
+                                ..BehaviorCounts::default()
+                            }
+                        });
+                        *counts.runtime_sessions.get_or_insert(0) += 1;
+                        if *ungoverned_first {
+                            *counts.ungoverned_first_sessions.get_or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+        }
     }
-    by_model
+
+    all_models
         .into_iter()
-        .map(|(model, stamps)| ModelRow {
-            model,
-            tally: tally(&stamps),
-            behavior: None,
+        .map(|model| {
+            let row_tally = stamps_by_model
+                .get(&model)
+                .map(|s| tally(s))
+                .unwrap_or_default();
+            let behavior = if activity_present {
+                Some(
+                    behavior_by_model
+                        .remove(&model)
+                        .unwrap_or_else(|| BehaviorCounts {
+                            runtime_sessions: runtime_supported.then_some(0),
+                            ungoverned_first_sessions: runtime_supported.then_some(0),
+                            ..BehaviorCounts::default()
+                        }),
+                )
+            } else {
+                None
+            };
+            ModelRow {
+                model,
+                tally: row_tally,
+                behavior,
+            }
         })
         .collect()
 }
@@ -478,192 +921,13 @@ fn tally(stamps: &[(&TodoRecord, &StampRecord)]) -> Tally {
     tally
 }
 
-fn day(at: Timestamp) -> String {
+pub(super) fn day(at: Timestamp) -> String {
     at.strftime("%Y-%m-%d").to_string()
 }
 
-fn minute(at: Timestamp) -> String {
+pub(super) fn minute(at: Timestamp) -> String {
     at.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
-
-/// The report as a self-contained HTML page.
-pub fn render_html(report: &Report) -> String {
-    let mut body = String::new();
-    body.push_str(&format!(
-        "<h1>Evaluation report</h1>\n<p class=\"meta\">Generated {}{}.</p>\n",
-        minute(report.generated),
-        report
-            .since
-            .map(|since| format!(", from {}", day(since)))
-            .unwrap_or_default()
-    ));
-    if report.is_empty() {
-        body.push_str(
-            "<p class=\"empty\">No recorded work: there is nothing to compare yet. Outcomes appear here once work passes through the record.</p>\n",
-        );
-    }
-    body.push_str(&limits("Limitations", &report.limitations));
-    if !report.computers.is_empty() {
-        body.push_str("<section class=\"computers\">\n<h2>Computers</h2>\n<p>The computers whose outcomes this report holds:</p>\n<ul>\n");
-        for computer in &report.computers {
-            body.push_str(&format!(
-                "<li><code>{}</code>{}</li>\n",
-                escape(computer.computer.as_str()),
-                if computer.this {
-                    " (this computer)"
-                } else {
-                    ""
-                }
-            ));
-        }
-        body.push_str("</ul>\n</section>\n");
-    }
-    for project in &report.projects {
-        body.push_str(&format!(
-            "<section class=\"project\">\n<h2>Project {}</h2>\n",
-            escape(project.project.as_str())
-        ));
-        body.push_str(&limits("Limitations", &project.limitations));
-        if project.windows.is_empty() {
-            body.push_str("<p class=\"empty\">No recorded work.</p>\n");
-        }
-        // Pooled windows claim no sequence: nothing is compared with the
-        // window before.
-        let mut previous: Option<&Window> = None;
-        for (number, window) in project.windows.iter().enumerate() {
-            body.push_str(&render_window(number + 1, window, previous, report.pooled));
-            if !report.pooled {
-                previous = Some(window);
-            }
-        }
-        body.push_str("</section>\n");
-    }
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>Evaluation report</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{body}</body>\n</html>\n"
-    )
-}
-
-/// A titled list of limitations; nothing when there are none.
-fn limits(title: &str, limitations: &[String]) -> String {
-    if limitations.is_empty() {
-        return String::new();
-    }
-    let mut out = format!("<section class=\"limits\">\n<h3>{title}</h3>\n<ul>\n");
-    for limitation in limitations {
-        out.push_str(&format!("<li>{}</li>\n", escape(limitation)));
-    }
-    out.push_str("</ul>\n</section>\n");
-    out
-}
-
-fn render_window(
-    number: usize,
-    window: &Window,
-    previous: Option<&Window>,
-    pooled: bool,
-) -> String {
-    let mut out = format!(
-        "<article class=\"window\">\n<h3>Window {number}: {}</h3>\n<p class=\"meta\">{} – {}</p>\n",
-        match &window.fingerprint {
-            Some(fingerprint) => format!("eval set <code>{}</code>", escape(fingerprint)),
-            None => "no eval fingerprint".to_owned(),
-        },
-        minute(window.first),
-        minute(window.last)
-    );
-    // A change is named only between two known eval sets; a window that
-    // copied none says so in its limitations instead.
-    let known = |w: &Window| w.fingerprint.clone();
-    if previous.is_some_and(
-        |previous| matches!((known(previous), known(window)), (Some(a), Some(b)) if a != b),
-    ) {
-        out.push_str(
-            "<p class=\"change\">Process change: the eval set differs from the previous window's.</p>\n",
-        );
-    }
-    if !window.changed_by.is_empty() {
-        out.push_str(if pooled {
-            "<p>Commits recorded setting this eval set:</p>\n<ul class=\"commits\">\n"
-        } else {
-            "<p>Eval set changed to this one by:</p>\n<ul class=\"commits\">\n"
-        });
-        for (project, commit) in &window.changed_by {
-            out.push_str(&format!(
-                "<li>{} <code>{}</code></li>\n",
-                escape(project.as_str()),
-                escape(commit.as_str())
-            ));
-        }
-        out.push_str("</ul>\n");
-    }
-    if let Some(previous) = previous {
-        let models = |w: &Window| -> BTreeSet<Model> {
-            w.models
-                .iter()
-                .map(|r| r.model.clone())
-                .filter(|m| *m != Model::Human)
-                .collect()
-        };
-        let (before, now) = (models(previous), models(window));
-        if !before.is_empty() && !now.is_empty() && before != now {
-            out.push_str("<p class=\"change\">Model change: the models used differ from the previous window's.</p>\n");
-        }
-    }
-    out.push_str(
-        "<table>\n<thead><tr><th>Model</th><th>Version</th><th>Todos</th><th>Stamps</th>\
-         <th>Approved</th><th>Not approved</th><th>Reviews</th><th>Rounds</th>\
-         <th>Findings reports</th><th>Returns for repair</th><th>Human intervention</th></tr></thead>\n<tbody>\n",
-    );
-    for row in &window.models {
-        let (model, version) = match &row.model {
-            Model::Reported { model, version } => (escape(model), escape(version)),
-            Model::Unknown => ("unknown".to_owned(), "unknown".to_owned()),
-            Model::NoSession => ("no agent session".to_owned(), "—".to_owned()),
-            Model::Human => ("human".to_owned(), "—".to_owned()),
-        };
-        let t = &row.tally;
-        out.push_str(&format!(
-            "<tr><td>{model}</td><td>{version}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
-             <td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
-            t.todos,
-            t.stamps,
-            t.approved,
-            t.not_approved,
-            t.reviews,
-            t.rounds,
-            t.findings,
-            t.returns,
-            t.human
-        ));
-    }
-    out.push_str("</tbody>\n</table>\n");
-    if !window.limitations.is_empty() {
-        out.push_str("<ul class=\"limits\">\n");
-        for limitation in &window.limitations {
-            out.push_str(&format!("<li>{}</li>\n", escape(limitation)));
-        }
-        out.push_str("</ul>\n");
-    }
-    out.push_str("</article>\n");
-    out
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-const STYLE: &str = "\
-:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#fff;--muted:#6e6e73;--line:#d2d2d7;--note:#8a5a00}\
-@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#1d1d1f;--muted:#a1a1a6;--line:#424245;--note:#ffcc66}}\
-body{font:15px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg);margin:0 auto;max-width:72rem;padding:1rem}\
-table{border-collapse:collapse;width:100%;overflow-x:auto;display:block}\
-th,td{border-bottom:1px solid var(--line);padding:.3rem .5rem;text-align:left;white-space:nowrap}\
-.meta{color:var(--muted)}.change,.limits{color:var(--note)}code{font-size:.9em}";
 
 #[cfg(test)]
 mod tests {
@@ -752,12 +1016,17 @@ mod tests {
         }]
     }
 
+    static OPERATOR: HomeEvalScope = HomeEvalScope::Operator;
+
     fn inputs<'a>(projects: &'a [ProjectInput<'a>]) -> Inputs<'a> {
         Inputs {
             projects,
             fingerprints: &[],
             since: None,
             now: at(100),
+            activity: None,
+            runtime_activity_supported: false,
+            home_scope: &OPERATOR,
         }
     }
 
