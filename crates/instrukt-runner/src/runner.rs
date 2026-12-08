@@ -234,9 +234,10 @@ pub fn tick(
     // tick that finds it taken still keeps its membership entry and answers
     // waiting evaluation requests within their life.
     crate::computer_fleet::tick_step(cx.home, admitted.global(), cx.wiring, clock());
-    // Evaluate local home backup staleness under the runner lock independently
-    // of event-platform or wake failures.
+    // Evaluate local home backup staleness and nearing outside-service allowances
+    // under the runner lock independently of event-platform or wake failures.
     crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, now);
+    crate::outside_calls::notify_nearing_allowances(cx.home, admitted.global(), cx.env, now);
     let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)?
         .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
     else {
@@ -494,9 +495,15 @@ pub fn run(
             connections.check();
         }
         let admitted = current.get();
-        // Evaluate local home backup staleness under the runner lock on every
-        // wake independently of RuntimeInvocation::acquire.
+        // Evaluate local home backup staleness and nearing outside-service allowances
+        // under the runner lock on every wake independently of RuntimeInvocation::acquire.
         crate::backup::check_staleness_on_wake(cx.home, admitted.global(), cx.env, woke_at);
+        crate::outside_calls::notify_nearing_allowances(
+            cx.home,
+            admitted.global(),
+            cx.env,
+            woke_at,
+        );
         if let Some(readiness) = &readiness {
             readiness.wake();
         }

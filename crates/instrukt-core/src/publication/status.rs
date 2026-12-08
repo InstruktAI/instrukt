@@ -25,6 +25,7 @@ pub struct Request<'a> {
     pub instructions: Result<Option<crate::interfaces::Answer>, String>,
     pub backup: &'a dyn crate::interfaces::HomeBackupStanding,
     pub self_update: &'a dyn crate::interfaces::SelfUpdateStanding,
+    pub outside_calls: &'a dyn crate::interfaces::OutsideCallsStanding,
     pub now: jiff::Timestamp,
 }
 #[derive(Serialize)]
@@ -35,6 +36,7 @@ pub struct Report {
     pub modules: Value,
     pub backup: Value,
     pub self_update: Value,
+    pub outside_calls: Value,
     pub repository: Value,
     pub published: Vec<Value>,
     pub projects: Vec<Value>,
@@ -223,6 +225,24 @@ pub fn inspect(request: &Request<'_>) -> Report {
             true,
         ),
     };
+    let (outside_calls, outside_calls_failed) =
+        match request.outside_calls.standing(&home, request.now) {
+            Ok(standing) => {
+                let mut value = standing.to_json();
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("errors".into(), json!([]));
+                }
+                (value, false)
+            }
+            Err(err) => (
+                json!({
+                    "services": [],
+                    "nearing_allowances": [],
+                    "errors": [error(&err.path, &err.reason)],
+                }),
+                true,
+            ),
+        };
     let mut publication_errors = Vec::new();
     let records = match PublishedRecord::load_all(&home) {
         Ok(records) => records,
@@ -300,6 +320,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
         || !modules_errors.is_empty()
         || backup_failed
         || self_update_failed
+        || outside_calls_failed
         || !repository_errors.is_empty()
         || published
             .iter()
@@ -311,6 +332,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
         modules: Value::Object(modules),
         backup,
         self_update,
+        outside_calls,
         repository,
         published,
         projects,
@@ -407,8 +429,9 @@ mod tests {
     use crate::config::ReleaseChannel;
     use crate::interfaces::{
         BackupStanding, BackupStandingError, BackupSuccess, HeldReleaseSummary, HomeBackupStanding,
-        SelfUpdateStanding, UpdateAssessment, UpdateFailureStage, UpdateStanding,
-        UpdateStandingError, UpdateStandingStatus,
+        OutsideCallsReport, OutsideCallsStanding, OutsideCallsStandingError, SelfUpdateStanding,
+        UpdateAssessment, UpdateFailureStage, UpdateStanding, UpdateStandingError,
+        UpdateStandingStatus,
     };
 
     struct FixedStanding(Result<BackupStanding, BackupStandingError>);
@@ -427,6 +450,18 @@ mod tests {
 
     impl SelfUpdateStanding for FixedSelfUpdate {
         fn standing(&self, _home: &Home) -> Result<UpdateStanding, UpdateStandingError> {
+            self.0.clone()
+        }
+    }
+
+    struct FixedOutsideCalls(Result<OutsideCallsReport, OutsideCallsStandingError>);
+
+    impl OutsideCallsStanding for FixedOutsideCalls {
+        fn standing(
+            &self,
+            _home: &Home,
+            _now: jiff::Timestamp,
+        ) -> Result<OutsideCallsReport, OutsideCallsStandingError> {
             self.0.clone()
         }
     }
@@ -452,12 +487,21 @@ mod tests {
         standing: Result<BackupStanding, BackupStandingError>,
         self_update: Result<UpdateStanding, UpdateStandingError>,
     ) -> Report {
+        run_inspect_all(standing, self_update, Ok(OutsideCallsReport::default()))
+    }
+
+    fn run_inspect_all(
+        standing: Result<BackupStanding, BackupStandingError>,
+        self_update: Result<UpdateStanding, UpdateStandingError>,
+        outside_calls: Result<OutsideCallsReport, OutsideCallsStandingError>,
+    ) -> Report {
         crate::config::install_runtime_fixture();
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let env = Env::default();
         let fixed = FixedStanding(standing);
         let fixed_su = FixedSelfUpdate(self_update);
+        let fixed_oc = FixedOutsideCalls(outside_calls);
         inspect(&Request {
             home: &home,
             cwd: dir.path(),
@@ -468,6 +512,7 @@ mod tests {
             instructions: Ok(None),
             backup: &fixed,
             self_update: &fixed_su,
+            outside_calls: &fixed_oc,
             now: "2030-01-06T12:00:00Z".parse().unwrap(),
         })
     }
@@ -603,6 +648,69 @@ mod tests {
         assert_eq!(
             unreadable.self_update["errors"][0]["path"],
             "/tmp/self-update.json"
+        );
+        assert_eq!(unreadable.instrukt["version"], "0.1.0");
+    }
+
+    #[test]
+    fn outside_calls_section_projects_standing_verbatim_and_marks_unreadable_unhealthy() {
+        use crate::interfaces::{AllowanceStanding, OutsideCallerCount, OutsideServiceStanding};
+
+        let report = run_inspect_all(
+            Ok(BackupStanding::Unconfigured),
+            Ok(default_self_update()),
+            Ok(OutsideCallsReport {
+                services: vec![OutsideServiceStanding {
+                    service: "github".into(),
+                    scope: "https://api.github.com".into(),
+                    last_hour_charged: 7,
+                    last_hour_uncharged: 12,
+                    last_24h_charged: 30,
+                    last_24h_uncharged: 50,
+                    top_callers: vec![OutsideCallerCount {
+                        caller: "runner.ci".into(),
+                        charged: 30,
+                        uncharged: 50,
+                    }],
+                }],
+                nearing_allowances: vec![AllowanceStanding {
+                    service: "github".into(),
+                    scope: "https://api.github.com".into(),
+                    resource: "core".into(),
+                    reset_at: "2030-01-06T13:00:00Z".into(),
+                    limit_total: 5000,
+                    remaining: 800,
+                    trigger_caller: "runner.ci".into(),
+                    marked_at: "2030-01-06T12:00:00Z".into(),
+                    notified_at: None,
+                }],
+            }),
+        );
+        assert!(report.healthy());
+        assert_eq!(report.outside_calls["services"][0]["service"], "github");
+        assert_eq!(report.outside_calls["services"][0]["last_hour_charged"], 7);
+        assert_eq!(
+            report.outside_calls["services"][0]["last_hour_uncharged"],
+            12
+        );
+        assert_eq!(
+            report.outside_calls["nearing_allowances"][0]["remaining"],
+            800
+        );
+        assert_eq!(report.outside_calls["errors"], json!([]));
+
+        let unreadable = run_inspect_all(
+            Ok(BackupStanding::Unconfigured),
+            Ok(default_self_update()),
+            Err(OutsideCallsStandingError {
+                path: PathBuf::from("/tmp/instrukt.db"),
+                reason: "corrupt sqlite".into(),
+            }),
+        );
+        assert!(!unreadable.healthy());
+        assert_eq!(
+            unreadable.outside_calls["errors"][0]["path"],
+            "/tmp/instrukt.db"
         );
         assert_eq!(unreadable.instrukt["version"], "0.1.0");
     }
