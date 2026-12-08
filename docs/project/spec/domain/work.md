@@ -1,5 +1,5 @@
 ---
-description: Durable project work, evidence, approvals, dependencies and evaluation within the todos module.
+description: Durable project work, evidence, approvals and dependencies within the todos module, and evaluation on every home.
 visibility: public
 ---
 # Work — Spec
@@ -16,9 +16,9 @@ runner owns dispatch, and the configured runtime owns conversations.
 <!-- change:domain-event-ledger-and-behavioral-evals -->
 Work owns the durable record of a project's todos: their intent, kind,
 versioned artifacts, stamps, approval attribution, dependencies, group
-structure and dispatch holds. It supplies evidence to the workflow engine and
-evaluation reports within the optional todos module. It owns the record and
-its GitHub reflection; workflow owns derivation and execution decisions, the
+structure and dispatch holds. It supplies evidence to the workflow engine
+within the optional todos module. It owns the record and its GitHub
+reflection; workflow owns derivation and execution decisions, the
 runner owns dispatch, and the configured runtime owns conversations.
 
 Work also owns evaluation evidence: the governed actions agents and people
@@ -227,8 +227,8 @@ recorder the CLI calls when a governed command ends or is refused, and its
 implementations of the runner-declared session-attribution and
 behavioral-extraction interfaces. It depends on the runtime's optional
 behavioral activity capability, workspace's typed listing, publication's eval
-fingerprints and published snippets, and configuration's admission. None of
-this needs `modules.todos`.
+fingerprints and published snippets, configuration's admission, and
+company's home scope. None of this needs `modules.todos`.
 <!-- /planned:domain-event-ledger-and-behavioral-evals -->
 
 The GitHub boundary also answers for adding a company
@@ -419,9 +419,13 @@ installation credentials under
   is kept once under its native identity.
 - **Writing:** work is the one logical writer, in the invoking process for a
   governed action and in the runner for attribution and capture. Each write is
-  one short local transaction under SQLite's own write lock, with a bounded
-  wait and no network or runtime I/O inside it; no application lock file, and
-  never `state/writer.lock` or `state/instrukt.db`. A governed action's entry
+  one short local transaction under the store's own exclusive lock
+  `state/activity.lock`, held for that transaction alone and waited for within
+  a bound, as `state/history.db` is written under `state/history.lock`; no
+  network or runtime I/O runs inside it, and it never takes
+  `state/writer.lock` or opens `state/instrukt.db`. Through that lock the
+  upgrade boundary's migration and a live-home restore exclude every writer
+  (`project/instrukt/spec/feature/runner/home-backup`). A governed action's entry
   that cannot be written within its bound is lost with a diagnostic. Capture
   commits each batch of acts with the examined revisions they establish, and
   commits it durably through a power loss, because retention deletes the
@@ -436,7 +440,10 @@ installation credentials under
   only, never migrate, and refuse an older store with the `instrukt install`
   door and a newer one with the installer command.
 - **Scope:** the home. Entries name the project or company they concern; a
-  company environment's store holds that company's evidence.
+  captured session's is the project or company whose checkout the behavioral
+  activity capability matched it to, so a session the runner never started is
+  grouped as one it did. A company environment's store holds that company's
+  evidence.
 - **Bound and retirement:** append-only and immutable. Growth follows activity,
   on a busy computer some thousands of compact rows a day. No entry expires
   automatically; retiring entries is a decision the human has deferred, and
@@ -675,4 +682,8 @@ owning design snippet or decision record is declared.
   `instrukt eval query` and `instrukt eval report`, including the boundary
   that keeps a company-assigned caller to its own company's evidence
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+- **Company → work (evaluation)** — customer-supplier. The home's scope,
+  operator or a company's, as company answers it for history's fleet search,
+  supplied by the CLI to the evaluation report and lenses; in a company
+  environment they ask no other computer and cover this computer alone.
 <!-- /planned:domain-event-ledger-and-behavioral-evals -->

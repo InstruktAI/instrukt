@@ -54,6 +54,7 @@ Nothing else writes the store. The upgrade boundary migrates it
 | publication | The eval fingerprint in force and per published commit; the snippets currently published | `project/instrukt/spec/feature/publication/eval-fingerprint`, `project/instrukt/spec/domain/publication` |
 | workspace | Each living workspace with its recorded extractions and storage location, through its typed listing | `project/instrukt/spec/domain/workspace` |
 | runner | When capture runs; the session facts at start or wake; the fleet query and membership record | `project/instrukt/spec/domain/runner` |
+| company | The home's scope, operator or a company's, read by the runner's evaluation responder and supplied by the CLI to the lenses and report | `project/instrukt/spec/domain/runner`, Fleet query and membership |
 
 ## Invariants
 
@@ -74,7 +75,10 @@ Nothing else writes the store. The upgrade boundary migrates it
 - **Retention asks; it does not collect.** Thread retention reads the
   completion answer only; it starts no capture and opens no evidence.
 - **A company's evidence stays where it is.** It is never in a fleet answer,
-  and a company environment asks no other computer.
+  and a company environment asks no other computer: where company answers the
+  home's scope as a company's, the runner neither answers evaluation requests
+  nor joins the fleet membership record, and the lenses and report cover this
+  computer alone, as history's search there joins no shared fleet transport.
 - **Lenses state facts.** Counts and precedence are computed; whether they
   depart from doctrine is the reader's judgment
   (`general/principle/intelligence-boundaries`).
@@ -94,8 +98,9 @@ Nothing else writes the store. The upgrade boundary migrates it
 4. A runner maintenance pass asks work to capture within the pass's bound.
    Work asks the selected runtime's behavioral activity capability for the
    sessions of this home's projects and companies whose execution content
-   changed since its last position, keeps the compact acts it selects and the
-   model the runtime reports for each session, and records each session's
+   changed since its last position, keeps the compact acts it selects, the
+   model the runtime reports for each session and the project or company of
+   the checkout each session belongs to, and records each session's
    examined execution revision with its new position, one short transaction
    per batch.
 5. Thread retention asks whether the exact revisions of a loss set are
@@ -114,8 +119,8 @@ Nothing else writes the store. The upgrade boundary migrates it
 - **The runtime offers no behavioral activity.** Nothing is captured,
   retention's completion answer is unsupported and keeps the thread, and
   lenses and the report state the limitation for that computer and runtime.
-- **Capture fails or falls behind.** The pass's failure is recorded as the
-  runner's background worker state; completion stays pending, so retention
+- **Capture fails or falls behind.** The pass's failure goes to structured
+  logging and nothing persists it; completion stays pending, so retention
   keeps the thread. Nothing is lost while the runtime still holds it.
 - **Another computer answers in an older form.** Its delivery outcomes count
   and its behavior measures are a limitation of the report, never zeros.

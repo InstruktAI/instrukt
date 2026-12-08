@@ -545,8 +545,8 @@ carries capture: the runner's bounded periodic maintenance, served by the
 shared wake-up like history maintenance, asks work to capture within the
 pass's bound, and work reads the selected runtime's optional behavioral
 activity capability and keeps what it selects. The runner decides only when a
-pass runs and how much it may do; a failed pass is recorded as its background
-worker's state and leaves completion pending. Without a selected runtime
+pass runs and how much it may do; a failed pass is logged, persists nothing,
+and leaves completion pending, as retention keeps its own pass outcomes. Without a selected runtime
 offering the capability, no pass runs and completion answers unsupported.
 
 When the runner starts or wakes a session for a role, it hands work that
@@ -1109,6 +1109,15 @@ answer:
   answers within the request's life. The answer is work's: the runner obtains
   it through the evaluation-answer interface and returns it as work gave it.
   Answering writes no report.
+<!-- planned:domain-event-ledger-and-behavioral-evals -->
+  In a company environment — a home whose scope, as company answers it
+  through the interface history's fleet search already reads, is a company's —
+  neither `instrukt run` nor `instrukt tick` answers evaluation requests,
+  keeps an entry on the fleet membership record or connects to the cluster
+  endpoint for evaluation, as history's search there joins no shared fleet
+  transport (`project/instrukt/spec/feature/work/eval-query`, Computers and
+  companies).
+<!-- /planned:domain-event-ledger-and-behavioral-evals -->
 
 Every runner invocation on a computer with a cluster NATS endpoint configured
 keeps that computer's entry on the fleet membership record: `instrukt tick`
