@@ -131,12 +131,16 @@ a plain model with no built-in search or browsing; instrukt performs no runtime
 check on which model is configured.
 
 For voice-message speech-to-text (`llm.transcription` in the global layer,
-`project/instrukt/spec/feature/configuration/layered-configuration`), record
-`url`, `model`, optional `${NAME}` `api_key`, and optional `timeout`. Tell an
-operator running an isolated company guest that a speech server on the host box
-is not on the guest's loopback and is reached only at an `https` address, and
-that pointing `llm.transcription` at a cloud endpoint sends members' voice
-messages off the computer while a local model keeps them on it.
+`project/instrukt/spec/feature/configuration/layered-configuration`), macOS
+needs no manual recording: `instrukt install` places the local speech-to-text
+server and writes `llm.transcription` itself while a company home declares a
+connector (`project/instrukt/spec/feature/runner/module-installation`, Local
+speech-to-text server). On Linux and in isolated company guests, record the
+public OpenAI-compatible speech-to-text endpoint the person brings (`url`,
+`model`, optional `${NAME}` `api_key`, and optional `timeout`); tell them that
+pointing `llm.transcription` at a public endpoint sends members' voice messages
+off the computer, and in a company guest that a speech server on the host box
+is not on the guest's loopback and is reached only at an `https` address.
 
 Write instrukt-owned signing and `llm.*` API key secrets only through
 `instrukt secrets set` or `instrukt secrets generate`, without echoing values.
