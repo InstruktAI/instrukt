@@ -14,6 +14,7 @@ thread, where the runtime shows that input is needed.
 
 ### Routing contract
 
+<!-- planned-change:github-events-replace-minute-polling -->
 | Situation | Surface |
 | --- | --- |
 | An agent needs approval or new intent | The agent asks in its thread; the runtime exposes `needs-input`. |
@@ -24,6 +25,19 @@ thread, where the runtime shows that input is needed.
 | A company conversation turn exhausts bounded failed-turn retries or finishes idle without an explicit reply | An anomaly eligible for runner notification (deduplicated per unresolved message and surfaced on `instrukt events status`, `project/instrukt/spec/feature/company/conversations`). |
 | An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 | A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+<!-- change:github-events-replace-minute-polling -->
+| Situation | Surface |
+| --- | --- |
+| An agent needs approval or new intent | The agent asks in its thread; the runtime exposes `needs-input`. |
+| A failed task waits in no thread | An anomaly eligible for runner notification. |
+| The dispatch agent order is exhausted | An anomaly eligible for runner notification. |
+| Main is red and the integrator cannot repair it, with no waiting thread | An anomaly eligible for runner notification. |
+| A home backup fails or becomes stale | An anomaly eligible for runner notification (failure notified directly by backup run; staleness notified on runner wakes and surfaced on local inspection). |
+| A company conversation turn exhausts bounded failed-turn retries or finishes idle without an explicit reply | An anomaly eligible for runner notification (deduplicated per unresolved message and surfaced on `instrukt events status`, `project/instrukt/spec/feature/company/conversations`). |
+| An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+| A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+| An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 Notification is for anomalies only. It does not duplicate ordinary questions
 from a waiting thread or supply a separate approval channel.

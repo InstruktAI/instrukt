@@ -1591,6 +1591,48 @@ files as errors rather than healthy state.
 | Bound and retirement | At most one ~100-byte file, overwritten in place on startup and every wake; never grows; excluded from home backups. |
 
 
+<!-- planned:github-events-replace-minute-polling -->
+### Change notices and the sweep
+
+The change-notice reader is one of the runner's retained consumers on every
+computer whose event platform runs. It selects the external facts of
+projects from the cluster stream on every computer, not only on the reacting
+one, and interprets those a GitHub-verified source relayed through the shared
+GitHub normalization. For each it notes the subject the document names, for
+the project's sources on this computer
+(`project/instrukt/spec/feature/runner/event-activation`), and acknowledges the
+fact; it reads nothing from GitHub and starts nothing. A source takes the
+notices of its subjects at its next round and reads each subject once.
+
+| Aspect | Declaration |
+| --- | --- |
+| Notices | Transient: held in the runner process until the round that reads their subjects. A notice lost to a restart is caught by the sweep the runner service runs when it starts. A bounded tick reads the stream before its sources, so its notices are read in the same tick. |
+| Last sweep | External bookkeeping: the moment of this computer's last completed sweep, kept beside the last wake-up in `state/instrukt.db`, so a sweep runs once the cadence has passed since it, whichever invocation runs it. Loss costs one sweep. Scope: one home. |
+| Cadence | `runner.sweep`, global only (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+
+### Outside call count
+
+The runner keeps what this home's processes spent on outside services: the
+counts the outside gate hands over
+(`project/instrukt/design/architecture/outside-gate`, Counting calls), and
+which allowance a service said is nearing its end in which window. It shows
+the count in `instrukt status` and notifies a nearing allowance as an anomaly
+on its wake (`project/instrukt/spec/feature/runner/anomaly-notification`),
+once per allowance and window, naming the service, the caller whose call
+received the answer, and the callers that spent most of that allowance in its
+window. Every process hands its counts over through the runner's published
+count contract and never writes the record otherwise.
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative: which caller spent what is held nowhere else; the service knows only its own totals per allowance. |
+| Owner | The runner; every process writes through its count contract. |
+| Loss cost | The evidence of who spent an allowance in the lost hours. The service's stated allowance still raises attention. |
+| Medium | `state/instrukt.db`, one row per hour, service, scope, resource, caller and charged or not, added to in one short transaction per hand-over; the allowance marks beside it. |
+| Scope | One home. |
+| Bound and retirement | Hours older than seven days are pruned when counts are handed over; allowance marks of ended windows are pruned with them. |
+<!-- /planned:github-events-replace-minute-polling -->
+
 ### Event naming and producer declarations
 
 Existing vocabulary is retained explicitly: `runner.upstream_changed` →
@@ -1621,11 +1663,11 @@ Polling follows the cost contract in
 `project/instrukt/spec/feature/runner/event-activation`. Missed
 ticks are caught by the next state read. Signed native and GitHub requests also enter as ordinary cluster events; polling remains source reconciliation, with its own authoritative state.
 <!-- change:github-events-replace-minute-polling -->
-Watched upstream refs are read with `git ls-remote` on each tick. A change
-to an integrate candidate, canonical main or a configured dependency-update
-branch head arrives as a signed GitHub event and is read with conditional
-requests; a sweep reads the same subjects at start and at the sweep cadence.
-Events, the sweep and their cost follow
+Watched upstream refs are read with `git ls-remote` on each tick. The CI of
+an integrate candidate, of canonical main's head and of a configured
+dependency-update branch head is read with conditional requests when Git
+observation finds that commit new, when a signed GitHub event names it, and
+at the sweep. Events, the sweep and their cost follow
 `project/instrukt/spec/feature/runner/event-activation`. A missed delivery is
 caught by the next sweep. Signed native and GitHub requests also enter as
 ordinary cluster events; the sweep remains source reconciliation, with its
@@ -1743,9 +1785,16 @@ published and `events` is enabled; the event authorizes nothing by itself.
 
 ### Domain events consumed
 
+<!-- planned-change:github-events-replace-minute-polling -->
 | Event | Producer | Payload | Idempotency key | Reaction |
 | --- | --- | --- | --- | --- |
 | `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
+<!-- change:github-events-replace-minute-polling -->
+| Event | Producer | Payload | Idempotency key | Reaction |
+| --- | --- | --- | --- | --- |
+| `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
+| A project's external fact from a GitHub-verified source (`<domain>.<event>`, inbound-source subject) | The ingress receiver, from a signed GitHub delivery | The delivered GitHub document | The ingress's publication claim | The change-notice reader notes the subject the document names for the project's sources on this computer (Change notices and the sweep) |
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 The local event log preserves source facts and retryable publication with stable
 occurrence IDs. Each consumer's durable reader on the stream owns its progress;

@@ -51,6 +51,7 @@ The source names and canonical envelopes follow the runner domain's explicit nam
 map. Their canonical envelopes carry a stable occurrence ID, project
 origin and typed subject; external source payloads remain open domain facts.
 
+<!-- planned-change:github-events-replace-minute-polling -->
 | Origin | Source | Runner-facing meaning |
 | --- | --- | --- |
 | Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
@@ -59,6 +60,16 @@ origin and typed subject; external source payloads remain open domain facts.
 | Candidate CI | Conditional requests for the active integrate candidate's CI status per SHA, respecting the source poll interval | A completed result produces `runner.ci_completed` and wakes the integrator. When nothing has reported for the candidate and the canonical head carries no status and no check run, the result is `no_ci`. |
 | Dependency-update CI | Remote branch heads whose names start with a configured project dependency-update prefix, using the same conditional CI requests | Each failed check run produces `runner.dependency_failing` with its exact branch, head, run identity, name and conclusion. It reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
 | Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, respecting the source poll interval | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
+<!-- change:github-events-replace-minute-polling -->
+| Origin | Source | Runner-facing meaning |
+| --- | --- | --- |
+| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
+| Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
+| Repositories | `git ls-remote` for configured watched upstream refs on each tick | A changed upstream produces `runner.upstream_changed`. |
+| Candidate CI | Conditional requests for the active integrate candidate's CI status, read when Git observation finds a new candidate, when a GitHub change names its commit, and at the sweep | A completed result produces `runner.ci_completed` and wakes the integrator. When nothing has reported for the candidate and the canonical head carries no status and no check run, the result is `no_ci`. |
+| Dependency-update CI | Remote branch heads whose names start with a configured project dependency-update prefix, using the same conditional CI requests at the same moments | Each failed check run produces `runner.dependency_failing` with its exact branch, head, run identity, name and conclusion. It reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
+| Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, at the same moments | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 The active candidate SHA is the fetched `origin/integrate` head not yet
 contained in remote canonical main, under the integration-gate contract.
@@ -80,6 +91,7 @@ of the same branch/head/run/conclusion is idempotent; a new head or failed rerun
 is fresh evidence. The source needs the existing Git remote and GitHub observation
 credentials, not a webhook or separate failure delivery service.
 
+<!-- planned-change:github-events-replace-minute-polling -->
 On a project that opted in to automatic review, the same conditional pass reads
 the repository's open pull requests, every page, with a credential scoped to
 that read. These pages and their validators are kept in that source's own
@@ -91,6 +103,20 @@ the reviewer bot's review status is not a CI result: the candidate, canonical
 and dependency-update CI sources leave it out
 (`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
 has not opted in, these sources read every status and check run as before.
+<!-- change:github-events-replace-minute-polling -->
+On a project that opted in to automatic review, the same conditional reads
+cover the repository's open pull requests, every page, with a credential
+scoped to that read, when a GitHub change names a pull request of the
+repository and at the sweep. These pages and their validators are kept in that
+source's own store, not in the state database. An owed head produces `runner.review_needed`
+for the procedure subscribed to it; which heads are owed, how a request is
+repeated and where the pages are kept are owned by
+`project/instrukt/spec/feature/runner/pull-request-review`. On such a project
+the reviewer bot's review status is not a CI result: the candidate, canonical
+and dependency-update CI sources leave it out
+(`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
+has not opted in, these sources read every status and check run as before.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 <!-- planned-change:github-events-replace-minute-polling -->
 State watching needs no public address; signed webhook sources additionally use the opt-in ingress receiver. Each tick considers watched upstream refs, CI
@@ -116,32 +142,68 @@ Upstream refs use `git ls-remote`, consuming no API quota. Where GitHub sends
 `X-Poll-Interval`, the runner never polls that source faster.
 <!-- change:github-events-replace-minute-polling -->
 A change on GitHub reaches the runner as a signed event through the ingress
-receiver. A project's declared native or GitHub endpoint verifies the request
-and relays it as a cluster event; the source that owns the subject the event
-names reads that subject's current state at once. The request remains an
-event fact in its own right for the procedures subscribed to it.
-External events carry the ingress computer as source. They activate matching
-procedures only on the reacting computer, which is the ingress unless
-`ingress.reactions` names another computer, and a home missing there is a
-visible failure.
+receiver. A project's declared native or GitHub endpoint verifies a signed
+request and relays it as a cluster event; the project's repository webhook
+delivers GitHub's changes to its GitHub endpoint. On every computer that runs the project's sources, the
+runner's change-notice reader takes the event as a notice of the subject it
+names, and the source that owns that subject reads the subject's current
+state at its next round; several notices of one subject before that round
+make one read. The event only says where to look: what is read is the
+subject's current state on GitHub, so a repeated, reordered or stale delivery
+changes nothing. The request remains an event fact in its own right for the
+procedures subscribed to it. External events carry the ingress computer as
+source. They activate matching procedures only on the reacting computer,
+which is the ingress unless `ingress.reactions` names another computer, and a
+home missing there is a visible failure.
+
+| GitHub event | Subject it names | Sources that read it |
+| --- | --- | --- |
+| `check_run`, `check_suite`, `status` | The commit | Candidate, canonical and dependency-update CI, where the commit is an active subject; verdict recognition and publication, where it heads an eligible pull request or is the candidate |
+| `pull_request` | The pull request | Automatic review's open pull-request observation and a company home's proposal pass; todo reflection, where the pull request is a todo's |
+| `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | The pull request | Co-review observation and verdict publication for it; todo reflection, where it is a todo's |
+| `issues`, `issue_comment` | The issue, or the pull request the comment is on | Todo reflection, where the issue or pull request is a todo's; co-review observation, where it is an eligible pull request |
+
+Any other event, and an event of a repository other than the project's,
+names no subject. A computer reads only the subjects its own sources own:
+todo reflection reads only the todos in this computer's record.
+
+A subject the runner's own Git observation finds new — an integrate
+candidate, a new head of remote canonical main or of a selected
+dependency-update branch, a company home's knowledge-proposal head not yet
+opened — is read once when it is found; its later changes arrive as events.
+A read a round could not finish stays owed to the next round, after any wait
+the outside gate set.
 
 A sweep is the safety net for a missed delivery
-(`sdlc/policy/outside-call-cost`). It runs when the runner starts and at the
-sweep cadence, and reads the current state of the active subjects, so it
-depends on no delivery guarantee: a missed event is caught by the next sweep.
-An installation without an ingress declares a faster sweep and learns
-GitHub's changes from the sweep alone. Watched upstream refs and remote main
-are observed with Git on each tick and consume no API quota.
+(`sdlc/policy/outside-call-cost`). It runs when the runner service starts and
+once the sweep cadence has passed since the last sweep, and reads the current
+state of every active subject of every source, so it depends on no delivery
+guarantee: a missed event is caught by the next sweep. The cadence is the
+installation's `runner.sweep`
+(`project/instrukt/spec/feature/configuration/layered-configuration`); an
+installation without an ingress declares a shorter one and learns GitHub's
+changes from the sweep alone. Between sweeps a round reads GitHub for these
+sources only for what a notice named or Git observation found new. A project
+whose GitHub changes cannot arrive here — it declares no GitHub source, or
+this computer's event platform does not run — learns them at the sweep, and
+`instrukt events status` names it. Watched upstream refs and remote main are
+observed with Git on each tick and consume no API quota.
 
 An event's read and the sweep cover only active subjects: a waiting integrate
 candidate, remote canonical main's head commit, dependency-update heads, local
 items on this computer and configured watched upstreams. All check-run pages
 are read before classification and failure delivery. Each page participates
 in the existing conditional-request cache and source deferral, and API
-requests reuse the previous ETag. Each source's calls are counted per caller,
-charged and uncharged apart, and that count shows what the source costs.
-Where GitHub sends `X-Poll-Interval`, the sweep never reads that source
-faster.
+requests reuse the previous ETag. Where GitHub sends `X-Poll-Interval`, the
+sweep never reads that source faster.
+
+Each source's calls are counted per caller, charged and uncharged apart
+(`project/instrukt/design/architecture/outside-gate`, Counting calls). Their
+cost under `sdlc/policy/outside-call-cost`: while nothing changes, the rounds
+between sweeps make no GitHub call; a change costs the reads of the one
+subject it names; a sweep costs one conditional read of each active subject's
+surfaces, charged only where a surface changed or GitHub offers no
+conditional read, and grows with the number of active subjects.
 <!-- /planned-change:github-events-replace-minute-polling -->
 
 State watching is source acquisition. Standing agents still

@@ -41,6 +41,7 @@ unverified candidate remains active until the integrator promotes it or
 replaces it with a repaired candidate. Candidate observation uses these refs,
 not a separate candidate registry.
 
+<!-- planned-change:github-events-replace-minute-polling -->
 The integrator starts CI through the project's configured trigger. Publishing
 the candidate ref alone does not imply a run: a project whose candidate checks
 require a pull request needs a PR with that exact head against its canonical
@@ -52,6 +53,19 @@ source’s `X-Poll-Interval` header, and emits
 `runner.ci_completed`. That event wakes the standing integrator and identifies
 the candidate commit and check outcome. Promotion applies to
 exactly the verified commit; a different commit does not inherit that result.
+<!-- change:github-events-replace-minute-polling -->
+The integrator starts CI through the project's configured trigger. Publishing
+the candidate ref alone does not imply a run: a project whose candidate checks
+require a pull request needs a PR with that exact head against its canonical
+branch. The PR's source branch may differ from `integrate`; the observed ref
+and the PR must identify the same candidate commit. The runner reads the active integrate
+candidate’s GitHub CI status as its candidate CI source reads it
+(`project/instrukt/spec/feature/runner/event-activation`, Sources and
+reactions) and emits
+`runner.ci_completed`. That event wakes the standing integrator and identifies
+the candidate commit and check outcome. Promotion applies to
+exactly the verified commit; a different commit does not inherit that result.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 A candidate's CI result is read from the commit's combined status and its
 check runs:
