@@ -18,10 +18,7 @@ visibility: internal
 <!-- planned-change:restore-snippet-visibility-gating -->
 - The position never decides who may read a snippet, and neither does `visibility`: every reader reads every snippet.
 <!-- change:restore-snippet-visibility-gating -->
-- The position never decides who may read a snippet; `visibility` does (`general/spec/snippet-authoring-schema`). Every snippet carries an audience level ordered `local` < `internal` (default) < `public`, enforced by construction across publication targets and retrieval rather than by asking an agent to hide text:
-  - **`local`**: computer agents only — readable by every agent running on the computer (company-bound sessions included, across system, domain, and own project/company-home snippets with no per-session exceptions), never published into standalone skills. Where a snippet should not reach some agents on the computer, change where it is filed rather than adding exceptions to the visibility gate.
-  - **`internal`** (default): company members and administrators, both on the computer and in published standalone skills.
-  - **`public`**: outsiders too (such as help desk visitors); the only level an outsider-facing session reads.
+- The position never decides who may read a snippet; `visibility` does. The ordered audience levels (`local` < `internal` (default) < `public`), cross-position reading rules, and mechanical visibility closure are defined in `general/spec/snippet-authoring-schema` and enforced by construction across publication targets and retrieval rather than by asking an agent to hide text; where a snippet should not reach some agents on the computer, change where it is filed.
 - Classify `visibility` by these heuristics (semantic author and reviewer judgment — never a type validator, `general/principle/intelligence-boundaries`):
   1. **Voice decides `public`.** A snippet is `public` when it is written to be read by an outsider, not because of its taxonomy type.
   2. **Source test.** What is already published externally (such as on a public website) is `public` once rewritten as clean reference prose for outsiders; what arrived privately or internally stays `internal` or `local`.
@@ -29,7 +26,7 @@ visibility: internal
   4. **Split mixed snippets.** When a snippet mixes public and internal material, split it into separate snippets; until split, the stricter visibility level governs the whole snippet.
   5. **`local` vs `internal`.** Use `local` when the snippet depends on things only the host or company computer has (host virtualization, local paths, operator-only runbooks) or is not meant for members' own AI clients; use `internal` (default) for everything members and published skills should read.
   6. **Default more private when unsure.** When classification is ambiguous, pick the more private level.
-  7. **Visibility closure.** A `public` snippet requires only `public` snippets; an `internal` snippet never requires a `local` snippet (enforced mechanically by validation).
+  7. **Check required-read closure.** Verify that the chosen level satisfies the visibility closure rule in `general/spec/snippet-authoring-schema` against the snippet's `## Required reads`.
   8. **No staleness rule.** Visibility governs audience, never freshness.
 - **Classification authority:** Authors set `visibility` directly and independent review confirms it (`general/policy/commits`). Raising a snippet to `public` requires no separate human approval once a company's public line is established; human involvement is reserved for establishing a company's public line once and for the first outward commitment to a channel.
 <!-- /planned-change:restore-snippet-visibility-gating -->

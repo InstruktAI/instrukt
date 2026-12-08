@@ -1,5 +1,5 @@
 ---
-source_sha256: a46bfb7766f979502ffbb0c6a2d6e92c2caf862a560417d6cf87c3fdf73ee4fb
+source_sha256: 6bdf57802edc741703b929b1a9642243b2fc6c08da4153b727d7ec03153432d6
 model: gemini-4-neon
 ---
 - MUST determine scope before creating any doc snippet; exactly one position.
@@ -7,16 +7,15 @@ model: gemini-4-neon
 - Domain = `docs/domain/<x>/`, one body of knowledge with one authoritative publisher, read on domain entry (incl. shared operating doctrine in `docs/domain/general/` and `docs/domain/sdlc/`).
 - Project = `docs/project/`, project-specific knowledge; committed main published to and served from `~/.instrukt/docs/project/<slug>/...`.
 - position = serving location and identity prefix (`project/<slug>/` | `system/` | domain name such as `general/` or `sdlc/`); project identity reachable anywhere.
-- NEVER let position decide readership; `visibility` decides audience (`general/spec/snippet-authoring-schema`), ordered `local` < `internal` (default) < `public`, enforced by construction across publication targets and retrieval rather than asking an agent to hide text -- keeps identity stable while preventing leakage.
-- `local` = computer agents only (readable by every agent on the computer, company-bound sessions included, across system, domain, and own project/company-home snippets with no per-session exceptions; never published into standalone skills; restrict computer reach by filing, never gate exceptions); `internal` (default) = company members/admins on computer and in published standalone skills; `public` = outsiders too (only level outsider-facing sessions read).
+- NEVER let position decide readership; `visibility` decides audience (`local` < `internal` (default) < `public`, cross-position reading, and mechanical visibility closure defined in `general/spec/snippet-authoring-schema`, enforced by construction across publication targets and retrieval rather than asking an agent to hide text -- keeps identity stable while preventing leakage); to keep a snippet from some agents on the computer, change where it is filed.
 - MUST classify `visibility` semantically (author/reviewer judgment, NEVER type validator, `general/principle/intelligence-boundaries`):
   1. Voice decides `public` (written for an outsider, not taxonomy type).
-  2. Source test (already externally published -> `public` once rewritten as clean outsider reference prose; private/internal origin -> `internal` or `local`).
+  2. Source test (already externally published -> `public` once rewritten as clean reference prose for outsiders; private/internal origin -> `internal` or `local`).
   3. NEVER `public`: people directories/private contacts, internal pricing/margins, customer data, internal tooling/host ops, escalation paths, governance rules, draft/unannounced plans, secrets.
   4. Split mixed snippets; stricter visibility level governs whole snippet until split.
   5. `local` vs `internal`: `local` when depending on host/company-computer-only things (host virtualization, local paths, operator-only runbooks) or not meant for members' own AI clients; `internal` (default) for everything members and published skills should read.
   6. Ambiguous -> default more private.
-  7. Visibility closure (mechanical): `public` requires only `public`, `internal` never requires `local`.
+  7. Check required-read closure against `general/spec/snippet-authoring-schema` for `## Required reads`.
   8. No staleness rule (governs audience, never freshness).
 - classification authority = authors set `visibility` directly and independent review confirms (`general/policy/commits`); raising to `public` needs no separate human approval once company's public line is established; human reserved for establishing public line once and first outward commitment to a channel.
 - MUST determine scope in order, NEVER infer or assume:
