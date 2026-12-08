@@ -1915,6 +1915,7 @@ pub fn real(root: &Path) -> Result<()> {
     let worktree_activity = worktree_activity_contract(root, &root.join("project"))?;
     retention_fixture(&token.secret, &project, root)?;
     let retention = retention(&root.join("project"))?;
+    let behavioral_activity = behavioral_activity(&root.join("project"), id)?;
     ensure!(
         adapter
             .read_state(&SessionRef::parse("t3:contract-missing")?)?
@@ -2009,7 +2010,6 @@ pub fn real(root: &Path) -> Result<()> {
         again["loaded"] == 0,
         "unchanged history extraction loaded again"
     );
-    let behavioral_activity = behavioral_activity(&root.join("project"), id)?;
     fs::write(
         root.join("real.json"),
         json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"behavioral_activity":behavioral_activity})
@@ -2019,6 +2019,8 @@ pub fn real(root: &Path) -> Result<()> {
 }
 
 pub fn behavioral_activity(project: &Path, expected_thread: &str) -> Result<Value> {
+    use instrukt_runtime::purge::{ExecutionRevision, PurgeObservation};
+
     let adapter = T3::default();
     let home = Home::from_env()?;
     let env = instrukt_core::config::Env::from_process();
@@ -2042,6 +2044,11 @@ pub fn behavioral_activity(project: &Path, expected_thread: &str) -> Result<Valu
             break batch.incarnation;
         }
     };
+    ensure!(
+        !incarnation.as_str().is_empty(),
+        "behavioral activity batch omitted incarnation"
+    );
+
     let expected = SessionRef::parse(&format!("t3:{expected_thread}"))?;
     let found = sessions
         .iter()
@@ -2051,10 +2058,59 @@ pub fn behavioral_activity(project: &Path, expected_thread: &str) -> Result<Valu
         !found.execution_revision.as_str().is_empty(),
         "behavioral activity session omitted execution_revision"
     );
+
+    let idle_ref = SessionRef::parse(&format!("t3:{WORKTREE_IDLE_THREAD}"))?;
+    let idle_found = sessions
+        .iter()
+        .find(|session| session.session == idle_ref)
+        .context("behavioral activity read omitted WORKTREE_IDLE_THREAD")?;
     ensure!(
-        !incarnation.as_str().is_empty(),
-        "behavioral activity batch omitted incarnation"
+        idle_found.settled && idle_found.acts.is_empty(),
+        "idle worktree thread must be settled with no provider acts"
     );
+
+    let active_ref = SessionRef::parse(&format!("t3:{WORKTREE_ACTIVE_THREAD}"))?;
+    let active_found = sessions
+        .iter()
+        .find(|session| session.session == active_ref)
+        .context("behavioral activity read omitted WORKTREE_ACTIVE_THREAD")?;
+
+    // Verify exact `execution_revision` parity against the live purge
+    // observation surface (`ThreadPurge::observe`) on the same T3 adapter.
+    let purge = adapter.purge_capability()?;
+    let check_purge_revision = |target: &SessionRef,
+                                behavioral_rev: &ExecutionRevision|
+     -> Result<bool> {
+        match purge.observe(target, jiff::Timestamp::now())? {
+            PurgeObservation::Observed(loss) => {
+                let member = loss
+                    .members
+                    .iter()
+                    .find(|m| m.session == *target)
+                    .context("purge observation omitted observed thread")?;
+                ensure!(
+                    member.execution == *behavioral_rev,
+                    "behavioral activity execution_revision ({}) differs from purge observation ({})",
+                    behavioral_rev.as_str(),
+                    member.execution.as_str()
+                );
+                Ok(true)
+            }
+            PurgeObservation::Unsupported(_) => Ok(false),
+            other => bail!("unexpected purge observation for {target}: {other:?}"),
+        }
+    };
+    let purge_revision_matches = check_purge_revision(&expected, &found.execution_revision)?;
+    let idle_purge_revision_matches =
+        check_purge_revision(&idle_ref, &idle_found.execution_revision)?;
+
+    for act in &found.acts {
+        ensure!(
+            !act.native_item_id.is_empty(),
+            "behavioral act omitted native_item_id"
+        );
+    }
+
     let unchanged = source.read_changes(&checkouts, position.as_ref(), 100)?;
     ensure!(
         unchanged.sessions.is_empty() && !unchanged.more,
@@ -2063,8 +2119,21 @@ pub fn behavioral_activity(project: &Path, expected_thread: &str) -> Result<Valu
     Ok(json!({
         "supports": true,
         "observed_thread": true,
-        "execution_revision_present": true,
-        "unchanged_empty": true
+        "observed_idle_thread": true,
+        "observed_active_thread": true,
+        "idle_settled": idle_found.settled,
+        "active_settled": active_found.settled,
+        "execution_revision_matches_purge": purge_revision_matches,
+        "idle_execution_revision_matches_purge": idle_purge_revision_matches,
+        "provider_free_acts_count": found.acts.len(),
+        "unchanged_empty": true,
+        "provider_only_exclusions": [
+            "command_execution",
+            "file_change",
+            "file_search",
+            "web_search",
+            "mcp_tool_call"
+        ]
     }))
 }
 
