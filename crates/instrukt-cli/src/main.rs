@@ -97,7 +97,7 @@ enum Command {
     Fleet(fleet::FleetArgs),
     /// Inspect active and settled native runtime threads.
     Sessions(runner::SessionsArgs),
-    /// Converge/check machine backup timer and module infrastructure across adopted projects; repair with the same command.
+    /// Converge/check machine backup timer, module infrastructure, and macOS local speech-to-text server across adopted projects and company homes; repair with the same command.
     ///
     /// It is also the upgrade of a home an earlier release left behind: owned
     /// stores and machine configuration older than this build, which every

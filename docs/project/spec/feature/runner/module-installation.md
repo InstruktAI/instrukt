@@ -476,6 +476,37 @@ serves only history maintenance, create no fleet-query demand; independently
 enabled modules keep their own. A module filter checks this when it covers one
 of those demands.
 
+### Local speech-to-text server
+
+On macOS, while a company home on the computer declares a connector, installation
+demands one local speech-to-text server, so that members' voice messages are
+transcribed on the computer
+(`project/instrukt/spec/feature/company/message-attachments`), and writes the
+global layer's `llm.transcription` entry naming it. Linux computers, company
+guests included, place none. An unfiltered `install` or `install --check`, or one
+filtered to `--module conversations`, converges or checks it, as for the local
+NATS server above.
+
+- **Executable.** The server program and the audio converter it uses are taken
+  from the computer when present at a supported version and installed otherwise;
+  one that cannot be placed is an unmet prerequisite with its door.
+  `install --check` installs nothing and reports a missing one as unmet.
+- **Model.** Installation owns which model the server runs and its checksum. It
+  downloads the model once, refuses one whose checksum does not match, and keeps
+  one copy. `install --check` downloads nothing and reports a missing or
+  mismatched model as unmet.
+- **Service.** The server listens on the loopback address only, needs no
+  credential, answers OpenAI-compatible audio transcription requests, detects the
+  spoken language itself and accepts the compressed `audio/mp4` voice messages
+  chat providers record.
+- **Supervision.** The server runs as an owned native unit under instrukt's own
+  name for this home, the same kind of unit as the local NATS server, with a
+  working directory instrukt owns and can write.
+- **Health.** Installation counts the server as met only once it answers a
+  transcription request, waiting a bounded time; `install --check` asks once.
+- **Withdrawal.** Without the demand, the next unfiltered `install` withdraws the
+  owned unit; the `llm.transcription` entry, the model and the executable stay.
+
 ### Ingress receiver and coverage
 
 Receiver demand exists only on the configured `ingress.computer`, identified
@@ -798,6 +829,18 @@ Then installation converges the receiver, passes receiver health without issuing
 And the installed receiver serves sign-in returns on GET
 But when another listener at the configured ingress port answers the sign-in probe without the sign-in handler's own refusal
 Then installation reports receiver health unmet and claims no success
+```
+
+### UC-MI20: Have a company's voice messages transcribed on the macOS computer
+
+```gherkin
+Given a developer's macOS computer holds a company home that declares a connector
+When they install the demanded infrastructure and the computer later restarts
+Then a local speech-to-text server answers transcription requests on the loopback address, the computer's transcription setting names it, and it is running again without anyone starting it
+But when its program or its model cannot be placed
+Then installation reports that prerequisite and claims no success
+When the server has stopped or its model is missing
+Then checking the installation reports it unmet without changing anything, and installing repairs it
 ```
 
 ## Known caveats
