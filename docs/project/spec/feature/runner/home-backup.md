@@ -208,6 +208,10 @@ symlink entries (`sdlc/policy/security-awareness`).
   The fixed live-home restore lock set includes `state/self-update.lock` so a
   live-home restore never races an active self-update pass
   (`project/instrukt/spec/feature/runner/self-update`).
+  The fixed live-home restore lock set also includes `state/activity.lock`, so
+  no governed command, session
+  attribution or capture writes the activity store during the swap
+  (`project/instrukt/spec/domain/work`, Activity store).
 - **Rollback-preserving swap:** During swap, replaced destination files are
   moved into same-filesystem rollback staging before renaming staged files into
   place, and pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`) are

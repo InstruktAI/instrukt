@@ -57,46 +57,95 @@ pub fn schema_version() -> u32 {
 }
 
 /// The state database could not be opened, migrated, read or written.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum StateDbError {
-    #[error("the state database at {} failed: {source}", path.display())]
     Sqlite {
         path: PathBuf,
         source: rusqlite::Error,
     },
-    #[error(
-        "the state database at {} is at schema version {found}, newer than the {known} this instrukt knows; upgrade with `{}`",
-        path.display(), crate::INSTALLER_COMMAND
-    )]
     Newer {
         path: PathBuf,
         found: u32,
         known: u32,
     },
-    #[error(
-        "the state database at {} is at schema version {found}, older than the {baseline} this instrukt can bring forward",
-        path.display()
-    )]
     Older {
         path: PathBuf,
         found: u32,
         baseline: u32,
     },
-    #[error(
-        "the state database at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
-        path.display()
-    )]
     Behind {
         path: PathBuf,
         found: u32,
         known: u32,
     },
-    #[error("{} is a symbolic link; link the instrukt home or state/ directory instead", path.display())]
-    Symlink { path: PathBuf },
-    #[error(transparent)]
-    Lock(#[from] FsError),
-    #[error("{message}")]
-    Invalid { path: PathBuf, message: String },
+    Symlink {
+        path: PathBuf,
+    },
+    Lock(FsError),
+    Invalid {
+        path: PathBuf,
+        message: String,
+    },
+}
+
+impl std::fmt::Display for StateDbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sqlite { path, source } => {
+                write!(
+                    f,
+                    "the state database at {} failed: {source}",
+                    path.display()
+                )
+            }
+            Self::Newer { path, found, known } => write!(
+                f,
+                "the state database at {} is at schema version {found}, newer than the {known} this instrukt knows; upgrade with `{}`",
+                path.display(),
+                crate::INSTALLER_COMMAND
+            ),
+            Self::Older {
+                path,
+                found,
+                baseline,
+            } => write!(
+                f,
+                "the state database at {} is at schema version {found}, older than the {baseline} this instrukt can bring forward",
+                path.display()
+            ),
+            Self::Behind { path, found, known } => write!(
+                f,
+                "the state database at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
+                path.display()
+            ),
+            Self::Symlink { path } => write!(
+                f,
+                "{} is a symbolic link; link the instrukt home or state/ directory instead",
+                path.display()
+            ),
+            Self::Lock(err) => std::fmt::Display::fmt(err, f),
+            Self::Invalid { message, .. } => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for StateDbError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite { source, .. } => Some(source),
+            Self::Newer { .. } | Self::Older { .. } | Self::Behind { .. } => {
+                Some(&crate::VERSION_REFUSAL)
+            }
+            Self::Lock(err) => err.source(),
+            Self::Symlink { .. } | Self::Invalid { .. } => None,
+        }
+    }
+}
+
+impl From<FsError> for StateDbError {
+    fn from(err: FsError) -> Self {
+        Self::Lock(err)
+    }
 }
 
 impl StateDbError {
@@ -123,49 +172,35 @@ impl StateDbError {
 
 /// A store described by [`Store`] could not be opened, migrated, read or
 /// written. Its text names the store it was raised for.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum StoreError {
-    #[error("{store} at {} failed: {source}", path.display())]
     Sqlite {
         store: &'static str,
         path: PathBuf,
         source: rusqlite::Error,
     },
-    #[error(
-        "{store} at {} is at schema version {found}, newer than the {known} this instrukt knows; upgrade with `{}`",
-        path.display(), crate::INSTALLER_COMMAND
-    )]
     Newer {
         store: &'static str,
         path: PathBuf,
         found: u32,
         known: u32,
     },
-    #[error(
-        "{store} at {} is at schema version {found}, older than the {baseline} this instrukt can bring forward",
-        path.display()
-    )]
     Older {
         store: &'static str,
         path: PathBuf,
         found: u32,
         baseline: u32,
     },
-    #[error(
-        "{store} at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
-        path.display()
-    )]
     Behind {
         store: &'static str,
         path: PathBuf,
         found: u32,
         known: u32,
     },
-    #[error("{} is a symbolic link; link the instrukt home or state/ directory instead", path.display())]
-    Symlink { path: PathBuf },
-    #[error(transparent)]
-    Lock(#[from] FsError),
-    #[error("{store} at {} holds a value this build cannot read: {message}", path.display())]
+    Symlink {
+        path: PathBuf,
+    },
+    Lock(FsError),
     Invalid {
         store: &'static str,
         path: PathBuf,
@@ -175,11 +210,92 @@ pub enum StoreError {
     /// the store through SQLite recovers: a writer, a live read and the
     /// upgrade boundary recover it, and a reader that reads the files itself
     /// refuses it with this door.
-    #[error(
-        "{store} at {} holds the rollback journal of an interrupted write; run `instrukt install` to recover it",
-        path.display()
-    )]
-    RollbackPending { store: &'static str, path: PathBuf },
+    RollbackPending {
+        store: &'static str,
+        path: PathBuf,
+    },
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sqlite {
+                store,
+                path,
+                source,
+            } => write!(f, "{store} at {} failed: {source}", path.display()),
+            Self::Newer {
+                store,
+                path,
+                found,
+                known,
+            } => write!(
+                f,
+                "{store} at {} is at schema version {found}, newer than the {known} this instrukt knows; upgrade with `{}`",
+                path.display(),
+                crate::INSTALLER_COMMAND
+            ),
+            Self::Older {
+                store,
+                path,
+                found,
+                baseline,
+            } => write!(
+                f,
+                "{store} at {} is at schema version {found}, older than the {baseline} this instrukt can bring forward",
+                path.display()
+            ),
+            Self::Behind {
+                store,
+                path,
+                found,
+                known,
+            } => write!(
+                f,
+                "{store} at {} is at schema version {found}, older than the {known} this instrukt requires; migrate it with `instrukt install`",
+                path.display()
+            ),
+            Self::Symlink { path } => write!(
+                f,
+                "{} is a symbolic link; link the instrukt home or state/ directory instead",
+                path.display()
+            ),
+            Self::Lock(err) => std::fmt::Display::fmt(err, f),
+            Self::Invalid {
+                store,
+                path,
+                message,
+            } => write!(
+                f,
+                "{store} at {} holds a value this build cannot read: {message}",
+                path.display()
+            ),
+            Self::RollbackPending { store, path } => write!(
+                f,
+                "{store} at {} holds the rollback journal of an interrupted write; run `instrukt install` to recover it",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite { source, .. } => Some(source),
+            Self::Newer { .. } | Self::Older { .. } | Self::Behind { .. } => {
+                Some(&crate::VERSION_REFUSAL)
+            }
+            Self::Lock(err) => err.source(),
+            Self::Symlink { .. } | Self::Invalid { .. } | Self::RollbackPending { .. } => None,
+        }
+    }
+}
+
+impl From<FsError> for StoreError {
+    fn from(err: FsError) -> Self {
+        Self::Lock(err)
+    }
 }
 
 impl StoreError {
@@ -518,6 +634,27 @@ enum Held {
     Exclusive(#[allow(dead_code, reason = "held only for its lock")] LockGuard),
 }
 
+/// SQLite durability mode for a write handle opened via
+/// [`StoreDb::open_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    /// `PRAGMA synchronous = FULL` — the default for durable state writes and
+    /// capture batches.
+    Full,
+    /// `PRAGMA synchronous = NORMAL` — WAL-safe lower-latency commits for hot
+    /// append-only activity and session-attribution writes.
+    Normal,
+}
+
+impl SyncMode {
+    fn pragma_value(self) -> &'static str {
+        match self {
+            Self::Full => "FULL",
+            Self::Normal => "NORMAL",
+        }
+    }
+}
+
 /// A store's connection opened for writing, at its current schema version,
 /// with the store's lock held for as long as it lives.
 #[derive(Debug)]
@@ -536,7 +673,23 @@ impl StoreDb {
     /// opened under its lock instead, which rolls the journal back, and is
     /// refused there.
     pub fn open(store: &Store) -> Result<Self, StoreError> {
-        Self::open_with(store, Behind::Refuse, &StateMigrationContext::default())
+        Self::open_with_options(store, SyncMode::Full, BUSY_TIMEOUT)
+    }
+
+    /// Takes the store's lock and opens its file with caller-selected SQLite
+    /// durability and busy-timeout settings.
+    pub fn open_with_options(
+        store: &Store,
+        sync: SyncMode,
+        busy_timeout: Duration,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(
+            store,
+            Behind::Refuse,
+            &StateMigrationContext::default(),
+            sync,
+            busy_timeout,
+        )
     }
 
     /// Takes the store's lock, opens its file and applies every pending
@@ -551,13 +704,15 @@ impl StoreDb {
         store: &Store,
         ctx: &StateMigrationContext<'_>,
     ) -> Result<Self, StoreError> {
-        Self::open_with(store, Behind::Admit, ctx)
+        Self::open_with(store, Behind::Admit, ctx, SyncMode::Full, BUSY_TIMEOUT)
     }
 
     fn open_with(
         store: &Store,
         behind: Behind,
         ctx: &StateMigrationContext<'_>,
+        sync: SyncMode,
+        busy_timeout: Duration,
     ) -> Result<Self, StoreError> {
         // A store this build refuses is refused before its lock is waited
         // for, which an earlier release's running process may hold, also
@@ -596,7 +751,7 @@ impl StoreDb {
         // SQLite gives the files it keeps beside the database the database's
         // own permissions; protecting the database first protects them too.
         protect(&path)?;
-        configure(&conn, store.name, &path)?;
+        configure_with(&conn, store.name, &path, sync, busy_timeout)?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
@@ -768,11 +923,21 @@ fn protect(path: &Path) -> Result<(), StoreError> {
 }
 
 fn configure(conn: &Connection, store: &'static str, path: &Path) -> Result<(), StoreError> {
+    configure_with(conn, store, path, SyncMode::Full, BUSY_TIMEOUT)
+}
+
+fn configure_with(
+    conn: &Connection,
+    store: &'static str,
+    path: &Path,
+    sync: SyncMode,
+    busy_timeout: Duration,
+) -> Result<(), StoreError> {
     let sql = StoreError::sqlite(store, path);
-    conn.busy_timeout(BUSY_TIMEOUT).map_err(&sql)?;
+    conn.busy_timeout(busy_timeout).map_err(&sql)?;
     conn.pragma_update(None, "foreign_keys", true)
         .map_err(&sql)?;
-    conn.pragma_update(None, "synchronous", "FULL")
+    conn.pragma_update(None, "synchronous", sync.pragma_value())
         .map_err(&sql)?;
     Ok(())
 }

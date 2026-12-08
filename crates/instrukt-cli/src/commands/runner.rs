@@ -56,11 +56,20 @@ pub fn run_run(args: RunArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 pub struct TickArgs {
     #[arg(long, hide = true)]
     retention_maintenance: bool,
+    #[arg(long, hide = true)]
+    activity_capture: bool,
 }
 
 /// One wake-up, as the OS scheduler invokes it every minute. Exits at once
 /// while `instrukt run` holds the runner lock.
 pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    if args.activity_capture {
+        let candidate = instrukt_core::config::Admitted::load(&ctx.home)?;
+        let env = wiring::environment(ctx)?;
+        let wiring = wiring::runner_wiring(ctx)?;
+        runner::run_activity_capture(&ctx.home, &env, &candidate.generation, &wiring);
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.retention_maintenance {
         let candidate = instrukt_core::config::Admitted::load(&ctx.home)?;
         let env = wiring::environment(ctx)?;
@@ -96,6 +105,7 @@ pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         // runner lock; only a wake-up it did not skip arranges them here.
         TickOutcome::Done => {
             super::history::arrange(ctx)?;
+            start_maintenance(ctx, &["tick", "--activity-capture"], "activity-capture")?;
             if instrukt_core::config::Admitted::load(&ctx.home)?
                 .generation
                 .thread_retention()

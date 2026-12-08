@@ -279,8 +279,9 @@ pub fn run(args: BugsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         }
         Command::Suppress { signal, reason } => {
             let (project, _) = owning_project(ctx, None)?;
-            ctx.out
-                .json(&KnownIssues::new(&ctx.home, &project).retain(&signal, &reason)?)?;
+            let retained = KnownIssues::new(&ctx.home, &project).retain(&signal, &reason)?;
+            ctx.activity_ref = Some(retained.id.to_string());
+            ctx.out.json(&retained)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Unsuppress { id } => {
@@ -336,6 +337,7 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         },
     )?;
     let record = &outcome.value;
+    ctx.activity_ref = Some(record.id.to_string());
     ctx.out.line(&format!(
         "filed {} (bug) in project {} with identity {}",
         record.slug, project.slug, record.id

@@ -159,7 +159,10 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
     Ok(RunnerWiring {
-        behavioral_extraction: instrukt_runner::interfaces::BehavioralExtractionPort::Unavailable,
+        behavioral_extraction: instrukt_runner::interfaces::BehavioralExtractionPort::Owner(
+            _work::behavioral_extraction(ctx)?,
+        ),
+        session_attribution: Some(_work::session_attribution(ctx)),
         runtimes: crate::runtimes::registry(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
@@ -172,13 +175,12 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     })
 }
 
-/// The SQLite stores of the contexts outside the runner: none remain outside
-/// `state/instrukt.db` and `state/history.db`, as all satellite review and
-/// company SQLite stores have been retired.
+/// The SQLite stores of the contexts outside the runner: work's activity
+/// store (`state/activity.db`, under `state/activity.lock`).
 pub fn module_stores(
-    _home: &instrukt_core::home::Home,
+    home: &instrukt_core::home::Home,
 ) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
-    Ok(Vec::new())
+    Ok(vec![instrukt_todos::activity::store(home)])
 }
 
 /// The company the runner hosts, built with the binary's connector

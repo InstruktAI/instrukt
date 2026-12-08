@@ -29,6 +29,7 @@
     )
 )]
 
+pub mod activity;
 pub mod eval;
 pub mod evidence;
 pub mod work;

@@ -305,6 +305,16 @@ impl RuntimeAdapter for T3 {
         )))
     }
 
+    fn behavioral_activity_source(
+        &self,
+        home: &Home,
+        env: &Env,
+    ) -> Result<Box<dyn instrukt_runtime::behavioral::BehavioralActivitySource>, RuntimeError> {
+        Ok(Box::new(crate::_t3_behavioral::T3BehavioralActivity::new(
+            home, env,
+        )))
+    }
+
     fn provider_snapshot(&self, home: &Home) -> Result<ProviderSnapshot, RuntimeError> {
         crate::_t3_readiness::snapshot(home, &self.env)
     }
@@ -494,7 +504,8 @@ impl RuntimeAdapter for T3 {
             | Capability::InputConsumption
             | Capability::AssignmentEvidence
             | Capability::ConfiguredRuntimes
-            | Capability::WorktreeActivity => true,
+            | Capability::WorktreeActivity
+            | Capability::BehavioralActivity => true,
             Capability::Link | Capability::Notify => false,
         }
     }
