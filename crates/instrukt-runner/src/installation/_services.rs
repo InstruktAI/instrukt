@@ -1630,26 +1630,37 @@ pub(super) fn transcription_port(request: &Request<'_>) -> anyhow::Result<Option
             unit.label()
         ),
     }
-    Ok(parse_plist_port(&contents))
+    parse_plist_port(&contents)
 }
 
-fn parse_plist_port(contents: &str) -> Option<u16> {
-    let (_, after_key) = contents.split_once("<key>ProgramArguments</key>")?;
-    let (_, after_array) = after_key.split_once("<array>")?;
-    let (array_body, _) = after_array.split_once("</array>")?;
-    let mut expect_port = false;
-    let mut rest = array_body;
-    while let Some((_, after_open)) = rest.split_once("<string>") {
-        let (value, tail) = after_open.split_once("</string>")?;
-        if expect_port {
-            return value.trim().parse::<u16>().ok().filter(|&port| port != 0);
-        }
-        if value.trim() == "--port" {
-            expect_port = true;
-        }
-        rest = tail;
+#[derive(serde::Deserialize)]
+struct PlistProgramArguments {
+    #[serde(rename = "ProgramArguments", default)]
+    program_arguments: Vec<String>,
+}
+
+/// Parses an Apple property list through macOS's conforming `/usr/bin/plutil`
+/// into JSON decoded by `serde_json`, avoiding hand-written XML parsing
+/// without adding a Cargo dependency.
+fn parse_plist_port(contents: &str) -> anyhow::Result<Option<u16>> {
+    let done = Invocation::program(
+        "/usr/bin/plutil",
+        &["-convert", "json", "-o", "-", "--", "-"],
+    )
+    .input(contents.as_bytes())
+    .run(Duration::from_secs(10))?;
+    if !done.success {
+        return Ok(None);
     }
-    None
+    let parsed: PlistProgramArguments = serde_json::from_str(&done.stdout)?;
+    Ok(program_args_port(&parsed.program_arguments))
+}
+
+fn program_args_port(args: &[String]) -> Option<u16> {
+    args.windows(2)
+        .find(|pair| pair[0] == "--port")
+        .and_then(|pair| pair[1].parse::<u16>().ok())
+        .filter(|&port| port != 0)
 }
 
 /// The receiver's invocation file as the receiver reads it at its boundary:
@@ -1860,21 +1871,12 @@ mod tests {
         assert_eq!(transcription_port(&request).unwrap(), Some(8178));
 
         // Missing, non-numeric, or zero port returns None.
+        assert_eq!(program_args_port(&["--host".into()]), None);
+        assert_eq!(program_args_port(&["--port".into(), "abc".into()]), None);
+        assert_eq!(program_args_port(&["--port".into(), "0".into()]), None);
         assert_eq!(
-            parse_plist_port("<key>ProgramArguments</key><array><string>--host</string></array>"),
-            None
-        );
-        assert_eq!(
-            parse_plist_port(
-                "<key>ProgramArguments</key><array><string>--port</string><string>abc</string></array>"
-            ),
-            None
-        );
-        assert_eq!(
-            parse_plist_port(
-                "<key>ProgramArguments</key><array><string>--port</string><string>0</string></array>"
-            ),
-            None
+            program_args_port(&["--port".into(), "8178".into()]),
+            Some(8178)
         );
 
         // A plist naming another home is refused.
