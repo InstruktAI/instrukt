@@ -185,9 +185,12 @@ assignment that would bind it.
 
 ### Mechanical work
 
-Reclamation starts no agent session, sends no agent a message and emits no
-event. It keeps no reclamation record of its own: what is owed is read again on
-every runner invocation from the work record, active worktree submissions
+Reclamation starts no agent session and sends no agent a message. Reclamation
+that stays owed for a cause retrying cannot clear is reported as a maintenance
+obstruction (`project/instrukt/spec/feature/runner/maintenance-attention`);
+reclamation emits no other event. It keeps no reclamation record of its own:
+what is owed is read again on every runner invocation from the work record,
+active worktree submissions
 (`project/instrukt/spec/feature/runner/worktree-submission`), git, the runtime
 and the filesystem (`sdlc/policy/state-storage`). A removal that cannot
 complete changes nothing else and is retried on a later invocation.

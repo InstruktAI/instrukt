@@ -252,28 +252,10 @@ pub fn write_state(home: &Home, state: &SelfUpdateState) -> Result<(), UpdateSta
 }
 
 /// Scrubs URL credentials/queries/fragments and common bearer/GitHub token
-/// shapes before persisting an error message into `state/self-update.json`.
+/// shapes and bounds length before persisting an error message into
+/// `state/self-update.json` or emitting an upkeep failure payload.
 pub(crate) fn redact_error(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(MAX_ERROR_LEN));
-    for (idx, word) in text.split_whitespace().enumerate() {
-        if idx > 0 {
-            out.push(' ');
-        }
-        let trimmed = word
-            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''));
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            let safe = instrukt_outside::http::redact_url(trimmed);
-            out.push_str(&word.replace(trimmed, &safe));
-        } else if trimmed.starts_with("ghp_")
-            || trimmed.starts_with("gho_")
-            || trimmed.starts_with("ghs_")
-            || trimmed.starts_with("github_pat_")
-        {
-            out.push_str("<redacted>");
-        } else {
-            out.push_str(word);
-        }
-    }
+    let mut out = instrukt_outside::http::redact_text(text);
     if out.len() > MAX_ERROR_LEN {
         let mut cut = MAX_ERROR_LEN;
         while cut > 0 && !out.is_char_boundary(cut) {
