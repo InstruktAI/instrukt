@@ -604,3 +604,103 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     assert!(broken_json["runtime"].is_object());
     assert!(fake.requests().is_empty());
 }
+
+#[test]
+fn status_reports_local_outside_calls_standing_and_degrades_on_corrupt_state_db() {
+    use instrukt_core::home::{Home, Opening};
+    use instrukt_outside::{AllowanceMark, CallBucket, MeterSnapshot};
+    use instrukt_runner::outside_calls::record_handover;
+
+    let mut env = TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2030-01-06T12:30:00Z");
+    let now: jiff::Timestamp = "2030-01-06T12:30:00Z".parse().unwrap();
+
+    // Fresh home with no state DB: empty standing, zero writes.
+    let before = filesystem(env.home());
+    let fresh = status(&env, env.home());
+    assert_eq!(fresh["outside_calls"]["services"], serde_json::json!([]));
+    assert_eq!(
+        fresh["outside_calls"]["nearing_allowances"],
+        serde_json::json!([])
+    );
+    assert_eq!(fresh["outside_calls"]["errors"], serde_json::json!([]));
+    assert_eq!(before, filesystem(env.home()));
+
+    // Populated state DB renders per-service/per-caller charged & uncharged counts and nearing allowance.
+    let home = Home::at_user_home(env.home().to_path_buf()).opened(Opening::Write);
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    record_handover(
+        &home,
+        MeterSnapshot {
+            counts: vec![
+                CallBucket {
+                    hour_utc: "2030-01-06T12:00:00Z".into(),
+                    service: "github".into(),
+                    scope: "https://api.github.com".into(),
+                    resource: "core".into(),
+                    caller: "runner.ci".into(),
+                    charged: true,
+                    count: 5,
+                },
+                CallBucket {
+                    hour_utc: "2030-01-06T12:00:00Z".into(),
+                    service: "github".into(),
+                    scope: "https://api.github.com".into(),
+                    resource: "core".into(),
+                    caller: "runner.ci".into(),
+                    charged: false,
+                    count: 11,
+                },
+            ],
+            allowances: vec![AllowanceMark {
+                service: "github".into(),
+                scope: "https://api.github.com".into(),
+                resource: "core".into(),
+                reset_at: "2030-01-06T13:00:00Z".into(),
+                limit_total: 5000,
+                remaining: 750,
+                trigger_caller: "runner.ci".into(),
+                marked_at: "2030-01-06T12:30:00Z".into(),
+            }],
+        },
+        now,
+    );
+
+    let populated = status(&env, env.home());
+    assert_eq!(
+        populated["outside_calls"]["services"][0]["service"],
+        "github"
+    );
+    assert_eq!(
+        populated["outside_calls"]["services"][0]["last_hour_charged"],
+        5
+    );
+    assert_eq!(
+        populated["outside_calls"]["services"][0]["last_hour_uncharged"],
+        11
+    );
+    assert_eq!(
+        populated["outside_calls"]["services"][0]["top_callers"][0]["caller"],
+        "runner.ci"
+    );
+    assert_eq!(
+        populated["outside_calls"]["nearing_allowances"][0]["remaining"],
+        750
+    );
+    assert_eq!(populated["outside_calls"]["errors"], serde_json::json!([]));
+    env.run(env.home(), ["status"]).success();
+
+    // Corrupt state DB surfaces a structured error on `outside_calls` while sibling sections stay intact.
+    std::fs::write(home.state_db_file(), b"not-a-sqlite-db").unwrap();
+    let broken = env.run(env.home(), ["status", "--json"]).failure();
+    let broken_json: serde_json::Value =
+        serde_json::from_slice(&broken.get_output().stdout).unwrap();
+    assert!(
+        broken_json["outside_calls"]["errors"]
+            .as_array()
+            .is_some_and(|errs| !errs.is_empty()),
+        "{broken_json}"
+    );
+    assert!(broken_json["machine"].is_object());
+    assert!(broken_json["runtime"].is_object());
+}

@@ -649,3 +649,73 @@ pub struct UpdateStandingError {
 pub trait SelfUpdateStanding: Send + Sync {
     fn standing(&self, home: &crate::home::Home) -> Result<UpdateStanding, UpdateStandingError>;
 }
+
+/// One caller's outside-service request totals over the 24-hour standing window.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OutsideCallerCount {
+    pub caller: String,
+    pub charged: u64,
+    pub uncharged: u64,
+}
+
+/// Outside-call totals and top spenders for one `(service, scope)`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OutsideServiceStanding {
+    pub service: String,
+    pub scope: String,
+    pub last_hour_charged: u64,
+    pub last_hour_uncharged: u64,
+    pub last_24h_charged: u64,
+    pub last_24h_uncharged: u64,
+    pub top_callers: Vec<OutsideCallerCount>,
+}
+
+/// One active outside-service allowance nearing its end (`remaining <= 20%`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AllowanceStanding {
+    pub service: String,
+    pub scope: String,
+    pub resource: String,
+    pub reset_at: String,
+    pub limit_total: u64,
+    pub remaining: u64,
+    pub trigger_caller: String,
+    pub marked_at: String,
+    pub notified_at: Option<String>,
+}
+
+/// Runner-owned standing snapshot of this home's outside-service calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct OutsideCallsReport {
+    pub services: Vec<OutsideServiceStanding>,
+    pub nearing_allowances: Vec<AllowanceStanding>,
+}
+
+impl OutsideCallsReport {
+    /// Projects this standing into the JSON shape emitted under
+    /// `instrukt status` `outside_calls`.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "services": self.services,
+            "nearing_allowances": self.nearing_allowances,
+        })
+    }
+}
+
+/// Local outside-call standing could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{}: {reason}", path.display())]
+pub struct OutsideCallsStandingError {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+/// Runner-owned local-only, lock-free outside-call standing query consumed by
+/// `publication::status` (`runner -> publication` inversion seam).
+pub trait OutsideCallsStanding: Send + Sync {
+    fn standing(
+        &self,
+        home: &crate::home::Home,
+        now: jiff::Timestamp,
+    ) -> Result<OutsideCallsReport, OutsideCallsStandingError>;
+}
