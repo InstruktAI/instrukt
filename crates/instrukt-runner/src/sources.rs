@@ -33,6 +33,33 @@ pub const CANONICAL_REMOTE: &str = "origin";
 /// The branch integration candidates are pushed to.
 pub const INTEGRATE_BRANCH: &str = "integrate";
 
+/// Why a canonical checkout could not be mechanically fast-forwarded to
+/// observed remote main.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncRefusal {
+    LocalChanges,
+    WrongBranch,
+    Diverged,
+    FastForwardFailed(String),
+}
+
+impl std::fmt::Display for SyncRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LocalChanges => f.write_str(
+                "project checkout is dirty; preserve its changes and retry after their owner clears the checkout",
+            ),
+            Self::WrongBranch => f.write_str(
+                "project checkout is not on canonical main; restore its intended placement before retrying",
+            ),
+            Self::Diverged => f.write_str(
+                "local main is not an ancestor of remote main; preserve its history and reconcile in a reviewed worktree",
+            ),
+            Self::FastForwardFailed(detail) => write!(f, "fast-forward merge failed: {detail}"),
+        }
+    }
+}
+
 /// A source could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -43,8 +70,14 @@ pub enum SourceError {
         git_ref: String,
         detail: String,
     },
-    #[error("cannot synchronize canonical checkout {dir}: {reason}")]
-    Sync { dir: String, reason: String },
+    #[error("`git fetch {remote}` in {dir}: {detail}")]
+    Fetch {
+        dir: String,
+        remote: String,
+        detail: String,
+    },
+    #[error("cannot synchronize canonical checkout {dir}: {refusal}")]
+    Sync { dir: String, refusal: SyncRefusal },
     #[error(transparent)]
     Process(#[from] ProcessError),
     #[error(transparent)]
@@ -53,6 +86,14 @@ pub enum SourceError {
     State(#[from] StateError),
     #[error(transparent)]
     Log(#[from] EventLogError),
+}
+
+/// Outcome of one outside-gated canonical-main observation attempt.
+#[derive(Debug)]
+pub enum MainObserveOutcome {
+    Observed(MainObservation),
+    Waiting { error: Option<SourceError> },
+    Defect(SourceError),
 }
 
 /// The revision `git_ref` has on `remote`, as `git ls-remote` reports it;
@@ -64,6 +105,7 @@ pub fn ls_remote(
 ) -> Result<Option<CommitSha>, SourceError> {
     let done = Invocation::program("git", &["ls-remote", "--", remote, git_ref])
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .cwd(root)
         .run(LS_REMOTE_TIMEOUT)?;
     if !done.success {
@@ -211,6 +253,128 @@ pub fn observe_main(root: &Path) -> Result<MainObservation, SourceError> {
     })
 }
 
+/// Observes remote canonical main through one attempt on `gate`, keyed by the
+/// project's canonical remote (`project/instrukt/spec/domain/runner`,
+/// *Mechanical canonical checkout maintenance*). Temporary unavailability
+/// waits under the outside gate and is never returned as a defect.
+pub fn observe_main_gated(root: &Path, gate: &instrukt_outside::Gate) -> MainObserveOutcome {
+    let scope = canonical_remote_scope(root);
+    let key = instrukt_outside::Key::new("git", [scope]);
+    match gate.attempt(
+        &key,
+        &instrukt_outside::Settings::default(),
+        || match observe_main(root) {
+            Ok(observed) => instrukt_outside::Tried::Done(observed),
+            Err(error) => classify_git_error(error),
+        },
+    ) {
+        instrukt_outside::Attempted::Done(observed) => MainObserveOutcome::Observed(observed),
+        instrukt_outside::Attempted::Wait { error, .. } => MainObserveOutcome::Waiting { error },
+        instrukt_outside::Attempted::Defect(error) => MainObserveOutcome::Defect(error),
+    }
+}
+
+fn canonical_remote_scope(root: &Path) -> String {
+    match git::run(root, ["remote", "get-url", CANONICAL_REMOTE]) {
+        Ok(url) => {
+            let trimmed = url.trim();
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                instrukt_outside::http::redact_url(trimmed)
+            } else {
+                trimmed.to_owned()
+            }
+        }
+        Err(_) => root.display().to_string(),
+    }
+}
+
+fn classify_git_error(error: SourceError) -> instrukt_outside::Tried<MainObservation, SourceError> {
+    match &error {
+        SourceError::Process(ProcessError::Timeout { .. }) => instrukt_outside::Tried::Unavailable(
+            instrukt_outside::Unavailable {
+                reason: instrukt_outside::Reason::TimedOut,
+                extent: instrukt_outside::Extent::Scope,
+                named: None,
+            },
+            error,
+        ),
+        SourceError::LsRemote { detail, .. } | SourceError::Fetch { detail, .. } => {
+            if let Some(reason) = classify_git_remote_stderr(detail) {
+                instrukt_outside::Tried::Unavailable(
+                    instrukt_outside::Unavailable {
+                        reason,
+                        extent: instrukt_outside::Extent::Scope,
+                        named: None,
+                    },
+                    error,
+                )
+            } else {
+                instrukt_outside::Tried::Defect(error)
+            }
+        }
+        _ => instrukt_outside::Tried::Defect(error),
+    }
+}
+
+/// Classifies C-locale Git remote stderr under the Git service rules of
+/// `project/instrukt/spec/domain/runner`: timeouts, DNS/host resolution or
+/// connection failures, and HTTP `429` or `5xx` answers are temporary
+/// unavailability; every other failure is a defect (`None`).
+pub(crate) fn classify_git_remote_stderr(stderr: &str) -> Option<instrukt_outside::Reason> {
+    let lower = stderr.to_ascii_lowercase();
+    if let Some(status) = extract_http_error_status(&lower) {
+        return match status {
+            429 => Some(instrukt_outside::Reason::RateLimited),
+            500..=599 => Some(instrukt_outside::Reason::Unavailable {
+                status: Some(status),
+            }),
+            _ => None,
+        };
+    }
+    if lower.contains("timed out") {
+        return Some(instrukt_outside::Reason::TimedOut);
+    }
+    const UNREACHABLE_MARKERS: &[&str] = &[
+        "could not resolve host",
+        "could not resolve hostname",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "nodename nor servname provided",
+        "failed to connect to",
+        "couldn't connect to server",
+        "could not connect to server",
+        "connection refused",
+        "connection reset by peer",
+        "network is unreachable",
+        "no route to host",
+    ];
+    if UNREACHABLE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return Some(instrukt_outside::Reason::Unreachable);
+    }
+    None
+}
+
+fn extract_http_error_status(lower: &str) -> Option<u16> {
+    for prefix in ["returned error: ", "http ", "status "] {
+        let mut rest = lower;
+        while let Some(pos) = rest.find(prefix) {
+            let after = &rest[pos + prefix.len()..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.len() == 3
+                && let Ok(code) = digits.parse::<u16>()
+                && (400..=599).contains(&code)
+            {
+                return Some(code);
+            }
+            rest = after;
+        }
+    }
+    None
+}
+
 /// Current dependency-update heads, selected by literal project prefixes.
 /// Branch discovery uses Git just like canonical-head observation, without API quota.
 pub(crate) fn dependency_heads(
@@ -222,6 +386,7 @@ pub(crate) fn dependency_heads(
     }
     let done = Invocation::program("git", &["ls-remote", "--heads", "--", CANONICAL_REMOTE])
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .cwd(root)
         .run(LS_REMOTE_TIMEOUT)?;
     if !done.success {
@@ -264,28 +429,36 @@ pub fn synchronize_main(root: &Path, observed: &MainObservation) -> Result<(), S
     if local == remote.as_str() {
         return Ok(());
     }
-    let refused = |reason: &str| SourceError::Sync {
+    let refused = |refusal: SyncRefusal| SourceError::Sync {
         dir: root.display().to_string(),
-        reason: reason.to_owned(),
+        refusal,
     };
     if !git::succeeds(
         root,
         ["merge-base", "--is-ancestor", &local, remote.as_str()],
     )? {
-        return Err(refused(
-            "local main is not an ancestor of remote main; preserve its history and reconcile in a reviewed worktree",
-        ));
+        return Err(refused(SyncRefusal::Diverged));
     }
-    let checked_out = git::run(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    if checked_out != branch {
-        return Err(refused(
-            "project checkout is not on canonical main; restore its intended placement before retrying",
-        ));
+    let sym = git::run_output(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    match sym.status.code() {
+        Some(0) => {
+            let checked_out = String::from_utf8_lossy(&sym.stdout);
+            if checked_out.trim() != branch {
+                return Err(refused(SyncRefusal::WrongBranch));
+            }
+        }
+        Some(1) => return Err(refused(SyncRefusal::WrongBranch)),
+        _ => {
+            return Err(SourceError::Git(GitError::Failed {
+                dir: root.to_path_buf(),
+                args: "symbolic-ref --quiet --short HEAD".into(),
+                status: sym.status.to_string(),
+                stderr: String::from_utf8_lossy(&sym.stderr).trim().to_owned(),
+            }));
+        }
     }
     if !git::run(root, ["status", "--porcelain=v1", "--untracked-files=all"])?.is_empty() {
-        return Err(refused(
-            "project checkout is dirty; preserve its changes and retry after their owner clears the checkout",
-        ));
+        return Err(refused(SyncRefusal::LocalChanges));
     }
     git::run(
         root,
@@ -295,7 +468,8 @@ pub fn synchronize_main(root: &Path, observed: &MainObservation) -> Result<(), S
             "--no-overwrite-ignore",
             remote.as_str(),
         ],
-    )?;
+    )
+    .map_err(|error| refused(SyncRefusal::FastForwardFailed(error.to_string())))?;
     tracing::info!(event = "canonical_checkout_advanced", dir = %root.display(), commit = %remote);
     Ok(())
 }
@@ -403,6 +577,7 @@ fn sample(
         ],
     )
     .env("GIT_TERMINAL_PROMPT", "0")
+    .env("LC_ALL", "C")
     .cwd(root)
     .run(LS_REMOTE_TIMEOUT)?;
     if !done.success {
@@ -424,7 +599,9 @@ fn sample(
 }
 
 /// Makes `commits` available locally, fetching by object id those not
-/// present yet; `false` when the remote no longer serves one of them.
+/// present yet; `Ok(false)` ONLY when the remote indicates a sampled commit
+/// is no longer advertised/served (ref moved), while transport/auth/other
+/// fetch failures return `Err(SourceError::Fetch { .. })`.
 fn fetch_commits(root: &Path, commits: &[&CommitSha]) -> Result<bool, SourceError> {
     let mut missing = Vec::new();
     for commit in commits {
@@ -451,12 +628,30 @@ fn fetch_commits(root: &Path, commits: &[&CommitSha]) -> Result<bool, SourceErro
     args.extend(missing.iter().copied());
     let fetched = Invocation::program("git", &args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .cwd(root)
         .run(LS_REMOTE_TIMEOUT)?;
-    if !fetched.success {
-        tracing::debug!(event = "sampled_commit_unfetchable", stderr = %fetched.stderr.trim());
+    if fetched.success {
+        return Ok(true);
     }
-    Ok(fetched.success)
+    let stderr = fetched.stderr.trim();
+    if is_moved_ref_stderr(stderr) {
+        tracing::debug!(event = "sampled_commit_unfetchable", stderr = %stderr);
+        return Ok(false);
+    }
+    Err(SourceError::Fetch {
+        dir: root.display().to_string(),
+        remote: CANONICAL_REMOTE.to_owned(),
+        detail: stderr.to_owned(),
+    })
+}
+
+fn is_moved_ref_stderr(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("not our ref")
+        || lower.contains("unadvertised object")
+        || lower.contains("couldn't find remote ref")
+        || lower.contains("no such ref")
 }
 
 #[cfg(test)]
@@ -476,5 +671,66 @@ mod tests {
         assert_eq!(after_sample(SAMPLE_ATTEMPTS - 1, false), Sampling::Resample);
         assert_eq!(after_sample(SAMPLE_ATTEMPTS, false), Sampling::GiveUp);
         assert_eq!(after_sample(SAMPLE_ATTEMPTS, true), Sampling::Observed);
+    }
+
+    #[test]
+    fn git_remote_stderr_rules_separate_temporary_unavailability_from_defects() {
+        assert_eq!(
+            classify_git_remote_stderr(
+                "fatal: unable to access 'https://github.com/org/repo.git/': Could not resolve host: github.com"
+            ),
+            Some(instrukt_outside::Reason::Unreachable)
+        );
+        assert_eq!(
+            classify_git_remote_stderr(
+                "fatal: unable to access 'http://127.0.0.1:9/repo.git/': Failed to connect to 127.0.0.1 port 9: Connection refused"
+            ),
+            Some(instrukt_outside::Reason::Unreachable)
+        );
+        assert_eq!(
+            classify_git_remote_stderr(
+                "fatal: unable to access 'https://github.com/org/repo.git/': Operation timed out after 30001 milliseconds"
+            ),
+            Some(instrukt_outside::Reason::TimedOut)
+        );
+        assert_eq!(
+            classify_git_remote_stderr(
+                "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429"
+            ),
+            Some(instrukt_outside::Reason::RateLimited)
+        );
+        assert_eq!(
+            classify_git_remote_stderr(
+                "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 503"
+            ),
+            Some(instrukt_outside::Reason::Unavailable { status: Some(503) })
+        );
+        assert_eq!(
+            classify_git_remote_stderr(
+                "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 403"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_git_remote_stderr(
+                "remote: Repository not found.\nfatal: repository not found"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_git_remote_stderr(
+                "fatal: Authentication failed for 'https://github.com/org/repo.git/'"
+            ),
+            None
+        );
+        assert!(is_moved_ref_stderr(
+            "fatal: remote error: upload-pack: not our ref deadbeef"
+        ));
+        assert!(is_moved_ref_stderr(
+            "error: Server does not allow request for unadvertised object deadbeef"
+        ));
+        assert!(!is_moved_ref_stderr(
+            "fatal: unable to access 'http://127.0.0.1:9/repo.git/': Connection refused"
+        ));
     }
 }
