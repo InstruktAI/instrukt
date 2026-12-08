@@ -775,14 +775,6 @@ Observed records are distinct from local publication obligations and are not
 republished. Confirmed publication records acceptance only, not reaction
 completion.
 
-<!-- planned:route-automation-anomalies-to-standing-owners -->
-An index orders `events` by type, project and `seq`, so the newest row of one
-type for one project (or for no project) is read without scanning older
-history; maintenance attention reads it each wake
-(`project/instrukt/spec/domain/runner`, Maintenance attention). It is derived
-and rebuilt from the table itself.
-<!-- /planned:route-automation-anomalies-to-standing-owners -->
-
 **`event_coordinates`** — the transport coordinates of a logged event: the
 endpoint's server, the stream and the stream sequence. One occurrence can have
 several.
