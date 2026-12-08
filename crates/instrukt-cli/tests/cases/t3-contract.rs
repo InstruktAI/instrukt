@@ -65,9 +65,11 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     release::worktree_activity_contract(root, &root.join("project"))?;
                 let worktree_activity_controls =
                     release::fake_worktree_activity_controls(root, &root.join("project"))?;
+                let behavioral_activity =
+                    release::behavioral_activity(&root.join("project"), "contract-thread")?;
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -354,6 +356,12 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         );
         manifest["fake_operations"]["settle/pin/open"] = json!(
             "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the production purge boundary"
+        );
+        manifest["operation"] = json!("behavioral activity source read and cursor advancement");
+        assert_eq!(real["behavioral_activity"], emulated["behavioral_activity"]);
+        manifest["behavioral_activity"] = real["behavioral_activity"].clone();
+        manifest["fake_operations"]["behavioral_activity"] = json!(
+            "compared capability advertisement, read-only projection observation, exact execution revision presence and idempotent cursor advancement on both boundaries"
         );
         let mut observed = real["adapter"].clone();
         let mut fake_observed = emulated["adapter"].clone();
