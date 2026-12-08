@@ -390,9 +390,8 @@ whole-head path invariants apply.
   files (`state/company-turn-status/`).
   Also owns provider-neutral message-attachment routing (`audio/*` classified as
   voice messages and transcribed in message order; non-audio files named by name
-  and media type and their content delivered readable to the turn, a zip as
-  the files it holds, each with its own content identity), the code-owned
-  in-memory size caps for fetched files, the internal `Transcriber` port and its direct OpenAI-compatible
+  and media type and their content delivered readable to the turn), the
+  code-owned in-memory size caps for fetched files, the internal `Transcriber` port and its direct OpenAI-compatible
   multipart HTTP adapter (`POST {url}/audio/transcriptions` through the
   host-constructed `instrukt-outside::Gate`), member-envelope transcript and
   attachment framing, and bounded JetStream retry (`CONVERSATION_MAX_DELIVER`)

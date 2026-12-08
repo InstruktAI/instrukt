@@ -67,14 +67,11 @@ named and reaches the agent readable.
   text the member typed in the same message. A message carrying several voice
   messages delivers each transcript in the order the message lists them.
 - **Other file:** it is named in the member envelope by its name and media
-  type, and its content reaches the agent readable in the same turn, together
-  with the file's content identity. A PDF, a markdown or plain text file and
-  an office document each reach the agent readable; a zip reaches it as the
-  files it holds, each readable and each with its own content identity. A
-  file that cannot be delivered readable — larger than the size the fetch
-  allows, one the connector is not permitted to fetch, or of another kind the
-  agent cannot read — is named and marked as not readable, so the agent can
-  tell the member.
+  type, and its content reaches the agent readable in the same turn. A PDF, a
+  markdown or plain text file, an office document and a zip each reach the
+  agent readable. A file that cannot be delivered — larger than the size the
+  fetch allows, or one the connector is not permitted to fetch — is named
+  and marked as not delivered, so the agent can tell the member.
 - A message that carried only files starts its turn with them named, read or
   transcribed; no turn starts with empty text and no sign of what was sent.
 <!-- /planned-change:restore-company-analysis -->
@@ -165,11 +162,10 @@ And the file's content is not delivered to the agent
 Given a company member can address the company's agent in a connected channel
 When they address it with a message that carries a file that is not audio, with or without text
 Then the agent receives the message with the file named by its name and type
-And the agent can read the file's content and knows its content identity
-And a zip reaches the agent as the files it holds, each with its own content identity
+And the agent can read the file's content
 And instrukt keeps no copy of the file beyond that turn
-But when the file cannot be delivered readable
-Then the agent receives it named and marked as not readable
+But when the file cannot be delivered
+Then the agent receives it named and marked as not delivered
 ```
 <!-- /planned-change:restore-company-analysis -->
 
