@@ -1946,10 +1946,16 @@ pub trait GitHubCredentials: Send + Sync {
         now: Timestamp,
     ) -> Result<Arc<instrukt_core::github::Credential>, instrukt_core::github::AppError>;
 
-    /// Evicts a cached credential and installation entry for
-    /// `(repository, operation)` after an authenticated GitHub request returns
-    /// `401` or a non-rate-limit `403`, so the next call re-issues cleanly.
-    fn evict_credential(&self, repository: &str, operation: instrukt_core::github::Operation);
+    /// Reports an HTTP failure status observed while using a credential for
+    /// `(repository, operation)` so the credential's owner decides whether the
+    /// cached credential stays live (e.g. rate-limited) or is discarded.
+    fn observe_http_status(
+        &self,
+        repository: &str,
+        operation: instrukt_core::github::Operation,
+        status: u16,
+        rate_limited: bool,
+    );
 }
 
 #[cfg(test)]

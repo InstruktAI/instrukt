@@ -733,13 +733,24 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
         "401 failure must evict cached credential so the next call re-issues"
     );
 
-    // Direct trait eviction (used by runner CI / review observation on 401/403)
-    // also forces re-issuance on the next `credential()` call.
+    // Rate-limited 403 must keep the live cached credential; non-rate-limit
+    // 401 must evict it so the next `credential()` call re-issues.
     let token_posts_before_direct = fixture
         .github
         .requests_to("POST", "/app/installations/1/access_tokens")
         .len();
-    access.evict_credential("fixture/project", Operation::Observe);
+    access.observe_http_status("fixture/project", Operation::Observe, 403, true);
+    let kept = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
+    assert_eq!(first.token(), kept.token());
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        token_posts_before_direct,
+        "rate-limited 403 must never evict a live credential"
+    );
+    access.observe_http_status("fixture/project", Operation::Observe, 401, false);
     let _reissued = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
     assert_eq!(
         fixture
@@ -747,7 +758,7 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
             .requests_to("POST", "/app/installations/1/access_tokens")
             .len(),
         token_posts_before_direct + 1,
-        "evict_credential must force fresh token issuance"
+        "non-rate-limit 401 must evict cached credential and force fresh token issuance"
     );
     Ok(())
 }

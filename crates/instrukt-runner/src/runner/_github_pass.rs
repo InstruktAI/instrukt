@@ -638,14 +638,24 @@ fn ci_read(
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
         }
         Err(err) => {
-            if matches!(
-                err,
-                ci::CiError::Status {
-                    status: 401 | 403,
-                    ..
+            match err {
+                ci::CiError::Status { status, .. } => {
+                    credentials.observe_http_status(
+                        repository,
+                        github::Operation::Observe,
+                        status,
+                        false,
+                    );
                 }
-            ) {
-                credentials.evict_credential(repository, github::Operation::Observe);
+                ci::CiError::RateLimited { status, .. } => {
+                    credentials.observe_http_status(
+                        repository,
+                        github::Operation::Observe,
+                        status,
+                        true,
+                    );
+                }
+                _ => {}
             }
             trigger.owed.ci_commits.extend(wanted);
             tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err);

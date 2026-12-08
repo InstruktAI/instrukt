@@ -4,8 +4,9 @@
 //! actions and `/instrukt` commands) before pickup, and publishes work
 //! branches and flushes pending reflection after pickup.
 //!
-//! One [`ReflectionSession`] spans a single tick: `begin` resets the
-//! per-pass GitHub App cache once (`UC-GA1`), and any command-wide failure
+//! One [`ReflectionSession`] spans a single tick: cached installation
+//! credentials stay live across passes until near expiry, configuration change,
+//! or a `401`/non-rate-limit `403` refusal, and any command-wide failure
 //! (`Remote::Unavailable` or `Remote::Client { down: Some(_) }`) recorded
 //! during `pull_inbound` stays on the session into `flush_pass` so zero
 //! further GitHub requests are sent on that tick (`github-apps`,
@@ -70,11 +71,9 @@ pub(super) struct ReflectionSession<'w> {
 }
 
 impl<'w> ReflectionSession<'w> {
-    /// Opens a reflection pass for `project`, resetting the per-pass GitHub
-    /// App credential cache once and deferring client construction until the
-    /// first GitHub need. Takes no lock and performs no GitHub I/O.
+    /// Opens a reflection pass for `project`, deferring client construction
+    /// until the first GitHub need. Takes no lock and performs no GitHub I/O.
     pub(super) fn begin(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
-        work.github.begin_pass().map_err(GitHubError::from)?;
         let (session, api_url, repository) = Session::open_parts(work, project, false)?;
         // Anchored here, before any capability lock wait, so a wait for it
         // is part of every GitHub answer's elapsed time.

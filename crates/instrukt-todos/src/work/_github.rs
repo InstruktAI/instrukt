@@ -112,6 +112,7 @@ pub(crate) struct GitHub {
     operation: instrukt_core::github::Operation,
     clock: super::_apps::Clock,
     apps: Option<std::sync::Arc<super::GitHubAccess>>,
+    evict: Option<super::GitHubAccess>,
     gate: instrukt_outside::Gate,
     meter: instrukt_outside::CallMeter,
     caller: String,
@@ -158,6 +159,7 @@ impl GitHub {
             operation: instrukt_core::github::Operation::Record,
             clock,
             apps: None,
+            evict: None,
             gate: default_gate(clock),
             meter: instrukt_outside::CallMeter::new(),
             caller: "work.github".to_owned(),
@@ -177,6 +179,18 @@ impl GitHub {
     ) -> Self {
         self.meter = meter;
         self.caller = caller.into();
+        self
+    }
+
+    pub(super) fn with_eviction(
+        mut self,
+        access: super::GitHubAccess,
+        role: Option<&str>,
+        operation: instrukt_core::github::Operation,
+    ) -> Self {
+        self.evict = Some(access);
+        self.role = role.map(str::to_owned);
+        self.operation = operation;
         self
     }
 
@@ -537,19 +551,31 @@ impl GitHub {
             }
         };
         if let Err(
-            GitHubError::Unauthorized { status: 401 | 403 }
-            | GitHubError::Status {
-                status: 401 | 403, ..
-            }
-            | GitHubError::Refused {
-                status: 401 | 403, ..
-            },
+            GitHubError::Unauthorized { status }
+            | GitHubError::Status { status, .. }
+            | GitHubError::Refused { status, .. },
         ) = &result
         {
-            self.credential.borrow_mut().take();
-            self.client.borrow_mut().take();
+            if matches!(*status, 401 | 403) {
+                self.credential.borrow_mut().take();
+                self.client.borrow_mut().take();
+            }
             if let Some(apps) = &self.apps {
-                apps.evict_credential(&self.repository, self.role.as_deref(), self.operation);
+                apps.observe_http_status(
+                    &self.repository,
+                    self.role.as_deref(),
+                    self.operation,
+                    *status,
+                    false,
+                );
+            } else if let Some(evict) = &self.evict {
+                evict.observe_http_status(
+                    &self.repository,
+                    self.role.as_deref(),
+                    self.operation,
+                    *status,
+                    false,
+                );
             }
         }
         result
