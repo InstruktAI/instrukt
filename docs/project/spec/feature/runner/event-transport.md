@@ -147,8 +147,14 @@ endpoint). Whenever any company home declares a connector — even when
 
 - **Subject and isolation:** Single subject `instrukt.local.conversations`,
   disjoint from `instrukt.local.events` and `instrukt.cluster.events`. Event
+<!-- planned-change:operator-alerting-via-slack-and-standing-wait -->
   consumers (`procedure-activation`, `review-delivery`) attach only to domain
   event streams and structurally never receive conversation messages.
+<!-- change:operator-alerting-via-slack-and-standing-wait -->
+  consumers (`procedure-activation`, `review-delivery`, `operator-alert`)
+  attach only to domain event streams and structurally never receive
+  conversation messages.
+<!-- /planned-change:operator-alerting-via-slack-and-standing-wait -->
 - **Retention and deduplication:** Limits retention capped at 10,000 messages
   with `allow_direct: true` and a seven-day `duplicate_window` (matching
   `INSTRUKT_LOCAL` and exceeding the connector reconnect scan's answering

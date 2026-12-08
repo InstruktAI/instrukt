@@ -79,7 +79,11 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Repository | `repository-read`, `repository-write`, `code-commit` | `hooks status`; `init`, `hooks install|remove`; `repo commit` in the assigned authoring workspace. Raw git is outside this catalog. |
 | Publication | `publication` | `sync` and hook-triggered publication for the selected project and positions; position ownership remains mandatory. |
 | Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, and `eval report`. Engine queries remain subject to their own interface. |
+<!-- planned-change:operator-alerting-via-slack-and-standing-wait -->
 | Events | `events-read`, `attention-raise` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`). Subscription declarations retain their documentation/configuration write boundary. |
+<!-- change:operator-alerting-via-slack-and-standing-wait -->
+| Events | `events-read`, `attention-raise`, `operator-alert` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`); `operator-alert` is `events alert`, addressing the caller's own standing procedure session (`project/instrukt/spec/feature/runner/anomaly-notification`). Subscription declarations retain their documentation/configuration write boundary. |
+<!-- /planned-change:operator-alerting-via-slack-and-standing-wait -->
 | Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
 | Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
 | Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
@@ -228,6 +232,17 @@ uses the existing `stamp` action (`Action::Stamp`), subject to work's
 owner-only GitHub-mention turn and cited-comment admission invariants
 (`project/instrukt/spec/feature/work/approvals`,
 `project/instrukt/spec/feature/work/github-record`).
+
+<!-- planned:operator-alerting-via-slack-and-standing-wait -->
+`instrukt events alert --episode <key> --summary <text>` belongs to the Events
+family as `operator-alert` (`Action::OperatorAlert`), carried by the shipped
+`alert` bundle (`scope: own`) on standing operator-facing roles
+(`sdlc-coordinator`, `integrator`, `installation-inspector`) and at `scope: any`
+in `all`. Focused workers, todo orchestrators, company conversation sessions,
+and unassigned callers are refused by the command boundary itself before any
+event is recorded or published
+(`project/instrukt/spec/feature/runner/anomaly-notification`).
+<!-- /planned:operator-alerting-via-slack-and-standing-wait -->
 
 ### Caller and object resolution
 
