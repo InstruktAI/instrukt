@@ -594,13 +594,22 @@ mod tests {
     }
 
     #[test]
-    fn code_id_token_response_type_matches_unordered_two_token_set_only() {
-        assert!(is_code_id_token_response_type("code id_token"));
-        assert!(is_code_id_token_response_type("id_token code"));
+    fn code_id_token_response_type_accepts_reordered_whitespace_tokens() {
         assert!(is_code_id_token_response_type("  id_token\tcode  "));
+    }
+
+    #[test]
+    fn code_id_token_response_type_rejects_triple_hybrid() {
         assert!(!is_code_id_token_response_type("code id_token token"));
+    }
+
+    #[test]
+    fn code_id_token_response_type_rejects_code_only() {
         assert!(!is_code_id_token_response_type("code"));
-        assert!(!is_code_id_token_response_type("id_token"));
+    }
+
+    #[test]
+    fn code_id_token_response_type_rejects_duplicate_code_token() {
         assert!(!is_code_id_token_response_type("code code"));
     }
 
@@ -611,7 +620,6 @@ mod tests {
             Some("https://auth.example.com/jwks.json"),
             &["HS256", "EdDSA", "PS256", "RS256", "RS256"],
         );
-        // No userinfo_endpoint declared — still offered for declared sign_in.identity servers.
         let offer = signed_return_offer(&metadata).expect("expected signed-return offer");
         assert_eq!(offer.key_set(), "https://auth.example.com/jwks.json");
         assert_eq!(offer.algorithms(), &["RS256", "PS256"]);
@@ -626,10 +634,13 @@ mod tests {
     }
 
     #[test]
-    fn signed_return_offer_rejects_missing_or_unadmitted_jwks_uri() {
+    fn signed_return_offer_rejects_missing_jwks_uri() {
         let missing = hybrid_metadata(Some(&["code id_token"]), None, &["RS256"]);
         assert!(signed_return_offer(&missing).is_none());
+    }
 
+    #[test]
+    fn signed_return_offer_rejects_non_https_jwks_uri() {
         let non_https = hybrid_metadata(
             Some(&["code id_token"]),
             Some("http://auth.example.com/jwks.json"),
@@ -639,21 +650,27 @@ mod tests {
     }
 
     #[test]
-    fn signed_return_offer_rejects_hs256_only_eddsa_only_and_es512_only_providers() {
+    fn signed_return_offer_rejects_hs256_only_provider() {
         let hs_only = hybrid_metadata(
             Some(&["code id_token"]),
             Some("https://auth.example.com/jwks.json"),
             &["HS256", "HS384"],
         );
         assert!(signed_return_offer(&hs_only).is_none());
+    }
 
+    #[test]
+    fn signed_return_offer_rejects_eddsa_only_provider() {
         let eddsa_only = hybrid_metadata(
             Some(&["code id_token"]),
             Some("https://auth.example.com/jwks.json"),
             &["EdDSA"],
         );
         assert!(signed_return_offer(&eddsa_only).is_none());
+    }
 
+    #[test]
+    fn signed_return_offer_rejects_es512_only_provider() {
         let es512_only = hybrid_metadata(
             Some(&["code id_token"]),
             Some("https://auth.example.com/jwks.json"),

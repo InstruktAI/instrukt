@@ -930,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_dcr_response_records_signed_return_false_when_implicit_or_hybrid_omitted() {
+    fn parse_dcr_response_records_signed_return_false_for_code_only_registration() {
         let code_only = json!({
             "client_id": "dyn-2",
             "redirect_uris": [RETURN_ADDR],
@@ -944,7 +944,10 @@ mod tests {
                 .unwrap()
                 .signed_return
         );
+    }
 
+    #[test]
+    fn parse_dcr_response_records_signed_return_false_when_implicit_grant_omitted() {
         let hybrid_without_implicit = json!({
             "client_id": "dyn-3",
             "redirect_uris": [RETURN_ADDR],
@@ -960,21 +963,27 @@ mod tests {
     }
 
     #[test]
-    fn parse_dcr_response_rejects_contradictory_redirect_grants_or_auth_method() {
+    fn parse_dcr_response_rejects_unmatched_redirect_uris() {
         let wrong_redirect = json!({
             "client_id": "dyn-4",
             "redirect_uris": ["https://other.example/cb"],
         })
         .to_string();
         assert!(parse_dcr_response(201, &wrong_redirect, RETURN_ADDR).is_err());
+    }
 
+    #[test]
+    fn parse_dcr_response_rejects_missing_authorization_code_grant() {
         let missing_auth_code = json!({
             "client_id": "dyn-5",
             "grant_types": ["implicit"],
         })
         .to_string();
         assert!(parse_dcr_response(201, &missing_auth_code, RETURN_ADDR).is_err());
+    }
 
+    #[test]
+    fn parse_dcr_response_rejects_client_auth_method_without_secret() {
         let secret_required_but_missing = json!({
             "client_id": "dyn-6",
             "token_endpoint_auth_method": "client_secret_basic",
@@ -991,7 +1000,6 @@ mod tests {
             RETURN_ADDR,
         )
         .unwrap_err();
-        assert!(err.contains("400"), "{err}");
-        assert!(!err.contains("SECRET_LEAK_XYZ"), "{err}");
+        insta::assert_snapshot!(err, @"dynamic client registration endpoint returned HTTP 400");
     }
 }

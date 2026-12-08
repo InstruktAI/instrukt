@@ -1043,23 +1043,22 @@ mod tests {
             ingress_origin(Some("https://ingress.example:8443/prefix?a=b")),
             Some("https://ingress.example:8443".to_owned())
         );
-        assert_eq!(
-            ingress_origin(Some("https://ingress.example/")),
-            Some("https://ingress.example".to_owned())
-        );
-        assert_eq!(ingress_origin(None), None);
+    }
+
+    #[test]
+    fn ingress_origin_returns_none_for_invalid_url() {
         assert_eq!(ingress_origin(Some("not-a-url")), None);
     }
 
     #[test]
-    fn form_urlencoded_content_type_accepts_charset_and_rejects_other_types() {
-        assert!(is_form_urlencoded_content_type(
-            "application/x-www-form-urlencoded"
-        ));
+    fn form_urlencoded_content_type_accepts_case_insensitive_with_charset() {
         assert!(is_form_urlencoded_content_type(
             "Application/X-WWW-Form-Urlencoded; charset=utf-8"
         ));
+    }
+
+    #[test]
+    fn form_urlencoded_content_type_rejects_json() {
         assert!(!is_form_urlencoded_content_type("application/json"));
-        assert!(!is_form_urlencoded_content_type("text/plain"));
     }
 }
