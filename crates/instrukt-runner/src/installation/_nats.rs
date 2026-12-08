@@ -67,7 +67,7 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
 /// `--module conversations` sets `InstallScope::Conversations` and must never
 /// withdraw a local NATS server demanded by other capabilities (`events`,
 /// `history`, or `todos`).
-fn should_withdraw(scope: InstallScope, complete: bool) -> bool {
+pub(super) fn should_withdraw(scope: InstallScope, complete: bool) -> bool {
     scope == InstallScope::All && complete
 }
 
