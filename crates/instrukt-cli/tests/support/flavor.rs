@@ -59,6 +59,7 @@ pub struct Tracked {
     pub github: FakeGitHub,
     pub repo: Repo,
     pub rt: FakeRuntime,
+    sweep_clock: std::sync::Mutex<Option<jiff::Timestamp>>,
 }
 
 fn procedure(name: &str, role: &str, parameters: bool) -> (String, String) {
@@ -182,6 +183,7 @@ impl Tracked {
             github,
             repo,
             rt,
+            sweep_clock: std::sync::Mutex::new(None),
         }
     }
 
@@ -328,27 +330,30 @@ impl Tracked {
         run
     }
 
-    /// A safety-sweep wake-up at wall-clock time (used by legacy no-ingress
-    /// tests that mutate FakeGitHub directly across many ticks without webhook
-    /// notices, keeping `INSTRUKT_NOW` synchronized with FakeGitHub's 1-hour
-    /// token expiry and comment `updated_at` timestamps).
+    /// A safety-sweep wake-up reached through the real sweep cadence by
+    /// advancing the controlled clock (`INSTRUKT_NOW`) by 31 minutes past the
+    /// prior sweep and syncing FakeGitHub's auth clock to match.
     pub fn tick_sweep(&self) -> Assert {
-        if let Ok(conn) = instrukt_core::state_db::rusqlite::Connection::open(
-            self.env.instrukt_home().join("state/instrukt.db"),
-        ) {
-            let _ = conn.execute("UPDATE wakeups SET last_sweep_at = NULL", []);
-        }
-        self.tick()
-    }
-
-    /// A safety-sweep wake-up at an explicit clock timestamp `at`.
-    pub fn tick_sweep_at(&mut self, at: &str) -> Assert {
-        if let Ok(conn) = instrukt_core::state_db::rusqlite::Connection::open(
-            self.env.instrukt_home().join("state/instrukt.db"),
-        ) {
-            let _ = conn.execute("UPDATE wakeups SET last_sweep_at = NULL", []);
-        }
-        self.tick_at(at)
+        let next = {
+            let mut guard = self.sweep_clock.lock().unwrap();
+            let next =
+                guard.unwrap_or_else(jiff::Timestamp::now) + jiff::SignedDuration::from_mins(31);
+            *guard = Some(next);
+            next
+        };
+        let at = next.to_string();
+        let mut cmd = self.env.instrukt(self.env.home());
+        cmd.env("INSTRUKT_NOW", &at).arg("tick");
+        crate::common::github::sync_auth_clock(self.env.home(), Some(&at));
+        let run = cmd.assert();
+        crate::common::github::sync_auth_clock(self.env.home(), None);
+        let output = run.get_output();
+        assert!(
+            output.status.success(),
+            "tick failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        run
     }
 
     /// An authorized task with `schedule` and `extra` creation flags.

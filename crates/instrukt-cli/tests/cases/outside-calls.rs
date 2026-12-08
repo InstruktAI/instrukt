@@ -115,28 +115,12 @@ fn caller_charged(service: &Value, caller: &str) -> u64 {
 }
 
 #[test]
-fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_once()
--> anyhow::Result<()> {
+fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::Result<()> {
     let mut reviewed = Reviewed::opted_in();
-    let llm = BenignLlmStub::start()?;
-
-    // Point global llm.screening to the loopback stub while preserving
-    // FakeGitHub and FakeRuntime settings.
-    let global_path = reviewed.env.instrukt_home().join("instrukt.yaml");
-    let mut cfg: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&std::fs::read(&global_path)?)?;
-    cfg["llm"] = serde_yaml_ng::from_str(&format!(
-        "screening:\n  url: {}\n  model: stub-model\n",
-        llm.base_url
-    ))?;
-    std::fs::write(&global_path, serde_yaml_ng::to_string(&cfg)?)?;
-
     let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
-    let reset_epoch = (t0 + jiff::SignedDuration::from_mins(120)).as_second();
 
-    // Tick 1: issues GitHub App credentials (each Apps::issue sequence is <= 5
-    // charged requests: /app, /repos/.../installation,
-    // /app/installations/.../access_tokens, /installation/repositories,
-    // /graphql) and observes open PRs (200 charged).
+    // Tick 1: issues GitHub App credentials (<= 5 charged requests per
+    // Apps::issue) and observes open PRs (200 charged).
     reviewed.tick_at(t0).success();
 
     let first_requests = reviewed.github.requests();
@@ -196,10 +180,45 @@ fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_o
         reviewed.rt.notifications()
     );
 
-    // Tick 2 (past the 30m sweep cadence): inject a <= 20%
-    // x-ratelimit-remaining header on GET /app (directly exercising raw
-    // octocrab metering inside _apps.rs::get_json) while the PR listing
-    // returns 304 Not Modified (uncharged under ChargeRule::GitHub).
+    // Tick 2 (past the 30m sweep cadence): conditional PR listing returns 304 Not Modified.
+    let t1 = t0 + jiff::SignedDuration::from_mins(35);
+    reviewed.tick_at(t1).success();
+
+    let all_after_t1 = reviewed.github.requests();
+    let expected_charged_t1 =
+        u64::try_from(all_after_t1.iter().filter(|req| req.status != 304).count())?;
+    let expected_uncharged_t1 =
+        u64::try_from(all_after_t1.iter().filter(|req| req.status == 304).count())?;
+    assert!(
+        expected_uncharged_t1 >= 1,
+        "second sweep must receive at least one conditional 304 Not Modified: {all_after_t1:?}"
+    );
+
+    let report2 = status_json_at(&reviewed, t1)?;
+    let gh2 = find_service(&report2, "github")?;
+    assert_eq!(
+        gh2["last_24h_charged"].as_u64(),
+        Some(expected_charged_t1),
+        "charged count must match exact non-304 requests across sweeps: {gh2}"
+    );
+    assert_eq!(
+        gh2["last_24h_uncharged"].as_u64(),
+        Some(expected_uncharged_t1),
+        "304 responses must match exact uncharged count: {gh2}"
+    );
+    Ok(())
+}
+
+#[test]
+fn nearing_allowance_notifies_once_per_reset_window() -> anyhow::Result<()> {
+    let mut reviewed = Reviewed::opted_in();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
+    let reset_epoch = (t0 + jiff::SignedDuration::from_mins(120)).as_second();
+
+    reviewed.tick_at(t0).success();
+    assert!(reviewed.rt.notifications().is_empty());
+
+    // Tick 2 (past the 30m sweep cadence): inject <= 20% x-ratelimit-remaining on GET /app.
     reviewed.github.respond_once(
         "GET",
         "/app",
@@ -217,32 +236,19 @@ fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_o
     let t1 = t0 + jiff::SignedDuration::from_mins(35);
     reviewed.tick_at(t1).success();
 
-    let all_after_t1 = reviewed.github.requests();
-    let expected_charged_t1 =
-        u64::try_from(all_after_t1.iter().filter(|req| req.status != 304).count())?;
-    let expected_uncharged_t1 =
-        u64::try_from(all_after_t1.iter().filter(|req| req.status == 304).count())?;
-    assert!(
-        expected_uncharged_t1 >= 1,
-        "second tick must receive at least one conditional 304 Not Modified: {all_after_t1:?}"
-    );
-
     let notifications_after_t1 = reviewed.rt.notifications();
     assert_eq!(
         notifications_after_t1.len(),
         1,
         "<= 20% allowance header must trigger runner.notify once: {notifications_after_t1:?}"
     );
-    assert!(
-        notifications_after_t1[0].contains("github")
-            && notifications_after_t1[0].contains("core")
-            && notifications_after_t1[0].contains("900/5000"),
-        "notification must identify service, resource, and remaining/limit: {:?}",
-        notifications_after_t1[0]
+    let redacted = notifications_after_t1[0].replace(&reviewed.github.url(), "<github-api>");
+    insta::assert_snapshot!(
+        redacted,
+        @"outside-allowance:github:<github-api>/core remaining=900/5000 trigger=work.github_app reset=2030-01-10T14:00:00Z"
     );
 
-    // Tick 3 in the same allowance window (past the next 30m sweep cadence):
-    // notification must not repeat.
+    // Tick 3 in the same allowance window: notification must not repeat.
     let t2 = t0 + jiff::SignedDuration::from_mins(70);
     reviewed.tick_at(t2).success();
     assert_eq!(
@@ -253,15 +259,6 @@ fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_o
     );
 
     let report2 = status_json_at(&reviewed, t2)?;
-    let gh2 = find_service(&report2, "github")?;
-    assert!(
-        gh2["last_24h_charged"].as_u64().unwrap_or(0) >= expected_charged_t1,
-        "charged count should accumulate across ticks: {gh2}"
-    );
-    assert!(
-        gh2["last_24h_uncharged"].as_u64().unwrap_or(0) >= expected_uncharged_t1,
-        "304 responses must be tracked in last_24h_uncharged: {gh2}"
-    );
     let allowances = report2["outside_calls"]["nearing_allowances"]
         .as_array()
         .ok_or_else(|| anyhow!("missing nearing_allowances: {report2}"))?;
@@ -270,14 +267,31 @@ fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_o
     assert_eq!(allowances[0]["resource"], "core");
     assert_eq!(allowances[0]["limit_total"], 5000);
     assert_eq!(allowances[0]["remaining"], 900);
+    Ok(())
+}
 
-    // One-shot CLI command (`instrukt is-safe --json`): flushes its 2 LLM
-    // screening calls on exit into state/instrukt.db.
-    let t3 = t2 + jiff::SignedDuration::from_mins(1);
+#[test]
+fn one_shot_is_safe_hands_over_exact_llm_count_to_status() -> anyhow::Result<()> {
+    let mut reviewed = Reviewed::opted_in();
+    let llm = BenignLlmStub::start()?;
+
+    let global_path = reviewed.env.instrukt_home().join("instrukt.yaml");
+    let mut cfg: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&std::fs::read(&global_path)?)?;
+    cfg["llm"] = serde_yaml_ng::from_str(&format!(
+        "screening:\n  url: {}\n  model: stub-model\n",
+        llm.base_url
+    ))?;
+    std::fs::write(&global_path, serde_yaml_ng::to_string(&cfg)?)?;
+
+    // Initialize state/instrukt.db via a tick so read-only CLI commands hand over
+    // their outside-call counts without creating a new DB on an uninitialized home.
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
+    reviewed.tick_at(t0).success();
+    let t1 = t0 + jiff::SignedDuration::from_mins(1);
     let safe_out = reviewed
         .env
         .instrukt(reviewed.repo.path())
-        .env("INSTRUKT_NOW", t3.to_string())
+        .env("INSTRUKT_NOW", t1.to_string())
         .args(["is-safe", "--json"])
         .write_stdin("The quick brown fox jumps over the lazy brown dog today")
         .assert()
@@ -285,8 +299,8 @@ fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_o
     let safe_json: Value = serde_json::from_slice(&safe_out.get_output().stdout)?;
     assert_eq!(safe_json, json!({ "safe": true }));
 
-    let report3 = status_json_at(&reviewed, t3)?;
-    let llm_service = find_service(&report3, "llm")?;
+    let report = status_json_at(&reviewed, t1)?;
+    let llm_service = find_service(&report, "llm")?;
     assert_eq!(
         llm_service["last_hour_charged"].as_u64(),
         Some(2),
@@ -298,7 +312,6 @@ fn one_shot_is_safe_and_github_calls_report_exact_charged_uncharged_and_notify_o
         2,
         "cli.is_safe caller must be attributed: {llm_service}"
     );
-
     Ok(())
 }
 

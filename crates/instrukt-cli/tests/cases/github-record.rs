@@ -3867,7 +3867,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     let stub = MentionScreeningStub::start(StubScreeningMode::Flagged(
         "ADVERSARIAL-REASON-DO-NOT-LEAK".to_owned(),
     ));
-    let mut project = Tracked::new(true);
+    let project = Tracked::new(true);
     stub.point_global_config(&project.env.instrukt_home());
 
     project
@@ -4100,7 +4100,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "OWNER",
         "@instruktai-author Mention arriving during 503 outage.",
     );
-    project.tick_sweep_at("2026-11-06T10:01:00Z");
+    project.tick_sweep();
 
     let mentions_during_outage: i64 = db
         .query_row(
@@ -4154,7 +4154,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
 
     // Recover screening stub and tick past Retry-After cooldown: mention delivers cleanly!
     stub.set_mode(StubScreeningMode::Benign);
-    project.tick_sweep_at("2026-11-06T10:02:00Z");
+    project.tick_sweep();
     let mentions_after_recovery: i64 = db
         .query_row(
             "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention'",
@@ -4221,7 +4221,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "OWNER",
         "@instruktai-author Confirm you received all own-App context despite screening 503.",
     );
-    project.tick_sweep_at("2026-11-06T10:03:00Z");
+    project.tick_sweep();
 
     assert_eq!(
         stub.request_count(),

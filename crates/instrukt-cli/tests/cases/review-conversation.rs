@@ -948,18 +948,33 @@ fn pull_request_review_comment_notice_reads_coreview_only_for_named_pr()
     );
     assert_eq!(status, 202, "webhook rejected ({status}): {body}");
 
+    let coreview_caller_charged = |p: &Reviewed, at: jiff::Timestamp| -> anyhow::Result<u64> {
+        let out = p
+            .env
+            .instrukt(p.repo.path())
+            .env("INSTRUKT_NOW", at.to_string())
+            .args(["status", "--json"])
+            .assert()
+            .success();
+        let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout)?;
+        let count = report["outside_calls"]["services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["service"].as_str() == Some("github"))
+            .flat_map(|s| s["top_callers"].as_array().into_iter().flatten())
+            .filter(|c| c["caller"].as_str() == Some("runner.review.observe"))
+            .filter_map(|c| c["charged"].as_u64())
+            .sum();
+        Ok(count)
+    };
+
+    let t_notice = t1 + jiff::SignedDuration::from_mins(1);
     let reqs_before = project.github.requests().len();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        project.env.instrukt_home().join("state/instrukt.db"),
-    )?;
-    let coreview_before: i64 = db.query_row(
-        "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = 'runner.review.observe' AND charged = 1",
-        [],
-        |row| row.get(0),
-    )?;
+    let coreview_before = coreview_caller_charged(&project, t_notice)?;
 
     // Tick between sweeps (+2m): co-review reads ONLY PR 1, never sibling PR 2.
-    project.tick_at(t1 + jiff::SignedDuration::from_mins(1));
+    project.tick_at(t_notice);
 
     assert_eq!(
         logged_events(&project, "runner.review_input_received").len(),
@@ -970,9 +985,11 @@ fn pull_request_review_comment_notice_reads_coreview_only_for_named_pr()
     let pr1_coreview_reads: Vec<_> = new_reqs
         .iter()
         .filter(|r| {
-            r.method == "GET"
+            r.app_login == Some("instruktai[bot]")
+                && r.method == "GET"
                 && (r.path.contains(&format!("/pulls/{pr1}/comments"))
-                    || r.path.contains(&format!("/issues/{pr1}/comments")))
+                    || r.path.contains(&format!("/issues/{pr1}/comments"))
+                    || r.path.contains(&format!("/pulls/{pr1}/reviews")))
         })
         .collect();
     let pr2_coreview_reads: Vec<_> = new_reqs
@@ -980,25 +997,36 @@ fn pull_request_review_comment_notice_reads_coreview_only_for_named_pr()
         .filter(|r| {
             r.method == "GET"
                 && (r.path.contains(&format!("/pulls/{pr2}/comments"))
-                    || r.path.contains(&format!("/issues/{pr2}/comments")))
+                    || r.path.contains(&format!("/issues/{pr2}/comments"))
+                    || r.path.contains(&format!("/pulls/{pr2}/reviews")))
         })
         .collect();
-    assert!(
-        !pr1_coreview_reads.is_empty(),
-        "PR 1 co-review surfaces must be read on notice: {new_reqs:?}"
+    assert_eq!(
+        pr1_coreview_reads.len(),
+        3,
+        "PR 1 notice must read all 3 co-review surfaces once (reviews, review comments, issue comments): {new_reqs:?}"
     );
     assert!(
         pr2_coreview_reads.is_empty(),
-        "sibling PR 2 must NOT have co-review surfaces read on PR 1 notice: {pr2_coreview_reads:?}"
+        "sibling PR 2 must NOT have any co-review surface read on PR 1 notice: {pr2_coreview_reads:?}"
     );
-    let coreview_after: i64 = db.query_row(
-        "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = 'runner.review.observe' AND charged = 1",
-        [],
-        |row| row.get(0),
+    let expected_pr1_charged = u64::try_from(
+        new_reqs
+            .iter()
+            .filter(|r| r.app_login == Some("instruktai[bot]") && r.status != 304)
+            .filter(|r| {
+                r.path.contains(&format!("/pulls/{pr1}/"))
+                    || r.path.contains(&format!("/issues/{pr1}/"))
+                    || r.path.contains("/collaborators/")
+                    || (r.path == "/graphql" && !r.body.contains("viewer { id login"))
+            })
+            .count(),
     )?;
-    assert!(
-        coreview_after > coreview_before,
-        "outside_call_counts must record the charged co-review read for PR 1"
+    let coreview_after = coreview_caller_charged(&project, t_notice)?;
+    assert_eq!(
+        coreview_after - coreview_before,
+        expected_pr1_charged,
+        "instrukt status --json must record exact charged runner.review.observe calls for PR 1 ({expected_pr1_charged}): {new_reqs:?}"
     );
     Ok(())
 }

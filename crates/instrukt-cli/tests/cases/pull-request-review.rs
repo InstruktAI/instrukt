@@ -436,26 +436,34 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     );
 }
 
-fn outside_calls_for_caller(env: &TestEnv, caller: &str) -> (u64, u64) {
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let charged: i64 = db
-        .query_row(
-            "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = ?1 AND charged = 1",
-            [caller],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let uncharged: i64 = db
-        .query_row(
-            "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = ?1 AND charged = 0",
-            [caller],
-            |row| row.get(0),
-        )
-        .unwrap();
-    (charged as u64, uncharged as u64)
+fn outside_calls_for_caller(project: &Reviewed, at: jiff::Timestamp, caller: &str) -> (u64, u64) {
+    let out = project
+        .env
+        .instrukt(project.root())
+        .env("INSTRUKT_NOW", at.to_string())
+        .args(["status", "--json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let mut charged = 0u64;
+    let mut uncharged = 0u64;
+    for service in report["outside_calls"]["services"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["service"].as_str() == Some("github"))
+    {
+        for entry in service["top_callers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["caller"].as_str() == Some(caller))
+        {
+            charged += entry["charged"].as_u64().unwrap_or(0);
+            uncharged += entry["uncharged"].as_u64().unwrap_or(0);
+        }
+    }
+    (charged, uncharged)
 }
 
 #[test]
@@ -513,12 +521,13 @@ fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
     );
     assert_eq!(status, 202, "webhook rejected ({status}): {body}");
 
-    let (charged_before, _) = outside_calls_for_caller(&project.env, "runner.review.observe");
+    let t_notice = t0 + jiff::SignedDuration::from_mins(2);
+    let (charged_before, _) = outside_calls_for_caller(&project, t_notice, "runner.review.observe");
     let reqs_before = project.github.requests().len();
 
     // Between sweeps (+2m): the pull_request notice must trigger the open-PR
     // listing read and start reviewing PR 2 without waiting for the 30m sweep.
-    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    project.tick_at(t_notice);
     assert_eq!(
         project.rt.started_count(),
         2,
@@ -529,10 +538,11 @@ fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
         .filter(|req| req.method == "GET" && req.path == format!("/repos/{REPOSITORY}/pulls"))
         .count();
     assert_eq!(list_reads, 1, "exactly one open-PR listing page read owed");
-    let (charged_after, _) = outside_calls_for_caller(&project.env, "runner.review.observe");
-    assert!(
-        charged_after > charged_before,
-        "outside_call_counts must record the charged open-PR listing page"
+    let (charged_after, _) = outside_calls_for_caller(&project, t_notice, "runner.review.observe");
+    assert_eq!(
+        charged_after - charged_before,
+        1,
+        "instrukt status --json must record exactly 1 charged open-PR listing page"
     );
 }
 
@@ -546,17 +556,18 @@ fn sweep_reads_open_listing_and_eligible_coreview_conditionally_with_zero_charge
     project.tick_at(t0);
     assert_eq!(project.rt.started_count(), 1);
 
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
     let (obs_charged_before, obs_uncharged_before) =
-        outside_calls_for_caller(&project.env, "runner.review.observe");
+        outside_calls_for_caller(&project, t1, "runner.review.observe");
     let reqs_before = project.github.requests().len();
 
     // Advance past the 30m sweep interval with nothing changed on GitHub:
     // conditional ETag reads for both open-PR listing and eligible co-review
     // return 304 Not Modified -> 0 charged calls.
-    project.tick_at(t0 + jiff::SignedDuration::from_mins(31));
+    project.tick_at(t1);
 
     let (obs_charged_after, obs_uncharged_after) =
-        outside_calls_for_caller(&project.env, "runner.review.observe");
+        outside_calls_for_caller(&project, t1, "runner.review.observe");
     let new_reqs = &project.github.requests()[reqs_before..];
     let listing_hit = new_reqs
         .iter()
@@ -623,10 +634,10 @@ fn local_verdict_acts_between_sweeps_from_cached_pages_without_relisting_pulls()
     );
 }
 
-#[test]
-fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
-    const COMPANY_REPO: &str = "acme/company";
+const COMPANY_REPO: &str = "acme/company";
+const PROJECT_APP: u64 = 1;
 
+fn setup_company_proposal(allow_proposal_open: bool) -> (TestEnv, FakeGitHub, String) {
     let mut env = TestEnv::new();
     let github = FakeGitHub::start();
     github.add_repo(COMPANY_REPO);
@@ -644,6 +655,18 @@ fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
             "checks": "read"
         }),
     );
+    if !allow_proposal_open {
+        github.set_installation_permissions(
+            PROJECT_APP,
+            serde_json::json!({
+                "contents": "read",
+                "pull_requests": "read",
+                "issues": "write",
+                "checks": "read",
+                "statuses": "read"
+            }),
+        );
+    }
 
     let docs = docs_project(
         &env,
@@ -742,6 +765,13 @@ fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
     )
     .unwrap();
 
+    (env, github, proposal_sha)
+}
+
+#[test]
+fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
+    let (mut env, github, proposal_sha) = setup_company_proposal(true);
+
     // Tick 1 (start sweep): opens the proposal PR and records (proposal, knowledge/pricing, sha) in read_heads.
     let t0: jiff::Timestamp = "2030-03-04T12:00:00Z".parse().unwrap();
     env.set_env("INSTRUKT_NOW", &t0.to_string());
@@ -781,20 +811,38 @@ fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
     env.remove_env("INSTRUKT_NOW");
 
     let new_reqs = &github.requests()[reqs_before..];
-    let heads_pull_calls = new_reqs
-        .iter()
-        .filter(|r| r.path.contains(&format!("/commits/{proposal_sha}/pulls")))
-        .count();
-    let open_pull_calls = new_reqs
-        .iter()
-        .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/repos/{COMPANY_REPO}/pulls")))
-        .count();
-    assert_eq!(
-        heads_pull_calls, 0,
-        "recorded proposal head must not re-query heads_pull on later tick: {new_reqs:?}"
+    assert!(
+        new_reqs.is_empty(),
+        "recorded proposal head must make 0 GitHub calls on idle tick (no heads_pull, open_proposal, or proposal_readiness): {new_reqs:?}"
     );
-    assert_eq!(
-        open_pull_calls, 0,
-        "recorded proposal head must not re-open PR on later tick: {new_reqs:?}"
+}
+
+#[test]
+fn unmet_proposal_readiness_records_head_and_stays_quiet_on_idle_rounds() {
+    let (mut env, github, _proposal_sha) = setup_company_proposal(false);
+
+    // Tick 1 (start sweep): readiness is Unmet -> no PR opened, head recorded in read_heads.
+    let t0: jiff::Timestamp = "2030-03-04T12:00:00Z".parse().unwrap();
+    env.set_env("INSTRUKT_NOW", &t0.to_string());
+    env.run(env.home(), ["tick"]).success();
+    env.remove_env("INSTRUKT_NOW");
+    assert!(
+        github.pulls(COMPANY_REPO).is_empty(),
+        "unmet proposal readiness must not open a PR"
+    );
+
+    // Tick 2 (between sweeps, +2m): idle round must spend 0 GitHub calls instead
+    // of re-asking proposal_readiness on every wake (`RV-3`).
+    let reqs_before = github.requests().len();
+    env.set_env(
+        "INSTRUKT_NOW",
+        &(t0 + jiff::SignedDuration::from_mins(2)).to_string(),
+    );
+    env.run(env.home(), ["tick"]).success();
+    env.remove_env("INSTRUKT_NOW");
+    let idle_reqs = &github.requests()[reqs_before..];
+    assert!(
+        idle_reqs.is_empty(),
+        "unmet proposal readiness must stay quiet on idle rounds between sweeps: {idle_reqs:?}"
     );
 }

@@ -1843,7 +1843,7 @@ fn runner_sweep_patch_refuses_invalid_and_accepts_valid_global_cadence() {
     let default_read = env
         .run(repo.path(), ["config", "get", "runner.sweep"])
         .success();
-    assert_eq!(stdout(&env, &default_read).trim(), "30m");
+    insta::assert_snapshot!(stdout(&env, &default_read), @"30m");
 
     let rev = stdout(
         &env,
@@ -1860,10 +1860,9 @@ fn runner_sweep_patch_refuses_invalid_and_accepts_valid_global_cadence() {
         .write_stdin("runner:\n  sweep: 30s\n")
         .assert()
         .failure();
-    assert!(
-        stderr(&env, &too_short).contains("runner.sweep"),
-        "expected runner.sweep finding, got: {}",
-        stderr(&env, &too_short)
+    insta::assert_snapshot!(
+        stderr(&env, &too_short),
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: runner.sweep: runner.sweep must be at least 1m"
     );
 
     // Project layer placement is refused at `runner.sweep`.
@@ -1880,10 +1879,9 @@ fn runner_sweep_patch_refuses_invalid_and_accepts_valid_global_cadence() {
         .write_stdin("runner:\n  sweep: 5m\n")
         .assert()
         .failure();
-    assert!(
-        stderr(&env, &proj_refused).contains("runner.sweep"),
-        "expected runner.sweep finding in project layer, got: {}",
-        stderr(&env, &proj_refused)
+    insta::assert_snapshot!(
+        stderr(&env, &proj_refused),
+        @"instrukt: refused; nothing was written: [TMP]/demo/instrukt.yaml: runner.sweep: not permitted in the project layer (global layer only)"
     );
 
     // Valid global cadence is accepted and readable.
@@ -1895,7 +1893,7 @@ fn runner_sweep_patch_refuses_invalid_and_accepts_valid_global_cadence() {
     let updated = env
         .run(repo.path(), ["config", "get", "runner.sweep"])
         .success();
-    assert_eq!(stdout(&env, &updated).trim(), "2m");
+    insta::assert_snapshot!(stdout(&env, &updated), @"2m");
 }
 
 #[test]
