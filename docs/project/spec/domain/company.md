@@ -347,6 +347,7 @@ whole-head path invariants apply.
 
 ## Ownership boundary
 
+<!-- planned-change:restore-company-analysis -->
 - **Owns:** connectors and their hosting; the provider-neutral connector
   interface (including context email enrichment, reachable target discovery,
   and outreach target resolution); conversation bindings, canonical speaker
@@ -371,6 +372,33 @@ whole-head path invariants apply.
   attachment framing, and bounded JetStream retry (`CONVERSATION_MAX_DELIVER`)
   with exhaustion settlement on transient attachment fetch or transcription
   unavailability.
+<!-- change:restore-company-analysis -->
+- **Owns:** connectors and their hosting; the provider-neutral connector
+  interface (including context email enrichment, reachable target discovery,
+  and outreach target resolution); conversation bindings, canonical speaker
+  email envelope framing, per-message turn delivery and live turn-completion
+  reconciliation over `runtime`'s `read_state`, who is answered, the fixed
+  reply to someone who is not, bounded failed-turn retry exhaustion, explicit
+  direct explicit replies (`instrukt company reply`), reachable target
+  discovery (`instrukt company targets`), direct outreach
+  (`instrukt company message`), direct connector posting (including terminal
+  error replies), curated working status (`instrukt company status`),
+  fail-closed active-turn speaker resolution and its `SpeakerError` type,
+  the meaning and
+  writes of the conversation tables of
+  `project/instrukt/spec/feature/work/state-database`, and curated turn status
+  files (`state/company-turn-status/`).
+  Also owns provider-neutral message-attachment routing (`audio/*` classified as
+  voice messages and transcribed in message order; non-audio files named by name
+  and media type and their content delivered readable to the turn, a zip as
+  the files it holds, each with its own content identity), the code-owned
+  in-memory size caps for fetched files, the internal `Transcriber` port and its direct OpenAI-compatible
+  multipart HTTP adapter (`POST {url}/audio/transcriptions` through the
+  host-constructed `instrukt-outside::Gate`), member-envelope transcript and
+  attachment framing, and bounded JetStream retry (`CONVERSATION_MAX_DELIVER`)
+  with exhaustion settlement on transient attachment fetch or transcription
+  unavailability.
+<!-- /planned-change:restore-company-analysis -->
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
   boundary and concrete runtime adapters, owned by runtime
@@ -565,8 +593,13 @@ The company context emits no events.
 - **Slack connector** — [project/instrukt/spec/feature/company/slack-connector](../feature/company/slack-connector.md)
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
 
+<!-- planned-change:restore-company-analysis -->
 - **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
   — speak to the company's agent with a voice message and be answered as if typed; other files are named to it.
+<!-- change:restore-company-analysis -->
+- **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
+  — speak to the company's agent with a voice message and be answered as if typed; send it other files and it reads them.
+<!-- /planned-change:restore-company-analysis -->
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
 
