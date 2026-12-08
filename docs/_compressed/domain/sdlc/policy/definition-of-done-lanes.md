@@ -1,5 +1,5 @@
 ---
-source_sha256: 930d63c0aab80131d5bcc759fdb3a2fd3a485d96695199dade6c488e7f102161
+source_sha256: 49e337535a34951729684ef41e13fa0a81432dbe86f67837b4159815533f33c1
 model: gpt-6.2-astra
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
@@ -126,7 +126,7 @@ model: gpt-6.2-astra
 - MUST when live `<stem>.md` edited and nonempty pending `<stem>.<slug>.md` exists read parent diff + companion; flag unless resynced same change or deliberate coordination recorded in diff; empty retirement companion no body; reviewer judgment not free-text grader.
 - MUST process-layer behavioral delta per `sdlc/policy/process-change-authority`: recorded before/after guarantee and material reason, changed contract covers mechanism, independent review; relaxation also explicit approval reviewer without stake in unblocked work; human only for consequence in closed human lane, asking human mechanism approval finding; descriptive behavior-preserving edit exempt.
 - MUST generic sdlc prose/executable example prescribing syntax/type construct/library/runner/marker/filename/compiler capability/checker/exact command flagged wrong owner unless comparison/routing subject; concrete rule in language policy, generic references owner; semantic judgment never keyword scanner.
-- MUST changed `docs/**` snippet regions CLI commands in backticks/fences (`general/spec/snippet-authoring-schema`); shared `docs/general/`/`docs/domain/**` additionally shared-doctrine command rules in `general/policy/snippet-value-contract`.
+- MUST changed `docs/**` snippet regions CLI commands in backticks/fences (`general/spec/snippet-authoring-schema`); shared `docs/system/`/`docs/domain/**` additionally shared-doctrine command rules in `general/policy/snippet-value-contract`.
 - MUST changed snippet regions and `index.yaml` or expanded-closure promotions into ambient set check `general/policy/snippet-value-contract`, `general/policy/referencing-doc-snippets`, `general/policy/agent-facing-text`, and `docs/project/adr/**` per `general/policy/adr-discipline` / `general/procedure/adr-authoring`.
 - MUST reject narration (history, stray rationale, inline provenance/slug, future framing), Restatement, Value-copying, Duplication (open every new/changed cite, verify gist vs actual owner; consumer spec never elaborate other context rule, delete or point once), Section echo, Layer bleed, Manual in always-on set (including promotion with untouched body), Prohibition priming; ADR reject forward ADR references, work/slug/`delivered_by`/companion references, non-atomic/sharded ADR.
 - Critical = delivered planned/companion body retaining future framing/slug, forward ADR/work ref in ADR, generic language directive conflicting with/bypassing language owner.

@@ -130,7 +130,11 @@ IDs reports each of them.
 
 ### Supported documentation
 
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
 Listing and reading serve general, domain and project snippets. A dedicated
+<!-- change:system-bootstrap-and-on-demand-general -->
+Listing and reading serve system, domain and project snippets. A dedicated
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
 third-party document collection is not a discovery or read source. The
 collection-only `--third-party` selector is not offered or accepted. A former
 collection id does not resolve to a curated document and follows ordinary unknown-id

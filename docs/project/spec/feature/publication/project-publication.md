@@ -1,5 +1,5 @@
 ---
-description: A project publishes only its own general, domain and project positions from committed canonical main, claimed by owner, index entries patched into the global index by owner, with duplicate-id, ownership and reserved-name refusals, retraction of what it no longer owns, and a sync that always converges, writing what is missing or different whether or not main has moved.
+description: A project publishes only its own system, domain and project positions from committed canonical main, claimed by owner, index entries patched into the global index by owner, with duplicate-id, ownership and reserved-name refusals, retraction of what it no longer owns, and a sync that always converges, writing what is missing or different whether or not main has moved.
 ---
 # Project Publication — Spec
 
