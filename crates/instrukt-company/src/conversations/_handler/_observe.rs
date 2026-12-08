@@ -357,7 +357,25 @@ impl ConversationHandler {
                 .ephemeral
                 .claim_anomaly(k.company, k.connector, k.conversation, k.message)
         {
-            instrukt_runner::anomaly::notify(admitted.global(), &self.env, reference, None);
+            let deep_link = instrukt_core::ids::SessionRef::parse(reference)
+                .ok()
+                .and_then(|session| {
+                    self.adapter(admitted).ok().and_then(|adapter| {
+                        instrukt_runner::anomaly::best_effort_thread_link(
+                            adapter.as_ref(),
+                            &session,
+                        )
+                    })
+                });
+            instrukt_runner::anomaly::notify(
+                &self.home,
+                admitted.global(),
+                &self.env,
+                self.alert_ports.as_deref(),
+                reference,
+                deep_link.as_deref(),
+                now,
+            );
         }
         recorded
     }

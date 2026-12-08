@@ -208,7 +208,15 @@ pub(super) fn report(pass: &ReviewPass<'_>, company: &dyn CompanyPorts) {
             for entry in entries {
                 let reference = format!("knowledge-proposal:{}/{}", entry.company, entry.commit);
                 if pass.reports.first(&reference) {
-                    crate::anomaly::notify(pass.config, pass.env, &reference, None);
+                    crate::anomaly::notify(
+                        pass.home,
+                        pass.config,
+                        pass.env,
+                        Some(company),
+                        &reference,
+                        None,
+                        pass.now,
+                    );
                 }
             }
         }
@@ -219,13 +227,21 @@ pub(super) fn report(pass: &ReviewPass<'_>, company: &dyn CompanyPorts) {
     match company.proposal_store(pass.home, root) {
         Ok(ProposalStoreCondition::Usable) => {}
         Ok(_) => {
-            let company = project
+            let company_slug = project
                 .as_str()
                 .strip_prefix("company-")
                 .unwrap_or(project.as_str());
-            let reference = format!("knowledge-proposal-store:{company}");
+            let reference = format!("knowledge-proposal-store:{company_slug}");
             if pass.reports.first(&reference) {
-                crate::anomaly::notify(pass.config, pass.env, &reference, None);
+                crate::anomaly::notify(
+                    pass.home,
+                    pass.config,
+                    pass.env,
+                    Some(company),
+                    &reference,
+                    None,
+                    pass.now,
+                );
             }
         }
         Err(error) => {

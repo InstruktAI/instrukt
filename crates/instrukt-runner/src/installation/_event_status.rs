@@ -174,7 +174,13 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             .global()
             .runner_notify()
             .ok()
-            .map(|notify| matches!(notify, instrukt_core::config::Notify::Command(_)))
+            .map(|notify| {
+                matches!(
+                    notify,
+                    instrukt_core::config::Notify::Command(_)
+                        | instrukt_core::config::Notify::Connector(_)
+                )
+            })
     });
     let admission = match &candidate {
         Ok(candidate) => serde_json::json!({
