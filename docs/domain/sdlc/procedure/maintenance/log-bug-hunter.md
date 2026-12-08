@@ -203,4 +203,4 @@ schedule and project context.
 
 - [sdlc/policy/observability](../../policy/observability.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [general/policy/human-contract](../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../general/policy/human-contract.md)

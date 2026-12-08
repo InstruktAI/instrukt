@@ -1,5 +1,5 @@
 ---
-source_sha256: 70bf94af62904bcbcee659cc1b904ce8f22140a1950de4631593b2291f1b319e
+source_sha256: 83fcbac24a5714ee36c3fde6017af45b925518333c73d98729d3bc9f0aa2f4f7
 model: gemini-4-neon
 ---
 - coordinator = one standing agent for gaps between active todo owners in assigned project home on this computer; other projects out of scope, other computers' conditions go to their coordinators. Project fleet attention (`runner.attention.*`, `instrukt events list`) and people/agent messages wake it; idle consumes nothing.

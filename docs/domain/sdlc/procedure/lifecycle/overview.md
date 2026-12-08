@@ -16,10 +16,10 @@ parameters:
 <!-- planned:system-bootstrap-and-on-demand-general -->
 - general
 <!-- /planned:system-bootstrap-and-on-demand-general -->
-- [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)
-- [general/procedure/orchestration](../../../../general/procedure/orchestration.md)
-- [general/concept/agent-characteristics](../../../../general/concept/agent-characteristics.md)
-- [general/policy/commits](../../../../general/policy/commits.md)
+- [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
+- [general/procedure/orchestration](../../../general/procedure/orchestration.md)
+- [general/concept/agent-characteristics](../../../general/concept/agent-characteristics.md)
+- [general/policy/commits](../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
 

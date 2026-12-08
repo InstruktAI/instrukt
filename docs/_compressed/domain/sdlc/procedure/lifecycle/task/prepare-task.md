@@ -1,5 +1,5 @@
 ---
-source_sha256: 4a049d9bd91cdb33b7df373b9e4e330c0039146bc5717d7e6688c27f1a3a2fcd
+source_sha256: 0db7a3f9fa03e7ab98729cd672a08d4df2eea71e02e5495d230200075b8e3a84
 model: gemini-4-neon
 ---
 - scope = non-SDLC task route of `instrukt todo work {slug}`; `kind=task`, `input` present, `todo-orchestrator` routes drafting/refinement. No PRD, architecture, implementation-plan or reviewer verdict.

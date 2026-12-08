@@ -392,4 +392,4 @@ And once the origin remote returns, a later reclamation deletes the remote branc
 
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/feature/runner/worktree-submission](worktree-submission.md)
-- [general/policy/shared-machine-resources](../../../../general/policy/shared-machine-resources.md)
+- [general/policy/shared-machine-resources](../../../../domain/general/policy/shared-machine-resources.md)

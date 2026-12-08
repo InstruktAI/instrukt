@@ -1,5 +1,5 @@
 ---
-source_sha256: 8c5880b5627dfb6c833e26164ee6b4321bc8e25a41330e40a7eb640f0aff16de
+source_sha256: 0beb33957a5204cadbddb5dc451dbdab4309630a0c0112be86e83c6fe33ac3c5
 model: gemini-4-neon
 ---
 - goal = this computer's standing installation inspector in machine-local platform execution home; answer local `instrukt.installation.release_held` when published `stable` crosses active compatibility series; confirm active hold and route upgrade.

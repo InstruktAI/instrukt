@@ -1,5 +1,5 @@
 ---
-source_sha256: 0635f589841300d407972f80481b9e7f7217070465034fb861f7ebf4a72af50f
+source_sha256: 21614ce78fa1a089b555637ad249db5bcd5cff57dcf6235d490dc67a89dbe311
 model: gemini-4-neon
 ---
 - goal = assess upstream changes against project contracts, route warranted work to owning delivery path, report assessment/disposition.

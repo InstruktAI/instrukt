@@ -9,7 +9,8 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/message-identity-headers](../policy/message-identity-headers.md)
+- general
+- [system/policy/message-identity-headers](../../../system/policy/message-identity-headers.md)
 - [general/principle/origin-routing](../principle/origin-routing.md)
 - [general/procedure/mcp-server-tools](mcp-server-tools.md)
 

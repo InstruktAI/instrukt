@@ -1,5 +1,5 @@
 ---
-source_sha256: 7d83cd6c98972eb351295d3d731b3f9d00e6d8865c8e723452f20285015abb58
+source_sha256: dff79b01f5c55d7915c4045d1e48232323562b2a7b7f4544fc484d5074d263f5
 model: gemini-4-neon
 ---
 - goal = execute authorized `kind=task` against durable `task-plan`, continuity via `log`, predictable workspace outputs and task-record outcome per firing; non-SDLC, no build/review/finalize/repository commit or implementation.

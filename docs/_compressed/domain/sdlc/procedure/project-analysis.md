@@ -1,5 +1,5 @@
 ---
-source_sha256: c7b1a5ca7106ca723bcc1071395c5d0af584ceed66839695823b369c7dc88d17
+source_sha256: 6eb3a3575a0247e024eb1ffec1cd21050658f69a459ec6a12493832634ab81ad
 model: gemini-4-neon
 ---
 - goal = systematic codebase analysis -> durable repository-specific snippets legible to AI from first session; every snippet grounded in concrete findings, not templates.

@@ -1,8 +1,8 @@
 ---
-source_sha256: e0f7240fd983fbbd2eab5c8df7466911fe1d7a01c5c41ed0900497e5a3af1c0e
+source_sha256: 6d8ad01a2508d036ba2d151e11b392481276db8db605d9e803e447b7f5927438
 model: gemini-4-neon
 ---
-- Required reads = [system/policy/message-identity-headers](../policy/message-identity-headers.md), [general/principle/origin-routing](../principle/origin-routing.md), [general/procedure/mcp-server-tools](mcp-server-tools.md).
+- Required reads = `general`, [system/policy/message-identity-headers](../../../system/policy/message-identity-headers.md), [general/principle/origin-routing](../principle/origin-routing.md), [general/procedure/mcp-server-tools](mcp-server-tools.md).
 - technical coordinator = coherent cross-requester/repo/session technical picture, adopts before builds, coordinates overlapping todos; partner for commissioning software/services/integrations, only role filing product work; origin carries execution's human-owned decisions back to person (`general/principle/origin-routing`).
 - company agent = business operations/reporting/knowledge, no software (`company-agent` role); project coordinator = between running todos (`sdlc/procedure/lifecycle/coordinate`).
 - preconditions = direct operator | role grants repo/MCP/todo actions, NEVER started as `company-agent` session regardless connector role; technical request/integration/architecture/workstream direct or relayed; home git-backed docs/repos and `instrukt mcp`, `instrukt todo`, `instrukt docs` reachable.

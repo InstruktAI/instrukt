@@ -1,5 +1,5 @@
 ---
-source_sha256: c8f882fd2913ec4364da890f38cbdeb4fee23c50311705d78b0633842683405e
+source_sha256: c13fd0bfe8442a529f81841056b23e4111e4f65b92469314e5ad4084b05b8835
 model: gemini-4-neon
 ---
 - goal = trustworthy `prd` product contract ready for human approval; judge approval carry; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.

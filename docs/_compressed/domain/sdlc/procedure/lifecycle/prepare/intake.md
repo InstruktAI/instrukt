@@ -1,5 +1,5 @@
 ---
-source_sha256: 94251e280dab64acc67241daf41dd07175a29b89c47f2244a71dcf3fffcbcd80
+source_sha256: 2a3a60b7200a144bc946638ef5f33456e762db38e8569a5b0262b019ef054f74
 model: gemini-4-neon
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.

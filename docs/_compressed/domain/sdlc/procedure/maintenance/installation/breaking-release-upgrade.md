@@ -1,5 +1,5 @@
 ---
-source_sha256: 73ebd049ce5a2d349930d7651bb8274b7d24abacd7b57cb2d4522457ef5f4491
+source_sha256: 1ae3f27563dc821ddeb85d9e17a2ef7eb651e580e9c2aa7a192b40cfde9335df
 model: gpt-6.2-sol
 ---
 - goal = active `stable` -> held breaking release (`held_tag`), published release notes and `UPGRADING.md` in order, backup-first boundary, ask only human-only inputs.

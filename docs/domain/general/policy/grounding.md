@@ -154,4 +154,4 @@ reasoning, or conversational hypothesis.
 
 - [general/principle/grounding](../principle/grounding.md) — the disposition this policy enforces.
 - [general/principle/intelligence-boundaries](../principle/intelligence-boundaries.md) — why the violation is read by intelligence rather than graded by code.
-- [general/policy/context-retrieval](context-retrieval.md) — the adjacent obligation to load domain context before entering a domain.
+- [system/policy/context-retrieval](../../../system/policy/context-retrieval.md) — the adjacent obligation to load domain context before entering a domain.

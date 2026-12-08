@@ -1,5 +1,5 @@
 ---
-source_sha256: 8fa173c2214eeab44f138470d1710db7a83eda03a894d7659f455503e709e25d
+source_sha256: 11e265eabd5beb0786260ea0ce8c055bead7b9af06ab7a67aa9fb7a414ad8b8b
 model: gemini-4-neon
 ---
 - goal = self-contained working project toolchain, discoverable quality commands; reassessment preserves defensible project choices.

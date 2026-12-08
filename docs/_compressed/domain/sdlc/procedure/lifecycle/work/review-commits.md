@@ -1,5 +1,5 @@
 ---
-source_sha256: e295bf17f4d75d867ef72bf1cc051f55f0b43da48443e8cd581d572b7dd4da7e
+source_sha256: 7749d02a3f579b8725cb88b8cea5bb44399d8aa92b56797d720516b74d3b092f
 model: gemini-4-neon
 ---
 - scope = independent exact committed head review for eligible PR/uncovered integration candidate via `runner.review_needed`, or one-off worktree/human-directed branch via direct native child sub-thread delegation from authoring session; plus PR co-review wakes (`runner.review_input_received`) and confirmed-gone successor wakes (`runner.review_successor_needed`), recording verdicts via `instrukt review record` (or `instrukt todo stamp <slug> --phase build_review --commit <sha>` when revising todo PR as successor). Shared review procedure owns lanes, co-review posture, and verdict arithmetic.
