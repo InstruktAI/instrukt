@@ -125,9 +125,9 @@ meaning as canonical snippet identities. For each source taken in, the record
 holds the source's identity, where it was when taken in, when it was taken in,
 and what it produced, none when it produced none.
 
-- **Material has one place.** A workspace's material lies in its one material
-  place, apart from its entry document and notes; only files there are
-  material, so the workspace's own prose is never taken for material.
+- **Material has one place.** A workspace holding material keeps it in one
+  material place, apart from its entry document and notes; only files there
+  are material, so the workspace's own prose is never taken for material.
 - **Material is identified by content.** A material file whose content is
   already recorded is unchanged wherever it now lies in the material place or
   whatever it is now called; a recorded location whose content differs is
@@ -148,6 +148,12 @@ and what it produced, none when it produced none.
   unchanged or removed, with what each recorded source produced; it lists
   recorded repository sources with their revisions and extraction entries
   with their outcomes; it alters neither files nor record.
+- **An outcome may be a correction.** An entry records what the person
+  going through it kept: a file discarded is recorded as discarded with
+  nothing produced, and a file with parts left out notes those parts beside
+  what it produced. Content found again whose entry records a discard or
+  left-out parts is reported unchanged with that outcome, so it is not taken
+  in again unasked.
 - **Recording is explicit.** A source or extraction enters or updates the
   record only when an agent records it, with what it produced, so the record
   is the workspace's one account of what was taken in or extracted and
