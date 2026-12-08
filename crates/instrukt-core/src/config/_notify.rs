@@ -226,7 +226,10 @@ pub(super) fn json_schema() -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_yaml_ng::Value;
+
+    use super::{ConnectorNotify, Notify, check, parse_notify};
+    use crate::ids::ProjectSlug;
 
     fn yaml(text: &str) -> Value {
         serde_yaml_ng::from_str(text).unwrap()
