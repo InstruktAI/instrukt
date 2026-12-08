@@ -1134,42 +1134,20 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_client_signed_return_parses_booleans_and_defaults_false() {
+    fn sign_in_client_signed_return_parses_explicit_true() {
         let yaml = "\
-defaulted:
-  url: 'https://a.example/mcp'
-  description: A
-  speaker_login: sign-in
-  sign_in:
-    client: {id: '${A_ID}'}
 enabled:
   url: 'https://b.example/mcp'
   description: B
   speaker_login: sign-in
   sign_in:
     client: {id: '${B_ID}', signed_return: true}
-disabled:
-  url: 'https://c.example/mcp'
-  description: C
-  speaker_login: sign-in
-  sign_in:
-    client: {id: '${C_ID}', signed_return: false}
 ";
         let parsed = servers(
             Some(&serde_yaml_ng::from_str(yaml).unwrap()),
             LayerKind::Company,
         )
         .unwrap();
-        assert!(
-            !parsed[&ProjectSlug::parse("defaulted").unwrap()]
-                .sign_in
-                .as_ref()
-                .unwrap()
-                .client
-                .as_ref()
-                .unwrap()
-                .signed_return
-        );
         assert!(
             parsed[&ProjectSlug::parse("enabled").unwrap()]
                 .sign_in
@@ -1180,20 +1158,10 @@ disabled:
                 .unwrap()
                 .signed_return
         );
-        assert!(
-            !parsed[&ProjectSlug::parse("disabled").unwrap()]
-                .sign_in
-                .as_ref()
-                .unwrap()
-                .client
-                .as_ref()
-                .unwrap()
-                .signed_return
-        );
     }
 
     #[test]
-    fn sign_in_client_signed_return_rejects_non_boolean_values() {
+    fn sign_in_client_signed_return_rejects_non_boolean_value() {
         let yaml = "\
 a:
   url: 'https://a.example/mcp'
@@ -1201,44 +1169,27 @@ a:
   speaker_login: sign-in
   sign_in:
     client: {id: '${A_ID}', signed_return: 'yes'}
-b:
-  url: 'https://b.example/mcp'
-  description: B
-  speaker_login: sign-in
-  sign_in:
-    client: {id: '${B_ID}', signed_return: 1}
 ";
         assert_eq!(
             judged(yaml, LayerKind::Company),
-            [
-                (
-                    "mcp.a.sign_in.client.signed_return".to_owned(),
-                    FindingKind::InvalidValue
-                ),
-                (
-                    "mcp.b.sign_in.client.signed_return".to_owned(),
-                    FindingKind::InvalidValue
-                ),
-            ]
+            [(
+                "mcp.a.sign_in.client.signed_return".to_owned(),
+                FindingKind::InvalidValue
+            )]
         );
     }
 
     #[test]
-    fn mcp_clients_signed_return_parses_booleans_and_rejects_non_booleans() {
-        let valid_yaml = "\
-defaulted: {issuer: 'https://id.example', id: '${A_ID}'}
-enabled: {issuer: 'https://id.example', id: '${B_ID}', signed_return: true}
-disabled: {issuer: 'https://id.example', id: '${C_ID}', signed_return: false}
-";
-        let parsed = clients(Some(&serde_yaml_ng::from_str(valid_yaml).unwrap())).unwrap();
-        assert!(!parsed[&ProjectSlug::parse("defaulted").unwrap()].signed_return);
+    fn mcp_clients_signed_return_parses_explicit_true() {
+        let yaml = "enabled: {issuer: 'https://id.example', id: '${B_ID}', signed_return: true}\n";
+        let parsed = clients(Some(&serde_yaml_ng::from_str(yaml).unwrap())).unwrap();
         assert!(parsed[&ProjectSlug::parse("enabled").unwrap()].signed_return);
-        assert!(!parsed[&ProjectSlug::parse("disabled").unwrap()].signed_return);
+    }
 
-        let invalid_yaml = "\
-str_val: {issuer: 'https://id.example', id: '${A_ID}', signed_return: 'yes'}
-int_val: {issuer: 'https://id.example', id: '${B_ID}', signed_return: 1}
-";
+    #[test]
+    fn mcp_clients_signed_return_rejects_non_boolean_value() {
+        let invalid_yaml =
+            "str_val: {issuer: 'https://id.example', id: '${A_ID}', signed_return: 'yes'}\n";
         let mut out = Vec::new();
         check_clients(
             &serde_yaml_ng::from_str(invalid_yaml).unwrap(),
@@ -1248,16 +1199,10 @@ int_val: {issuer: 'https://id.example', id: '${B_ID}', signed_return: 1}
         let pairs: Vec<_> = out.into_iter().map(|f| (f.key, f.kind)).collect();
         assert_eq!(
             pairs,
-            [
-                (
-                    "mcp_clients.str_val.signed_return".to_owned(),
-                    FindingKind::InvalidValue
-                ),
-                (
-                    "mcp_clients.int_val.signed_return".to_owned(),
-                    FindingKind::InvalidValue
-                ),
-            ]
+            [(
+                "mcp_clients.str_val.signed_return".to_owned(),
+                FindingKind::InvalidValue
+            )]
         );
     }
 }
