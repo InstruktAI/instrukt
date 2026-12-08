@@ -1,5 +1,5 @@
 ---
-description: The position index — one `index.yaml` per position choosing which snippets are rendered in full (`expanded`), which as one line (`listed`), a domain's description, and `general`'s per-agent snippets (`agents`), with the findings and notices validation reports on it.
+description: The position index — one `index.yaml` per position choosing which snippets are rendered in full (`expanded`), which as one line (`listed`), a domain's description, and `system`'s per-agent snippets (`agents`), with the findings and notices validation reports on it.
 ---
 
 # Position Index — Spec
@@ -7,7 +7,7 @@ description: The position index — one `index.yaml` per position choosing which
 ## What it is
 
 Each position chooses what agents read from it with one `index.yaml` at its
-root: `docs/general/index.yaml`, `docs/domain/<x>/index.yaml` and
+root: `docs/system/index.yaml`, `docs/domain/<x>/index.yaml` and
 `docs/project/index.yaml`. The index names snippets by id; it says what is
 rendered in full and what is listed as one line, and a domain's index says in
 one line what the domain is about. It replaces baseline manifests, bundles and
@@ -24,14 +24,14 @@ states what an index may say and what validation reports about it.
 
 | Position | Allowed keys |
 | --- | --- |
-| `docs/general/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/system/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
 | `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
 | `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 
 The domain-only `skill` field is an optional boolean with typed default
 `true`. A non-boolean value is an index finding. The one docs-owned domain
 index model supplies this shape to parsing, structural validation and the
-derived editor schema. General and project indexes admit no `skill` key.
+derived editor schema. System and project indexes admit no `skill` key.
 The field is a publication selection input; export, opt-out cleanup and
 mandatory company/base composition belong to
 `project/instrukt/spec/domain/publication`.
@@ -53,10 +53,10 @@ mandatory company/base composition belong to
   compression-scope vocabulary
   (`project/instrukt/spec/feature/publication/compressed-units`).
 
-Every index names only snippets of its own position, `general`'s `expanded`,
+Every index names only snippets of its own position, `system`'s `expanded`,
 `listed` and `agents` included: references between positions run upward only
 (`general/policy/referencing-doc-snippets`), and a domain reaches the global
-agent files through its `description` line, never through `general`'s index.
+agent files through its `description` line, never through `system`'s index.
 
 An index is the only one in its position. Depth comes from required reads — a
 listed overview's closure — never from nested indexes.
@@ -97,11 +97,11 @@ names the `index.yaml`, the key and the offending value.
 
 | A finding when |
 | --- |
-| a key the position does not allow appears, `agents` outside `docs/general/index.yaml` among them |
+| a key the position does not allow appears, `agents` outside `docs/system/index.yaml` among them |
 | a value has the wrong shape: `expanded`, `listed` or an `agents` entry that is not a list of ids, a `description` that is not one non-empty line, or a compression scope outside publication's compression-scope vocabulary (`project/instrukt/spec/feature/publication/compressed-units`) |
 | a domain's `index.yaml` has no `description` (the line the global agent files show for the domain) |
 | an id names no snippet, or names a pending snippet |
-| an index names an id of another position, `general`'s among them |
+| an index names an id of another position, `system`'s among them |
 | an `agents` key has invalid provider-name syntax; `index-agent-invalid` explains the syntax |
 | a `listed` id is already in the closure of `expanded`; the finding names the `expanded` id whose closure carries it |
 | a `listed` id names a procedure declaring `activation_trigger`; `index-listed-triggered` directs removing it from `listed` because it renders automatically under Triggered procedures |
@@ -125,7 +125,7 @@ A notice is reported with its file and code and never fails the run.
 Given a developer has written the index of a position they publish in a project or company repository
 When they validate the project's documentation
 Then every key the position does not allow, every id that names no delivered snippet, every malformed provider name, and every unrecognized compression scope is reported with the index and the offending value
-And an id of another position is reported, whichever position's index names it, `general`'s included
+And an id of another position is reported, whichever position's index names it, `system`'s included
 And a domain's index without a description is reported
 And a listed snippet that the expanded snippets already bring in is reported, naming the expanded snippet that brings it
 And a listed procedure that activates automatically on a trigger or event is reported, naming the index and the offending procedure

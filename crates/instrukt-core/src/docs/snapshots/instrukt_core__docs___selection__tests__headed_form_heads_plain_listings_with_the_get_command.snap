@@ -2,15 +2,15 @@
 source: crates/instrukt-core/src/docs/_selection.rs
 expression: rendered
 ---
-# General
+# System
 
 ## Held — Procedure
 
-when: Use when holding. — `instrukt docs get general/procedure/held --closure`
+when: Use when holding. — `instrukt docs get system/procedure/held --closure`
 
 Do the held thing.
 
 ## Listed — read each with `instrukt docs get <id>`
 
-- general/policy/first: What general/policy/first says.
-- general/policy/second: What general/policy/second says.
+- system/policy/first: What system/policy/first says.
+- system/policy/second: What system/policy/second says.

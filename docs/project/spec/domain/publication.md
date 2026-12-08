@@ -1,5 +1,5 @@
 ---
-description: Publication — a project publishes its general, domain and project positions from its committed main into the home, claims each by owner and patches the global index by owner; a repository's rendered root `AGENTS.md` is committed, rendered at each commit from the repository's committed content alone; and the owner of `docs/general/` renders a global agent file, with its settings key, for each agent runtime the selected runtime reports as configured.
+description: Publication — a project publishes its system, domain and project positions from its committed main into the home, claims each by owner and patches the global index by owner; a repository's rendered root `AGENTS.md` is committed, rendered at each commit from the repository's committed content alone; and the owner of `docs/system/` renders a global agent file, with its settings key, for each agent runtime the selected runtime reports as configured.
 ---
 # Publication — Spec
 
@@ -59,20 +59,20 @@ whether a unit means what its source means.
 
 **Position**
 :  One of the three places documentation lives in a repository:
-   `docs/general/` (always on), `docs/domain/<x>/` (on demand), and
-   `docs/project/` (the project). The docs context owns the snippet model of
-   each (`project/instrukt/spec/domain/docs`).
+   `docs/system/` (always on), `docs/domain/<x>/` (on demand, including
+   `docs/domain/general/`), and `docs/project/` (the project). The docs context
+   owns the snippet model of each (`project/instrukt/spec/domain/docs`).
 
 **Published position**
-:  A project's general, domain or project position, published from its
-   committed main to `~/.instrukt/docs/general/` or `~/.instrukt/docs/<x>/`.
+:  A project's system, domain or project position, published from its
+   committed main to `~/.instrukt/docs/system/` or `~/.instrukt/docs/<x>/`.
    The project position is likewise published to `~/.instrukt/docs/project/<slug>/…`.
    All three are read from that committed publication.
 
 **Domain**
 :  A published `docs/domain/<x>/` position: a body of knowledge one project is
    the authority on, published as one unit, named after what it is about.
-   `general` and `project` are reserved and never a domain's name.
+   `system` and `project` are reserved and never a domain's name.
 
 **Owner**
 :  The project that published an index entry or a position. Every index entry
@@ -143,9 +143,9 @@ whether a unit means what its source means.
 
 **Global agent file**
 :  The user-scope instruction file of a configured agent runtime, in the home
-   it runs with, rendered from what is published on the computer: `general`'s
-   section, one group per other domain, then that runtime's `agents`
-   snippets.
+   it runs with, rendered from what is published on the computer: `system`'s
+   section, one group per published domain (`general` included), then that
+   runtime's `agents` snippets.
 
 **Entrypoint-loading key**
 :  The one key in an agent runtime's user settings that makes it load
@@ -181,10 +181,10 @@ whether a unit means what its source means.
 :  The published ordered vocabulary owned by publication (`off` < `baseline` <
    `listed` < `everything`, defaulting to `baseline`) hosted as the optional
    `compression` key on each documentation position's `index.yaml`
-   (`docs/general/index.yaml`, `docs/domain/<x>/index.yaml`,
+   (`docs/system/index.yaml`, `docs/domain/<x>/index.yaml`,
    `docs/project/index.yaml`). Each position's scope selects only snippets
    belonging to that position: `off` selects none; `baseline` selects
-   `expanded` (and `agents` in `general`) with transitive in-position required
+   `expanded` (and `agents` in `system`) with transitive in-position required
    reads; `listed` adds delivered `listed` ids of that position; `everything`
    selects every delivered snippet of that position (under the active lens). A
    domain without `index.yaml` has no source in compression scope. Company
@@ -229,7 +229,7 @@ whether a unit means what its source means.
 :  The separate read-only offline CLI check (`instrukt docs budget [--json] [--target <slug>]`)
    that renders every runtime with a declared vendor instruction-file size cap
    (`project/instrukt/spec/feature/publication/agent-entrypoints`) from a
-   repository checkout's `docs/general/` and `docs/domain/<x>/` positions
+   repository checkout's `docs/system/` and `docs/domain/<x>/` positions
    alone, through publication's unified global-file rendering and framing
    pipeline with a deterministic canonical uncompressed-copy pointer line
    (`~/.instrukt/rendered/<cli>.uncompressed.md`) when holding units, using
@@ -350,7 +350,7 @@ Compressed units extend each part of that boundary:
   unified global-file rendering and framing pipeline shared with `sync`; the
   inspection of a repository's units; publishing units with their positions and
   retracting them; the lineage facts in the global index; the units digest of
-  the eval fingerprint (recording no active always-on unit when `general` sets
+  the eval fingerprint (recording no active always-on unit when `system` sets
   `off` or a source is out of its owning position's scope); the uncompressed
   copies of the global agent files.
 - **Does not own** — hosting or validating the `compression` key on position
@@ -407,7 +407,7 @@ release value followed by company-project selection and the shared computed
 Company Capabilities section (`project/instrukt/spec/feature/publication/company-plugin`).
 Domain selection consumes docs' single typed skill field. Normal source inputs
 come through the source owner's admitted-inventory contract; this consumer adds
-no source filter or independent company-base export. General and non-company
+no source filter or independent company-base export. System and non-company
 project positions contribute no skill. A present opted-out ordinary domain
 contributes its owned output cleanup, not standalone body admission.
 
@@ -663,11 +663,11 @@ consumer contract; they are not company-base content.
   such runtime in the home; one entrypoint-loading key per agent runtime that
   needs one. Nothing records which files were written.
 - **Invariants:**
-  - Written only by the sync of the project that owns `docs/general/`.
+  - Written only by the sync of the project that owns `docs/system/`.
   - Written whole by every sync that publishes them, whatever the destination
     held; never removed. An uncompressed copy is written whole with its
     runtime's file and is never removed either.
-  - When `docs/general/index.yaml` sets `compression: off`, every global file
+  - When `docs/system/index.yaml` sets `compression: off`, every global file
     holds every source in prose with no legend. Otherwise, a file holds a unit
     only while the source is an in-scope source of its owning position
     (evaluated from the in-flight committed `index.yaml` and corpus for
@@ -682,9 +682,9 @@ consumer contract; they are not company-base content.
   - Targets only the agent runtimes the selected runtime reports as
     configured; when it cannot be asked, nothing in the set changes.
 - **Identifier:** one per computer.
-- **Lifecycle:** written by the `docs/general/` owner's sync; replaced on its
+- **Lifecycle:** written by the `docs/system/` owner's sync; replaced on its
   next sync that publishes; left where it is when its runtime is no longer
-  configured or that project stops publishing `docs/general/`.
+  configured or that project stops publishing `docs/system/`.
 
 #### Committed entrypoint (aggregate)
 
@@ -792,10 +792,10 @@ What each reader does with a finding:
 | `instrukt docs units` | reports every finding it can establish across the checkout's `docs/_compressed/` tree (and reserved folders in positions) and exits 1; a file with a unit finding is reported as a finding rather than in `current`, `stale`, `missing`, or `orphaned` |
 | the committed `AGENTS.md`, a project's or a company's, and the company plugin | when a project's `docs/project/index.yaml` sets `compression: off`, holds every source in prose with no legend; otherwise a finding on a unit of an in-scope source the rendering holds in full is a finding of the rendering, handled as a finding of that source: the file is left as it is and the check fails |
 | the sync of the project that publishes the unit's position | a content finding on a unit of a position it publishes refuses the sync with its findings, and the previous publication stays (`project/instrukt/spec/feature/publication/docs-repositories`) |
-| a global agent file, rendered by the sync of the `docs/general/` owner | when `docs/general/index.yaml` sets `compression: off`, holds every source in prose with no legend; otherwise, for every source in its owning position's compression scope (evaluated from in-flight committed state for owned positions and symlink-confined published home `index.yaml` for foreign positions, where confinement, read, or parse errors fail the sync), a rendering-rule finding on any unit (reporting every kept reference on that unit), and an unreadable or link finding on a unit read from the home, never fails the sync: the file holds that source's prose in the unit's place and the sync reports every finding (`project/instrukt/spec/feature/publication/project-publication`, `project/instrukt/spec/feature/publication/agent-entrypoints`); a unit that is absent is missing, not a finding, and an out-of-scope (orphaned) file is not read |
+| a global agent file, rendered by the sync of the `docs/system/` owner | when `docs/system/index.yaml` sets `compression: off`, holds every source in prose with no legend; otherwise, for every source in its owning position's compression scope (evaluated from in-flight committed state for owned positions and symlink-confined published home `index.yaml` for foreign positions, where confinement, read, or parse errors fail the sync), a rendering-rule finding on any unit (reporting every kept reference on that unit), and an unreadable or link finding on a unit read from the home, never fails the sync: the file holds that source's prose in the unit's place and the sync reports every finding (`project/instrukt/spec/feature/publication/project-publication`, `project/instrukt/spec/feature/publication/agent-entrypoints`); a unit that is absent is missing, not a finding, and an out-of-scope (orphaned) file is not read |
 | `instrukt docs get --domain <x>` (through publication's domain-read unit contract) | when the rendered domain sets `compression: off` or a source is outside its owning position's compression scope, holds prose with no unit read and no finding (an unreadable, symlinked, or invalid published `index.yaml` for the rendered or owning position fails the read explicitly rather than defaulting to absent); otherwise an `unreadable` or `link` finding on a unit read from the home holds that source in its published prose and returns the structured finding for `docs` to surface without failing the read, matching global agent files (`forbidden directive`, `configured values`, and `references` are refused by `sync` before publication; if present on an altered home unit, the unit is never held and falls back to published prose with the structured finding returned; `rendering rule` does not apply to domain reads; missing or stale units hold published prose with no finding) |
-| `instrukt docs budget` | fails closed without prose fallback and accumulates every finding across all evaluated positions, snippets, units, and capped runtimes: any symlink (tracked or git-ignored) at, above, or inside checkout `instrukt.yaml`, `docs/`, `docs/general/`, `docs/domain/`, each `docs/domain/<x>/`, position `index.yaml` files, evaluated snippets, or evaluated `docs/_compressed/` paths (a symlink at `docs/` or `docs/general/` fails rather than treating `docs/general/` as absent); absent `docs/general/index.yaml` when `docs/general/` exists (absent `docs/domain/<x>/index.yaml` omits that domain from global files, matching `sync`); unparseable or invalid `docs/general/index.yaml` or `docs/domain/<x>/index.yaml`; missing, pending, or external/cross-position required reads in `docs/general/` (never degraded to reference stubs); configuration-construction refusals returned under `project/instrukt/spec/domain/configuration`; reserved `_compressed` folders in evaluated positions; unsupported directives (`@exec`, `@include`) in evaluated sources; offline evaluation refusals returned under `project/instrukt/spec/domain/docs`; and every unit finding (content and every kept-reference rendering-rule finding) on evaluated global-file units. Checkout position indexing is independent of project-layer presence or project identity. Measures every capped runtime whose rendering has zero findings (emitting no misleading prose-fallback measurement for a runtime with findings) and exits 1 when any finding or cap overrun is reported. Stale and missing units are non-findings and render in prose for size measurement. When `docs/general/index.yaml` sets `compression: off`, global files hold no units and no `_compressed/` units are evaluated |
-| the eval fingerprint | from the home's published bytes alone (with symlink-confined reads of `~/.instrukt/docs/<pos>/index.yaml` that fail explicitly on confinement, read, or parse error): when `docs/general/index.yaml` sets `compression: off`, or an always-on source is outside its owning position's compression scope, records no active unit regardless of files on disk; otherwise a unit that is unreadable or behind a link counts as no unit, and every sync that computes the fingerprint reports it, naming the unit and the finding; no rendering-rule finding enters the fingerprint |
+| `instrukt docs budget` | fails closed without prose fallback and accumulates every finding across all evaluated positions, snippets, units, and capped runtimes: any symlink (tracked or git-ignored) at, above, or inside checkout `instrukt.yaml`, `docs/`, `docs/system/`, `docs/domain/`, each `docs/domain/<x>/`, position `index.yaml` files, evaluated snippets, or evaluated `docs/_compressed/` paths (a symlink at `docs/` or `docs/system/` fails rather than treating `docs/system/` as absent); absent `docs/system/index.yaml` when `docs/system/` exists (absent `docs/domain/<x>/index.yaml` omits that domain from global files, matching `sync`); unparseable or invalid `docs/system/index.yaml` or `docs/domain/<x>/index.yaml`; missing, pending, or external/cross-position required reads in `docs/system/` (never degraded to reference stubs); configuration-construction refusals returned under `project/instrukt/spec/domain/configuration`; reserved `_compressed` folders in evaluated positions; unsupported directives (`@exec`, `@include`) in evaluated sources; offline evaluation refusals returned under `project/instrukt/spec/domain/docs`; and every unit finding (content and every kept-reference rendering-rule finding) on evaluated global-file units. Checkout position indexing is independent of project-layer presence or project identity. Measures every capped runtime whose rendering has zero findings (emitting no misleading prose-fallback measurement for a runtime with findings) and exits 1 when any finding or cap overrun is reported. Stale and missing units are non-findings and render in prose for size measurement. When `docs/system/index.yaml` sets `compression: off`, global files hold no units and no `_compressed/` units are evaluated |
+| the eval fingerprint | from the home's published bytes alone (with symlink-confined reads of `~/.instrukt/docs/<pos>/index.yaml` that fail explicitly on confinement, read, or parse error): when `docs/system/index.yaml` sets `compression: off`, or an always-on source is outside its owning position's compression scope, records no active unit regardless of files on disk; otherwise a unit that is unreadable or behind a link counts as no unit, and every sync that computes the fingerprint reports it, naming the unit and the finding; no rendering-rule finding enters the fingerprint |
 
 ### Ordinary company consumers
 
@@ -855,7 +855,7 @@ This context emits no events.
 
 - **domain-plugin** — `project/instrukt/spec/feature/publication/domain-plugin` — an operator publishes selected domain knowledge as a standalone skill with generic configured text and manages its catalog entry and opt-out cleanup alongside other skills.
 - **project-publication** — `project/instrukt/spec/feature/publication/project-publication` — a project's committed positions reach the agents on this computer, side by side with other projects' docs, without either taking the other's.
-- **agent-entrypoints** — `project/instrukt/spec/feature/publication/agent-entrypoints` — a repository's committed `AGENTS.md` gives any agent that checks it out what the project selected, a company home's gives the company's own knowledge, and the `docs/general/` owner gives every configured agent runtime a rendered global file, written whole over whatever the destination held.
+- **agent-entrypoints** — `project/instrukt/spec/feature/publication/agent-entrypoints` — a repository's committed `AGENTS.md` gives any agent that checks it out what the project selected, a company home's gives the company's own knowledge, and the `docs/system/` owner gives every configured agent runtime a rendered global file, written whole over whatever the destination held.
 - **eval-fingerprint** — `project/instrukt/spec/feature/publication/eval-fingerprint` — every publishing sync leaves a digest of the evaluated doctrine for stamps to carry.
 - **editor-schemas** — `project/instrukt/spec/feature/publication/editor-schemas` — a developer's editor checks instrukt's YAML files against the rules the installed instrukt validates with.
 - **docs-repositories** — `project/instrukt/spec/feature/publication/docs-repositories` — a computer takes its doctrine from adopted docs repositories, which anyone may fork or replace; instrukt enforces their format and never depends on their wording.
@@ -946,16 +946,19 @@ name begins with an underscore.
 
 ## Known caveats
 
-- The global agent files are rendered only by the `docs/general/` owner's
+- The global agent files are rendered only by the `docs/system/` owner's
   sync. A domain another project publishes, or changes, reaches them at that
   owner's next sync; `instrukt sync` in that project renders them at once.
 - A sync contributes its result, including a refusal, to hook-run outcome
   reporting owned by
   `project/instrukt/spec/feature/repository/hook-sections`; the
   behind-main warning belongs to `project/instrukt/spec/domain/docs`.
-- There is no backward compatibility for the pre-release layout:
-  `docs/global/`, `docs/local/`, `publishes` and per-domain `publisher.yaml`
-  are not read.
+- There is no backward compatibility for pre-cutover layouts: `docs/global/`,
+  `docs/local/`, `docs/general/` as an always-on position, `publishes`, and
+  per-domain `publisher.yaml` are not read. Moving a host published under the
+  prior `docs/general/` layout is a one-time ordered manual cutover: install
+  the new binary, sync the `docs/system/` owner first, and then sync other
+  adopted repositories.
 
 ## See Also
 

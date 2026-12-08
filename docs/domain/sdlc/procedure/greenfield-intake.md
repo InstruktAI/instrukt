@@ -134,7 +134,7 @@ handoff, the reference repo, or a baseline already answers is a violation.
 
 ## See Also
 
-- [general/procedure/technical-coordinator](../../../general/procedure/technical-coordinator.md)
+- [general/procedure/technical-coordinator](../../general/procedure/technical-coordinator.md)
 - [sdlc/concept/delivery-portfolio](../concept/delivery-portfolio.md)
 - [sdlc/policy/frontend-production-baseline](../policy/frontend-production-baseline.md)
 - [sdlc/policy/ci-pipeline-conventions](../policy/ci-pipeline-conventions.md)

@@ -8,7 +8,7 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/onboarding](../../../../general/policy/onboarding.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -341,4 +341,4 @@ onboarded company runs step 11, then step 7, then step 10.
 - [company/procedure/hosting](../hosting.md)
 - [company/procedure/migration](../migration.md)
 - [company/procedure/assistance](../assistance.md)
-- [general/procedure/technical-coordinator](../../../../general/procedure/technical-coordinator.md)
+- [general/procedure/technical-coordinator](../../../general/procedure/technical-coordinator.md)

@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{DomainName, SnippetId};
 use crate::publication::CompressionScope;
 
-/// The name `docs/general/` is addressed by wherever a domain name is
+/// The name `docs/system/` is addressed by wherever a domain name is
 /// accepted.
-pub const GENERAL: &str = "general";
+pub const SYSTEM: &str = "system";
 
 /// A position's index, at its root.
 pub const INDEX_FILE: &str = "index.yaml";
@@ -27,9 +27,9 @@ pub const INDEX_FILE: &str = "index.yaml";
 /// A position's schema, at its root.
 pub const SCHEMA_FILE: &str = "schema.yaml";
 
-/// Names no folder below `docs/domain/` may carry: `general` and `project`
+/// Names no folder below `docs/domain/` may carry: `system` and `project`
 /// are positions of their own.
-pub const RESERVED_DOMAIN_FOLDERS: [&str; 2] = [GENERAL, "project"];
+pub const RESERVED_DOMAIN_FOLDERS: [&str; 2] = [SYSTEM, "project"];
 
 /// Whether `name` is reserved, so `docs/domain/<name>/` is refused.
 pub fn is_reserved_domain_folder(name: &str) -> bool {
@@ -38,12 +38,12 @@ pub fn is_reserved_domain_folder(name: &str) -> bool {
 
 /// One of the three places a repository's documentation lives.
 ///
-/// `Domain` never holds `general`: [`Position::of_domain`] maps that name
-/// to [`Position::General`].
+/// `Domain` never holds `system`: [`Position::of_domain`] maps that name
+/// to [`Position::System`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Position {
-    /// `docs/general/`: always on.
-    General,
+    /// `docs/system/`: always on.
+    System,
     /// `docs/domain/<x>/`: on demand.
     Domain(DomainName),
     /// `docs/project/`: the project's own.
@@ -53,8 +53,8 @@ pub enum Position {
 impl Position {
     /// The published position a domain name addresses.
     pub fn of_domain(domain: &DomainName) -> Self {
-        if domain.as_str() == GENERAL {
-            Position::General
+        if domain.as_str() == SYSTEM {
+            Position::System
         } else {
             Position::Domain(domain.clone())
         }
@@ -64,7 +64,7 @@ impl Position {
     /// trailing `/`.
     pub fn dir(&self) -> String {
         match self {
-            Position::General => format!("docs/{GENERAL}"),
+            Position::System => format!("docs/{SYSTEM}"),
             Position::Domain(domain) => format!("docs/domain/{domain}"),
             Position::Project => "docs/project".to_owned(),
         }
@@ -74,7 +74,7 @@ impl Position {
     /// the project.
     pub fn domain(&self) -> Option<DomainName> {
         match self {
-            Position::General => DomainName::parse(GENERAL).ok(),
+            Position::System => DomainName::parse(SYSTEM).ok(),
             Position::Domain(domain) => Some(domain.clone()),
             Position::Project => None,
         }
@@ -148,16 +148,16 @@ impl JsonSchema for AgentCli {
     }
 }
 
-/// `docs/general/index.yaml`.
+/// `docs/system/index.yaml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GeneralIndex {
+pub struct SystemIndex {
     #[serde(default)]
     pub compression: CompressionScope,
-    /// Rendered in full, each with its closure; `general` ids only.
+    /// Rendered in full, each with its closure; `system` ids only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expanded: Vec<SnippetId>,
-    /// Rendered as one listing line each; `general` ids only.
+    /// Rendered as one listing line each; `system` ids only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listed: Vec<SnippetId>,
     /// Snippets appended to one agent CLI's global file only.
@@ -220,9 +220,9 @@ pub struct ProjectIndex {
 /// editor, each generated from the type [`PositionIndex::parse`] reads that
 /// position's index with, so the editor admits exactly the keys parsing
 /// admits.
-impl GeneralIndex {
+impl SystemIndex {
     pub fn editor_schema() -> serde_json::Value {
-        schemars::schema_for!(GeneralIndex).to_value()
+        schemars::schema_for!(SystemIndex).to_value()
     }
 }
 
@@ -241,7 +241,7 @@ impl ProjectIndex {
 /// A position's `index.yaml`, read with the keys its position allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PositionIndex {
-    General(GeneralIndex),
+    System(SystemIndex),
     Domain(DomainIndex),
     Project(ProjectIndex),
 }
@@ -250,7 +250,7 @@ impl PositionIndex {
     /// The compression policy supplied by publication for this position.
     pub fn compression(&self) -> CompressionScope {
         match self {
-            Self::General(index) => index.compression,
+            Self::System(index) => index.compression,
             Self::Domain(index) => index.compression,
             Self::Project(index) => index.compression,
         }
@@ -262,7 +262,7 @@ impl PositionIndex {
     /// (empty, or comments only) is an index that selects nothing.
     pub fn parse(position: &Position, text: &str) -> Result<Self, serde_yaml_ng::Error> {
         Ok(match position {
-            Position::General => PositionIndex::General(document(text)?),
+            Position::System => PositionIndex::System(document(text)?),
             Position::Domain(_) => PositionIndex::Domain(DomainIndex::parse(text)?),
             Position::Project => PositionIndex::Project(document(text)?),
         })
@@ -271,7 +271,7 @@ impl PositionIndex {
     /// The ids rendered in full.
     pub fn expanded(&self) -> &[SnippetId] {
         match self {
-            PositionIndex::General(index) => &index.expanded,
+            PositionIndex::System(index) => &index.expanded,
             PositionIndex::Domain(index) => &index.expanded,
             PositionIndex::Project(index) => &index.expanded,
         }
@@ -280,7 +280,7 @@ impl PositionIndex {
     /// The ids rendered as one listing line each.
     pub fn listed(&self) -> &[SnippetId] {
         match self {
-            PositionIndex::General(index) => &index.listed,
+            PositionIndex::System(index) => &index.listed,
             PositionIndex::Domain(index) => &index.listed,
             PositionIndex::Project(index) => &index.listed,
         }
@@ -347,7 +347,11 @@ mod tests {
 
     #[test]
     fn a_domain_name_addresses_its_position() {
-        assert_eq!(Position::of_domain(&domain("general")), Position::General);
+        assert_eq!(Position::of_domain(&domain("system")), Position::System);
+        assert_eq!(
+            Position::of_domain(&domain("general")),
+            Position::Domain(domain("general"))
+        );
         assert_eq!(
             Position::of_domain(&domain("sdlc")),
             Position::Domain(domain("sdlc"))
@@ -356,34 +360,39 @@ mod tests {
 
     #[test]
     fn each_position_has_its_root() {
-        assert_eq!(Position::General.dir(), "docs/general");
+        assert_eq!(Position::System.dir(), "docs/system");
+        assert_eq!(
+            Position::Domain(domain("general")).dir(),
+            "docs/domain/general"
+        );
         assert_eq!(Position::Domain(domain("sdlc")).dir(), "docs/domain/sdlc");
         assert_eq!(Position::Project.dir(), "docs/project");
     }
 
     #[test]
-    fn general_and_project_are_reserved_domain_folders() {
-        for name in ["general", "project"] {
+    fn system_and_project_are_reserved_domain_folders() {
+        for name in ["system", "project"] {
             assert!(is_reserved_domain_folder(name), "{name}");
         }
+        assert!(!is_reserved_domain_folder("general"));
         assert!(!is_reserved_domain_folder("sdlc"));
     }
 
     #[test]
-    fn the_general_index_reads_its_three_keys() {
-        let text = "expanded: [general/policy/a]\nlisted: [sdlc/policy/b]\n\
-                    agents:\n  claude: [general/policy/agents/claude]\n";
-        let PositionIndex::General(index) = PositionIndex::parse(&Position::General, text).unwrap()
+    fn the_system_index_reads_its_three_keys() {
+        let text = "expanded: [system/policy/a]\nlisted: [sdlc/policy/b]\n\
+                    agents:\n  claude: [system/policy/agents/claude]\n";
+        let PositionIndex::System(index) = PositionIndex::parse(&Position::System, text).unwrap()
         else {
-            panic!("a general index");
+            panic!("a system index");
         };
-        assert_eq!(index.expanded, [id("general/policy/a")]);
+        assert_eq!(index.expanded, [id("system/policy/a")]);
         assert_eq!(index.listed, [id("sdlc/policy/b")]);
         assert_eq!(
             index.agents,
             BTreeMap::from([(
                 AgentCli::named("claude").unwrap(),
-                vec![id("general/policy/agents/claude")]
+                vec![id("system/policy/agents/claude")]
             )])
         );
     }
@@ -408,8 +417,8 @@ mod tests {
             (&sdlc, "agents: {}\n"),
             (&Position::Project, "agents: {}\n"),
             (&Position::Project, "description: x\n"),
-            (&Position::General, "description: x\n"),
-            (&Position::General, "bundles: []\n"),
+            (&Position::System, "description: x\n"),
+            (&Position::System, "bundles: []\n"),
         ] {
             assert!(
                 PositionIndex::parse(position, text).is_err(),
@@ -429,14 +438,14 @@ mod tests {
             "a",
         ] {
             let text = format!("agents:\n  {name}: []\n");
-            let index = PositionIndex::parse(&Position::General, &text).unwrap();
-            let PositionIndex::General(index) = index else {
-                panic!("general")
+            let index = PositionIndex::parse(&Position::System, &text).unwrap();
+            let PositionIndex::System(index) = index else {
+                panic!("system")
             };
             let round_trip = serde_yaml_ng::to_string(&index).unwrap();
             assert_eq!(
-                PositionIndex::parse(&Position::General, &round_trip).unwrap(),
-                PositionIndex::General(index)
+                PositionIndex::parse(&Position::System, &round_trip).unwrap(),
+                PositionIndex::System(index)
             );
         }
         for name in ["", " cursor", "cursor ", "1agent", "a.b", "a/b", "a\n", "é"] {
@@ -446,7 +455,7 @@ mod tests {
         assert!(AgentCli::named(&"a".repeat(65)).is_none());
         for key in ["true", "null", "[a]", "' cursor'", "'cursor '"] {
             assert!(
-                PositionIndex::parse(&Position::General, &format!("agents:\n  {key}: []\n"))
+                PositionIndex::parse(&Position::System, &format!("agents:\n  {key}: []\n"))
                     .is_err()
             );
         }
@@ -474,7 +483,7 @@ mod tests {
     fn each_position_index_schema_admits_exactly_its_keys() {
         for (schema, wanted) in [
             (
-                GeneralIndex::editor_schema(),
+                SystemIndex::editor_schema(),
                 vec!["agents", "compression", "expanded", "listed"],
             ),
             (
@@ -509,8 +518,8 @@ mod tests {
     }
 
     #[test]
-    fn the_general_index_schema_constrains_open_provider_names() {
-        let schema = GeneralIndex::editor_schema();
+    fn the_system_index_schema_constrains_open_provider_names() {
+        let schema = SystemIndex::editor_schema();
         let agents = &schema["properties"]["agents"];
         assert_eq!(agents["additionalProperties"], false);
         assert_eq!(

@@ -86,7 +86,7 @@ pub struct IndexRequest<'a> {
     pub home: &'a Home,
     /// The caller's working directory: the project it stands in.
     pub cwd: &'a Path,
-    /// Domain names as given (`general` included); an unknown or reserved
+    /// Domain names as given (`system` included); an unknown or reserved
     /// one fails the listing.
     pub domains: &'a [String],
     pub areas: &'a [Taxonomy],
@@ -116,7 +116,7 @@ pub struct DomainRequest<'a> {
     pub home: &'a Home,
     /// The caller's working directory: the project it stands in.
     pub cwd: &'a Path,
-    /// The domain name as given (`general` included).
+    /// The domain name as given (`system` included).
     pub domain: &'a str,
     pub access: ReadAccess,
 }

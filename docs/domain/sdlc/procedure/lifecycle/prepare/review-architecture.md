@@ -12,13 +12,14 @@ parameters:
 
 ## Required reads
 
-- [general/principle/agent-boundaries](../../../../../general/principle/agent-boundaries.md)
+- general
+- [general/principle/agent-boundaries](../../../../general/principle/agent-boundaries.md)
 - [sdlc/procedure/lifecycle/review](../review.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/principle/design-fundamentals](../../../principle/design-fundamentals.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
+- [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
 
 ## Goal
 

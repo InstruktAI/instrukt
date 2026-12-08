@@ -77,10 +77,13 @@ staged index before invoking git:
 1. **Documentation validation** (`project/instrukt/spec/feature/docs/snippet-validation`),
    with `todos`-aware wiring matching publication.
 2. **Compressed-unit inspection** (`project/instrukt/spec/feature/publication/compressed-units`),
-   target-aware when `--todo <slug>` is supplied so pending documentation owned
-   by that slug is evaluated as delivered without false positives.
+   evaluating the target lens for `<slug>` when committing on a pre-fold todo
+   work branch `<slug>/work` (where `<slug>` is a valid todo slug) and the
+   current contract lens on every other branch — including ad-hoc write-ahead
+   branches committed with `--todo <slug>`, which land unfolded on the canonical
+   branch (`general/policy/commits`).
 3. **Runtime entrypoint budget check** (`project/instrukt/spec/feature/publication/compressed-units`),
-   likewise target-aware when `--todo <slug>` is supplied.
+   using the same branch-scoped lens as compressed-unit inspection.
 
 Any validation finding, stale/missing/orphaned/invalid compressed unit, or
 runtime entrypoint byte-cap overrun refuses the commit before git runs, naming
@@ -180,10 +183,21 @@ Then no integrator restriction blocks the commit
 Given an adopted project repository on a non-canonical branch with valid documentation and current compressed units within runtime byte caps
 When an agent stages a change under `docs/` that introduces a documentation validation finding, a stale/missing/orphaned/invalid compressed unit, or an over-cap global runtime entrypoint and runs `instrukt repo commit`
 Then nothing is committed and the refusal reports the actionable validation, unit, or budget diagnostics
-When the agent stages pending documentation and its matching target compressed unit for a recorded todo and runs `instrukt repo commit --todo <slug>`
-Then the target-aware doc gate evaluates the todo's delivered view without false positives and the commit succeeds
+When the agent on a todo's pre-fold work branch `<slug>/work` stages pending documentation and its matching target compressed unit for that todo and runs `instrukt repo commit --todo <slug>`
+Then the target-aware doc gate evaluates that work branch's delivered view without false positives and the commit succeeds
 When the agent stages only a non-doc change while an unrelated doc defect exists outside the staged diff
 Then the documentation gate is skipped and the commit succeeds with no doc-gate overhead
+```
+
+### UC-RC7: Written-ahead pending documentation on an ad-hoc branch is gated under the current contract lens even with `--todo`
+
+```gherkin
+Given an adopted project repository with a compress-everything domain holding a live snippet with its current compressed unit
+And an agent working on a non-todo ad-hoc branch writing pending documentation ahead for a todo
+When the agent stages a brand-new pending snippet carrying `delivered_by` for that todo without a compressed unit and a `planned-change` block on the live snippet with its current compressed unit unchanged, and runs `instrukt repo commit --todo <slug>`
+Then the documentation gate evaluates the staged index under the current contract lens and the commit succeeds carrying the todo attribution trailer
+When the agent stages a compressed unit for that pending snippet and renews the live snippet's unit to the todo's delivered digest on the ad-hoc branch and runs `instrukt repo commit --todo <slug>`
+Then nothing is committed and the documentation gate reports the pending snippet's unit as orphaned and the live snippet's unit as stale
 ```
 
 ## Known caveats

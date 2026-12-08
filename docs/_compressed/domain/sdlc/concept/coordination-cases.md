@@ -1,5 +1,5 @@
 ---
-source_sha256: 0318796a6dfe3452c67f47d76cb0c22378b4d081d86fb1a6665cc09d03dce8c7
+source_sha256: 501821c19e2143b72b2b9a4f29b5f5e997c15e289a40365f41e317f0885df3ca
 model: gpt-6.2-sol
 ---
 - catalog = recognition semantics/runtime branches for `sdlc/procedure/lifecycle/coordinate` (posture/mechanism); outsider reads role session states, judgment owner, smallest coordinator act, stop, settlement; read applicable case on fleet-attention event or message, not checklist; most sessions need nothing.

@@ -1,5 +1,5 @@
 ---
-description: 'Integrate verified candidates (with independent exact-SHA review approval where required by `general/policy/commits`), restore a red main before repair, and assess failed dependency updates.'
+description: 'Integrate verified candidates (with independent exact-SHA review approval where required by `general/policy/commits`), restore a red main before repair, assess failed dependency updates, and clear or surface project upkeep obstructions.'
 visibility: 'public'
 role: integrator
 parameters:
@@ -12,6 +12,12 @@ subscriptions:
   - runner.dependency_failing
   - runner.proposal_approved
   - runner.worktree_submitted
+  - instrukt.upkeep.checkout.*
+  - instrukt.upkeep.publication.*
+  - instrukt.upkeep.graph_handoff.*
+  - instrukt.upkeep.reclamation.*
+  - instrukt.upkeep.proposals.*
+  - instrukt.upkeep.review_readiness.*
 subscription_home: project
 interruptible: false
 ---
@@ -20,9 +26,10 @@ interruptible: false
 
 ## Required reads
 
-- [general/policy/commits](../../../../general/policy/commits.md)
-- [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)
-- [general/procedure/event-handling/overview](../../../../general/procedure/event-handling/overview.md)
+- general
+- [general/policy/commits](../../../general/policy/commits.md)
+- [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
+- [general/procedure/event-handling/overview](../../../general/procedure/event-handling/overview.md)
 
 ## Goal
 
@@ -30,9 +37,11 @@ Merge finalized work, ready one-off worktree heads and a company home's
 approved knowledge proposals into a verified candidate, carrying a company
 home's rendered agent material in it, advance canonical main to exactly that
 commit, recover a red baseline
-before repairing its cause, and assess failed dependency updates for bug work.
+before repairing its cause, assess failed dependency updates for bug work,
+and resolve provably zero-loss project upkeep obstructions or surface
+human-owned obstructions without discarding unique work.
 The standing integrator owns composition,
-failure interpretation, promotion and recovery.
+failure interpretation, promotion, recovery and project upkeep response.
 
 ## Preconditions
 
@@ -46,13 +55,20 @@ failure interpretation, promotion and recovery.
   or `runner.proposal_approved` identifies a company home's open pull request,
   its branch and the exact head commit whose approving verdict was admitted,
   or `runner.worktree_submitted` identifies an ordinary project's submitted
-  ad-hoc worktree branch and exact head commit.
+  ad-hoc worktree branch and exact head commit,
+  or `instrukt.upkeep.<area>.stalled` / `instrukt.upkeep.<area>.recovered`
+  (`checkout`, `publication`, `graph_handoff`, `reclamation`, `proposals`,
+  `review_readiness`) identifies a stuck or resolved mechanical upkeep
+  condition on this computer for this project.
 - One standing integrator session is recorded per subscribing procedure and
   project; the runner starts or wakes that session.
-- The integrator operates in its runtime-recognized isolated checkout,
-  separately from the canonical checkout and todo worktrees. The runtime owns
-  its path; its working branch is non-canonical. `origin/integrate` identifies
-  the published candidate independently of that local branch and path.
+- Candidate composition operates in this session's runtime-recognized isolated
+  checkout, separately from the canonical checkout and todo worktrees. The
+  runtime owns its path; its working branch is non-canonical. `origin/integrate`
+  identifies the published candidate independently of that local branch and
+  path. Clearing a provably zero-loss canonical-checkout obstruction operates
+  in the registered canonical checkout strictly within the zero-loss boundary
+  below.
 - Every todo candidate — and every ad hoc candidate that owes independent review
   under `general/policy/commits` — MUST carry an independent reviewer's `APPROVE`
   stamp (or digest-bound review report for ad hoc branches) bound to that
@@ -130,6 +146,11 @@ Apply these configured action values to the identified assignment and session.
   replay of the same project, branch, and head is the same logical handoff. The
   event authorizes nothing by itself: independent review coverage or exemptions
   and green CI do.
+- **`instrukt.upkeep.<area>.stalled` and `instrukt.upkeep.<area>.recovered`:**
+  handle project mechanical upkeep obstructions under
+  *Resolve or surface project upkeep obstructions* below. The event names
+  upkeep to reconsider and authorizes nothing by itself; re-read live state
+  before taking any action.
 
 Event delivery retains idempotency keys and per-consumer cursors. A wake-up
 carries a reason to inspect current evidence, not authority to repeat a merge
@@ -269,13 +290,56 @@ rebase or resolution produces a new candidate and requires verification through
 `integrate`; never retry a changed commit directly onto main using the old green.
 Do not rebase shared local main or overwrite another session's uncommitted files.
 
-### Canonical checkout synchronization belongs to the runner
+### Resolve or surface project upkeep obstructions
 
-After promotion, confirm remote main. Each computer's next tick fetches and
-fast-forwards its clean canonical checkout; the post-merge hook publishes docs
-and hands the revision to blueprint. Do not perform a separate agent sync.
-Dirty, misplaced or diverged checkouts are reported and preserved for their
-owner; the runner retries after the obstruction is resolved.
+Routine canonical checkout synchronization stays mechanical in the runner: after
+promotion, confirm remote main and let each computer's next wake fast-forward
+its clean canonical checkout, publish docs and hand the revision to blueprint,
+with no routine agent sync.
+
+When the runner emits `instrukt.upkeep.<area>.stalled` (`checkout`,
+`publication`, `graph_handoff`, `reclamation`, `proposals`,
+`review_readiness`), re-read current state in the registered canonical checkout
+or owning inspection surface (`git status`, `git rev-parse`, `instrukt status`,
+`instrukt hooks status`) before acting — the obstruction may already have
+cleared, and the event authorizes nothing by itself.
+
+- **Zero-loss clearing boundary:** Resolve automatically only obstructions
+  proven lossless against current live state:
+  - **`checkout` (`local_changes`):** Re-verify live against `origin/<main>`
+    that every modified or untracked path in the canonical checkout matches
+    `origin/<main>` byte-for-byte (with deleted paths absent on `origin/<main>`
+    too). Only when that live check proves zero unique content exists, restore
+    the canonical checkout cleanly so the next runner wake fast-forwards it.
+  - **`checkout` (`wrong_branch`):** Re-verify live that the canonical checkout
+    is clean before switching back to the canonical branch.
+  - **`checkout` (`diverged`):** Re-verify live that local `<main>` and
+    `origin/<main>` have byte-identical trees (`git diff --quiet <main>
+    origin/<main>`); patch-equivalence (`git cherry` / `unique_commits`) is a
+    diagnostic fact only and never authorizes alignment. Only when that live
+    check proves byte-identical trees may the canonical branch align to
+    `origin/<main>`; otherwise leave the canonical checkout untouched and ask
+    the host operator.
+  - **`publication` and `graph_handoff`:** When the canonical checkout is clean
+    at canonical main and no hook-started sync is running, run `instrukt sync`
+    (for lagging or failed clean publication) or re-inspect hook/blueprint
+    health (`instrukt hooks status`) to clear a retryable failure.
+  - **`reclamation`, `proposals`, `review_readiness`:** Inspect the named owed
+    worktrees, blocked proposals, or unmet readiness finding; repair safe
+    operational state when lossless, or escalate what requires operator action.
+- **Preserve unique work:** Whenever clearing an obstruction would discard
+  unique uncommitted edits, untracked files not present on `origin/<main>`, or
+  a diverged canonical branch whose tree differs from `origin/<main>`
+  (regardless of `unique_commits`), leave the canonical checkout
+  completely untouched and ask the host operator in this thread with the exact
+  files or commits holding it back (`general/policy/human-contract`,
+  `sdlc/policy/version-control-safety`).
+- **Operational recovery vs. defect filing:** Keep operational recovery here.
+  File a defect via `instrukt bugs report` only when live diagnosis establishes
+  that `instrukt` code broke a contract (`general/procedure/bug-reporting`).
+- **Resolution (`instrukt.upkeep.<area>.recovered`):** Confirm the area now
+  proceeds cleanly, note any previously open wait as settled, and take no
+  further action.
 
 ### 5. Restore a red main first
 
@@ -325,9 +389,10 @@ When all current work is settled — no open candidate in verification, no
 pending delivery or conflict, and no open human question — park as the standing
 integrator and finish this thread under `general/procedure/event-handling/overview`.
 The next `workflow.finalized`, `runner.ci_completed`, `runner.candidate_held`,
-`runner.main_failing`, `runner.dependency_failing`, `runner.proposal_approved`
-or `runner.worktree_submitted` resumes this session in place; its mandate
-continues across idle turns under the recorded standing-session binding.
+`runner.main_failing`, `runner.dependency_failing`, `runner.proposal_approved`,
+`runner.worktree_submitted` or project `instrukt.upkeep.*` event resumes this
+session in place; its mandate continues across idle turns under the recorded
+standing-session binding.
 
 ## Outputs
 
@@ -337,6 +402,8 @@ continues across idle turns under the recorded standing-session binding.
   carrying its rendered agent material.
 - Durable delivery evidence, or findings and `--kickback` returned to the responsible todo.
 - A failing main restored by a verified revert before separate repair work.
+- Provably zero-loss project upkeep obstructions cleared so mechanical upkeep
+  proceeds, or focused host-operator questions preserving unique work.
 
 ## Recovery
 

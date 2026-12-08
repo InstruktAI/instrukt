@@ -729,7 +729,7 @@ keyword scanner.
 **Snippet command check.** For every changed snippet region (`docs/**`), verify
 that CLI commands sit inside backticks or fenced code blocks
 (`general/spec/snippet-authoring-schema`). For changed regions in shared
-doctrine (`docs/general/`, `docs/domain/**`), additionally verify compliance
+doctrine (`docs/system/`, `docs/domain/**`), additionally verify compliance
 with the shared-doctrine command rules in
 `general/policy/snippet-value-contract`.
 

@@ -7,9 +7,9 @@ visibility: public
 
 ## Required reads
 
-- [general/policy/commits](../../../../general/policy/commits.md)
-- [general/policy/snippet-value-contract](../../../../general/policy/snippet-value-contract.md)
-- [general/policy/onboarding](../../../../general/policy/onboarding.md)
+- [general/policy/commits](../../../general/policy/commits.md)
+- [general/policy/snippet-value-contract](../../../general/policy/snippet-value-contract.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 
 ## Goal
 

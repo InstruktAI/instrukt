@@ -1,5 +1,5 @@
 ---
-source_sha256: 155758a7c2e73b6f9b86e4611a10cbf4d0b192303758924ebb5ad4c995893536
+source_sha256: 7448eee6958133466898a6a2f0e62edb289d2cf56b91f9e1b73b1cd3aee49042
 model: gpt-6.2-sol
 ---
 - NEVER grade, classify, score or auto-edit agent free text in code: category vocabulary tables inferring undeclared categories, semantic regex, importance/meaningfulness word-count thresholds, predicates on meaning/acknowledgment/actionability/worth emitting or any semantic property, rubric-driven auto-fixes (section grading/insertion), sentiment/completeness/quality scores -- heuristics decay and agents write to rubric.

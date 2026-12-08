@@ -8,13 +8,13 @@ FIT
   "entrypoints": [
     {
       "runtime": "codex",
-      "bytes": 731,
+      "bytes": 729,
       "cap": 32768,
       "over_budget": false
     },
     {
       "runtime": "antigravity",
-      "bytes": 737,
+      "bytes": 735,
       "cap": 24000,
       "over_budget": false
     }
@@ -28,13 +28,13 @@ OVER
   "entrypoints": [
     {
       "runtime": "codex",
-      "bytes": 33757,
+      "bytes": 33754,
       "cap": 32768,
       "over_budget": true
     },
     {
       "runtime": "antigravity",
-      "bytes": 33763,
+      "bytes": 33760,
       "cap": 24000,
       "over_budget": true
     }
@@ -49,13 +49,13 @@ FINDING
   "findings": [
     {
       "runtime": "antigravity",
-      "path": "docs/_compressed/general/policy/large.md",
+      "path": "docs/_compressed/system/policy/large.md",
       "finding": "unreadable",
       "detail": "cannot be read as a unit: it opens with no frontmatter"
     },
     {
       "runtime": "codex",
-      "path": "docs/_compressed/general/policy/large.md",
+      "path": "docs/_compressed/system/policy/large.md",
       "finding": "unreadable",
       "detail": "cannot be read as a unit: it opens with no frontmatter"
     }
@@ -70,6 +70,6 @@ NONE
 }
 
 SYNC_OVER
-codex: 33678 B (+[HOME_LEN]) / 32768 B (over budget)
-antigravity: 33684 B (+[HOME_LEN]) / 24000 B (over budget)
+codex: 33675 B (+[HOME_LEN]) / 32768 B (over budget)
+antigravity: 33681 B (+[HOME_LEN]) / 24000 B (over budget)
 instrukt: platform at [COMMIT] is not published: 2 global runtime entrypoint(s) exceed their declared byte cap; trim or compress the always-on selection and verify with `instrukt docs budget` before committing
