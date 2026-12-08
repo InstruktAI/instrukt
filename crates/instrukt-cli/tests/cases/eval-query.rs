@@ -91,58 +91,65 @@ fn record_act(
 // spec: project/instrukt/spec/feature/work/eval-query UC-EQ1
 #[test]
 fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
-    let mut env = TestEnv::new();
-    env.set_env("INSTRUKT_NOW", "2026-12-01T09:00:00Z");
-    let repo = documented::project(
-        &env,
-        "demo",
-        &[(
-            "docs/domain/ideas/policy/rule.md",
-            documented::snippet(
-                "policy",
-                "Rule",
-                "A doctrine rule.",
-                "eval: true\n",
-                &[],
-                "Rule version one.\n",
-            ),
-        )],
+    use crate::fixtures::runtime::FakeRuntime;
+    use crate::fixtures::work as support;
+    use crate::fixtures::workflow;
+    use instrukt_core::config::PROJECT_SCHEMA_VERSION;
+
+    let mut project = support::Project::with_runtime(Some("T3CODE_THREAD_ID"));
+    let rt = FakeRuntime::new(&project.env, "t3", false);
+    rt.open_session("w1-a");
+    rt.open_session("w2-b");
+    let set_session_model = |id: &str, provider: &str, model: &str| {
+        let path = rt.state_dir().join(format!("{id}.json"));
+        let mut thread: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        thread["providerInstanceId"] = provider.into();
+        thread["model"] = model.into();
+        std::fs::write(&path, serde_json::to_vec(&thread).unwrap()).unwrap();
+    };
+    set_session_model("w1-a", "claudeAgent", "claude-opus-4-6");
+    set_session_model("w2-b", "codex", "gpt-5-4");
+
+    // Publish doctrine window 1 (eval: true policy in crew flavor) and adopt demo.
+    project.env.set_env("INSTRUKT_NOW", "2026-12-01T08:00:00Z");
+    let flavor = workflow::Flavor::publish(&project.env);
+    project.env.set_env("INSTRUKT_NOW", "2026-12-01T09:00:00Z");
+    flavor.repo.write(
+        "docs/domain/crew/policy/review.md",
+        &documented::snippet(
+            "policy",
+            "Review",
+            "A doctrine review policy.",
+            "eval: true\n",
+            &[],
+            "Rule version one.\n",
+        ),
     );
-    documented::sync(&env, &repo);
-    let home = Home::at_user_home(env.home().to_path_buf());
+    flavor.republish(&project.env, "docs: publish eval rule v1");
+    project.repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: true\n\
+             github:\n  repository: {}\nworkflow:\n  domain: crew\n",
+            support::REPOSITORY
+        ),
+    );
+    project.repo.commit("select crew workflow");
+    documented::sync(&project.env, &project.repo);
+
+    let home = Home::at_user_home(project.env.home().to_path_buf());
     let fp1 = EvalFingerprint::current(&home)
         .unwrap()
         .unwrap()
         .fingerprint;
 
-    // Publish a second doctrine window.
-    env.set_env("INSTRUKT_NOW", "2026-12-05T09:00:00Z");
-    repo.write(
-        "docs/domain/ideas/policy/rule.md",
-        &documented::snippet(
-            "policy",
-            "Rule",
-            "A doctrine rule.",
-            "eval: true\n",
-            &[],
-            "Rule version two.\n",
-        ),
-    );
-    repo.commit("docs: update eval rule");
-    documented::sync(&env, &repo);
-    let fp2 = EvalFingerprint::current(&home)
-        .unwrap()
-        .unwrap()
-        .fingerprint;
-    assert_ne!(fp1, fp2);
+    let run_todo = |env: &TestEnv, repo: &std::path::Path, args: &[&str]| {
+        env.instrukt(repo).arg("todo").args(args).assert().success();
+    };
 
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
-    )
-    .unwrap();
-
-    // Window 1, model A: 2 governed actions (1 completed, 1 refused) + 1 ungoverned-first runtime session.
+    // Window 1, model A (claudeAgent / claude-opus-4-6):
+    // Real reviewed todo `alpha` (needs_work then approve => 1 todo, 2 stamps, 1 review, 2 rounds, 1 approved, 1 not_approved),
+    // plus 1 refused governed action and 1 ungoverned-first runtime session (act at 10:01 < first governed action at 10:05).
     let attr = WorkSessionAttribution::new(home.clone());
     attr.record(&SessionAttributionRecord {
         session: SessionRef::parse("t3:w1-a").unwrap(),
@@ -154,24 +161,77 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
         scope: AttributionScope::Project(slug!("demo")),
         eval_fingerprint: Some(fp1.clone()),
     });
-    ActivityStore::append_governed(
-        &home,
-        &GovernedActionRow {
-            occurred_at: ts!("2026-12-02T10:05:00Z"),
-            machine_id: "aaaaaaaaaaaaaaaa".into(),
-            session_id: Some("t3:w1-a".into()),
-            role: Some("builder".into()),
-            human_involved: Some(false),
-            scope: EntryScope::Project(slug!("demo")),
-            eval_fingerprint: Some(fp1.clone()),
-            action: GovernedAction::DocsGet,
-            subject: Some("ideas/policy/rule".into()),
-            outcome: ActionOutcome::Completed,
-            code: None,
-            result_ref: None,
-        },
-    )
-    .unwrap();
+    project.env.set_env("T3CODE_THREAD_ID", "w1-a");
+    project.env.set_env("INSTRUKT_NOW", "2026-12-02T10:05:00Z");
+    let repo_path = project.repo.path();
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "create",
+            "alpha",
+            "Alpha work item.",
+            "--kind",
+            "feature",
+            "--approved",
+        ],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &["artifacts", "write", "alpha", "prd", "Alpha PRD v1."],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "artifacts",
+            "write",
+            "alpha",
+            "prd-review-findings",
+            "Needs one fix.",
+        ],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "stamp",
+            "alpha",
+            "--verdict",
+            "needs_work",
+            "--phase",
+            "prd_review",
+        ],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &["artifacts", "write", "alpha", "prd", "Alpha PRD v2."],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "artifacts",
+            "write",
+            "alpha",
+            "prd-review-findings",
+            "Approved.",
+        ],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "stamp",
+            "alpha",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     ActivityStore::append_governed(
         &home,
         &GovernedActionRow {
@@ -208,7 +268,29 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
     )
     .unwrap();
 
-    // Window 2, model B: 2 governed actions (1 completed, 1 failed) + 1 governed-first runtime session.
+    // Publish doctrine window 2.
+    project.env.set_env("INSTRUKT_NOW", "2026-12-05T09:00:00Z");
+    flavor.repo.write(
+        "docs/domain/crew/policy/review.md",
+        &documented::snippet(
+            "policy",
+            "Review",
+            "A doctrine review policy.",
+            "eval: true\n",
+            &[],
+            "Rule version two.\n",
+        ),
+    );
+    flavor.republish(&project.env, "docs: publish eval rule v2");
+    let fp2 = EvalFingerprint::current(&home)
+        .unwrap()
+        .unwrap()
+        .fingerprint;
+    assert_ne!(fp1, fp2);
+
+    // Window 2, model B (codex / gpt-5-4):
+    // Real reviewed todo `beta` (first-try approve => 1 todo, 1 stamp, 1 review, 1 round, 1 approved, 0 not_approved),
+    // plus 1 failed governed action and 1 governed-first runtime session (act at 10:02 > first governed action at 10:01).
     attr.record(&SessionAttributionRecord {
         session: SessionRef::parse("t3:w2-b").unwrap(),
         attributed_at: ts!("2026-12-06T10:00:00Z"),
@@ -219,24 +301,48 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
         scope: AttributionScope::Project(slug!("demo")),
         eval_fingerprint: Some(fp2.clone()),
     });
-    ActivityStore::append_governed(
-        &home,
-        &GovernedActionRow {
-            occurred_at: ts!("2026-12-06T10:01:00Z"),
-            machine_id: "aaaaaaaaaaaaaaaa".into(),
-            session_id: Some("t3:w2-b".into()),
-            role: Some("builder".into()),
-            human_involved: Some(false),
-            scope: EntryScope::Project(slug!("demo")),
-            eval_fingerprint: Some(fp2.clone()),
-            action: GovernedAction::DocsGet,
-            subject: Some("ideas/policy/rule".into()),
-            outcome: ActionOutcome::Completed,
-            code: None,
-            result_ref: None,
-        },
-    )
-    .unwrap();
+    project.env.set_env("T3CODE_THREAD_ID", "w2-b");
+    project.env.set_env("INSTRUKT_NOW", "2026-12-06T10:01:00Z");
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "create",
+            "beta",
+            "Beta work item.",
+            "--kind",
+            "feature",
+            "--approved",
+        ],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &["artifacts", "write", "beta", "prd", "Beta PRD v1."],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "artifacts",
+            "write",
+            "beta",
+            "prd-review-findings",
+            "Approved first pass.",
+        ],
+    );
+    run_todo(
+        &project.env,
+        repo_path,
+        &[
+            "stamp",
+            "beta",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     ActivityStore::append_governed(
         &home,
         &GovernedActionRow {
@@ -248,7 +354,7 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
             scope: EntryScope::Project(slug!("demo")),
             eval_fingerprint: Some(fp2.clone()),
             action: GovernedAction::TodoStamp,
-            subject: Some("demo-todo".into()),
+            subject: Some("beta".into()),
             outcome: ActionOutcome::Failed,
             code: Some(OutcomeCode::Unknown),
             result_ref: None,
@@ -273,10 +379,11 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
     )
     .unwrap();
 
-    // Run outside any git checkout (`env.home()`).
-    let out = env
+    // Run outside any git checkout (`project.env.home()`).
+    let out = project
+        .env
         .run(
-            env.home(),
+            project.env.home(),
             ["eval", "query", "summary", "--project", "demo", "--json"],
         )
         .success();
@@ -291,9 +398,17 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
     let m1 = &windows[0]["models"][0];
     assert_eq!(m1["model"]["model"], "claudeAgent");
     assert_eq!(m1["model"]["version"], "claude-opus-4-6");
-    assert_eq!(m1["behavior"]["governed_actions"], 2);
+    // Real delivery outcomes for window 1: 1 todo, 2 stamps, 1 review, 2 rounds, 1 approved, 1 not approved.
+    assert_eq!(m1["delivery"]["todos"], 1);
+    assert_eq!(m1["delivery"]["stamps"], 2);
+    assert_eq!(m1["delivery"]["reviews"], 1);
+    assert_eq!(m1["delivery"]["rounds"], 2);
+    assert_eq!(m1["delivery"]["approved"], 1);
+    assert_eq!(m1["delivery"]["not_approved"], 1);
+    // Real governed actions (7 todo commands + 1 refused repo.commit = 8) + ungoverned-first session.
+    assert_eq!(m1["behavior"]["governed_actions"], 8);
     assert_eq!(m1["behavior"]["refused_actions"], 1);
-    assert_eq!(m1["refusal_rate"], 0.5);
+    assert_eq!(m1["refusal_rate"], 0.125);
     assert_eq!(m1["ungoverned_first_share"], 1.0);
 
     assert_eq!(windows[1]["fingerprint"], fp2);
@@ -302,15 +417,24 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
     let m2 = &windows[1]["models"][0];
     assert_eq!(m2["model"]["model"], "codex");
     assert_eq!(m2["model"]["version"], "gpt-5-4");
-    assert_eq!(m2["behavior"]["governed_actions"], 2);
+    // Real delivery outcomes for window 2: 1 todo, 1 stamp, 1 review, 1 round, 1 approved, 0 not approved.
+    assert_eq!(m2["delivery"]["todos"], 1);
+    assert_eq!(m2["delivery"]["stamps"], 1);
+    assert_eq!(m2["delivery"]["reviews"], 1);
+    assert_eq!(m2["delivery"]["rounds"], 1);
+    assert_eq!(m2["delivery"]["approved"], 1);
+    assert_eq!(m2["delivery"]["not_approved"], 0);
+    // Real governed actions (4 todo commands + 1 failed todo.stamp = 5) + governed-first session.
+    assert_eq!(m2["behavior"]["governed_actions"], 5);
     assert_eq!(m2["behavior"]["failed_actions"], 1);
-    assert_eq!(m2["failure_rate"], 0.5);
+    assert_eq!(m2["failure_rate"], 0.2);
     assert_eq!(m2["ungoverned_first_share"], 0.0);
 
     // Readable text surface works cleanly too.
-    let text_out = env
+    let text_out = project
+        .env
         .run(
-            env.home(),
+            project.env.home(),
             ["eval", "query", "summary", "--project", "demo"],
         )
         .success();
