@@ -538,7 +538,11 @@ This context emits no events.
   and CI company-skill rendering. Publication is refused by configuration, with
   the `instrukt install` door, while the machine-owned global document is older;
   that check is a callable contract, not a configuration key. What a project
+<!-- planned-change:system-bootstrap-and-on-demand-general -->
   publishes follows from its `docs/general/` and `docs/domain/<x>/` positions,
+<!-- change:system-bootstrap-and-on-demand-general -->
+  publishes follows from its `docs/system/` and `docs/domain/<x>/` positions,
+<!-- /planned-change:system-bootstrap-and-on-demand-general -->
   never from a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
