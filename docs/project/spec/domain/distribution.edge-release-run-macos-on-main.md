@@ -145,11 +145,14 @@ command installs.
     Linux checks, the `ci` run of its push, complete successfully, and
     confirms that the latest such run on that commit succeeded. It then runs
     the macOS suite on that commit through the `macos` workflow and builds
-    only after the suite passes. The refresh stops, building nothing, when the
-    commit is no longer the head of `main`, checked before the suite starts
-    and again before the build: the newer head's own refresh carries `edge`
-    forward. Distribution adds no schedule and runs no check of its own:
-    `edge` is refreshed as often as `main` gets a green head commit. Refreshes
+    only after the suite passes. The refresh stops, running nothing, when the
+    commit is no longer the head of `main` at its start: the newer head's own
+    refresh carries `edge` forward. Once the suite has passed, the refresh
+    builds the commit while it is still on `main` and ahead of the `edge`
+    tag, even if newer commits have landed meanwhile, so a sustained burst of
+    merges never holds `edge` back. Distribution adds no schedule and runs no
+    check of its own: `edge` is refreshed as often as `main` gets a green head
+    commit. Refreshes
     run one at a time in the order they arrive and never displace one another.
     A completed run that did not succeed, or did not come from this repository's
     `main`, never waits among them.
