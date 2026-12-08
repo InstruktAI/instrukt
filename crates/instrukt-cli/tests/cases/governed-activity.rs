@@ -7,7 +7,7 @@ use std::time::Duration;
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::Connection;
-use instrukt_todos::activity::{ActivityStore, EntryScope};
+use instrukt_todos::activity::ActivityStore;
 
 use crate::common::TestEnv;
 use crate::fixtures::documented;
@@ -257,6 +257,7 @@ fn governed_recording_keeps_pointers_not_payloads() {
     }));
 }
 
+// spec: project/instrukt/spec/feature/work/governed-activity UC-GA1
 #[test]
 fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
     let env = TestEnv::new();
@@ -278,6 +279,10 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
     )
     .unwrap();
     let home = Home::at_user_home(env.home().to_path_buf());
+    let company_slug = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
+    let current_fp = instrukt_core::publication::EvalFingerprint::current(&home)
+        .unwrap()
+        .map(|f| f.fingerprint);
     {
         let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
         db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
@@ -290,6 +295,23 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         })
         .unwrap();
     }
+    // Establish the session's model via the runner attribution seam (`AD-6`),
+    // so `eval query activity` resolves model identity without runtime I/O.
+    use instrukt_runner::interfaces::{
+        AttributionScope, SessionAttribution as _, SessionAttributionRecord,
+    };
+    instrukt_todos::activity::WorkSessionAttribution::new(home.clone()).record(
+        &SessionAttributionRecord {
+            session: instrukt_core::ids::SessionRef::parse("t3:company-sess").unwrap(),
+            attributed_at: "2026-12-08T08:00:00Z".parse().unwrap(),
+            role: instrukt_core::ids::RoleName::parse("company-agent").unwrap(),
+            provider: Some("claudeAgent".into()),
+            model: Some("claude-sonnet-5-5".into()),
+            model_version: None,
+            scope: AttributionScope::Company(company_slug.clone()),
+            eval_fingerprint: current_fp.clone(),
+        },
+    );
 
     // Run commands with diagnostic logging completely silenced.
     env.instrukt(env.home())
@@ -313,30 +335,40 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         "expected company confinement refusal, got: {stderr}"
     );
 
-    let snap = ActivityStore::read_all(&home).unwrap();
-    let company_slug = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
+    // Examine the company's governed activity through `instrukt eval query activity --company acme --json`.
+    let queried = env
+        .instrukt(env.home())
+        .args(["eval", "query", "activity", "--company", "acme", "--json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&queried.get_output().stdout).unwrap();
+    let entries = json["data"]["entries"].as_array().unwrap();
+    let expected_model = serde_json::json!({
+        "kind": "reported",
+        "model": "claudeAgent",
+        "version": "claude-sonnet-5-5"
+    });
     assert!(
-        snap.governed_actions.iter().any(|row| {
-            row.action == "docs.get"
-                && row.session_id.as_deref() == Some("t3:company-sess")
-                && row.role.as_deref() == Some("company-agent")
-                && row.scope == EntryScope::Company(company_slug.clone())
-                && row.outcome == "completed"
-                && row.eval_fingerprint.is_some()
+        entries.iter().any(|e| {
+            e["action"] == "docs.get"
+                && e["session"] == "t3:company-sess"
+                && e["role"] == "company-agent"
+                && e["model"] == expected_model
+                && e["eval_fingerprint"].as_str() == current_fp.as_deref()
+                && e["outcome"] == "completed"
         }),
-        "expected completed docs.get recorded with company scope and fingerprint: {:?}",
-        snap.governed_actions
+        "expected completed docs.get entry with session/role/model/window: {entries:?}"
     );
     assert!(
-        snap.governed_actions.iter().any(|row| {
-            row.action == "eval.report"
-                && row.session_id.as_deref() == Some("t3:company-sess")
-                && row.role.as_deref() == Some("company-agent")
-                && row.scope == EntryScope::Company(company_slug.clone())
-                && row.outcome == "refused"
-                && row.code.as_deref() == Some("company_boundary_refused")
+        entries.iter().any(|e| {
+            e["action"] == "eval.report"
+                && e["session"] == "t3:company-sess"
+                && e["role"] == "company-agent"
+                && e["model"] == expected_model
+                && e["eval_fingerprint"].as_str() == current_fp.as_deref()
+                && e["outcome"] == "refused"
+                && e["code"] == "company_boundary_refused"
         }),
-        "expected refused eval.report recorded with company_boundary_refused: {:?}",
-        snap.governed_actions
+        "expected refused eval.report entry with company_boundary_refused: {entries:?}"
     );
 }

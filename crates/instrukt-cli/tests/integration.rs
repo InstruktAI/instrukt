@@ -42,6 +42,8 @@ mod docs_repositories;
 mod domain_plugin;
 #[path = "cases/editor-schemas.rs"]
 mod editor_schemas;
+#[path = "cases/eval-query.rs"]
+mod eval_query;
 #[path = "cases/eval-report.rs"]
 mod eval_report;
 #[path = "cases/event-activation.rs"]
