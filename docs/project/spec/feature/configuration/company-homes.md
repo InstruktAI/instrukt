@@ -238,6 +238,23 @@ writes.
 A token the provider refuses after admission is the provider's availability, not
 a missing prerequisite: the connector retries it and reports it to the operator.
 
+<!-- planned:local-transcription-server -->
+A declared connector also relies on speech-to-text for its members' voice
+messages (`project/instrukt/spec/feature/company/message-attachments`). Until
+the computer records which service transcribes
+(`project/instrukt/spec/feature/configuration/layered-configuration`, LLM
+endpoint configuration), `instrukt config validate --company <name>` reports a
+speech-to-text prerequisite finding naming the door this computer's platform
+offers: on macOS, record the local speech-to-text service and run
+`instrukt install`
+(`project/instrukt/spec/feature/runner/local-speech-to-text`), or declare an
+endpoint the operator brings as `llm.transcription`; on Linux, company guests
+included, declare an endpoint the operator brings. Unlike the prerequisites
+above it withholds no connector and refuses no write: until the choice is
+recorded, voice messages reach the agent as ones that could not be
+transcribed.
+<!-- /planned:local-transcription-server -->
+
 ### Members
 
 ```yaml
@@ -378,6 +395,20 @@ Then they see each company by its key with its home
 And nothing on the computer or elsewhere has changed
 But a folder that holds no valid company settings is not listed as a company
 ```
+
+<!-- planned:local-transcription-server -->
+### UC-CH9: Learn that a company's voice messages still need a speech-to-text choice
+
+```gherkin
+Given an operator's company home declares a connector
+And the computer records no speech-to-text choice
+When the operator validates the company's configuration
+Then a prerequisite finding names the speech-to-text need and the door this computer's platform offers: on macOS the local service or an endpoint they bring, on Linux an endpoint they bring
+And the connector stays admitted
+When the operator records a choice the platform offers
+Then validating the company's configuration reports no speech-to-text finding
+```
+<!-- /planned:local-transcription-server -->
 
 ## Known caveats
 
