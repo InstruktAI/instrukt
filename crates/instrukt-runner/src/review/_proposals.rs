@@ -8,7 +8,7 @@
 //! is warned and that head skipped; the next tick tries again, and nothing
 //! here writes state but the readiness cause and the event.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use instrukt_core::ids::CommitSha;
@@ -22,7 +22,11 @@ use crate::interfaces::{
     ProposalStoreCondition,
 };
 use crate::maintenance::{ProposalBlockCause, ProposalBlockedItem};
+use crate::runner::RoundTrigger;
 use crate::self_update::_state::redact_error;
+use crate::state::{
+    ReadSubjectKind, load_read_heads, prune_read_heads, read_heads_need_prune, record_read_heads,
+};
 
 /// Proposal upkeep observations collected across `_proposals::open` and
 /// `_proposals::hand_off` for one complete company-home review pass.
@@ -67,18 +71,95 @@ fn proposal_heads(listing: &str, canonical: &str) -> Vec<(String, CommitSha)> {
 }
 
 /// Steps one to four of a company home's pass, before the listing of open
-/// pull requests: the proposal credential's readiness asked once, the
-/// pruning fetch that stands in for the pass's own, and a pull request
-/// opened for each admitted recorded local proposal head no pull request has
-/// had as its head, when the credential is met. A failed fetch ends the pass,
-/// which the next tick tries again.
+/// pull requests: runs the pruning Git fetch, branch ref inspection, local
+/// `company.admitted_proposal(..., Recorded)` check, and durable `read_heads`
+/// comparison FIRST (zero GitHub calls). Asks `proposal_readiness` and calls
+/// `heads_pull`/`open_proposal` ONLY when at least one admitted proposal head
+/// is `git_found_new`, a `pull_request` notice arrived, an opening remained
+/// owed, or `sweep == true`. Returns `(observations, opened_any)`.
 pub(super) fn open(
     pass: &ReviewPass<'_>,
+    trigger: &mut RoundTrigger<'_>,
     company: &dyn CompanyPorts,
-) -> Result<ProposalPassObservations, String> {
+) -> Result<(ProposalPassObservations, bool), String> {
     let project = &pass.project.slug;
     let root = &pass.project.root;
     let mut obs = ProposalPassObservations::default();
+    instrukt_core::git::run(root, ["fetch", "--quiet", "--prune", REMOTE])
+        .map_err(|error| error.to_string())?;
+    let canonical = instrukt_core::git::default_branch(root, REMOTE).map_err(|e| e.to_string())?;
+    let tracked = format!("refs/remotes/{REMOTE}/{canonical}");
+    let prefix = format!("refs/remotes/{REMOTE}");
+    let listing = instrukt_core::git::run(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            prefix.as_str(),
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    let heads = proposal_heads(&listing, &canonical);
+
+    let read_heads = match load_read_heads(pass.state, project) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            tracing::warn!(event = "read_heads_unreadable", project = %project, error = %error);
+            BTreeMap::new()
+        }
+    };
+    let live_branches: BTreeSet<String> = heads.iter().map(|(branch, _)| branch.clone()).collect();
+    if read_heads_need_prune(&read_heads, ReadSubjectKind::Proposal, &live_branches)
+        && let Err(error) = prune_read_heads(
+            pass.state,
+            project,
+            ReadSubjectKind::Proposal,
+            &live_branches,
+        )
+    {
+        tracing::warn!(event = "read_heads_prune_failed", project = %project, kind = ReadSubjectKind::Proposal.as_str(), error = %error);
+    }
+
+    let mut admitted_heads = Vec::new();
+    for (branch, head) in heads {
+        let admitted = match company.admitted_proposal(
+            pass.home,
+            root,
+            &head,
+            ProposalSource::Recorded,
+        ) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                tracing::warn!(event = "proposal_opening_failed", project = %project, branch = %branch, head = %head, error = %error.0, "the next tick tries again");
+                obs.incomplete = true;
+                continue;
+            }
+        };
+        if admitted {
+            admitted_heads.push((branch, head));
+        }
+    }
+
+    let git_found_new: Vec<(String, CommitSha)> = admitted_heads
+        .iter()
+        .filter(|(branch, head)| {
+            read_heads.get(&(ReadSubjectKind::Proposal, branch.clone())) != Some(head)
+        })
+        .cloned()
+        .collect();
+
+    let check_all =
+        !trigger.notices.pull_requests.is_empty() || trigger.owed.proposals || trigger.sweep;
+    let to_check: &[(String, CommitSha)] = if check_all {
+        &admitted_heads
+    } else {
+        &git_found_new
+    };
+    if to_check.is_empty() {
+        trigger.owed.proposals = false;
+        return Ok((obs, false));
+    }
+
     let readiness = pass
         .port
         .proposal_readiness(pass.repository, (pass.clock)());
@@ -101,49 +182,32 @@ pub(super) fn open(
             }
             tracing::warn!(event = "proposal_readiness_unavailable", project = %project, cause = %cause);
             obs.incomplete = true;
+            trigger.owed.proposals = true;
             false
         }
     };
-    instrukt_core::git::run(root, ["fetch", "--quiet", "--prune", REMOTE])
-        .map_err(|error| error.to_string())?;
     if !met {
-        return Ok(obs);
+        return Ok((obs, false));
     }
-    let canonical = instrukt_core::git::default_branch(root, REMOTE).map_err(|e| e.to_string())?;
-    let tracked = format!("refs/remotes/{REMOTE}/{canonical}");
-    let prefix = format!("refs/remotes/{REMOTE}");
-    let listing = instrukt_core::git::run(
-        root,
-        [
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            prefix.as_str(),
-        ],
-    )
-    .map_err(|error| error.to_string())?;
-    for (branch, head) in proposal_heads(&listing, &canonical) {
-        let admitted = match company.admitted_proposal(
-            pass.home,
-            root,
-            &head,
-            ProposalSource::Recorded,
-        ) {
-            Ok(admitted) => admitted,
-            Err(error) => {
-                tracing::warn!(event = "proposal_opening_failed", project = %project, branch = %branch, head = %head, error = %error.0, "the next tick tries again");
-                obs.incomplete = true;
+
+    let mut opened_any = false;
+    let mut any_failed = false;
+    let mut to_record: Vec<(ReadSubjectKind, &str, &CommitSha)> = Vec::new();
+    for (branch, head) in to_check {
+        let already_recorded =
+            read_heads.get(&(ReadSubjectKind::Proposal, branch.clone())) == Some(head);
+        match pass.port.heads_pull(pass.repository, head, pass.clock) {
+            ProposalAnswer::Answered(true) => {
+                if !already_recorded {
+                    to_record.push((ReadSubjectKind::Proposal, branch.as_str(), head));
+                }
                 continue;
             }
-        };
-        if !admitted {
-            continue;
-        }
-        match pass.port.heads_pull(pass.repository, &head, pass.clock) {
-            ProposalAnswer::Answered(true) => continue,
             ProposalAnswer::Answered(false) => {}
             ProposalAnswer::CannotAsk(cause) => {
                 tracing::warn!(event = "proposal_opening_failed", project = %project, branch = %branch, head = %head, error = %cause, "the next tick tries again");
                 obs.incomplete = true;
+                any_failed = true;
                 continue;
             }
             ProposalAnswer::Refused(finding) => {
@@ -160,22 +224,30 @@ pub(super) fn open(
             &ProposalPull {
                 root,
                 repository: pass.repository,
-                branch: &branch,
+                branch,
                 base: &canonical,
                 canonical: &tracked,
-                head: &head,
+                head,
             },
             pass.clock,
         ) {
             ProposalAnswer::Answered(ProposalOpening::Opened(number)) => {
                 tracing::info!(event = "proposal_pull_opened", project = %project, branch = %branch, head = %head, pull = number);
+                opened_any = true;
+                if !already_recorded {
+                    to_record.push((ReadSubjectKind::Proposal, branch.as_str(), head));
+                }
             }
             ProposalAnswer::Answered(ProposalOpening::AlreadyOpen) => {
                 tracing::debug!(event = "proposal_pull_open_already", project = %project, branch = %branch, head = %head);
+                if !already_recorded {
+                    to_record.push((ReadSubjectKind::Proposal, branch.as_str(), head));
+                }
             }
             ProposalAnswer::CannotAsk(cause) => {
                 tracing::warn!(event = "proposal_opening_failed", project = %project, branch = %branch, head = %head, error = %cause, "the next tick tries again");
                 obs.incomplete = true;
+                any_failed = true;
             }
             ProposalAnswer::Refused(finding) => {
                 tracing::warn!(event = "proposal_opening_failed", project = %project, branch = %branch, head = %head, error = %finding, "the next tick tries again");
@@ -187,7 +259,11 @@ pub(super) fn open(
             }
         }
     }
-    Ok(obs)
+    if let Err(error) = record_read_heads(pass.state, project, &to_record, pass.now) {
+        tracing::warn!(event = "read_heads_record_failed", project = %project, error = %error);
+    }
+    trigger.owed.proposals = any_failed;
+    Ok((obs, opened_any))
 }
 
 /// Step five: for each open eligible pull request, maps its classified author

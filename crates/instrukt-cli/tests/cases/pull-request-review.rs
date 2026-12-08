@@ -44,7 +44,9 @@ fn a_ready_pull_request_head_is_reviewed_once_and_each_new_head_in_its_own_right
     );
 
     project.push("feature", "two.txt");
-    project.tick_at(later + jiff::SignedDuration::from_mins(1));
+    // Unnotified push is caught by the next safety sweep.
+    let sweep_1 = later + jiff::SignedDuration::from_mins(31);
+    project.tick_at(sweep_1);
     assert_eq!(
         project.rt.started_count() + project.rt.sent_count("s1"),
         2,
@@ -52,7 +54,8 @@ fn a_ready_pull_request_head_is_reviewed_once_and_each_new_head_in_its_own_right
     );
 
     project.github.set_pull_draft(REPOSITORY, sketch, false);
-    project.tick_at(later + jiff::SignedDuration::from_mins(2));
+    let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(sweep_2);
     assert_eq!(
         project.rt.started_count() + project.rt.sent_count("s1"),
         3,
@@ -430,5 +433,368 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
         company.git(["rev-parse", "origin/main"]).trim(),
         initial_main.as_str(),
         "instrukt itself must never move origin/main"
+    );
+}
+
+fn outside_calls_for_caller(env: &TestEnv, caller: &str) -> (u64, u64) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let charged: i64 = db
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = ?1 AND charged = 1",
+            [caller],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let uncharged: i64 = db
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = ?1 AND charged = 0",
+            [caller],
+            |row| row.get(0),
+        )
+        .unwrap();
+    (charged as u64, uncharged as u64)
+}
+
+#[test]
+fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
+    use crate::fixtures::webhooks as hooks;
+
+    let mut project = Reviewed::opted_in();
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET).unwrap();
+    let proj_yaml = project.root().join("instrukt.yaml");
+    let mut text = std::fs::read_to_string(&proj_yaml).unwrap();
+    text.push_str("webhooks:\n  github:\n    verify: github\n    secret: '${GH_HOOK}'\n");
+    std::fs::write(&proj_yaml, text).unwrap();
+    project.repo.commit("config: add github webhook");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    project
+        .github
+        .set_branch(REPOSITORY, "main", &project.repo.head());
+    sync(&project.env, &project.repo);
+
+    project.push("feature-a", "a.txt");
+    project.open("feature-a", false);
+    let t0: jiff::Timestamp = "2030-03-01T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    assert_eq!(project.rt.started_count(), 1);
+
+    let machine = instrukt_core::machine::machine_id(&home)
+        .unwrap()
+        .as_str()
+        .to_owned();
+    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
+
+    // Open a second PR and deliver a signed `pull_request` change notice.
+    let second_head = project.push("feature-b", "b.txt");
+    let pr2 = project.open("feature-b", false);
+    let payload = serde_json::json!({
+        "action": "opened",
+        "number": pr2,
+        "repository": {"full_name": REPOSITORY},
+        "pull_request": {
+            "number": pr2,
+            "head": {"sha": second_head}
+        }
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let sig = hooks::signature(&bytes, hooks::SECRET);
+    let (status, body) = receiver.request(
+        "POST",
+        "/hooks/inbound/project/demo/github",
+        &bytes,
+        &[
+            ("X-Hub-Signature-256", &sig),
+            ("X-GitHub-Event", "pull_request"),
+        ],
+    );
+    assert_eq!(status, 202, "webhook rejected ({status}): {body}");
+
+    let (charged_before, _) = outside_calls_for_caller(&project.env, "runner.review.observe");
+    let reqs_before = project.github.requests().len();
+
+    // Between sweeps (+2m): the pull_request notice must trigger the open-PR
+    // listing read and start reviewing PR 2 without waiting for the 30m sweep.
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    assert_eq!(
+        project.rt.started_count(),
+        2,
+        "PR 2 must start review immediately on pull_request notice"
+    );
+    let list_reads = project.github.requests()[reqs_before..]
+        .iter()
+        .filter(|req| req.method == "GET" && req.path == format!("/repos/{REPOSITORY}/pulls"))
+        .count();
+    assert_eq!(list_reads, 1, "exactly one open-PR listing page read owed");
+    let (charged_after, _) = outside_calls_for_caller(&project.env, "runner.review.observe");
+    assert!(
+        charged_after > charged_before,
+        "outside_call_counts must record the charged open-PR listing page"
+    );
+}
+
+#[test]
+fn sweep_reads_open_listing_and_eligible_coreview_conditionally_with_zero_charged_304() {
+    let mut project = Reviewed::opted_in();
+    project.push("feature", "one.txt");
+    project.open("feature", false);
+
+    let t0: jiff::Timestamp = "2030-03-02T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    assert_eq!(project.rt.started_count(), 1);
+
+    let (obs_charged_before, obs_uncharged_before) =
+        outside_calls_for_caller(&project.env, "runner.review.observe");
+    let reqs_before = project.github.requests().len();
+
+    // Advance past the 30m sweep interval with nothing changed on GitHub:
+    // conditional ETag reads for both open-PR listing and eligible co-review
+    // return 304 Not Modified -> 0 charged calls.
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(31));
+
+    let (obs_charged_after, obs_uncharged_after) =
+        outside_calls_for_caller(&project.env, "runner.review.observe");
+    let new_reqs = &project.github.requests()[reqs_before..];
+    let listing_hit = new_reqs
+        .iter()
+        .any(|r| r.method == "GET" && r.path == format!("/repos/{REPOSITORY}/pulls"));
+    let coreview_hit = new_reqs
+        .iter()
+        .any(|r| r.method == "GET" && r.path.contains("/pulls/1/reviews"));
+
+    assert!(
+        listing_hit,
+        "sweep must conditionally re-check open PR listing"
+    );
+    assert!(
+        coreview_hit,
+        "sweep must conditionally re-check eligible co-review"
+    );
+    assert_eq!(
+        obs_charged_after - obs_charged_before,
+        0,
+        "unchanged listing + co-review sweep must incur 0 charged calls"
+    );
+    assert!(
+        obs_uncharged_after >= obs_uncharged_before + 4,
+        "unchanged listing + co-review sweep must record 304 uncharged calls (1 listing + 3 co-review surfaces)"
+    );
+}
+
+#[test]
+fn local_verdict_acts_between_sweeps_from_cached_pages_without_relisting_pulls() {
+    let mut project = Reviewed::opted_in();
+    let head = project.push("feature", "one.txt");
+    let pr = project.open("feature", false);
+
+    let t0: jiff::Timestamp = "2030-03-03T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    assert_eq!(project.rt.started_count(), 1);
+
+    // Record the approving verdict locally, then run a tick between sweeps (+2m).
+    let reviewer = project.rt.native_id("s1");
+    project.record(&reviewer, &head, "approve").success();
+
+    let reqs_before = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+
+    let list_reads = project.github.requests()[reqs_before..]
+        .iter()
+        .filter(|req| req.method == "GET" && req.path == format!("/repos/{REPOSITORY}/pulls"))
+        .count();
+    assert_eq!(
+        list_reads, 0,
+        "local verdict publication must use cached open-PR pages without re-listing pulls"
+    );
+    assert_eq!(
+        project.github.reviews(REPOSITORY, pr).len(),
+        1,
+        "PR review must be published on the very next tick from cached pull pages"
+    );
+    let statuses = project.github.statuses(REPOSITORY, &head);
+    assert!(
+        statuses
+            .iter()
+            .any(|s| s["context"] == "instrukt/review" && s["state"] == "success"),
+        "commit review status must be published from cached pull pages: {statuses:?}"
+    );
+}
+
+#[test]
+fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
+    const COMPANY_REPO: &str = "acme/company";
+
+    let mut env = TestEnv::new();
+    let github = FakeGitHub::start();
+    github.add_repo(COMPANY_REPO);
+    let rt = FakeRuntime::new(&env, "rt", false);
+    global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
+    github.configure(&env);
+    env.set_env("GITHUB_TOKEN", "test-token");
+    github.set_installation_permissions(
+        REVIEWER_APP,
+        serde_json::json!({
+            "contents": "read",
+            "pull_requests": "write",
+            "statuses": "write",
+            "issues": "write",
+            "checks": "read"
+        }),
+    );
+
+    let docs = docs_project(
+        &env,
+        "proposal-docs",
+        &[
+            (
+                "instrukt.yaml",
+                format!(
+                    "schema_version: {}\nproject: proposal-docs\nmodules: {{todos: false}}\n",
+                    instrukt_core::config::PROJECT_SCHEMA_VERSION
+                ),
+            ),
+            (
+                "docs/domain/sdlc/procedure/lifecycle/work/review-commits.md",
+                snippet(
+                    "procedure",
+                    "Review Commits",
+                    "Review a committed head independently and record the verdict.",
+                    "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\n",
+                    &[],
+                    "Review the head.\n",
+                ),
+            ),
+            (
+                "docs/domain/sdlc/procedure/lifecycle/integrate.md",
+                snippet(
+                    "procedure",
+                    "Integrate",
+                    "Integrate exact approved candidates.",
+                    "role: integrator\nsubscription_home: project\ninterruptible: false\nsubscriptions:\n  - runner.proposal_approved\n",
+                    &[],
+                    "Integrate.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &docs);
+
+    let company = env.git_repo("company-acme");
+    company.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {COMPANY_REPO}}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    company.write(
+        "docs/project/index.yaml",
+        "compression: off\nexpanded: [project/company-acme/concept/company]\n",
+    );
+    company.write(
+        "docs/project/concept/company.md",
+        "---\ndescription: Who Acme is.\n---\n\n# Company — Concept\n\n## What\n\nAcme builds bicycles.\n\n## Why\n\nShared context.\n",
+    );
+    company.commit("feat: initialize company repository");
+    env.run(company.path(), ["sync"]).success();
+    if !company.git(["status", "--porcelain"]).trim().is_empty() {
+        company.commit("fixture: include generated publication files");
+    }
+    let origin = env.bare_remote("company-acme-origin");
+    company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
+    company.git(["push", "--quiet", "-u", "origin", "main"]);
+    github.set_branch(COMPANY_REPO, "main", &company.head());
+
+    // Push a proposal branch and record its atomic local proposal entry.
+    let knowledge_doc = "---\ndescription: Pricing rules.\n---\n\n# Pricing — Concept\n\n## What\n\nFrames cost 450.\n\n## Why\n\nShared pricing.\n";
+    let updated_index = "compression: off\nexpanded: [project/company-acme/concept/company, project/company-acme/concept/pricing]\n";
+    company.git(["checkout", "--quiet", "-b", "knowledge/pricing", "main"]);
+    company.write("docs/project/concept/pricing.md", knowledge_doc);
+    company.write("docs/project/index.yaml", updated_index);
+    let proposal_sha = company.commit("docs: add pricing");
+    company.git(["push", "--quiet", "origin", "knowledge/pricing"]);
+    company.git(["checkout", "--quiet", "main"]);
+    github.set_branch(COMPANY_REPO, "knowledge/pricing", &proposal_sha);
+
+    let proposals_dir = env
+        .instrukt_home()
+        .join("companies/acme/.instrukt/proposals");
+    std::fs::create_dir_all(&proposals_dir).unwrap();
+    let entry = serde_json::json!({
+        "company": "acme",
+        "commit_sha": proposal_sha,
+        "branch": "knowledge/pricing",
+        "session": "t3:company-agent-1",
+        "recorded_at": "2030-03-04T11:59:00Z",
+        "asked": {
+            "kind": "administrator",
+            "identity": "U1",
+            "name": "Founder",
+            "is_direct": true
+        }
+    });
+    std::fs::write(
+        proposals_dir.join(format!("{proposal_sha}.json")),
+        serde_json::to_string_pretty(&entry).unwrap(),
+    )
+    .unwrap();
+
+    // Tick 1 (start sweep): opens the proposal PR and records (proposal, knowledge/pricing, sha) in read_heads.
+    let t0: jiff::Timestamp = "2030-03-04T12:00:00Z".parse().unwrap();
+    env.set_env("INSTRUKT_NOW", &t0.to_string());
+    env.run(env.home(), ["tick"]).success();
+    env.remove_env("INSTRUKT_NOW");
+    assert_eq!(
+        github.pulls(COMPANY_REPO).len(),
+        1,
+        "tick 1 must open the admitted proposal PR"
+    );
+
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let recorded_head: Option<String> = db
+        .query_row(
+            "SELECT head FROM read_heads WHERE project = 'company-acme' AND subject_kind = 'proposal' AND subject_key = 'knowledge/pricing'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    assert_eq!(
+        recorded_head.as_deref(),
+        Some(proposal_sha.as_str()),
+        "proposal head must be persisted in read_heads"
+    );
+
+    // Tick 2 (between sweeps, +2m): proposal head is already in read_heads, so
+    // neither heads_pull nor open_proposal nor proposal_readiness runs again.
+    let reqs_before = github.requests().len();
+    env.set_env(
+        "INSTRUKT_NOW",
+        &(t0 + jiff::SignedDuration::from_mins(2)).to_string(),
+    );
+    env.run(env.home(), ["tick"]).success();
+    env.remove_env("INSTRUKT_NOW");
+
+    let new_reqs = &github.requests()[reqs_before..];
+    let heads_pull_calls = new_reqs
+        .iter()
+        .filter(|r| r.path.contains(&format!("/commits/{proposal_sha}/pulls")))
+        .count();
+    let open_pull_calls = new_reqs
+        .iter()
+        .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/repos/{COMPANY_REPO}/pulls")))
+        .count();
+    assert_eq!(
+        heads_pull_calls, 0,
+        "recorded proposal head must not re-query heads_pull on later tick: {new_reqs:?}"
+    );
+    assert_eq!(
+        open_pull_calls, 0,
+        "recorded proposal head must not re-open PR on later tick: {new_reqs:?}"
     );
 }

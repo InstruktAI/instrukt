@@ -81,10 +81,23 @@ fn logged_events(project: &Reviewed, name: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn enable_fast_sweep(project: &Reviewed) {
+    let global = project.env.instrukt_home().join("instrukt.yaml");
+    let updated: Result<(), Box<dyn std::error::Error>> = (|| {
+        let raw = std::fs::read(&global)?;
+        let mut cfg: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&raw)?;
+        cfg["runner"]["sweep"] = serde_yaml_ng::Value::String("1m".into());
+        std::fs::write(&global, serde_yaml_ng::to_string(&cfg)?)?;
+        Ok(())
+    })();
+    assert!(updated.is_ok(), "update global runner.sweep: {updated:?}");
+}
+
 // spec: project/instrukt/spec/feature/work/review-conversation UC-CR1
 #[test]
 fn collaborator_coreview_wakes_live_reviewer_with_coordinates_only_and_replies_as_reviewer() {
     let mut project = Reviewed::opted_in();
+    enable_fast_sweep(&project);
     project
         .github
         .set_collaborator_permission(REPOSITORY, "alice", "write")
@@ -258,6 +271,7 @@ fn collaborator_coreview_wakes_live_reviewer_with_coordinates_only_and_replies_a
 #[test]
 fn pre_merge_verdict_revises_replaces_github_status_and_hands_off_to_successor_when_gone() {
     let mut project = Reviewed::opted_in();
+    enable_fast_sweep(&project);
     project
         .github
         .set_collaborator_permission(REPOSITORY, "alice", "write");
@@ -442,6 +456,7 @@ fn pre_merge_verdict_revises_replaces_github_status_and_hands_off_to_successor_w
 fn owner_involvement_or_ask_owner_holds_until_owner_approves_or_carries_while_uninvolved_approves_solo()
  {
     let mut project = Reviewed::opted_in();
+    enable_fast_sweep(&project);
     patch_project(&project, "github: {approvers: [owner1]}");
     project
         .github
@@ -615,6 +630,7 @@ fn owner_involvement_or_ask_owner_holds_until_owner_approves_or_carries_while_un
 #[test]
 fn owner_approval_setting_holds_approved_pr_head_at_pending_without_affecting_needs_work() {
     let mut project = Reviewed::opted_in();
+    enable_fast_sweep(&project);
     patch_project(
         &project,
         "github: {approvers: [owner1]}\nreview: {automatic: true, owner_approval: true}",
@@ -686,6 +702,7 @@ fn owner_approval_setting_holds_approved_pr_head_at_pending_without_affecting_ne
 fn successor_input_is_never_redelivered_after_merge_while_new_pre_merge_input_reaches_successor_once()
  {
     let mut project = Reviewed::opted_in();
+    enable_fast_sweep(&project);
     project
         .github
         .set_collaborator_permission(REPOSITORY, "alice", "write");
@@ -849,4 +866,139 @@ fn successor_input_is_never_redelivered_after_merge_while_new_pre_merge_input_re
         1
     );
     assert_eq!(project.rt.sent_count("s2"), s2_sends_before_merge_ticks);
+}
+
+#[test]
+fn pull_request_review_comment_notice_reads_coreview_only_for_named_pr()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::fixtures::documented::sync;
+    use crate::fixtures::webhooks as hooks;
+
+    let mut project = Reviewed::opted_in();
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "write");
+
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET)?;
+    let proj_yaml = project.root().join("instrukt.yaml");
+    let mut text = std::fs::read_to_string(&proj_yaml)?;
+    text.push_str("webhooks:\n  github:\n    verify: github\n    secret: '${GH_HOOK}'\n");
+    std::fs::write(&proj_yaml, text)?;
+    project.repo.commit("config: add github webhook");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    project
+        .github
+        .set_branch(REPOSITORY, "main", &project.repo.head());
+    sync(&project.env, &project.repo);
+
+    // Seed two ready PRs and settle both reviews on the initial sweep.
+    let head1 = project.push("feature-1", "one.txt");
+    let pr1 = project.open("feature-1", false);
+    let head2 = project.push("feature-2", "two.txt");
+    let pr2 = project.open("feature-2", false);
+
+    let t0: jiff::Timestamp = "2030-03-05T12:00:00Z".parse()?;
+    project.tick_at(t0);
+    assert_eq!(project.rt.started_count(), 2);
+    let rev1 = project.rt.native_id("s1");
+    let rev2 = project.rt.native_id("s2");
+    project.record(&rev1, &head1, "approve").success();
+    project.record(&rev2, &head2, "approve").success();
+    project.rt.consume("s1");
+    project.rt.consume("s2");
+    project.rt.set_status("s1", "ended ok");
+    project.rt.set_status("s2", "ended ok");
+
+    // Publish both verdicts between sweeps (from cached pages).
+    let t1 = t0 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t1);
+
+    let machine = instrukt_core::machine::machine_id(&home)?
+        .as_str()
+        .to_owned();
+    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
+
+    // Collaborator posts an inline review comment on PR 1 ONLY and GitHub sends
+    // `pull_request_review_comment` naming PR 1.
+    project.github.seed_pull_comment(
+        REPOSITORY,
+        pr1,
+        "alice",
+        "COLLABORATOR",
+        "Can we simplify this branch?",
+        None,
+    );
+    let payload = serde_json::json!({
+        "action": "created",
+        "repository": {"full_name": REPOSITORY},
+        "pull_request": {"number": pr1},
+        "comment": {"id": 9001}
+    });
+    let bytes = serde_json::to_vec(&payload)?;
+    let sig = hooks::signature(&bytes, hooks::SECRET);
+    let (status, body) = receiver.request(
+        "POST",
+        "/hooks/inbound/project/demo/github",
+        &bytes,
+        &[
+            ("X-Hub-Signature-256", &sig),
+            ("X-GitHub-Event", "pull_request_review_comment"),
+        ],
+    );
+    assert_eq!(status, 202, "webhook rejected ({status}): {body}");
+
+    let reqs_before = project.github.requests().len();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )?;
+    let coreview_before: i64 = db.query_row(
+        "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = 'runner.review.observe' AND charged = 1",
+        [],
+        |row| row.get(0),
+    )?;
+
+    // Tick between sweeps (+2m): co-review reads ONLY PR 1, never sibling PR 2.
+    project.tick_at(t1 + jiff::SignedDuration::from_mins(1));
+
+    assert_eq!(
+        logged_events(&project, "runner.review_input_received").len(),
+        1,
+        "PR 1 co-review input must wake its reviewer immediately on notice"
+    );
+    let new_reqs = &project.github.requests()[reqs_before..];
+    let pr1_coreview_reads: Vec<_> = new_reqs
+        .iter()
+        .filter(|r| {
+            r.method == "GET"
+                && (r.path.contains(&format!("/pulls/{pr1}/comments"))
+                    || r.path.contains(&format!("/issues/{pr1}/comments")))
+        })
+        .collect();
+    let pr2_coreview_reads: Vec<_> = new_reqs
+        .iter()
+        .filter(|r| {
+            r.method == "GET"
+                && (r.path.contains(&format!("/pulls/{pr2}/comments"))
+                    || r.path.contains(&format!("/issues/{pr2}/comments")))
+        })
+        .collect();
+    assert!(
+        !pr1_coreview_reads.is_empty(),
+        "PR 1 co-review surfaces must be read on notice: {new_reqs:?}"
+    );
+    assert!(
+        pr2_coreview_reads.is_empty(),
+        "sibling PR 2 must NOT have co-review surfaces read on PR 1 notice: {pr2_coreview_reads:?}"
+    );
+    let coreview_after: i64 = db.query_row(
+        "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = 'runner.review.observe' AND charged = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(
+        coreview_after > coreview_before,
+        "outside_call_counts must record the charged co-review read for PR 1"
+    );
+    Ok(())
 }
