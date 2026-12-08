@@ -377,3 +377,79 @@ impl ReleaseHeld {
         producer.emit(context, String::new)
     }
 }
+
+/// A standing agent explicitly requested operator attention, or the runner
+/// observed a bound standing session waiting for operator input (`NeedsInput`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorAttentionNeeded {
+    pub session: instrukt_core::ids::SessionRef,
+    pub role: instrukt_core::ids::RoleName,
+    pub procedure: Option<String>,
+    pub home: String,
+    pub episode: String,
+    pub summary: String,
+    pub run_id: Option<String>,
+    pub deep_link: Option<String>,
+}
+
+impl OperatorAttentionNeeded {
+    pub const EVENT_TYPE: &'static str = "runner.operator_attention_needed";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A standing session requires operator attention.".into(),
+            subject_kind: Some(ReferenceKind::Session),
+            home_kinds: vec![super::HomeKind::Project, super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<instrukt_core::ids::SessionRef>("session"),
+                DataField::of::<instrukt_core::ids::RoleName>("role"),
+                DataField::of::<Option<String>>("procedure"),
+                DataField::of::<String>("home"),
+                DataField::of::<String>("episode"),
+                DataField::of::<String>("summary"),
+                DataField::of::<Option<String>>("run_id"),
+                DataField::of::<Option<String>>("deep_link"),
+            ],
+            related_kinds: vec![ReferenceKind::Session],
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "operator_attention_needed facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(ReferenceKind::Session, &self.session.to_string())?;
+        let event_home = if self.home == "platform" {
+            EventHome::None
+        } else if let Some(project) = self.home.strip_prefix("project:") {
+            EventHome::Project(
+                instrukt_core::ids::ProjectSlug::parse(project)
+                    .map_err(|error| EnvelopeError::Declaration(error.to_string()))?,
+            )
+        } else if let Some(company) = self.home.strip_prefix("company:") {
+            EventHome::Company(
+                instrukt_core::ids::ProjectSlug::parse(company)
+                    .map_err(|error| EnvelopeError::Declaration(error.to_string()))?,
+            )
+        } else {
+            return Err(EnvelopeError::Declaration(format!(
+                "operator_attention_needed has unsupported home `{}`",
+                self.home
+            )));
+        };
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, event_home, data);
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            &context.source,
+            &self.session.to_string(),
+            &self.episode,
+        ]));
+        producer.emit(context, String::new)
+    }
+}

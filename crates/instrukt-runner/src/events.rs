@@ -19,7 +19,7 @@ pub use _catalog::{
     LifecycleState, StateDeclaration, StateStanding,
 };
 pub use _envelope::{EmissionContext, EnvelopeError, EventEnvelope, EventTime, occurrence_id};
-pub use _producer::{DeadLettered, EventLost, ProducerEvent, ReleaseHeld};
+pub use _producer::{DeadLettered, EventLost, OperatorAttentionNeeded, ProducerEvent, ReleaseHeld};
 pub use _reference::{EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind};
 pub use instrukt_core::event_type::{TypePattern, TypePatternError};
 
