@@ -177,6 +177,18 @@ Fleet attention adds these crossings
 | work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an attention episode |
 | workflow → runner | Customer / Supplier | Whether a claimed todo waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
 
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+Maintenance attention adds these crossings
+(`project/instrukt/spec/feature/runner/maintenance-attention`):
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| publication → runner | Customer / Supplier | A project's published commit, read from publication state beside its checkout path |
+| repository → runner | Customer / Supplier | Each hook's last run in a repository — the outcome of the sync it started and of its graph handoff — through the hook-status query behind `instrukt hooks status` |
+| work → runner | Customer / Supplier | Through its GitHub boundary, the proposal pull-request lookup and opening answer that GitHub cannot be asked apart from a refusal, as the proposal credential's readiness does |
+| runner → workflow | Published language | The project `instrukt.upkeep.*` families wake the project's integrator, a company home's included; they authorize nothing by themselves |
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
+
 The evaluation report across computers adds these crossings
 (`project/instrukt/spec/feature/work/eval-report`). The runner owns the fleet
 query and the fleet membership record (`project/instrukt/spec/domain/runner`);

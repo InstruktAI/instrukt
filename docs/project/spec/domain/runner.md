@@ -127,6 +127,20 @@ and stamps; workflow owns authorization and derived workflow state.
   local fact `runner.worktree_submitted` that wakes the project's standing
   integrator (`project/instrukt/spec/feature/runner/worktree-submission`).
 
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+**Maintenance obstruction**
+: A stuck state of the computer's mechanical upkeep in one upkeep area of one
+  project or of the installation, identified by its stuck-state identity and
+  recorded as an `instrukt.upkeep.<area>.stalled` fact; its resolution is the
+  same family's `recovered` fact
+  (`project/instrukt/spec/feature/runner/maintenance-attention`).
+
+**Stuck-state identity**
+: The digest of the facts that keep a maintenance obstruction stuck and decide
+  whether it can be cleared without loss, excluding facts that move without
+  changing either, such as an advance of remote main.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
+
 **Computer fleet**
 : The computers that share one cluster NATS endpoint, each named by its instrukt
   computer identity. The identity belongs to an instrukt home, so two homes on
@@ -268,6 +282,14 @@ and stamps; workflow owns authorization and derived workflow state.
   `instrukt-core`, `instrukt-blueprint` and `instrukt-outside` (never
   `instrukt-runtime-t3`). `instrukt-todos` depends on `instrukt-runner`;
   `instrukt-cli` wires these crates and the concrete runtime adapter together.
+
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+The runner also owns maintenance attention: which facts of its upkeep, and of
+the upkeep outcomes publication, repository, work and the company context
+report to it, are maintenance obstructions, their stuck-state identities and
+the `instrukt.upkeep.*` families (Maintenance attention). The underlying facts
+stay their owners'.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
 
 MCP administrator on-behalf-of execution (`--obo <email>` on
 `instrukt mcp list-tools` and `instrukt mcp call`) is the runner's
@@ -846,20 +868,50 @@ events status`, and cluster operations
 
 ### Mechanical canonical checkout maintenance
 
+<!-- planned-change:route-automation-anomalies-to-standing-owners -->
 Each tick observes and fetches canonical main before dispatch for considered
 projects. A clean canonical project checkout behind it is fast-forwarded to
 the observed commit; post-merge publishes documentation and hands the revision
 to enabled blueprint. A dirty, misplaced or diverged checkout is reported and
 preserved, and a later tick retries. This is mechanical runner work, independent
 of event enablement and without a GitHub API call or a main-ahead event.
+<!-- change:route-automation-anomalies-to-standing-owners -->
+Each tick observes and fetches canonical main before dispatch for considered
+projects. A clean canonical project checkout behind it is fast-forwarded to
+the observed commit; post-merge publishes documentation and hands the revision
+to enabled blueprint. A dirty, misplaced or diverged checkout is preserved
+untouched, and a later tick retries. This is mechanical runner work, independent
+of event enablement and without a GitHub API call or a main-ahead event.
+
+Observing remote main is one attempt through the outside gate per wake, keyed
+by the project's canonical remote
+(`project/instrukt/design/architecture/outside-gate`). Its service rules judge
+an observation or fetch that exceeded its bound, could not resolve the remote's
+host or connect to it, or carried an HTTP `429` or `5xx` answer from the remote
+as temporarily unavailable at the remote's scope, reading Git's diagnostics in
+the C locale; every other failure is a defect. A refusal, and a defect in
+observing remote main, is a maintenance obstruction of the checkout area
+(Maintenance attention); a temporary unavailability is waited out.
+<!-- /planned-change:route-automation-anomalies-to-standing-owners -->
 
 ### Mechanical worktree reclamation
 
+<!-- planned-change:route-automation-anomalies-to-standing-owners -->
 On each invocation, after its dispatch and event work, the runner reclaims
 worktree disk across every considered project (`todos` or `events` switched
 on; registered projects with both off are not considered and add no wake-up
 demand) under `project/instrukt/spec/feature/runner/worktree-reclamation`.
 This work starts no session and emits no event:
+<!-- change:route-automation-anomalies-to-standing-owners -->
+On each invocation, after its dispatch and event work, the runner reclaims
+worktree disk across every considered project (`todos` or `events` switched
+on; registered projects with both off are not considered and add no wake-up
+demand) under `project/instrukt/spec/feature/runner/worktree-reclamation`.
+This work starts no session; reclamation that stays owed for a cause retrying
+cannot clear is a maintenance obstruction of the reclamation area
+(Maintenance attention), and reclamation emits no other event:
+<!-- /planned-change:route-automation-anomalies-to-standing-owners -->
+
 
 - **Todo worktrees (gated by admitted work tracking):** For each considered
   project whose work tracking is admitted, the runner removes the project's
@@ -971,6 +1023,76 @@ This work starts no session and emits no event:
        `origin`-branch cleanup remains owed, delete the matching `(project,
        worktree, submission_id)` row from `worktree_submissions` in
        `state/instrukt.db` under `ad-hoc-release` → `writer` lock order.
+
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+### Maintenance attention
+
+Maintenance attention turns the runner's observation of its own upkeep into
+maintenance obstructions under
+`project/instrukt/spec/feature/runner/maintenance-attention`. It is active
+whenever `runner.runtime` is configured; otherwise it appends nothing.
+
+**Upkeep areas.** Each area is one lifecycle family,
+`instrukt.upkeep.<area>.stalled` and `instrukt.upkeep.<area>.recovered`, with
+one subject per project or per installation:
+
+| Area | Observed where | Counts as stuck | Waits, never stuck | Stuck-state identity |
+| --- | --- | --- | --- | --- |
+| `checkout` | The canonical checkout step of each wake, per considered project | A refusal: local changes, not on the canonical branch, local commits remote main lacks by patch identity, or a failed fast-forward; or a failure to observe remote main that the outside gate's judgment of the Git remote finds no temporary unavailability | A temporary unavailability of the remote | The refusal kind and the local head, with the changed paths and whether remote main holds exactly their local content for local changes, the checked-out branch and whether the checkout is clean for a misplaced checkout, and the local commits remote main lacks for diverged history |
+| `publication` | After the canonical checkout step, per considered project | The published commit differs from the head of the checkout's canonical branch while no sync a hook run started is running: the latest one failed, timed out, was not started or succeeded without reaching that head, or none was started | A sync still running | The latest hook-started sync's outcome and exit code, or that none was started |
+| `graph_handoff` | After the canonical checkout step, per considered project with blueprint active | The latest post-merge or post-rewrite run failed to hand the revision to graph generation | — | The failed handoff |
+| `reclamation` | At the end of one whole reclamation pass, per considered project | A worktree or branch stays owed because it holds uncommitted changes, is locked, has a declared regenerable path that is tracked, not ignored, a Git directory or behind a link, or the runtime cannot report worktree activity at all | A session active in the worktree, another pass holding the release lock, a transient Git, remote, runtime or record failure, and canonical main being unobservable | The set of owed items with their causes |
+| `proposals` | The company home's review pass | A proposal identity whose readiness is unmet, a proposal whose pull request GitHub refused to open, or a proposal whose handoff failed | GitHub cannot be asked | The set of blocked proposals with their causes |
+| `review_readiness` | The GitHub pass of each project opted in to automatic review | Readiness unmet | GitHub cannot be asked | Unmet readiness |
+| `backup` | Each wake, from the local home backup standing query | A failed latest run, staleness past the backup staleness threshold, or unreadable backup bookkeeping | Backup unconfigured or never yet attempted | The standing |
+| `self_update` | Each wake, from the persisted self-update state | A failed stage: a poll the channel refused, an install (download and verification included), a convergence or a post-install assessment | A poll the channel answered as temporarily unavailable | The failed stage and the target release |
+
+An area not observed in a wake — its project not considered, its pass not run,
+its outside system temporarily unavailable, a sync still running — changes
+nothing. Upkeep retries mechanically whether or not an obstruction is open.
+
+**Open state comes from the event log.** The newest `stalled` or `recovered`
+fact of an area's family for the subject, among this computer's own
+emissions, is the area's last published standing; no table records it. Each
+wake compares what it observed with that fact:
+
+| Last published | Observed | Appended |
+| --- | --- | --- |
+| none, or `recovered` | not stuck | nothing |
+| none, or `recovered` | stuck | `stalled` |
+| `stalled` | stuck, same stuck-state identity | nothing |
+| `stalled` | stuck, another stuck-state identity | `stalled` |
+| `stalled` | not stuck | `recovered` |
+
+A `stalled` fact's occurrence identity derives from its type, subject,
+stuck-state identity and the occurrence identity of the fact it follows
+(none for the first); a `recovered` fact's from its type, subject and the
+`stalled` fact it ends. Repeating a round, restarting the runner and two
+rounds racing therefore append one fact, a return to an earlier stuck state
+after a change is a new fact, and a recurrence after recovery is new. The
+comparison reads without the writer lock and appends only on a transition,
+through the event log's recording path in a short transaction of its own,
+then announces it. Each wake's cost is two indexed reads per area and
+subject (the newest fact of each type), independent of how many facts the
+log holds.
+
+**Placement and scope.** Upkeep facts are local: they are published on this
+computer's local stream and activate only here, so another computer's
+checkouts never reach this computer's agents. Project areas carry the
+project's origin, a company home's repository included, and subject
+`project:<slug>`; installation areas carry origin none and subject
+`install:<computer>/instrukt`. Payloads, delivery and occurrence identities
+are declared under Domain events emitted and Event-platform facts emitted.
+
+**State.** Maintenance attention adds no store, table, queue, schedule or
+retry loop. The upkeep facts are authoritative records in the event log of
+`state/instrukt.db`; the open obstruction of an area is derived from them and
+rebuilt by reading them; the stuck-state identity is computed in the wake and
+kept nowhere else. The event log's index by type, origin project and position
+(`project/instrukt/spec/feature/work/state-database`) is what keeps the
+comparison independent of history. An upkeep fact creates no dispatch
+admission predicate and no todo hold.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
 
 ### Mechanical thread retention
 
@@ -1713,6 +1835,27 @@ stop, a wait's in the transaction that records the wait, and an exhausted
 start's in a transaction of its own; `runner.attention.raised` when the raise
 is admitted.
 
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+The project upkeep families of Maintenance attention are platform lifecycle
+families (`project/instrukt/spec/feature/runner/event-envelope`): each declares
+`stalled` (failing) and `recovered` (ok), both `delivery_kind: state`, version
+`1`, with project origin `project:<slug>`, subject `project:<slug>`,
+`home_owner: unresolved`, local publication scope, and no related reference.
+Every `stalled` fact carries `project` and the opaque `stuck_state`; every
+`recovered` fact carries `project` and the `stuck_state` it ends. Failure text
+is redacted and file contents never travel (`sdlc/policy/security-awareness`).
+
+| Event | Emitted when | Payload beside `project` and `stuck_state` | Occurrence identity | Consumer |
+| --- | --- | --- | --- | --- |
+| `instrukt.upkeep.checkout.stalled` | The checkout area is stuck with a stuck-state identity other than the last published | `refusal` (`local_changes`, `wrong_branch`, `diverged`, `fast_forward_failed` or `remote_unobservable`), `branch` (the canonical branch), nullable `checked_out`, nullable `local_head`, nullable `remote_main`, `changed_paths` (array), nullable boolean `remote_holds_changes`, nullable boolean `clean`, `unique_commits` (array), nullable `failure` | Type, subject, stuck-state identity and the occurrence identity of the family's previous fact for the subject | The project's subscribed integrator |
+| `instrukt.upkeep.publication.stalled` | The publication area is stuck with a stuck-state identity other than the last published | `revision` (the canonical branch head), nullable `published`, `outcome` (`failed`, `timed_out`, `not_started`, `succeeded` or `none`), nullable integer `exit_code`, nullable `failure` | As for checkout | The project's subscribed integrator |
+| `instrukt.upkeep.graph_handoff.stalled` | The graph-handoff area is stuck with a stuck-state identity other than the last published | `revision`, `failure` | As for checkout | The project's subscribed integrator |
+| `instrukt.upkeep.reclamation.stalled` | The reclamation area is stuck with a stuck-state identity other than the last published | `owed` (array of objects naming the worktree or branch and the cause) | As for checkout | The project's subscribed integrator |
+| `instrukt.upkeep.proposals.stalled` | The proposals area of a company home is stuck with a stuck-state identity other than the last published | `blocked` (array of objects naming the proposal branch or pull request, the cause — `readiness_unmet`, `opening_refused` or `handoff_failed` — and the redacted finding) | As for checkout | The company home's subscribed integrator |
+| `instrukt.upkeep.review_readiness.stalled` | The review-readiness area is stuck and was not last published stuck | `finding` | As for checkout | The project's subscribed integrator |
+| `instrukt.upkeep.<area>.recovered` | An area last published `stalled` is observed not stuck | — | Type, subject and the occurrence identity of the `stalled` fact it ends | The project's subscribed integrator |
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
+
 
 ### Event-platform facts emitted
 
@@ -1740,6 +1883,24 @@ so repeated polls for the same held release emit once while a newer breaking
 release supersedes an undelivered older hold on the same installation subject.
 It activates the local standing `installation-inspector` procedure where
 published and `events` is enabled; the event authorizes nothing by itself.
+
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+The installation upkeep families of Maintenance attention,
+`instrukt.upkeep.backup.*` and `instrukt.upkeep.self_update.*`, are platform
+lifecycle families declaring `stalled` and `recovered`, both
+`delivery_kind: state`, version `1`, origin `none`, subject
+`install:<computer>/instrukt` (`ReferenceKind::Install`) and local publication
+scope, so they match platform-home subscriptions on the emitting computer
+only. Their occurrence identities derive as the project families' do. A
+`stalled` fact carries `stuck_state` and, for backup, `standing` (`failed`,
+`stale` or `bookkeeping_unreadable`), boolean `stale`, nullable `last_success`
+and nullable redacted `failure`; for self-update, `stage` (`poll`, `install`,
+`converge` or `assessment`), `active_release`, nullable `target_release` and
+redacted `failure`. A `recovered` fact carries the `stuck_state` it ends. They
+activate the local standing `installation-inspector` where published; operator
+notification of the same conditions stays as
+`project/instrukt/spec/feature/runner/anomaly-notification` states.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
 
 ### Domain events consumed
 
@@ -1773,6 +1934,13 @@ related references.
 matching platform-home standing procedures on this computer alone) and names
 the held release (`release:InstruktAI/instrukt/<held_tag>`) as a related
 reference.
+
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+The project `instrukt.upkeep.*` families concern the project's upkeep in that
+area, `project:<slug>`, in the project's origin; the installation families
+concern this computer's installation, `install:<computer>/instrukt`, with
+`origin: none`. Both are local to the emitting computer.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
 
 ## Use cases
 
@@ -1874,6 +2042,18 @@ Fleet attention adds these crossings
 | runner → work | Customer / Supplier | The fleet-attention contract, called inside work's transaction for each change it makes on this computer to a todo's status, hold or attempts, with that change's facts |
 | work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an episode |
 | workflow → runner | Customer / Supplier | Whether a claimed todo waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
+
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+Maintenance attention adds these crossings
+(`project/instrukt/spec/feature/runner/maintenance-attention`):
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| publication → runner | Customer / Supplier | A project's published commit, read from publication state beside its checkout path |
+| repository → runner | Customer / Supplier | Each hook's last run in a repository — the outcome of the sync it started and of its graph handoff — through the hook-status query behind `instrukt hooks status` |
+| work → runner | Customer / Supplier | Through its GitHub boundary, the proposal pull-request lookup and opening answer that GitHub cannot be asked apart from a refusal, as the proposal credential's readiness does |
+| runner → workflow | Published language | The project `instrukt.upkeep.*` families wake the project's integrator, a company home's included; they authorize nothing by themselves |
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
 
 The evaluation report across computers adds these crossings
 (`project/instrukt/spec/feature/work/eval-report`):

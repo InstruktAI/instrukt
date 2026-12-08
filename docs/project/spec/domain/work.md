@@ -205,6 +205,14 @@ repositories).
   from automatic review's, verified by requesting exactly its permissions
   (`project/instrukt/spec/feature/work/github-apps`, Company repositories).
 
+<!-- planned:route-automation-anomalies-to-standing-owners -->
+- **Answers:** the head lookup and the opening each answer their result, that
+  GitHub cannot be asked — the outside gate judged the call temporarily
+  unavailable, or held it inside a wait — or GitHub's refusal with its
+  redacted finding, so a temporary unavailability is never reported as a
+  refusal.
+<!-- /planned:route-automation-anomalies-to-standing-owners -->
+
 When to open one, under which role's identity, and whether a closed pull
 request rules a head out, are the runner's decisions.
 
