@@ -504,7 +504,7 @@ fn wake_approval_wait_orchestrator(
         env.project,
         todo,
         &AcceptedDispatch {
-            role: bind_role,
+            role: bind_role.clone(),
             key: started.key,
             binding,
             occurrence: None,
@@ -518,6 +518,15 @@ fn wake_approval_wait_orchestrator(
         );
         return None;
     }
+    crate::interfaces::record_session_attribution(
+        env.cx.invocation.attribution(),
+        env.cx.home,
+        started.session.clone(),
+        bind_role,
+        started.selection.as_ref(),
+        crate::interfaces::AttributionScope::Project(env.project.slug.clone()),
+        env.cx.now,
+    );
     record_mention_execution(env, todo, &started.session);
     Some(started.session)
 }

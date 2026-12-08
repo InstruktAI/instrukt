@@ -371,7 +371,11 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
     .unwrap();
     let published = |env: &TestEnv| {
         let home = env.instrukt_home();
-        (files(&home.join("docs")), files(&home.join("state")))
+        let state: std::collections::BTreeMap<_, _> = files(&home.join("state"))
+            .into_iter()
+            .filter(|(path, _)| !common::is_activity_store_path(&home, path))
+            .collect();
+        (files(&home.join("docs")), state)
     };
     let before = published(&env);
 

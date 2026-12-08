@@ -31,7 +31,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | runtime | Vendor-neutral runtime adapter boundary, universal live spine, structured turn correlation, progressive optional capabilities, runtime declarations, and concrete runtime adapters (starting with T3) | `project/instrukt/spec/domain/runtime` |
 | workspace | Living-workspace envelopes, scoped discovery and recoverable lifecycle | `project/instrukt/spec/domain/workspace` |
 | blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
-| work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
+| work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps; evaluation evidence in the activity store, its lenses and report | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
 | runner | Runtime dispatch, standing agents (including checkout-free platform execution), event sources, scheduled ticks, agents' MCP access, per-computer searchable history, encrypted home backup with guarded restore, and channel-gated self-update with breaking-release hold | `project/instrukt/spec/domain/runner` |
 | company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, and knowledge proposals | `project/instrukt/spec/domain/company` |
@@ -59,9 +59,14 @@ context or switchable module: whenever `runner.runtime` is configured on a
 computer, event transport and standing procedure activation run automatically
 independently of `modules.todos` and todo autostart. A flavor declares its
 switchable module requirements through `requires`. Eval has no module or
-switch: stamps carry model, version and eval fingerprint; reporting uses
-`instrukt eval report` and the flavor's report procedure. There is reportable
-work only where work passes through the record.
+switch: stamps carry model, version and eval fingerprint, and work's
+evaluation evidence is kept on every home whatever `modules.todos` —
+governed actions by every invocation, session attribution and runtime-activity
+capture wherever the runner runs with a selected runtime, capture only where
+that runtime offers behavioral activity. `instrukt eval query`, `instrukt eval
+report` and the flavor's report procedure read it. Delivery outcomes exist
+only where work passes through the record; behavior measures exist wherever
+agents act.
 
 A report covering other computers reaches them through the runner's fleet query
 over the cluster connection each computer already has, whether or not history
@@ -84,11 +89,13 @@ durable evidence of each retention deletion. Their composition is
 `project/instrukt/design/architecture/overview`; each participant's decisions
 remain in its domain spec under `sdlc/policy/domain-ownership`.
 
-The independent behavioral extractor supplies completion through the
-runner-declared pre-deletion query. This is an explicit extension seam, not
-an activity-store read by runner, a new bounded context or a reverse crate
-dependency. Its collector and evaluation consumers are outside the retention
-implementation.
+Work's runtime activity is the behavioral extractor. Through the
+runner-declared behavioral-extraction interface, which work implements and
+the CLI wires, the runner's maintenance asks work to capture and retention
+reads work's completion answer. The runner reads no activity store, gains no
+bounded context and takes no crate dependency on work; capture and evaluation
+stay outside the retention implementation
+(`project/instrukt/design/architecture/evaluation-evidence`).
 
 Customer / Supplier rows name the supplier first and the customer second.
 The labels follow `sdlc/spec/domain-spec`; direction describes contract use,
@@ -206,6 +213,14 @@ their answers pool.
 | runner → work | Customer / Supplier | The fleet query, carrying the evaluation report's request to the computers it covers and returning each answer or why there is none, and the fleet membership record, read by the report on the asking computer |
 | work → runner | Customer / Supplier | This computer's answer to an evaluation request, through the evaluation-answer interface the runner declares, work implements and the CLI wires; the runner's responder returns it unread |
 | publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
+| runner → work | Customer / Supplier | Session attribution at the runner's start or wake of a session for a role, and the maintenance pass asking work to capture runtime activity, through interfaces the runner declares, work implements and the CLI wires |
+| work → runner | Customer / Supplier | The behavioral-extraction completion answer thread retention reads for the exact execution revisions of a loss set |
+| runtime → work | Customer / Supplier | Optional non-live behavioral activity: compact acts per session with the checkout it belongs to and the execution revision examined (`project/instrukt/spec/feature/runtime/adapter`) |
+| workspace → work | Customer / Supplier | Each living workspace's recorded extractions and storage location through workspace's typed listing, read by the `workspaces` lens |
+| publication → work | Customer / Supplier | The snippets currently published, read by the `docs` lens |
+| configuration → work | Customer / Supplier | Admission of `eval query` and `eval report`, keeping a company-assigned caller to its own company's evidence |
+| company → runner | Customer / Supplier | The home's scope, operator or a company's, through the interface history's fleet search already reads; in a company environment the runner neither answers evaluation requests nor keeps the computer on the fleet membership record |
+| company → work | Customer / Supplier | The same home scope, supplied by the CLI to the evaluation report and lenses; in a company environment they ask no other computer |
 
 Automatic review publication and held-candidate author asks
 (`project/instrukt/spec/feature/runner/pull-request-review`) add these
@@ -429,6 +444,9 @@ or event.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, keyed conversation consumer, background pollers) share cooldowns, wait, and report outages once per episode.
 - `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
+
+- `project/instrukt/design/architecture/evaluation-evidence` — where evaluation evidence enters work's activity store and who reads it, across the CLI, runner, runtime, workspace, publication and configuration.
+- `project/instrukt/adr/0007-separate-activity-store-for-evaluation-evidence` — evaluation evidence in `state/activity.db`, beside `state/instrukt.db` and optional `state/history.db`.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
   documentation, release-source and output-consumer composition.
