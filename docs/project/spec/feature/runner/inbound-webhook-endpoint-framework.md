@@ -37,6 +37,7 @@ the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webh
 | A company home's declared domain | `/hooks/inbound/company/<name>/<domain>` | Company origin; `inbound_source:<domain>:company:<name>` subject |
 | GitHub example | `/hooks/inbound/project/<slug>/github` | Project origin; `inbound_source:github:project:<slug>` subject |
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
 identify the origin home; domain selects its declared source and event domain.
 Projects and company homes have endpoints. A person home is vocabulary only and
@@ -49,6 +50,19 @@ state in its query that the receiver never logs). An undeclared
 domain, an unregistered project or
 a company without a home has no endpoint, even with valid signing material. An
 empty map creates none.
+<!-- change:verified-mcp-issuer-profiles -->
+The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
+identify the origin home; domain selects its declared source and event domain.
+Projects and company homes have endpoints. A person home is vocabulary only and
+has no endpoint. No other path segment or query parameter is accepted;
+secrets never occur in URLs. The other non-source path under the prefix belongs to MCP access
+(`project/instrukt/spec/feature/runner/mcp-access`, The return): the MCP
+sign-in return (`/hooks/inbound/sign-in/<return id>`), which takes a `GET` or a
+same-origin form `POST` from the return page, verifies no webhook signature,
+publishes no event, and never logs its query, form, code, state, or ID token.
+An undeclared domain, an unregistered project or a company without a home has
+no endpoint, even with valid signing material. An empty map creates none.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 Declared sources are served only on the designated ingress computer when
 `runner.runtime` is configured or the computer acts as a receive-only ingress;
 on plain non-runner CLI machines without `runner.runtime` or ingress placement,
