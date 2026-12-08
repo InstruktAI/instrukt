@@ -4110,7 +4110,8 @@ fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sour
 struct TranscriptionStandIn {
     server: std::sync::Arc<tiny_http::Server>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    corrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 0 = valid pinned bytes, 1 = corrupt checksum, 2 = oversize stream.
+    mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
     thread: Option<std::thread::JoinHandle<()>>,
     runtime_bin: std::path::PathBuf,
     staged_dir: std::path::PathBuf,
@@ -4132,7 +4133,7 @@ impl TranscriptionStandIn {
     fn start(env: &mut TestEnv, place_programs: bool, place_brew: bool) -> Self {
         use sha2::{Digest as _, Sha256};
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
         let python = env
             .command(std::path::Path::new("/usr/bin/which"), env.home())
@@ -4263,19 +4264,24 @@ ReusableServer((host, port), Handler).serve_forever()
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let addr = server.server_addr().to_ip().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let corrupt = Arc::new(AtomicBool::new(false));
+        let mode = Arc::new(AtomicU8::new(0));
 
         let srv = Arc::clone(&server);
         let stop_flag = Arc::clone(&stop);
-        let corrupt_flag = Arc::clone(&corrupt);
+        let mode_flag = Arc::clone(&mode);
         let thread = std::thread::spawn(move || {
             while !stop_flag.load(Ordering::Relaxed) {
                 match srv.recv() {
                     Ok(request) => {
-                        let mut data = Self::MODEL_BYTES.to_vec();
-                        if corrupt_flag.load(Ordering::Relaxed) {
-                            data[0] ^= 0xff;
-                        }
+                        let data = match mode_flag.load(Ordering::Relaxed) {
+                            1 => {
+                                let mut bad = Self::MODEL_BYTES.to_vec();
+                                bad[0] ^= 0xff;
+                                bad
+                            }
+                            2 => vec![b'x'; Self::MODEL_BYTES.len() + 8],
+                            _ => Self::MODEL_BYTES.to_vec(),
+                        };
                         let _ = request.respond(tiny_http::Response::from_data(data));
                     }
                     Err(_) => break,
@@ -4297,7 +4303,7 @@ ReusableServer((host, port), Handler).serve_forever()
         let stand_in = Self {
             server,
             stop,
-            corrupt,
+            mode,
             thread: Some(thread),
             runtime_bin,
             staged_dir,
@@ -4324,8 +4330,12 @@ ReusableServer((host, port), Handler).serve_forever()
     }
 
     fn set_corrupt_model(&self, corrupt: bool) {
-        self.corrupt
-            .store(corrupt, std::sync::atomic::Ordering::Relaxed);
+        self.mode
+            .store(u8::from(corrupt), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn set_oversize_model(&self) {
+        self.mode.store(2, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn unit_name(env: &TestEnv) -> String {
@@ -4688,6 +4698,60 @@ fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
         "macos-local-speech-to-text-company-voice-messages",
         format!("{en_input}\n---\n{pt_input}")
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_refuses_oversize_model_foreign_or_symlink_plist_and_cleans_stale_models()
+ {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let work_dir = TranscriptionStandIn::work_dir(&c.env);
+    let plist_path = TranscriptionStandIn::plist_path(&c.env);
+    let home = c.env.home().to_path_buf();
+
+    // 1. Oversize model stream is refused and leaves the destination absent.
+    stt.set_oversize_model();
+    c.env.run(&home, ["install"]).failure();
+    assert!(!model_path.exists());
+
+    // 2. Valid download places the pinned model, removes stale model copies, and preserves work/.
+    let stale = model_path.parent().unwrap().join("ggml-old-model.bin");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(&stale, b"stale-model").unwrap();
+    stt.set_corrupt_model(false);
+    c.env.run(&home, ["install"]).success();
+    assert!(model_path.is_file());
+    assert!(!stale.exists());
+    assert!(work_dir.is_dir());
+
+    // 3. A plist owned by another home is refused without modifying it.
+    let owned_plist = std::fs::read_to_string(&plist_path).unwrap();
+    let foreign_plist = owned_plist.replace(
+        &c.env.instrukt_home().display().to_string(),
+        "/tmp/foreign-instrukt-home",
+    );
+    std::fs::write(&plist_path, &foreign_plist).unwrap();
+    c.env.run(&home, ["install"]).failure();
+    assert_eq!(std::fs::read_to_string(&plist_path).unwrap(), foreign_plist);
+
+    // 4. A symlink at the plist path is refused without touching the link or its target.
+    std::fs::remove_file(&plist_path).unwrap();
+    let target = c.env.path("outside-target.plist");
+    std::fs::write(&target, b"target-plist").unwrap();
+    std::os::unix::fs::symlink(&target, &plist_path).unwrap();
+    c.env.run(&home, ["install"]).failure();
+    assert!(
+        std::fs::symlink_metadata(&plist_path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"target-plist");
 }
 
 #[cfg(not(target_os = "macos"))]

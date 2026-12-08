@@ -1808,26 +1808,26 @@ mod tests {
     #[test]
     fn native_launchd_emits_working_directory_only_when_requested_and_maps_transcription_kind() {
         use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
+        let root = Path::new("/tmp/instrukt-unit-fixture");
+        let home = Home::at_user_home(root.to_path_buf());
         let env = instrukt_core::config::Env::from_pairs::<[(&str, &str); 0], _, _>([]);
         let runtimes = crate::runtime::RuntimeRegistry::new();
         let github = NoGitHub;
-        let exe = dir.path().join("instrukt");
+        let exe = root.join("instrukt");
         let wake = crate::install::WakeUp {
             home: &home,
             executable: &exe,
             path_env: "/usr/bin:/bin",
             locations: crate::install::SchedulerLocations {
-                launch_agents: dir.path().join("LaunchAgents"),
-                systemd: dir.path().join("systemd"),
+                launch_agents: root.join("LaunchAgents"),
+                systemd: root.join("systemd"),
                 crontab_file: None,
                 environment: BTreeMap::new(),
             },
         };
         let request = Request {
             home: &home,
-            cwd: dir.path(),
+            cwd: root,
             env: &env,
             runtimes: &runtimes,
             scheduler: Scheduler::Launchd,
@@ -1841,7 +1841,7 @@ mod tests {
             migrated: false,
             defer_runner_restart: false,
         };
-        let work_dir = dir.path().join("work&dir");
+        let work_dir = root.join("work&dir");
         let stt = transcription(
             &request,
             Path::new("/opt/homebrew/bin/whisper-server"),
@@ -1850,7 +1850,7 @@ mod tests {
             &work_dir,
         );
         assert_eq!(stt.name, ResourceKind::Transcription);
-        let (stt_path, stt_plist) = stt.files.iter().next().unwrap();
+        let stt_plist = stt.files.values().next().unwrap();
         assert!(stt_plist.contains(&format!(
             "<key>WorkingDirectory</key><string>{}</string>",
             xml(&work_dir.display().to_string())
@@ -1863,36 +1863,6 @@ mod tests {
         ));
         assert!(!stt_plist.contains("StandardOutPath"));
         assert!(!stt_plist.contains("StandardErrorPath"));
-
-        // transcription_port extracts the port from this home's owned plist.
-        assert_eq!(transcription_port(&request).unwrap(), None);
-        std::fs::create_dir_all(stt_path.parent().unwrap()).unwrap();
-        std::fs::write(stt_path, stt_plist).unwrap();
-        assert_eq!(transcription_port(&request).unwrap(), Some(8178));
-
-        // Missing, non-numeric, or zero port returns None.
-        assert_eq!(program_args_port(&["--host".into()]), None);
-        assert_eq!(program_args_port(&["--port".into(), "abc".into()]), None);
-        assert_eq!(program_args_port(&["--port".into(), "0".into()]), None);
-        assert_eq!(
-            program_args_port(&["--port".into(), "8178".into()]),
-            Some(8178)
-        );
-
-        // A plist naming another home is refused.
-        let foreign = stt_plist.replace(
-            &xml(&home.root().display().to_string()),
-            "/tmp/foreign-instrukt-home",
-        );
-        std::fs::write(stt_path, foreign).unwrap();
-        assert!(transcription_port(&request).is_err());
-
-        // A symlink at the plist location is refused.
-        std::fs::remove_file(stt_path).unwrap();
-        let target = dir.path().join("target.plist");
-        std::fs::write(&target, stt_plist).unwrap();
-        std::os::unix::fs::symlink(&target, stt_path).unwrap();
-        assert!(transcription_port(&request).is_err());
 
         let nats_def = nats(
             &request,
@@ -1919,5 +1889,17 @@ mod tests {
                 .unwrap()
                 .contains("<key>WorkingDirectory</key>")
         );
+    }
+
+    #[test]
+    fn program_args_port_extracts_nonzero_port_and_refuses_missing_or_invalid() {
+        use super::program_args_port;
+        assert_eq!(
+            program_args_port(&["--port".into(), "8178".into()]),
+            Some(8178)
+        );
+        assert_eq!(program_args_port(&["--host".into()]), None);
+        assert_eq!(program_args_port(&["--port".into(), "abc".into()]), None);
+        assert_eq!(program_args_port(&["--port".into(), "0".into()]), None);
     }
 }
