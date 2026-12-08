@@ -50,6 +50,7 @@ broken:
 
 2. **Pick a kebab-case title.** Short, action-oriented, describes the decision. Examples: `memory-uses-triples`, `event-store-semantics`, `provenance-via-mirror-id`.
 
+<!-- planned-change:restore-snippet-visibility-gating -->
 3. **Create the file** at `docs/project/adr/NNNN-kebab-case-title.md` with the frontmatter shape:
 
    ```yaml
@@ -60,6 +61,18 @@ broken:
    description: <one-line summary of the decision>
    ---
    ```
+<!-- change:restore-snippet-visibility-gating -->
+3. **Create the file** at `docs/project/adr/NNNN-kebab-case-title.md` with the frontmatter shape:
+
+   ```yaml
+   ---
+   visibility: internal
+   number: NNNN
+   date: YYYY-MM-DD
+   description: <one-line summary of the decision>
+   ---
+   ```
+<!-- /planned-change:restore-snippet-visibility-gating -->
 
    Author only the fields above. `id`, `type`, `domain`, and `scope` are
    path-derived by the index — do not author them in the source frontmatter.

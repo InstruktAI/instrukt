@@ -255,6 +255,31 @@ When the caller stands in a project whose canonical main is ahead of the
 commit publication last published for it, `index` and `get` print a warning
 naming both commits alongside their normal output. They publish nothing.
 
+<!-- planned:restore-snippet-visibility-gating -->
+### Visibility gating
+
+Retrieval enforces each snippet's `visibility` (`local` < `internal` < `public`)
+by construction from the caller's recorded session assignment
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`), never
+from a caller-supplied CLI flag:
+
+| Caller relationship (`ReadAccess`) | Own company project (`company-<key>`) | Global / domain positions | Other projects / companies |
+| --- | --- | --- | --- |
+| `Full` (no company-scoped assignment) | `local`, `internal`, `public` | `local`, `internal`, `public` | `local`, `internal`, `public` |
+| `Company(key)` (assignment names `company: key`) | `local`, `internal`, `public` | `internal`, `public` | `public` only |
+| `PublicOnly` (outsider-facing session) | `public` only | `public` only | `public` only |
+
+- **`docs index`:** omits non-admitted snippets from listings and suppresses
+  `# Source of project <slug>:` checkout paths for projects outside the
+  caller's internal relationship.
+- **`docs get` (plain and `--closure`):** treats any non-admitted requested id
+  identically to an unknown id (preventing existence disclosure) and omits
+  non-admitted targets from transitive required reads.
+- **`docs get --domain <x>`:** omits non-admitted `expanded`, `listed`,
+  triggered, and subscribed entries silently without naming hidden ids in
+  `# Required reads left out:`.
+<!-- /planned:restore-snippet-visibility-gating -->
+
 ## Use cases
 
 ### UC-DR1: An agent loads the documentation a task needs
@@ -369,6 +394,21 @@ Then the ambient general baseline snippet is included (held compressed) rather t
 When the agent reads the compressed domain baseline snippet directly without `--closure`
 Then it receives the snippet's full authoritative prose with no notation legend
 ```
+
+<!-- planned:restore-snippet-visibility-gating -->
+### UC-DR15: Retrieval gates snippets by visibility and the caller's relationship to each position
+
+```gherkin
+Given a computer publishes a global domain containing `local`, `internal`, and `public` snippets alongside two company repositories (`company-acme` and `company-beta`), each holding `local`, `internal`, and `public` snippets
+When an unrestricted operator or non-company session lists and reads across all positions
+Then it receives `local`, `internal`, and `public` snippets across the domain and both companies
+When a session whose recorded assignment binds it to `company: acme` lists and reads documentation
+Then it receives `local`, `internal`, and `public` snippets from `company-acme`, `internal` and `public` snippets from global domains (with `local` domain snippets silently omitted from `index` and `get --domain`), and `public` snippets only from `company-beta` (with `company-beta`'s checkout path suppressed)
+And requesting a `local` global snippet or a `local` or `internal` snippet of `company-beta` directly fails as an unknown id without disclosing its existence
+When retrieval runs under `PublicOnly` access
+Then only `public` snippets are listed or returned across every position and any `internal` or `local` id fails as an unknown id
+```
+<!-- /planned:restore-snippet-visibility-gating -->
 
 ## Known caveats
 

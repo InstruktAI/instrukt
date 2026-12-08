@@ -135,9 +135,17 @@ Frontmatter (required, authored):
 
 Frontmatter (optional, authored):
 
+<!-- planned-change:restore-snippet-visibility-gating -->
 - `visibility` — metadata with no behavior or classification guidance: `public` or `internal`. Defaults to
   `internal` when omitted. It is recorded in the index and filters nothing:
   every reader reads every snippet in full.
+<!-- change:restore-snippet-visibility-gating -->
+- `visibility` — optional audience gate: `local`, `internal` (default when omitted), or `public`, ordered `local` < `internal` < `public`. Enforced by construction across publication targets and retrieval (`general/policy/artifact-scope`):
+  - `local` — agents running on the computer only; included in the home publication, global agent files, and committed `AGENTS.md`, never published in a standalone skill (`instrukt docs skills`), and never returned to sessions outside the owning computer or company.
+  - `internal` — company members and administrators, both on the computer and in published standalone skills.
+  - `public` — outsiders too (such as help desk visitors); the only level an outsider-facing session reads.
+  - **Visibility closure (mechanical):** a snippet's `## Required reads` may name only snippets (directly or through a bare-domain read's `expanded` closure) at its own visibility level or a more public one (`target.visibility >= source.visibility`). A `public` snippet requires only `public` snippets; an `internal` snippet never requires a `local` snippet. Validation and standalone skill admission reject violations.
+<!-- /planned-change:restore-snippet-visibility-gating -->
 
 - `eval` — optional boolean. `true` marks a snippet as evaluated doctrine.
   The eval fingerprint every stamp carries covers each published snippet
