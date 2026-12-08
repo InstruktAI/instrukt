@@ -59,14 +59,6 @@ every visit with it.
   vocabulary of `project/instrukt/spec/feature/runtime/adapter`; status
   reports that judgment and adds none of its own.
 
-<!-- planned:local-transcription-server -->
-- The `machine` section's findings include the unmet speech-to-text need
-  configuration reports while a company home's declared connector relies on
-  speech-to-text and no choice is recorded
-  (`project/instrukt/spec/feature/configuration/layered-configuration`), read
-  from the company homes on this computer without contacting any service.
-<!-- /planned:local-transcription-server -->
-
 ### Current instruction targets
 
 `runtime.agent_instructions` reuses publication's target resolver. Without a

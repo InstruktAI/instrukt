@@ -311,25 +311,18 @@ guest's own, so a speech-to-text service running on the host box is reachable
 only at an `https` address.
 
 <!-- planned:local-transcription-server -->
-A company home's declared connector relies on speech-to-text, so the global
-layer records which service transcribes for the computer: on macOS either the
-local speech-to-text service installation keeps
-(`project/instrukt/spec/feature/runner/local-speech-to-text`) or an endpoint
-the operator brings, declared as `llm.transcription`; on Linux, company guests
-included, an endpoint the operator brings. With the local choice recorded,
-installation writes the `llm.transcription` entry naming the service it keeps;
-an endpoint the operator brings is kept unchanged. The local choice on a
-computer that is not macOS is a validation finding naming the bring-your-own
-door.
-
-While a declared connector relies on speech-to-text and no choice is recorded,
-`config validate` (global, and for each company relying on it) and the
-`machine` findings of `instrukt status`
-(`project/instrukt/spec/feature/publication/instrukt-status`) report the unmet
-speech-to-text need, naming each company relying on it and the choices this
-computer's platform offers. The finding refuses no write and withholds no
-connector: until the choice is recorded, voice messages reach agents as ones
-that could not be transcribed.
+The global layer records which service transcribes company voice messages for
+the computer: on macOS either the local speech-to-text service installation
+keeps (`project/instrukt/spec/feature/runner/local-speech-to-text`) or an
+endpoint the operator brings, declared as `llm.transcription`; on Linux,
+company guests included, an endpoint the operator brings. With the local choice
+recorded, installation writes the `llm.transcription` entry naming the service
+it keeps; an endpoint the operator brings is kept unchanged. The local choice
+on a computer that is not macOS is a validation finding at `llm` naming the
+bring-your-own door: `config validate --global` reports it and `config patch`
+refuses a write introducing it. Whether a company's connector still needs a
+choice is a prerequisite finding of its company home
+(`project/instrukt/spec/feature/configuration/company-homes`).
 <!-- /planned:local-transcription-server -->
 
 ### Machine release channel configuration
@@ -1012,22 +1005,6 @@ Then configuration accepts the declaration while continuing to accept existing p
 But when a project layer or company home declares messaging settings, or the global cluster endpoint declaration is malformed, carries embedded credentials, or requests an unsupported transport
 Then validation reports the offending setting and configuration writes refuse it
 ```
-
-<!-- planned:local-transcription-server -->
-### UC-CL18: Be asked which speech-to-text service transcribes once a connector relies on it
-
-```gherkin
-Given an operator's computer holds a company home that declares a connector
-And no speech-to-text choice is recorded for the computer
-When the operator validates the configuration or reads instrukt's status
-Then a finding names the unmet speech-to-text need, each company relying on it, and the choices this platform offers: on macOS the local service or an endpoint they bring, on Linux an endpoint they bring
-And the connector stays admitted
-When the operator records a choice the platform offers
-Then the finding is gone
-But when they record the local service on a computer that is not macOS
-Then validation reports it naming the bring-your-own door and configuration writes refuse it
-```
-<!-- /planned:local-transcription-server -->
 
 ## Known caveats
 

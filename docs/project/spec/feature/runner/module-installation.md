@@ -61,8 +61,9 @@ unused; withdrawal waits for a complete demand read.
 On macOS, a company home's declared connector also demands the local
 speech-to-text service once its operator has chosen it; Linux computers place
 none. Until a choice is recorded, installation and `install --check` report the
-unmet speech-to-text need and claim no success
-(`project/instrukt/spec/feature/runner/local-speech-to-text`).
+company's speech-to-text prerequisite finding
+(`project/instrukt/spec/feature/configuration/company-homes`) and claim no
+success (`project/instrukt/spec/feature/runner/local-speech-to-text`).
 <!-- /planned:local-transcription-server -->
 
 A brand-new local database is created on commands that need it under its own

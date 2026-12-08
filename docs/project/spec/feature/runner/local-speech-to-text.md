@@ -13,7 +13,9 @@ home's declared connector relies on that service, so its operator is asked,
 during setup, which service transcribes for the computer, and the answer is
 recorded in configuration
 (`project/instrukt/spec/feature/configuration/layered-configuration`, LLM
-endpoint configuration). On macOS one answer is the local service this spec
+endpoint configuration); until it is, the company's configuration reports a
+speech-to-text prerequisite finding
+(`project/instrukt/spec/feature/configuration/company-homes`). On macOS one answer is the local service this spec
 describes: a free speech-to-text server and its model that `instrukt install`
 provides, keeps running, checks and repairs the way it keeps the local NATS
 server (`project/instrukt/spec/feature/runner/module-installation`), so voice
@@ -37,12 +39,13 @@ checks it.
 ### Unmet speech-to-text need
 
 While a company home's declared connector relies on speech-to-text and no
-choice is recorded, configuration reports the unmet need
-(`project/instrukt/spec/feature/configuration/layered-configuration`).
-Installation and `install --check` report it among the findings that withhold a
-responsibility on this computer, place no speech-to-text service of their own
-accord, and claim no overall success; `install --check` exits nonzero. Nothing
-is placed until the operator has chosen.
+choice is recorded, its company home carries a speech-to-text prerequisite
+finding (`project/instrukt/spec/feature/configuration/company-homes`).
+Installation and `install --check` report that finding with the other
+configuration findings they report, naming the company and the door this
+platform offers, place no speech-to-text service of their own accord, and
+claim no overall success; `install --check` exits nonzero. Nothing is placed
+until the operator has chosen.
 
 ### Ownership
 
@@ -146,7 +149,7 @@ Then installation keeps the local speech-to-text service and the computer's tran
 Given an operator's computer holds a company home that declares a connector
 And no speech-to-text choice is recorded for the computer
 When the operator installs or checks the installation
-Then the report names the unmet speech-to-text need and the companies relying on it, places no speech-to-text service, and claims no success
+Then the report names each company's speech-to-text prerequisite finding with its door, places no speech-to-text service, and claims no success
 ```
 
 ## Known caveats
