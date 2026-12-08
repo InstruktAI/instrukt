@@ -123,6 +123,7 @@ pub(super) const SCHEMA: Schema = Schema {
                  PRIMARY KEY (project, pull_request, scope_key)
              );",
         ),
+        Migration::Step(migrate_v54_mcp_issuer_proof),
     ],
 };
 
@@ -722,4 +723,30 @@ fn migrate_v52_approval_source_action(tx: &rusqlite::Transaction<'_>) -> rusqlit
     tx.execute_batch(
         "ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;",
     )
+}
+
+/// Version 54: add `mcp_registrations.signed_return` (dynamic registration
+/// grant bookkeeping) and the four pinned issuer-proof columns on
+/// `mcp_sign_ins`, closing any pre-migration `open` or `exchanging` sign-in
+/// rows as `expired` because their issuer proof cannot be reconstructed.
+fn migrate_v54_mcp_issuer_proof(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE mcp_registrations ADD COLUMN signed_return INTEGER CHECK (signed_return IN (0, 1));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer_proof TEXT CHECK (issuer_proof IN ('named_return', 'accepted', 'signed_return'));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN key_set TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN id_token_algorithms TEXT;",
+    )?;
+    let now = jiff::Timestamp::now().to_string();
+    tx.execute(
+        "UPDATE mcp_sign_ins
+         SET state = 'expired',
+             closed_at = COALESCE(closed_at, ?1),
+             code_verifier = NULL,
+             nonce = NULL,
+             link = NULL
+         WHERE state IN ('open', 'exchanging')",
+        params![now],
+    )?;
+    Ok(())
 }

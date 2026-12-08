@@ -99,6 +99,18 @@ and stamps; workflow owns authorization and derived workflow state.
 : The login a sign-in yields, kept per company, person and server in the
   state database and renewed by instrukt until it ends.
 
+**Issuer proof**
+: How a sign-in's return must show which authorization server issued its
+  code, decided once when the sign-in starts and never changed by a return:
+  the return names its issuer (RFC 9207 `iss`), the operator accepted a return
+  that names none, or the return is a signed return.
+
+**Signed return**
+: A sign-in's return that carries, in the browser address's fragment, an
+  OpenID Connect ID token the provider signed for that sign-in's nonce, its
+  client and its code; it is verified before the code is exchanged
+  (`project/instrukt/spec/feature/runner/mcp-access`).
+
 
 **Review request**
 : The runner's fact `runner.review_needed`: a commit owed a review on
@@ -2050,6 +2062,11 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 
 - `project/instrukt/design/architecture/overview` — module boundaries
   and the CLI's execution shape.
+
+- `project/instrukt/adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration`
+  — why the MCP sign-in's signed return is verified on `jsonwebtoken` with a
+  runner-owned OpenID Connect claim layer and its dynamic registration is a
+  direct RFC 7591 request, rather than adopting `openidconnect`.
 
 ## Context map position
 

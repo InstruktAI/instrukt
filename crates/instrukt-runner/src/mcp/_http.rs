@@ -143,22 +143,97 @@ pub(crate) async fn read_bounded_body(
         .map_err(|error| error.to_string())
 }
 
-async fn send_bounded_text(
+/// Non-secret failure class for bounded OAuth/OIDC HTTP text fetches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HttpFetchError {
+    Unadmitted,
+    Timeout,
+    Connect,
+    BodyTooLarge,
+    InvalidUtf8,
+    Transport,
+}
+
+impl HttpFetchError {
+    pub(crate) fn class(self) -> &'static str {
+        match self {
+            Self::Unadmitted => "unadmitted_address",
+            Self::Timeout => "timeout",
+            Self::Connect => "connect",
+            Self::BodyTooLarge => "body_limit",
+            Self::InvalidUtf8 => "invalid_utf8",
+            Self::Transport => "transport",
+        }
+    }
+
+    pub(crate) fn detail(self) -> &'static str {
+        match self {
+            Self::Unadmitted => "endpoint address must be https (or loopback http)",
+            Self::Timeout => "timeout",
+            Self::Connect => "connect",
+            Self::BodyTooLarge => "response body too large",
+            Self::InvalidUtf8 => "invalid UTF-8",
+            Self::Transport => "transport",
+        }
+    }
+}
+
+fn classify_reqwest_error(error: &reqwest::Error) -> HttpFetchError {
+    if error.is_timeout() {
+        HttpFetchError::Timeout
+    } else if error.is_connect() {
+        HttpFetchError::Connect
+    } else {
+        HttpFetchError::Transport
+    }
+}
+
+async fn send_bounded_text_classified(
     url: &str,
     build: impl FnOnce() -> reqwest::RequestBuilder,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, String), HttpFetchError> {
     if !instrukt_core::config::mcp_address_admitted(url) {
-        return Err("endpoint address must be https (or loopback http)".into());
+        return Err(HttpFetchError::Unadmitted);
     }
     let response = build()
         .send()
         .await
-        .map_err(|error| format!("HTTP request failed: {}", error.without_url()))?;
+        .map_err(|error| classify_reqwest_error(&error))?;
     let status = response.status().as_u16();
-    let bytes = read_bounded_body(response, MAX_OAUTH_BODY_BYTES).await?;
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("HTTP response is not valid UTF-8: {error}"))?;
+    let bytes = instrukt_outside::http::read_bounded_body(response, MAX_OAUTH_BODY_BYTES)
+        .await
+        .map_err(|error| match error {
+            instrukt_outside::http::BodyReadError::TooLarge { .. } => HttpFetchError::BodyTooLarge,
+            instrukt_outside::http::BodyReadError::Transport(err) => classify_reqwest_error(&err),
+        })?;
+    let text = String::from_utf8(bytes).map_err(|_| HttpFetchError::InvalidUtf8)?;
     Ok((status, text))
+}
+
+async fn send_bounded_text(
+    url: &str,
+    build: impl FnOnce() -> reqwest::RequestBuilder,
+) -> Result<(u16, String), String> {
+    send_bounded_text_classified(url, build)
+        .await
+        .map_err(|err| format!("HTTP request failed ({})", err.detail()))
+}
+
+/// Performs a bounded GET `Accept: application/json` request to an admitted URL,
+/// returning a non-secret typed [`HttpFetchError`] class on failure.
+pub(crate) async fn get_json_text_classified(
+    client: &reqwest::Client,
+    url: &str,
+    bearer_token: Option<&str>,
+) -> Result<(u16, String), HttpFetchError> {
+    send_bounded_text_classified(url, || {
+        let mut request = client.get(url).header(ACCEPT, "application/json");
+        if let Some(token) = bearer_token {
+            request = request.bearer_auth(token);
+        }
+        request
+    })
+    .await
 }
 
 /// Performs a bounded GET `Accept: application/json` request to an admitted URL.
@@ -167,12 +242,23 @@ pub(crate) async fn get_json_text(
     url: &str,
     bearer_token: Option<&str>,
 ) -> Result<(u16, String), String> {
+    get_json_text_classified(client, url, bearer_token)
+        .await
+        .map_err(|err| format!("HTTP request failed ({})", err.detail()))
+}
+
+/// Performs a bounded POST `Content-Type: application/json` / `Accept: application/json`
+/// request to an admitted URL.
+pub(crate) async fn post_json_text(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+) -> Result<(u16, String), String> {
     send_bounded_text(url, || {
-        let mut request = client.get(url).header(ACCEPT, "application/json");
-        if let Some(token) = bearer_token {
-            request = request.bearer_auth(token);
-        }
-        request
+        client
+            .post(url)
+            .header(ACCEPT, "application/json")
+            .json(body)
     })
     .await
 }

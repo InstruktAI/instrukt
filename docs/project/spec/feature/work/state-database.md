@@ -978,6 +978,7 @@ status or recorded cause.
 | `client_id` | The client's identifier, for a declared client as it was declared when the registration was made. |
 | `client_secret`, `secret_digest` | A registered client's secret, `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
 | `return_address` | The return address the client was registered with. |
+| `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
 **`company_issuers`** — dropped by version 46.
@@ -1010,7 +1011,9 @@ the state. At most one row per company, person and server is `open` or
 | `return_id`, `resource`, `scopes` | The registration it uses, and what the link asked for. |
 | `generation` | The generation of that company, person and server when it was made. |
 | `connector`, `conversation`, `message`, `recipient` | The addressed message whose call started it, and the person's identity on that connector, to whom its direct messages go. |
-| `code_verifier`, `nonce` | The PKCE verifier and, for an OpenID Connect sign-in, the nonce; `NULL` once it is closed. |
+| `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
+| `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the space-separated algorithms that metadata listed for ID tokens that qualify under `project/instrukt/spec/feature/runner/mcp-access` (The signed return); `NULL` otherwise. |
+| `code_verifier`, `nonce` | The PKCE verifier and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
 | `link` | The link while the connector has not accepted it; `NULL` afterwards. |
 | `created_at`, `expires_at` | When it was made, and ten minutes after. |
 | `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |

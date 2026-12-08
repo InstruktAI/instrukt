@@ -73,6 +73,7 @@ mcp.<name>.sign_in.accept_return_without_issuer (boolean, optional, default fals
 mcp.<name>.sign_in.client (object, optional) — Company-local pre-registered OAuth client. Mutually exclusive with `client_ref`.
 mcp.<name>.sign_in.client.id (${NAME} secret reference, required) — The identifier of a client registered with the authorization server beforehand; required when `client` is declared; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 mcp.<name>.sign_in.client.secret (${NAME} secret reference, optional) — That client's secret, only for a client that has one; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+mcp.<name>.sign_in.client.signed_return (boolean, optional, default false) — Whether this client's registration at the authorization server permits the signed return (`code id_token`).
 mcp.<name>.sign_in.client_ref (string, optional) — Key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>`. Mutually exclusive with `client`.
 mcp.<name>.sign_in.identity (object, optional) — Identity lookup request for non-OpenID Provider authorization servers.
 mcp.<name>.sign_in.identity.email_field (string, required) — Dot-separated JSON field path to the email address.

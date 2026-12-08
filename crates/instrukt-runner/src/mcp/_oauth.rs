@@ -18,7 +18,6 @@ use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use jiff::Timestamp;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use rmcp::transport::auth::{
     AuthError, CredentialStore, InMemoryCredentialStore, InMemoryStateStore, OAuthClientConfig,
     OAuthTokenResponse, StateStore, StoredAuthorizationState, StoredCredentials,
@@ -28,6 +27,11 @@ use serde_json::{Value, json};
 
 use super::_discover::{self, DiscoveredAuth, discover_auth};
 use super::_http;
+use super::_id_token;
+use super::_issuer_proof::{
+    self, ClaimedReturnAction, IssuerProofKind, IssuerProofPin, NewSignInRow, PendingSignIn,
+    PreRegistrationPlan,
+};
 use super::_obo::SignInMode;
 use super::_registrations::{
     Registration, ensure_company_client_registration, ensure_dynamic_registration,
@@ -397,6 +401,7 @@ fn start_oauth_authorization(
     client_secret: Option<&str>,
     scopes: &[String],
     nonce: Option<&str>,
+    signed_return: bool,
 ) -> Result<(String, String, String), McpError> {
     let state_store = InMemoryStateStore::new();
     let mut manager = _discover::auth_manager(server_url, auth)?;
@@ -444,6 +449,14 @@ fn start_oauth_authorization(
     if let Some(nonce) = nonce {
         auth_url.query_pairs_mut().append_pair("nonce", nonce);
     }
+    if signed_return {
+        _issuer_proof::rewrite_response_type_for_signed_return(&mut auth_url).map_err(|cause| {
+            McpError::Server {
+                server: server_url.to_owned(),
+                cause,
+            }
+        })?;
+    }
     Ok((auth_url.into(), state, pkce_verifier))
 }
 
@@ -480,37 +493,43 @@ pub(crate) fn resolve_sign_in_login(
 
     // 1. Pre-check declared client registration (no network call) so rotated/switched
     //    credentials retire old logins before any cached token is honored.
-    let prechecked_reg: Option<Registration> = if let Some(ref client_ref) = sign_in_cfg.client_ref
-    {
-        let slug = ProjectSlug::parse(client_ref).map_err(|e| McpError::Server {
-            server: server.name.to_string(),
-            cause: e.to_string(),
-        })?;
-        let clients = global.mcp_clients()?;
-        let host_client = clients.get(&slug).ok_or_else(|| McpError::Server {
-            server: server.name.to_string(),
-            cause: format!("global `mcp_clients.{client_ref}` is not declared"),
-        })?;
-        Some(ensure_host_client_registration(
-            home,
-            &slug,
-            host_client,
-            ingress_url_opt.as_deref(),
-            now,
-        )?)
-    } else if let Some(ref local_client) = sign_in_cfg.client {
-        Some(ensure_company_client_registration(
-            home,
-            company,
-            &server.name,
-            local_client,
-            "",
-            ingress_url_opt.as_deref(),
-            now,
-        )?)
-    } else {
-        None
-    };
+    let (prechecked_reg, declared_client_signed_return): (Option<Registration>, Option<bool>) =
+        if let Some(ref client_ref) = sign_in_cfg.client_ref {
+            let slug = ProjectSlug::parse(client_ref).map_err(|e| McpError::Server {
+                server: server.name.to_string(),
+                cause: e.to_string(),
+            })?;
+            let clients = global.mcp_clients()?;
+            let host_client = clients.get(&slug).ok_or_else(|| McpError::Server {
+                server: server.name.to_string(),
+                cause: format!("global `mcp_clients.{client_ref}` is not declared"),
+            })?;
+            (
+                Some(ensure_host_client_registration(
+                    home,
+                    &slug,
+                    host_client,
+                    ingress_url_opt.as_deref(),
+                    now,
+                )?),
+                Some(host_client.signed_return),
+            )
+        } else if let Some(ref local_client) = sign_in_cfg.client {
+            (
+                Some(ensure_company_client_registration(
+                    home,
+                    company,
+                    &server.name,
+                    local_client,
+                    "",
+                    ingress_url_opt.as_deref(),
+                    now,
+                )?),
+                Some(local_client.signed_return),
+            )
+        } else {
+            (None, None)
+        };
 
     // 2. Check cached login in mcp_logins.
     let cached = if let Some(db) = StateRead::open(&inspection)? {
@@ -569,12 +588,19 @@ pub(crate) fn resolve_sign_in_login(
             cause: "authorization server does not advertise PKCE `S256`".into(),
         });
     }
-    if !auth.report.iss_parameter_supported && !sign_in_cfg.accept_return_without_issuer {
-        return Err(McpError::Server {
-            server: server.name.to_string(),
-            cause: "authorization server does not advertise RFC 9207 `iss` on returns; accept explicitly with `sign_in.accept_return_without_issuer: true`".into(),
-        });
-    }
+    let offer = _discover::signed_return_offer(&auth.metadata);
+    let pre_plan = _issuer_proof::pre_registration_decision(
+        server.name.as_str(),
+        &auth.issuer,
+        auth.report.iss_parameter_supported,
+        sign_in_cfg.accept_return_without_issuer,
+        offer.as_ref(),
+        declared_client_signed_return,
+    )
+    .map_err(|cause| McpError::Server {
+        server: server.name.to_string(),
+        cause,
+    })?;
     if sign_in_cfg.identity.is_none() && !auth.report.openid_provider {
         return Err(McpError::Server {
             server: server.name.to_string(),
@@ -695,8 +721,16 @@ pub(crate) fn resolve_sign_in_login(
                 server: server.name.to_string(),
                 cause: "global `ingress.url` must be configured for MCP sign-in".into(),
             })?;
-        let reg =
-            ensure_dynamic_registration(home, company, &server.name, &auth, ingress_url, now)?;
+        let ask_signed_return = matches!(pre_plan, PreRegistrationPlan::AskDynamicSignedReturn(_));
+        let reg = ensure_dynamic_registration(
+            home,
+            company,
+            &server.name,
+            &auth,
+            ingress_url,
+            ask_signed_return,
+            now,
+        )?;
         let secret = reg.client_secret.clone();
         (reg, secret)
     };
@@ -747,8 +781,19 @@ pub(crate) fn resolve_sign_in_login(
             company: company.to_string(),
         });
     };
+    let pin = _issuer_proof::finalize_pin(
+        server.name.as_str(),
+        &auth.issuer,
+        pre_plan,
+        registration.signed_return,
+    )
+    .map_err(|cause| McpError::Server {
+        server: server.name.to_string(),
+        cause,
+    })?;
 
     // 7. Build PKCE S256 authorization URL via `rmcp` and persist pending sign-in + waiter.
+    let is_signed_return = pin.kind() == IssuerProofKind::SignedReturn;
     let mut scopes = if !sign_in_cfg.scopes.is_empty() {
         sign_in_cfg.scopes.clone()
     } else {
@@ -760,11 +805,11 @@ pub(crate) fn resolve_sign_in_login(
                 scopes.push(req.to_owned());
             }
         }
+    } else if is_signed_return && !scopes.iter().any(|s| s == "openid") {
+        scopes.push("openid".to_owned());
     }
     let scope_param = scopes.join(" ");
-    let nonce = sign_in_cfg
-        .identity
-        .is_none()
+    let nonce = (sign_in_cfg.identity.is_none() || is_signed_return)
         .then(random_base64url_256)
         .transpose()?;
     let (auth_link, state, code_verifier) = start_oauth_authorization(
@@ -774,6 +819,7 @@ pub(crate) fn resolve_sign_in_login(
         client_secret.as_deref(),
         &scopes,
         nonce.as_deref(),
+        is_signed_return,
     )?;
     let state_digest = sha256_hex(state.as_bytes());
     let waiter_id = random_hex_128()?;
@@ -784,10 +830,10 @@ pub(crate) fn resolve_sign_in_login(
         .checked_add(jiff::SignedDuration::from_secs(SIGN_IN_WAIT_SECS as i64))
         .unwrap_or(now);
 
-    let (active_digest, active_generation, active_verifier, active_nonce) = {
+    let pending = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
-        db.write::<_, StateDbError>(|tx| {
+        let outcome: Result<PendingSignIn, String> = db.write::<_, StateDbError>(|tx| {
             let current_gen =
                 current_generation(tx, &path, company.as_str(), &person, server.name.as_str())?;
             tx.execute(
@@ -798,64 +844,53 @@ pub(crate) fn resolve_sign_in_login(
             )
             .map_err(StateDbError::sqlite(&path))?;
 
-            let existing: Option<(String, i64, Option<String>, Option<String>)> = tx
-                .query_row(
-                    "SELECT state_digest, generation, code_verifier, nonce FROM mcp_sign_ins
-                     WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')
-                     LIMIT 1",
-                    params![company.as_str(), person, server.name.as_str()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .optional()
-                .map_err(StateDbError::sqlite(&path))?;
-
-            let (digest, generation, verifier, existing_nonce) = match existing {
-                Some(row) => row,
-                None => {
-                    tx.execute(
-                        "INSERT INTO mcp_sign_ins
-                         (state_digest, company, person, server, return_id, resource, scopes, generation,
-                          connector, conversation, message, recipient, code_verifier, nonce, link,
-                          created_at, expires_at, state)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 'open')",
-                        params![
-                            state_digest,
-                            company.as_str(),
-                            person,
-                            server.name.as_str(),
-                            registration.return_id,
-                            server.url,
-                            scope_param,
-                            current_gen,
-                            speaker.connector.as_deref().unwrap_or_default(),
-                            speaker.conversation.as_deref().unwrap_or_default(),
-                            speaker.message.as_deref().unwrap_or_default(),
-                            speaker.identity.as_deref().unwrap_or(&person),
-                            code_verifier,
-                            nonce,
-                            auth_link,
-                            now.to_string(),
-                            expires_at.to_string(),
-                        ],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
-                    (
-                        state_digest.clone(),
-                        current_gen,
-                        Some(code_verifier.clone()),
-                        nonce.clone(),
-                    )
-                }
+            let pending = match PendingSignIn::load_existing(
+                tx,
+                &path,
+                company.as_str(),
+                &person,
+                server.name.as_str(),
+            )? {
+                Some(Ok(existing)) => existing,
+                Some(Err(cause)) => return Ok(Err(cause)),
+                None => PendingSignIn::insert_new(
+                    tx,
+                    &path,
+                    NewSignInRow {
+                        state_digest: &state_digest,
+                        company: company.as_str(),
+                        person: &person,
+                        server: server.name.as_str(),
+                        return_id: &registration.return_id,
+                        resource: &server.url,
+                        scopes: &scope_param,
+                        generation: current_gen,
+                        connector: speaker.connector.as_deref().unwrap_or_default(),
+                        conversation: speaker.conversation.as_deref().unwrap_or_default(),
+                        message: speaker.message.as_deref().unwrap_or_default(),
+                        recipient: speaker.identity.as_deref().unwrap_or(&person),
+                        code_verifier: &code_verifier,
+                        nonce: nonce.as_deref(),
+                        link: &auth_link,
+                        created_at: now,
+                        expires_at,
+                        pin,
+                    },
+                )?,
             };
 
             tx.execute(
                 "INSERT INTO mcp_sign_in_waiters (state_digest, waiter, waiting_until)
                  VALUES (?1, ?2, ?3)",
-                params![digest, waiter_id, waiting_until.to_string()],
+                params![pending.state_digest, waiter_id, waiting_until.to_string()],
             )
             .map_err(StateDbError::sqlite(&path))?;
 
-            Ok((digest, generation, verifier, existing_nonce))
+            Ok(Ok(pending))
+        })?;
+        outcome.map_err(|cause| McpError::Server {
+            server: server.name.to_string(),
+            cause,
         })?
     };
 
@@ -871,10 +906,7 @@ pub(crate) fn resolve_sign_in_login(
         &registration,
         client_secret.as_deref(),
         sign_in_cfg.identity.as_ref(),
-        &active_digest,
-        active_generation,
-        active_verifier.as_deref(),
-        active_nonce.as_deref(),
+        &pending,
         deadline,
     );
 
@@ -883,7 +915,7 @@ pub(crate) fn resolve_sign_in_login(
         let _ = db.write::<_, StateDbError>(|tx| {
             tx.execute(
                 "DELETE FROM mcp_sign_in_waiters WHERE state_digest = ?1 AND waiter = ?2",
-                params![active_digest, waiter_id],
+                params![pending.state_digest, waiter_id],
             )
             .map_err(StateDbError::sqlite(&path))?;
             Ok(())
@@ -903,14 +935,11 @@ fn wait_and_complete(
     registration: &Registration,
     client_secret: Option<&str>,
     identity_cfg: Option<&SignInIdentity>,
-    state_digest: &str,
-    generation: i64,
-    code_verifier: Option<&str>,
-    nonce: Option<&str>,
+    pending: &PendingSignIn,
     deadline: Instant,
 ) -> Result<(Login, Vec<Login>), McpError> {
     loop {
-        if let Ok(Some(entry)) = store.claim(state_digest) {
+        if let Ok(Some(entry)) = store.claim(&pending.state_digest) {
             return complete_claimed_return(
                 home,
                 company,
@@ -920,10 +949,7 @@ fn wait_and_complete(
                 registration,
                 client_secret,
                 identity_cfg,
-                state_digest,
-                generation,
-                code_verifier,
-                nonce,
+                pending,
                 entry,
             );
         }
@@ -937,7 +963,7 @@ fn wait_and_complete(
                 .conn()
                 .query_row(
                     "SELECT state, failure, link_sent_at FROM mcp_sign_ins WHERE state_digest = ?1",
-                    [state_digest],
+                    [pending.state_digest.as_str()],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
@@ -1079,12 +1105,10 @@ fn complete_claimed_return(
     registration: &Registration,
     client_secret: Option<&str>,
     identity_cfg: Option<&SignInIdentity>,
-    state_digest: &str,
-    generation: i64,
-    code_verifier: Option<&str>,
-    nonce: Option<&str>,
+    pending: &PendingSignIn,
     entry: SignInReturnEntry,
 ) -> Result<(Login, Vec<Login>), McpError> {
+    let state_digest = pending.state_digest.as_str();
     let now = Timestamp::now();
     let claimed = {
         let mut db = StateDb::open(home)?;
@@ -1115,34 +1139,38 @@ fn complete_claimed_return(
         }
     };
 
-    if entry.return_id != registration.return_id {
-        return Err(fail(
-            "failed",
-            "return_id did not match the sign-in's registration".into(),
-        ));
-    }
-    if let Some(err_code) = entry.error {
-        close_sign_in_failure(home, state_digest, "declined", &err_code);
-        return Err(McpError::Server {
-            server: server.name.to_string(),
-            cause: format!("authorization server declined sign-in: {err_code}"),
-        });
-    }
-    let Some(code) = entry.code else {
-        return Err(fail(
-            "failed",
-            "return carried neither code nor error".into(),
-        ));
+    let (code, front_id_token) = match pending
+        .check_claimed_return_envelope(&registration.return_id, &entry)
+        .map_err(|cause| fail("failed", cause))?
+    {
+        ClaimedReturnAction::Declined(err_code) => {
+            close_sign_in_failure(home, state_digest, "declined", &err_code);
+            return Err(McpError::Server {
+                server: server.name.to_string(),
+                cause: format!("authorization server declined sign-in: {err_code}"),
+            });
+        }
+        ClaimedReturnAction::Proceed { code, id_token } => (code, id_token),
     };
-    let Some(verifier) = code_verifier else {
+    let Some(verifier) = pending.code_verifier.as_deref() else {
         return Err(fail("failed", "missing PKCE code_verifier".into()));
     };
+
+    // Pre-exchange signed-return verification (when pinned to `signed_return`).
+    let front_verified = pending
+        .verify_pre_exchange_signed_return(
+            &registration.client_id,
+            &code,
+            front_id_token.as_deref(),
+        )
+        .map_err(|cause| fail("failed", cause))?;
 
     let token_response = exchange_code_via_rmcp(
         &server.url,
         auth,
         registration,
         client_secret,
+        &pending.pin,
         state_digest,
         verifier,
         &code,
@@ -1156,7 +1184,7 @@ fn complete_claimed_return(
     let access_token = parsed.access_token;
     let refresh_token = parsed.refresh_token;
 
-    let revoke_and_refuse = |cause: String| {
+    let revoke_and_close = |state_name: &str, cause: String| {
         revoke_direct(
             auth,
             &registration.client_id,
@@ -1164,7 +1192,19 @@ fn complete_claimed_return(
             refresh_token.as_deref(),
             &access_token,
         );
-        fail("refused", cause)
+        fail(state_name, cause)
+    };
+
+    let post_id = match &front_verified {
+        Some((front_id, jwks)) => pending
+            .verify_post_exchange_id_token(
+                &registration.client_id,
+                parsed.id_token.as_deref(),
+                front_id,
+                jwks,
+            )
+            .map_err(|cause| revoke_and_close("failed", cause))?,
+        None => None,
     };
 
     let (verified_email, subject) = match identity_cfg {
@@ -1173,23 +1213,39 @@ fn complete_claimed_return(
                 verify_declared_identity(identity, &access_token).map_err(|c| fail("failed", c))?;
             (email, None)
         }
+        None if front_verified.is_some() => {
+            let token_id = post_id.ok_or_else(|| {
+                revoke_and_close(
+                    "refused",
+                    "token response omitted OpenID Connect id_token".into(),
+                )
+            })?;
+            verify_oidc_userinfo(auth, &token_id.sub, &access_token)
+                .map_err(|c| revoke_and_close("refused", c))?
+        }
         None => {
             let id_token = parsed.id_token.as_deref().ok_or_else(|| {
-                revoke_and_refuse("token response omitted OpenID Connect id_token".into())
+                revoke_and_close(
+                    "refused",
+                    "token response omitted OpenID Connect id_token".into(),
+                )
             })?;
-            verify_oidc_identity(
-                auth,
-                &registration.client_id,
-                nonce,
+            let verified = _id_token::verify_token_endpoint_sync(
                 id_token,
-                &access_token,
+                &auth.issuer,
+                &registration.client_id,
+                auth.jwks_uri(),
+                pending.nonce.as_deref(),
             )
-            .map_err(revoke_and_refuse)?
+            .map_err(|c| revoke_and_close("refused", c))?;
+            verify_oidc_userinfo(auth, &verified.sub, &access_token)
+                .map_err(|c| revoke_and_close("refused", c))?
         }
     };
 
     if verified_email.trim().to_lowercase() != person {
-        return Err(revoke_and_refuse(
+        return Err(revoke_and_close(
+            "refused",
             "sign-in account email did not match the speaker's email address".into(),
         ));
     }
@@ -1200,7 +1256,7 @@ fn complete_claimed_return(
         let path = db.path().to_path_buf();
         db.write::<_, StateDbError>(|tx| {
             if current_generation(tx, &path, company.as_str(), person, server.name.as_str())?
-                != generation
+                != pending.generation
             {
                 return Ok(false);
             }
@@ -1276,6 +1332,7 @@ fn exchange_code_via_rmcp(
     auth: &DiscoveredAuth,
     registration: &Registration,
     client_secret: Option<&str>,
+    pin: &IssuerProofPin,
     csrf_key: &str,
     code_verifier: &str,
     code: &str,
@@ -1286,8 +1343,8 @@ fn exchange_code_via_rmcp(
     let stored_state: StoredAuthorizationState = serde_json::from_value(json!({
         "pkce_verifier": code_verifier,
         "csrf_token": csrf_key,
-        "expected_issuer": auth.issuer,
-        "require_issuer": auth.report.iss_parameter_supported,
+        "expected_issuer": pin.issuer(),
+        "require_issuer": pin.kind() == IssuerProofKind::NamedReturn,
         "created_at": u64::try_from(Timestamp::now().as_second()).unwrap_or(0),
         "requested_scopes": [],
     }))
@@ -1402,81 +1459,20 @@ fn verify_userinfo_claims(ui: &Value, expected_sub: Option<&str>) -> Result<Stri
         .ok_or_else(|| "UserInfo omitted `email`".to_owned())
 }
 
-fn verify_oidc_identity(
+fn verify_oidc_userinfo(
     auth: &DiscoveredAuth,
-    client_id: &str,
-    expected_nonce: Option<&str>,
-    id_token: &str,
+    expected_sub: &str,
     access_token: &str,
 ) -> Result<(String, Option<String>), String> {
-    let jwks_uri = auth
-        .jwks_uri()
-        .ok_or_else(|| "OpenID Provider metadata omits jwks_uri".to_owned())?;
     let userinfo_endpoint = auth
         .userinfo_endpoint()
         .ok_or_else(|| "OpenID Provider metadata omits userinfo_endpoint".to_owned())?;
-    if !instrukt_core::config::mcp_address_admitted(jwks_uri)
-        || !instrukt_core::config::mcp_address_admitted(userinfo_endpoint)
-    {
+    if !instrukt_core::config::mcp_address_admitted(userinfo_endpoint) {
         return Err("OIDC endpoint address is not admitted".into());
     }
-
-    let header = decode_header(id_token).map_err(|e| format!("invalid id_token header: {e}"))?;
-    let http_client = _http::client(
-        jwks_uri,
-        Duration::from_secs(10),
-        Duration::from_secs(20),
-        false,
-    )
-    .map_err(|e| e.to_string())?;
-    let (jwks_status, jwks_text) = _http::run_async(jwks_uri, async {
-        _http::get_json_text(&http_client, jwks_uri, None)
-            .await
-            .map_err(|e| format!("JWKS endpoint failed: {e}"))
-    })
-    .map_err(|e| e.to_string())??;
-    if jwks_status != 200 {
-        return Err(format!("JWKS endpoint returned HTTP {jwks_status}"));
-    }
-    let jwks: jsonwebtoken::jwk::JwkSet =
-        serde_json::from_str(&jwks_text).map_err(|_| "invalid JWKS JSON".to_owned())?;
-    let jwk = match header.kid.as_deref() {
-        Some(kid) => jwks.find(kid),
-        None => jwks.keys.first(),
-    }
-    .ok_or_else(|| "matching signing key not found in JWKS".to_owned())?;
-    let decoding_key =
-        DecodingKey::from_jwk(jwk).map_err(|e| format!("unsupported JWK in JWKS: {e}"))?;
-
-    let alg = match header.alg {
-        Algorithm::ES256
-        | Algorithm::ES384
-        | Algorithm::RS256
-        | Algorithm::RS384
-        | Algorithm::RS512 => header.alg,
-        other => return Err(format!("unsupported id_token algorithm `{other:?}`")),
-    };
-    let mut validation = Validation::new(alg);
-    validation.set_issuer(&[auth.issuer.as_str()]);
-    validation.set_audience(&[client_id]);
-    let claims = decode::<Value>(id_token, &decoding_key, &validation)
-        .map_err(|e| format!("id_token verification failed: {e}"))?
-        .claims;
-    if let Some(expected) = expected_nonce
-        && claims.get("nonce").and_then(Value::as_str) != Some(expected)
-    {
-        return Err("id_token nonce mismatch".into());
-    }
-    let sub = claims
-        .get("sub")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "id_token missing `sub`".to_owned())?
-        .to_owned();
-
     let ui = fetch_userinfo_json(userinfo_endpoint, access_token)?;
-    let email = verify_userinfo_claims(&ui, Some(&sub))?;
-    Ok((email, Some(sub)))
+    let email = verify_userinfo_claims(&ui, Some(expected_sub))?;
+    Ok((email, Some(expected_sub.to_owned())))
 }
 
 /// Best-effort RFC 7009 revocation using `oauth2::basic::BasicClient` over the

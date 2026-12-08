@@ -2075,6 +2075,131 @@ mod tests {
         )
         .unwrap();
     }
+
+    /// A database brought cleanly to version 53, ready for v53 -> v54 golden
+    /// fixture migration tests (`TQ-11`).
+    fn at_version_53() -> Connection {
+        let mut conn = at_version_52();
+        {
+            let tx = conn.transaction().unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if target_version == 53 {
+                    match migration {
+                        Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                        Migration::Step(step) => step(&tx).unwrap(),
+                        Migration::StepWithContext(step) => {
+                            step(&tx, &StateMigrationContext::default()).unwrap()
+                        }
+                    }
+                    tx.pragma_update(None, "user_version", 53).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_54_adds_mcp_issuer_proof_columns_and_expires_open_and_exchanging_sign_ins() {
+        let mut conn = at_version_53();
+        conn.execute_batch(
+            "INSERT INTO mcp_registrations
+                 (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at)
+             VALUES
+                 ('00000000000000000000000000000001', 'acme', 'erp', NULL, 'https://id.example', 0, 'cid-1', NULL, NULL, 'https://ingress.example/hooks/inbound/sign-in/00000000000000000000000000000001', '2026-12-01T00:00:00Z', NULL);
+             INSERT INTO mcp_sign_ins
+                 (state_digest, company, person, server, return_id, resource, scopes, generation,
+                  connector, conversation, message, recipient, code_verifier, nonce, link,
+                  created_at, expires_at, state, closed_at)
+             VALUES
+                 ('open-digest', 'acme', 'a@example.com', 'erp', '00000000000000000000000000000001', 'https://erp.example/mcp', 'openid', 0,
+                  'slack', 'D1', 'm1', 'U1', 'verifier-open', 'nonce-open', 'https://id.example/auth?state=open',
+                  '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z', 'open', NULL),
+                 ('exchanging-digest', 'acme', 'b@example.com', 'erp', '00000000000000000000000000000001', 'https://erp.example/mcp', 'openid', 0,
+                  'slack', 'D2', 'm2', 'U2', 'verifier-exch', 'nonce-exch', 'https://id.example/auth?state=exch',
+                  '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z', 'exchanging', NULL),
+                 ('completed-digest', 'acme', 'c@example.com', 'erp', '00000000000000000000000000000001', 'https://erp.example/mcp', 'openid', 0,
+                  'slack', 'D3', 'm3', 'U3', NULL, NULL, NULL,
+                  '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z', 'completed', '2026-12-01T00:02:00Z');",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // Existing dynamic registration survives with signed_return = NULL.
+        let reg_signed: Option<i64> = conn
+            .query_row(
+                "SELECT signed_return FROM mcp_registrations WHERE return_id = '00000000000000000000000000000001'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reg_signed, None);
+
+        // Pre-migration open and exchanging sign-ins are closed as expired with secrets cleared.
+        for digest in ["open-digest", "exchanging-digest"] {
+            let (state, closed_at, verifier, nonce, link): (
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = conn
+                .query_row(
+                    "SELECT state, closed_at, code_verifier, nonce, link FROM mcp_sign_ins WHERE state_digest = ?1",
+                    [digest],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+            assert_eq!(state, "expired", "{digest} must become expired");
+            assert!(closed_at.is_some(), "{digest} must set closed_at");
+            assert_eq!(verifier, None);
+            assert_eq!(nonce, None);
+            assert_eq!(link, None);
+        }
+
+        // Pre-migration completed sign-in survives untouched.
+        let (completed_state, completed_closed): (String, Option<String>) = conn
+            .query_row(
+                "SELECT state, closed_at FROM mcp_sign_ins WHERE state_digest = 'completed-digest'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(completed_state, "completed");
+        assert_eq!(completed_closed.as_deref(), Some("2026-12-01T00:02:00Z"));
+
+        // CHECK constraints reject invalid signed_return and issuer_proof values.
+        assert!(
+            conn.execute(
+                "INSERT INTO mcp_registrations
+                     (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
+                 VALUES
+                     ('00000000000000000000000000000002', 'acme', 'crm', NULL, 'https://id.example', 0, 'cid-2', NULL, NULL, 'https://ingress.example/hooks/inbound/sign-in/00000000000000000000000000000002', '2026-12-01T00:00:00Z', NULL, 2)",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO mcp_sign_ins
+                     (state_digest, company, person, server, return_id, resource, scopes, generation,
+                      connector, conversation, message, recipient, created_at, expires_at, state, issuer_proof)
+                 VALUES
+                     ('bad-proof', 'acme', 'd@example.com', 'erp', '00000000000000000000000000000001', 'https://erp.example/mcp', 'openid', 0,
+                      'slack', 'D4', 'm4', 'U4', '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z', 'open', 'weak_fallback')",
+                [],
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
