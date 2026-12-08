@@ -67,6 +67,8 @@ pub enum ResourceKind {
     Receiver,
     #[serde(rename = "nats")]
     Nats,
+    #[serde(rename = "speech-to-text")]
+    Transcription,
     #[serde(rename = "graphify")]
     Graphify,
     #[serde(rename = "runner service")]
@@ -81,6 +83,7 @@ impl ResourceKind {
             Self::BackupTimer => "backup timer",
             Self::Receiver => "receiver",
             Self::Nats => "nats",
+            Self::Transcription => "speech-to-text",
             Self::Graphify => "graphify",
             Self::Runner => "runner service",
             Self::RuntimeProject => "runtime project",

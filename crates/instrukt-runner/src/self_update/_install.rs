@@ -24,8 +24,13 @@ const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 /// HTTP timeout for downloading a release archive.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Timeout for running `instrukt install` / `instrukt install --check`.
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Timeout for running writing `instrukt install` (accommodates first-time
+/// macOS local speech-to-text Homebrew install + 574 MB model download + start
+/// wait with margin).
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(1_500);
+
+/// Timeout for running read-only `instrukt install --check`.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Timeout for checking `<binary> --version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -404,7 +409,7 @@ pub(crate) fn assess_installed_binary(
         &["install", "--check"],
     )
     .env("INSTRUKT_HOME", &home.root().display().to_string())
-    .run(INSTALL_TIMEOUT)
+    .run(CHECK_TIMEOUT)
     .map_err(|err| format!("post-install `instrukt install --check` failed to run: {err}"))?;
     if !check.success {
         let detail = if !check.stderr.trim().is_empty() {

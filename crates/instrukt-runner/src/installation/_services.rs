@@ -346,6 +346,7 @@ pub(super) fn report_unknown(request: &Request<'_>, report: &mut Report) -> anyh
         ResourceKind::BackupTimer,
         ResourceKind::Runner,
         ResourceKind::Receiver,
+        ResourceKind::Transcription,
     ] {
         // A crontab line names its home itself; only a manager's report of a
         // registration can be unreadable.
@@ -404,7 +405,14 @@ fn discover_under(
             ResourceKind::WakeUp => vec![tick(&request)],
             ResourceKind::BackupTimer => vec![super::_backup::identity(&request)],
             ResourceKind::Runner => vec![runner(&request)],
-            ResourceKind::Nats => vec![native(&request, NATS, &[], None)],
+            ResourceKind::Nats => vec![native(&request, NATS, &[], None, None)],
+            ResourceKind::Transcription => {
+                if scheduler == Scheduler::Launchd {
+                    vec![native(&request, TRANSCRIPTION, &[], None, None)]
+                } else {
+                    vec![]
+                }
+            }
             ResourceKind::Receiver => receiver_ports(&request)?
                 .into_iter()
                 .map(|port| receiver_unit(&request, port))
@@ -659,6 +667,7 @@ fn receiver_unit(request: &Request<'_>, port: u16) -> Definition {
             "--socket-activation".into(),
         ],
         Some(port),
+        None,
     );
     // The invocation is part of the receiver: withdrawn with it, and written
     // with its content by `receiver_definition`.
@@ -1257,7 +1266,13 @@ fn quote(s: &str) -> String {
             .replace('%', "%%")
     )
 }
-fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16>) -> Definition {
+fn native(
+    request: &Request<'_>,
+    name: &str,
+    args: &[String],
+    socket: Option<u16>,
+    working_dir: Option<&Path>,
+) -> Definition {
     let label = crate::install::launchd_label(&format!("ai.instrukt.{name}"), request.home);
     let mut files = BTreeMap::new();
     let unit;
@@ -1276,8 +1291,31 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
         } else {
             "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>".into()
         };
-        let sockets=socket.map_or(keep,|port|format!("<key>Sockets</key><dict><key>instrukt</key><dict><key>SockNodeName</key><string>127.0.0.1</string><key>SockServiceName</key><string>{port}</string><key>SockType</key><string>stream</string></dict></dict>"));
-        files.insert(request.wake.locations.launch_agents.join(format!("{label}.plist")),format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{program}</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>{}</string><key>INSTRUKT_HOME</key><string>{}</string><key>INSTRUKT_DEVELOPMENT</key><string>{}</string><key>PATH</key><string>{}</string></dict><key>Umask</key><integer>63</integer>{sockets}</dict></plist>\n",xml(&request.home.machine_user_home().display().to_string()),xml(&request.home.root().display().to_string()),u8::from(request.home.is_development()),xml(request.wake.path_env)));
+        let work_dir = working_dir.map_or_else(String::new, |dir| {
+            format!(
+                "<key>WorkingDirectory</key><string>{}</string>",
+                xml(&dir.display().to_string())
+            )
+        });
+        let sockets = socket.map_or(keep, |port| {
+            format!(
+                "<key>Sockets</key><dict><key>instrukt</key><dict><key>SockNodeName</key><string>127.0.0.1</string><key>SockServiceName</key><string>{port}</string><key>SockType</key><string>stream</string></dict></dict>"
+            )
+        });
+        files.insert(
+            request
+                .wake
+                .locations
+                .launch_agents
+                .join(format!("{label}.plist")),
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{program}</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>{}</string><key>INSTRUKT_HOME</key><string>{}</string><key>INSTRUKT_DEVELOPMENT</key><string>{}</string><key>PATH</key><string>{}</string></dict><key>Umask</key><integer>63</integer>{work_dir}{sockets}</dict></plist>\n",
+                xml(&request.home.machine_user_home().display().to_string()),
+                xml(&request.home.root().display().to_string()),
+                u8::from(request.home.is_development()),
+                xml(request.wake.path_env)
+            ),
+        );
     } else {
         let stem = crate::install::systemd_stem(&format!("instrukt-{name}"), request.home);
         let dir = &request.wake.locations.systemd;
@@ -1331,6 +1369,8 @@ fn native(request: &Request<'_>, name: &str, args: &[String], socket: Option<u16
             ResourceKind::Receiver
         } else if name == RUNNER {
             ResourceKind::Runner
+        } else if name == TRANSCRIPTION {
+            ResourceKind::Transcription
         } else {
             ResourceKind::Nats
         },
@@ -1350,6 +1390,11 @@ const RUNNER: &str = "runner";
 /// The local NATS server's name in its unit: `ai.instrukt.nats` under
 /// launchd, `instrukt-nats.service` under systemd, with the home's suffix.
 const NATS: &str = "nats";
+
+/// The local speech-to-text server's name in its unit:
+/// `ai.instrukt.transcription` under launchd, with the home's suffix for a
+/// home other than `~/.instrukt`.
+const TRANSCRIPTION: &str = "transcription";
 
 /// The seconds between two starts of a runner service that exited.
 const RETRY_SECONDS: u32 = 5;
@@ -1440,6 +1485,7 @@ pub(super) fn runner(request: &Request<'_>) -> Definition {
             crate::runner::SERVICE_FLAG.into(),
         ],
         None,
+        None,
     )
 }
 
@@ -1453,6 +1499,7 @@ pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> D
             "-c".into(),
             config.display().to_string(),
         ],
+        None,
         None,
     )
 }
@@ -1564,5 +1611,116 @@ mod tests {
         );
         assert_eq!(unmet.resources[0].disposition, Disposition::Unmet);
         assert_eq!(unmet.findings.len(), 1);
+    }
+
+    struct NoGitHub;
+
+    impl instrukt_core::interfaces::AutomaticReviewReadiness for NoGitHub {
+        fn review_readiness(
+            &self,
+            _: &str,
+            _: jiff::Timestamp,
+        ) -> instrukt_core::interfaces::ReviewReadiness {
+            instrukt_core::interfaces::ReviewReadiness::CannotAsk("test fixture".into())
+        }
+    }
+
+    impl instrukt_core::interfaces::ProposalReadiness for NoGitHub {
+        fn proposal_readiness(
+            &self,
+            _: &str,
+            _: jiff::Timestamp,
+        ) -> instrukt_core::interfaces::ReviewReadiness {
+            instrukt_core::interfaces::ReviewReadiness::CannotAsk("test fixture".into())
+        }
+    }
+
+    impl crate::interfaces::GitHubReadiness for NoGitHub {
+        fn reflection_ready(
+            &self,
+            _: &str,
+            _: Option<&instrukt_core::config::BoardRef>,
+            _: jiff::Timestamp,
+        ) -> Result<(), instrukt_core::github::AppError> {
+            Err(instrukt_core::github::AppError::Unreachable)
+        }
+    }
+
+    #[test]
+    fn native_launchd_emits_working_directory_only_when_requested_and_maps_transcription_kind() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let env = instrukt_core::config::Env::from_pairs::<[(&str, &str); 0], _, _>([]);
+        let runtimes = crate::runtime::RuntimeRegistry::new();
+        let github = NoGitHub;
+        let exe = dir.path().join("instrukt");
+        let wake = crate::install::WakeUp {
+            home: &home,
+            executable: &exe,
+            path_env: "/usr/bin:/bin",
+            locations: crate::install::SchedulerLocations {
+                launch_agents: dir.path().join("LaunchAgents"),
+                systemd: dir.path().join("systemd"),
+                crontab_file: None,
+                environment: BTreeMap::new(),
+            },
+        };
+        let request = Request {
+            home: &home,
+            cwd: dir.path(),
+            env: &env,
+            runtimes: &runtimes,
+            scheduler: Scheduler::Launchd,
+            wake,
+            check: false,
+            scope: super::super::InstallScope::All,
+            github: &github,
+            now: jiff::Timestamp::UNIX_EPOCH,
+            company: None,
+            module_stores: vec![],
+            migrated: false,
+            defer_runner_restart: false,
+        };
+        let work_dir = dir.path().join("work&dir");
+        let stt = native(
+            &request,
+            TRANSCRIPTION,
+            &["/opt/homebrew/bin/whisper-server".into()],
+            None,
+            Some(&work_dir),
+        );
+        assert_eq!(stt.name, ResourceKind::Transcription);
+        let stt_plist = stt.files.values().next().unwrap();
+        assert!(stt_plist.contains(&format!(
+            "<key>WorkingDirectory</key><string>{}</string>",
+            xml(&work_dir.display().to_string())
+        )));
+
+        let nats_def = nats(
+            &request,
+            Path::new("/bin/nats-server"),
+            Path::new("/tmp/n.conf"),
+        );
+        assert_eq!(nats_def.name, ResourceKind::Nats);
+        assert!(
+            !nats_def
+                .files
+                .values()
+                .next()
+                .unwrap()
+                .contains("<key>WorkingDirectory</key>")
+        );
+
+        let runner_def = runner(&request);
+        assert_eq!(runner_def.name, ResourceKind::Runner);
+        assert!(
+            !runner_def
+                .files
+                .values()
+                .next()
+                .unwrap()
+                .contains("<key>WorkingDirectory</key>")
+        );
     }
 }
