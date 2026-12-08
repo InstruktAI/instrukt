@@ -947,6 +947,7 @@ struct EventPlatform {
     transport: Arc<EventTransport>,
     runtime: ConsumerRuntime,
     wakeups: tokio::sync::mpsc::Receiver<()>,
+    notices: consumers::ChangeNoticeBox,
 }
 
 /// The event platform of an admitted generation: none while event responses
@@ -963,16 +964,18 @@ fn event_platform(
     let transport = Arc::new(EventTransport::from_config(admitted.global())?);
     let computer = instrukt_core::machine::machine_id(cx.home)?;
     let (wakeup, wakeups) = tokio::sync::mpsc::channel(1);
+    let notices = consumers::ChangeNoticeBox::default();
     let runtime = ConsumerRuntime::new(
         state.clone(),
         Arc::clone(&transport),
         computer.as_str(),
-        consumers::runner_consumers(cx.home, state, wakeup)?,
+        consumers::runner_consumers(cx.home, state, wakeup, notices.clone())?,
     )?;
     Ok(Some(EventPlatform {
         transport,
         runtime,
         wakeups,
+        notices,
     }))
 }
 
@@ -1073,6 +1076,40 @@ fn wake(
         crate::maintenance::observe_project_hooks(&maintenance_cx, considered);
     }
     crate::maintenance::observe_installation(&maintenance_cx);
+    // On a bounded tick, drain cluster retained consumers before event sources
+    // and todo dispatch run so webhook change notices delivered while no runner
+    // was active are picked up in the same tick.
+    if drain
+        && let Some(platform) = platform
+        && platform.runtime.prepare_scope(EventScope::Cluster)
+    {
+        platform.runtime.drain_scope(EventScope::Cluster, now);
+    }
+    let round_notices = platform
+        .map(|platform| platform.notices.take_all())
+        .unwrap_or_default();
+    if !round_notices.is_empty() {
+        tracing::debug!(
+            event = "change_notices_taken",
+            projects = round_notices.len(),
+            commits = round_notices
+                .values()
+                .map(|n| n.commits.len())
+                .sum::<usize>(),
+            pull_requests = round_notices
+                .values()
+                .map(|n| n.pull_requests.len())
+                .sum::<usize>(),
+            review_pulls = round_notices
+                .values()
+                .map(|n| n.review_pulls.len())
+                .sum::<usize>(),
+            issues = round_notices
+                .values()
+                .map(|n| n.issues.len())
+                .sum::<usize>(),
+        );
+    }
     let mut todo_events_appended = false;
     std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
@@ -1110,7 +1147,7 @@ fn wake(
             platform.transport.publish_pending(&log)?;
         }
         if drain {
-            platform.runtime.drain(now);
+            platform.runtime.drain_scope(EventScope::Local, now);
         }
     }
     deliver(cx, state, now, invocation)?;
@@ -1212,7 +1249,7 @@ impl EventWake<'_, '_> {
                 platform.transport.publish_pending(&log)?;
             }
             if drain {
-                platform.runtime.drain(now);
+                platform.runtime.drain_scope(EventScope::Local, now);
             }
         }
         Ok(())
