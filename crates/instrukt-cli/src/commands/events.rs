@@ -64,36 +64,6 @@ enum EventsCommand {
     },
 }
 
-const MAX_EPISODE_CHARS: usize = 128;
-
-fn validate_episode(raw: &str) -> Result<String, &'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("--episode must not be empty");
-    }
-    if trimmed.len() > MAX_EPISODE_CHARS {
-        return Err("--episode must be at most 128 characters");
-    }
-    if !trimmed.chars().all(|ch| ch.is_ascii_graphic()) {
-        return Err("--episode must contain only printable non-whitespace ASCII characters");
-    }
-    Ok(trimmed.to_owned())
-}
-
-fn validate_summary(raw: &str) -> Result<String, &'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("--summary must not be empty");
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err("--summary must be a single line without control characters");
-    }
-    if trimmed.chars().count() > instrukt_runner::anomaly::MAX_SUMMARY_CHARS {
-        return Err("--summary must be at most 240 characters");
-    }
-    Ok(trimmed.to_owned())
-}
-
 struct StandingAlertCaller {
     session: instrukt_core::ids::SessionRef,
     role: instrukt_core::ids::RoleName,
@@ -357,75 +327,30 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let (session, recorded) = crate::authorization::caller_identity(ctx)?;
             let caller = standing_alert_caller(session, recorded.as_ref().map(|(a, _)| a))
                 .map_err(|door| anyhow::anyhow!(door))?;
-            let episode = validate_episode(&episode).map_err(|err| anyhow::anyhow!(err))?;
-            let summary = validate_summary(&summary).map_err(|err| anyhow::anyhow!(err))?;
             let env = crate::wiring::environment(ctx)?;
             let runtimes = crate::runtimes::registry();
-            let (deep_link, run_id) = match runtimes.adapter(caller.session.runtime.as_str(), &env)
-            {
-                Ok(adapter) => {
-                    let deep_link = instrukt_runner::anomaly::best_effort_thread_link(
-                        adapter.as_ref(),
-                        &caller.session,
-                    );
-                    // Proceeding without run_id: operator alert delivery must not be
-                    // blocked when runtime state cannot be read to populate same-run
-                    // suppression metadata.
-                    let run_id = match adapter.read_state(&caller.session) {
-                        Ok(thread) => thread.run_id.filter(|id| !id.trim().is_empty()),
-                        Err(error) => {
-                            tracing::warn!(
-                                event = "operator_alert_run_id_lookup_failed",
-                                session = %caller.session,
-                                error = %error,
-                                "continuing operator alert without runtime run_id"
-                            );
-                            None
-                        }
-                    };
-                    (deep_link, run_id)
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        event = "operator_alert_run_id_lookup_failed",
-                        session = %caller.session,
-                        error = %error,
-                        "runtime adapter unavailable while enriching operator alert"
-                    );
-                    (None, None)
-                }
-            };
             let now = ctx.clock.now();
-            let context = instrukt_runner::events::EmissionContext {
-                source: instrukt_core::machine::machine_id(&ctx.home)?.to_string(),
-                time: now,
-                project_owner: instrukt_runner::events::EventHomeOwner::Unresolved,
-                caller_session: Some(caller.session.to_string()),
-            };
-            let fact = instrukt_runner::events::OperatorAttentionNeeded {
-                session: caller.session,
-                role: caller.role,
-                procedure: Some(caller.procedure),
-                home: caller.home,
-                episode,
-                summary,
-                run_id,
-                deep_link,
-            };
-            let envelope = fact.envelope(&context)?;
-            let state = instrukt_runner::state::RunnerState::new(&ctx.home);
-            match instrukt_runner::event_log::record_outcome(
-                &state,
-                &envelope,
-                instrukt_runner::transport::EventScope::Local,
+            let (event_id, outcome) = instrukt_runner::standing::alert(
+                &ctx.home,
+                &env,
+                &runtimes,
+                instrukt_runner::standing::StandingAlertRequest {
+                    session: caller.session,
+                    role: caller.role,
+                    procedure: caller.procedure,
+                    home: caller.home,
+                    episode: &episode,
+                    summary: &summary,
+                },
                 now,
-            )? {
+            )?;
+            match outcome {
                 instrukt_runner::events::AppendOutcome::Appended => {
                     instrukt_runner::transport::announce(&ctx.home, now);
-                    ctx.out.line(&format!("alerted {}", envelope.id))?;
+                    ctx.out.line(&format!("alerted {event_id}"))?;
                 }
                 instrukt_runner::events::AppendOutcome::AlreadyLogged => {
-                    ctx.out.line(&format!("already alerted {}", envelope.id))?;
+                    ctx.out.line(&format!("already alerted {event_id}"))?;
                 }
             }
         }
@@ -486,26 +411,6 @@ mod tests {
     #[test]
     fn a_session_without_an_assignment_outside_any_project_is_refused() {
         assert!(raise_project(None, None).is_err());
-    }
-
-    #[test]
-    fn alert_episode_and_summary_validation_rejects_bad_input() {
-        assert_eq!(
-            super::validate_episode(" host-upgrade:0.2.0 "),
-            Ok("host-upgrade:0.2.0".into())
-        );
-        assert!(super::validate_episode("   ").is_err());
-        assert!(super::validate_episode("has space").is_err());
-        assert!(super::validate_episode(&"a".repeat(129)).is_err());
-
-        assert_eq!(
-            super::validate_summary(" Host binary upgrade required "),
-            Ok("Host binary upgrade required".into())
-        );
-        assert!(super::validate_summary("   ").is_err());
-        assert!(super::validate_summary("line1\nline2").is_err());
-        assert!(super::validate_summary("line1\rline2").is_err());
-        assert!(super::validate_summary(&"x".repeat(241)).is_err());
     }
 
     #[test]
