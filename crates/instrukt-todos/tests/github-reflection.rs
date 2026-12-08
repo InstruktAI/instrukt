@@ -12,7 +12,9 @@ use instrukt_core::{
     home::Home,
     ids::{ProjectSlug, TodoSlug},
 };
-use instrukt_runner::interfaces::{ProjectRef, Reflection, ReflectionReport, TodoKind};
+use instrukt_runner::interfaces::{
+    ProjectRef, Reflection, ReflectionReport, ReflectionScope, TodoKind,
+};
 use instrukt_todos::work::{
     CreateRequest, ReflectionStatus, TodoAddress, UpdateRequest, Work, describe,
 };
@@ -93,9 +95,33 @@ impl Fixture {
         )
     }
 
+    fn work_metered(&self, meter: instrukt_outside::CallMeter) -> Work {
+        self.work().with_github(std::sync::Arc::new(
+            instrukt_todos::work::GitHubAccess::with_meter(self.home.clone(), meter),
+        ))
+    }
+
+    fn show_issue(&self, work: &Work, slug: &TodoSlug) -> Result<u64, Box<dyn std::error::Error>> {
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        work.show(&self.project, &addr)?
+            .issue
+            .ok_or_else(|| format!("issue missing for {slug}").into())
+    }
+
     fn reflect(&self, work: &Work) -> Result<ReflectionReport, Box<dyn std::error::Error>> {
+        self.reflect_with(work, &ReflectionScope::Sweep)
+    }
+
+    fn reflect_with(
+        &self,
+        work: &Work,
+        scope: &ReflectionScope,
+    ) -> Result<ReflectionReport, Box<dyn std::error::Error>> {
         let mut pass = work.begin_pass(&self.project)?;
-        pass.pull_inbound(&Default::default())?;
+        pass.pull_inbound(&Default::default(), scope)?;
         Ok(pass.sync_reflection()?)
     }
 
@@ -403,5 +429,210 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
             "refused content sent again: {content}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn scoped_notice_reads_only_named_todo_never_siblings() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("alpha")?;
+    let beta = TodoSlug::parse("beta")?;
+    fixture.create(&work, &alpha)?;
+    fixture.create(&work, &beta)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let alpha_issue = fixture.show_issue(&work, &alpha)?;
+    let beta_issue = fixture.show_issue(&work, &beta)?;
+    assert_ne!(alpha_issue, beta_issue);
+
+    // Human puts `on-hold` on alpha's issue only; beta is untouched.
+    fixture
+        .github
+        .set_collaborator_permission("fixture/project", "alice", "write");
+    fixture
+        .github
+        .edit_issue("fixture/project", alpha_issue, |issue| {
+            issue.labels.push("on-hold".into())
+        });
+    fixture.github.seed_event(
+        "fixture/project",
+        alpha_issue,
+        json!({"event": "labeled", "label": {"name": "on-hold"}, "actor": {"login": "alice"}, "created_at": "2030-03-01T10:00:00Z"}),
+    );
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+
+    let scope = ReflectionScope::Notices(std::collections::BTreeSet::from([alpha_issue]));
+    fixture.reflect_with(&work, &scope)?;
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        new_reqs
+            .iter()
+            .any(|r| r.method == "GET" && r.path.contains(&format!("/issues/{alpha_issue}"))),
+        "named todo issue must be read on notice: {new_reqs:?}"
+    );
+    assert!(
+        new_reqs
+            .iter()
+            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+        "sibling todo issue {beta_issue} must NOT be read on notice for {alpha_issue}: {new_reqs:?}"
+    );
+    let shown = work.show(
+        &fixture.project,
+        &TodoAddress {
+            slug: alpha,
+            identity: None,
+        },
+    )?;
+    assert!(
+        shown.record.hold.is_some(),
+        "inbound on-hold label must take effect on named todo"
+    );
+    let snap = meter.drain();
+    let charged: u64 = snap
+        .counts
+        .iter()
+        .filter(|b| b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert!(
+        charged > 0,
+        "meter must record charged call(s) for named todo"
+    );
+    Ok(())
+}
+
+#[test]
+fn scoped_notice_for_unknown_number_makes_zero_github_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("alpha")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+    let scope = ReflectionScope::Notices(std::collections::BTreeSet::from([9999]));
+    fixture.reflect_with(&work, &scope)?;
+
+    assert_eq!(
+        fixture.github.requests().len(),
+        reqs_before,
+        "unknown issue/PR notice must make zero GitHub calls"
+    );
+    assert!(
+        meter.drain().counts.is_empty(),
+        "unknown issue/PR notice must record zero metered calls"
+    );
+    Ok(())
+}
+
+#[test]
+fn local_todo_edit_reflects_outbound_with_empty_notice_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let work = fixture.work();
+    let alpha = TodoSlug::parse("alpha")?;
+    let beta = TodoSlug::parse("beta")?;
+    fixture.create(&work, &alpha)?;
+    fixture.create(&work, &beta)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let alpha_issue = fixture.show_issue(&work, &alpha)?;
+    let beta_issue = fixture.show_issue(&work, &beta)?;
+
+    work.update(
+        &fixture.project,
+        &alpha,
+        UpdateRequest {
+            hold: Some("waiting locally".into()),
+            ..Default::default()
+        },
+        None,
+    )?;
+
+    let reqs_before = fixture.github.requests().len();
+    let scope = ReflectionScope::Notices(std::collections::BTreeSet::new());
+    let mut pass = work.begin_pass(&fixture.project)?;
+    let inbound = pass.pull_inbound(&Default::default(), &scope)?;
+    assert!(!inbound.incomplete);
+    assert_eq!(
+        fixture.github.requests().len(),
+        reqs_before,
+        "empty notice scope must perform zero GitHub requests during pull_inbound"
+    );
+    assert!(pass.sync_reflection()?.pending.is_empty());
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        new_reqs
+            .iter()
+            .any(|r| r.method == "PATCH" && r.path.ends_with(&format!("/issues/{alpha_issue}"))),
+        "local todo edit must still reflect outbound without waiting for sweep: {new_reqs:?}"
+    );
+    assert!(
+        new_reqs
+            .iter()
+            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+        "unchanged sibling todo must not be touched during outbound flush: {new_reqs:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sweep_reads_all_reflected_todos_conditionally_with_zero_charged_304()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("alpha")?;
+    let beta = TodoSlug::parse("beta")?;
+    fixture.create(&work, &alpha)?;
+    fixture.create(&work, &beta)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    // First sweep populates conditional ETags for both issues and their comment surfaces.
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+    assert!(
+        fixture
+            .reflect_with(&work, &ReflectionScope::Sweep)?
+            .pending
+            .is_empty()
+    );
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        !new_reqs.is_empty(),
+        "sweep must conditionally check reflected todos"
+    );
+    let snap = meter.drain();
+    let charged: u64 = snap
+        .counts
+        .iter()
+        .filter(|b| b.caller == "work.reflection" && b.charged)
+        .map(|b| b.count)
+        .sum();
+    let uncharged: u64 = snap
+        .counts
+        .iter()
+        .filter(|b| b.caller == "work.reflection" && !b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert_eq!(
+        charged, 0,
+        "unchanged conditional sweep must record 0 charged work.reflection calls: {:?}",
+        snap.counts
+    );
+    assert!(
+        uncharged >= 2,
+        "unchanged conditional sweep must record 304 uncharged calls for both reflected todos: {:?}",
+        snap.counts
+    );
     Ok(())
 }

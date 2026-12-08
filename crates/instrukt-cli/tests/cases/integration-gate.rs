@@ -1093,7 +1093,7 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
         "COMMENTED",
         "Hold on, checking one import-order detail.",
     );
-    let t2 = t1 + jiff::SignedDuration::from_mins(1);
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
     project.tick_at(&t2.to_string()).success();
     // Reflection inbound (`dispatch_project`) and `EventWake` run concurrently in
     // one tick; a second tick guarantees `EventWake` observes `review_gates`
@@ -1123,7 +1123,7 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
         "APPROVED",
         "Looks good to ship.",
     );
-    let t3 = t2b + jiff::SignedDuration::from_mins(1);
+    let t3 = t2b + jiff::SignedDuration::from_mins(31);
     project.tick_at(&t3.to_string()).success();
     let t3b = t3 + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t3b.to_string()).success();

@@ -328,6 +328,29 @@ impl Tracked {
         run
     }
 
+    /// A safety-sweep wake-up at wall-clock time (used by legacy no-ingress
+    /// tests that mutate FakeGitHub directly across many ticks without webhook
+    /// notices, keeping `INSTRUKT_NOW` synchronized with FakeGitHub's 1-hour
+    /// token expiry and comment `updated_at` timestamps).
+    pub fn tick_sweep(&self) -> Assert {
+        if let Ok(conn) = instrukt_core::state_db::rusqlite::Connection::open(
+            self.env.instrukt_home().join("state/instrukt.db"),
+        ) {
+            let _ = conn.execute("UPDATE wakeups SET last_sweep_at = NULL", []);
+        }
+        self.tick()
+    }
+
+    /// A safety-sweep wake-up at an explicit clock timestamp `at`.
+    pub fn tick_sweep_at(&mut self, at: &str) -> Assert {
+        if let Ok(conn) = instrukt_core::state_db::rusqlite::Connection::open(
+            self.env.instrukt_home().join("state/instrukt.db"),
+        ) {
+            let _ = conn.execute("UPDATE wakeups SET last_sweep_at = NULL", []);
+        }
+        self.tick_at(at)
+    }
+
     /// An authorized task with `schedule` and `extra` creation flags.
     pub fn authorized_task(&self, slug: &str, schedule: &str, extra: &[&str]) {
         let mut args = vec![
