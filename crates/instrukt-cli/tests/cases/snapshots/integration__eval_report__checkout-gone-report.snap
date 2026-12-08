@@ -15,7 +15,7 @@ expression: page
 <p class="meta">Generated 2030-01-15 09:00 UTC.</p>
 <section class="project">
 <h2>Project demo</h2>
-<p class="empty">No recorded work.</p>
+<p class="empty">No recorded evidence.</p>
 </section>
 <section class="project">
 <h2>Project lists</h2>
@@ -27,17 +27,59 @@ expression: page
 </section>
 <article class="window">
 <h3>Window 1: eval set <code><digest 1></code></h3>
-<p class="meta">2030-01-06 09:00 UTC – 2030-01-06 09:00 UTC</p>
+<p class="meta">2030-01-05 12:30 UTC – 2030-01-06 09:00 UTC</p>
 <p>Eval set changed to this one by:</p>
 <ul class="commits">
 <li>flows <code><commit 1></code></li>
 </ul>
 <table>
-<thead><tr><th>Model</th><th>Version</th><th>Todos</th><th>Stamps</th><th>Approved</th><th>Not approved</th><th>Reviews</th><th>Rounds</th><th>Findings reports</th><th>Returns for repair</th><th>Human intervention</th></tr></thead>
+<thead><tr><th>Model</th><th>Version</th><th>Todos</th><th>Stamps</th><th>Approved</th><th>Not approved</th><th>Reviews</th><th>Rounds</th><th>Findings reports</th><th>Returns for repair</th><th>Human intervention</th><th>Governed actions</th><th>Ungoverned-first share</th><th>Refusal rate</th><th>Failure rate</th></tr></thead>
 <tbody>
-<tr><td>claude-opus</td><td>4.1</td><td>1</td><td>2</td><td>1</td><td>1</td><td>1</td><td>2</td><td>2</td><td>0</td><td>0</td></tr>
+<tr><td>claude-opus</td><td>4.1</td><td>1</td><td>2</td><td>1</td><td>1</td><td>1</td><td>2</td><td>2</td><td>0</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>unknown</td><td>unknown</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>8</td><td>—</td><td>0.0%</td><td>0.0%</td></tr>
 </tbody>
 </table>
+<ul class="limits">
+<li>Some activity in this window came from an agent session whose model was not reported.</li>
+</ul>
+</article>
+</section>
+<section class="project">
+<h2>Project flows</h2>
+<article class="window">
+<h3>Window 1: eval set <code><digest 2></code></h3>
+<p class="meta">2030-01-05 08:00 UTC – 2030-01-05 08:00 UTC</p>
+<p>Eval set changed to this one by:</p>
+<ul class="commits">
+<li>flows <code><commit 2></code></li>
+</ul>
+<table>
+<thead><tr><th>Model</th><th>Version</th><th>Todos</th><th>Stamps</th><th>Approved</th><th>Not approved</th><th>Reviews</th><th>Rounds</th><th>Findings reports</th><th>Returns for repair</th><th>Human intervention</th><th>Governed actions</th><th>Ungoverned-first share</th><th>Refusal rate</th><th>Failure rate</th></tr></thead>
+<tbody>
+<tr><td>unknown</td><td>unknown</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>—</td><td>0.0%</td><td>0.0%</td></tr>
+</tbody>
+</table>
+<ul class="limits">
+<li>Some activity in this window came from an agent session whose model was not reported.</li>
+</ul>
+</article>
+<article class="window">
+<h3>Window 2: eval set <code><digest 1></code></h3>
+<p class="meta">2030-01-05 09:00 UTC – 2030-01-05 09:00 UTC</p>
+<p class="change">Process change: the eval set differs from the previous window's.</p>
+<p>Eval set changed to this one by:</p>
+<ul class="commits">
+<li>flows <code><commit 1></code></li>
+</ul>
+<table>
+<thead><tr><th>Model</th><th>Version</th><th>Todos</th><th>Stamps</th><th>Approved</th><th>Not approved</th><th>Reviews</th><th>Rounds</th><th>Findings reports</th><th>Returns for repair</th><th>Human intervention</th><th>Governed actions</th><th>Ungoverned-first share</th><th>Refusal rate</th><th>Failure rate</th></tr></thead>
+<tbody>
+<tr><td>unknown</td><td>unknown</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>—</td><td>0.0%</td><td>0.0%</td></tr>
+</tbody>
+</table>
+<ul class="limits">
+<li>Some activity in this window came from an agent session whose model was not reported.</li>
+</ul>
 </article>
 </section>
 </body>

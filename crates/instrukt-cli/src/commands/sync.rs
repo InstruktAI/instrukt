@@ -52,6 +52,7 @@ pub fn run(_args: SyncArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     };
     let refusal = match outcome {
         SyncOutcome::Published { project, commit } => {
+            ctx.activity_ref = Some(commit.as_str().to_owned());
             ctx.out.line(&format!("published {project} at {commit}"))?;
             None
         }

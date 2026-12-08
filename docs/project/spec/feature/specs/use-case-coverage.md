@@ -20,9 +20,9 @@ is the scenario inventory bound, never source lines or a file mapping
 ### The inventory
 
 - **Which specs.** Every feature spec of the project the caller stands in, in
-  each position: `docs/project/spec/feature/…`, `docs/general/spec/feature/…`
+  each position: `docs/project/spec/feature/…`, `docs/system/spec/feature/…`
   and `docs/domain/<domain>/spec/feature/…`. Each file is one spec; its spec
-  id is its snippet identity, `project/<slug>/…`, `general/…` or `<domain>/…`
+  id is its snippet identity, `project/<slug>/…`, `system/…` or `<domain>/…`
   (`project/instrukt/spec/domain/specs`).
 - **Use cases.** Every use-case id that appears on a definition line — an ATX
   heading of level 2 to 6, or a Gherkin `Scenario:` line. The id is the first

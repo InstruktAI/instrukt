@@ -6,7 +6,46 @@ use instrukt_core::config::LlmAdmission;
 use instrukt_outside::Wait;
 
 use super::_envelopes::control_field;
+use super::_store::TurnKey;
 use super::_transcribe::{AudioInput, TranscribeError, Transcriber};
+use super::LOG_TARGET;
+
+/// Structured log event emitted at WARN when an audio attachment falls back to
+/// `PreparedAttachment::Untranscribable`.
+const EVENT_ATTACHMENT_UNTRANSCRIBABLE: &str = "conversation_attachment_untranscribable";
+
+/// Closed operator-facing reason classifying why a voice attachment could not
+/// be transcribed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UntranscribableReason {
+    /// No admitted `llm.transcription` endpoint (unconfigured or withheld).
+    TranscriptionNotAdmitted,
+    /// Declared or streamed audio size exceeded `MAX_TRANSCRIPTION_AUDIO_BYTES`.
+    TooLarge,
+    /// Connector refused to fetch the attachment.
+    FetchNotPermitted,
+    /// Speech-to-text endpoint or response parsing rejected the audio with a
+    /// static diagnostic detail.
+    TranscriptionRejected(&'static str),
+}
+
+impl UntranscribableReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::TranscriptionNotAdmitted => "transcription_not_admitted",
+            Self::TooLarge => "too_large",
+            Self::FetchNotPermitted => "fetch_not_permitted",
+            Self::TranscriptionRejected(_) => "transcription_rejected",
+        }
+    }
+
+    const fn detail(self) -> Option<&'static str> {
+        match self {
+            Self::TranscriptionRejected(detail) => Some(detail),
+            Self::TranscriptionNotAdmitted | Self::TooLarge | Self::FetchNotPermitted => None,
+        }
+    }
+}
 
 /// Maximum audio attachment size (bytes) accepted for transcription (25 MB).
 pub(super) const MAX_TRANSCRIPTION_AUDIO_BYTES: usize = 25_000_000;
@@ -47,6 +86,40 @@ pub(super) struct AttachmentPrepUnavailable {
     pub wait: Option<Wait>,
 }
 
+fn untranscribable(
+    k: &TurnKey<'_>,
+    attachment: &Attachment,
+    reason: UntranscribableReason,
+) -> PreparedAttachment {
+    match reason.detail() {
+        Some(detail) => tracing::warn!(
+            target: LOG_TARGET,
+            event = EVENT_ATTACHMENT_UNTRANSCRIBABLE,
+            company = %k.company,
+            connector = k.connector,
+            conversation = k.conversation,
+            message = k.message,
+            attachment = attachment.id.as_str(),
+            reason = reason.as_str(),
+            detail,
+        ),
+        None => tracing::warn!(
+            target: LOG_TARGET,
+            event = EVENT_ATTACHMENT_UNTRANSCRIBABLE,
+            company = %k.company,
+            connector = k.connector,
+            conversation = k.conversation,
+            message = k.message,
+            attachment = attachment.id.as_str(),
+            reason = reason.as_str(),
+        ),
+    }
+    PreparedAttachment::Untranscribable {
+        name: attachment.name.clone(),
+        media_type: attachment.media_type.clone(),
+    }
+}
+
 /// Prepare every attachment on an admitted message in message order:
 /// - Non-audio files are named without fetching.
 /// - Audio files check `llm.transcription` admission and upfront size bounds
@@ -56,8 +129,7 @@ pub(super) async fn prepare_attachments(
     connector: &dyn Connector,
     transcriber: &dyn Transcriber,
     transcription_admission: &LlmAdmission,
-    conversation: &str,
-    message: &str,
+    k: &TurnKey<'_>,
     attachments: &[Attachment],
 ) -> Result<Vec<PreparedAttachment>, AttachmentPrepUnavailable> {
     let mut prepared = Vec::with_capacity(attachments.len());
@@ -70,37 +142,48 @@ pub(super) async fn prepare_attachments(
             continue;
         }
         let LlmAdmission::Admitted(endpoint) = transcription_admission else {
-            prepared.push(PreparedAttachment::Untranscribable {
-                name: attachment.name.clone(),
-                media_type: attachment.media_type.clone(),
-            });
+            prepared.push(untranscribable(
+                k,
+                attachment,
+                UntranscribableReason::TranscriptionNotAdmitted,
+            ));
             continue;
         };
         if attachment
             .size
             .is_some_and(|size| size > MAX_TRANSCRIPTION_AUDIO_BYTES as u64)
         {
-            prepared.push(PreparedAttachment::Untranscribable {
-                name: attachment.name.clone(),
-                media_type: attachment.media_type.clone(),
-            });
+            prepared.push(untranscribable(
+                k,
+                attachment,
+                UntranscribableReason::TooLarge,
+            ));
             continue;
         }
         let fetched = match connector
             .fetch_attachment(
-                conversation,
-                message,
+                k.conversation,
+                k.message,
                 attachment,
                 MAX_TRANSCRIPTION_AUDIO_BYTES,
             )
             .await
         {
             Ok(fetched) => fetched,
-            Err(AttachmentFetchError::TooLarge | AttachmentFetchError::NotPermitted) => {
-                prepared.push(PreparedAttachment::Untranscribable {
-                    name: attachment.name.clone(),
-                    media_type: attachment.media_type.clone(),
-                });
+            Err(AttachmentFetchError::TooLarge) => {
+                prepared.push(untranscribable(
+                    k,
+                    attachment,
+                    UntranscribableReason::TooLarge,
+                ));
+                continue;
+            }
+            Err(AttachmentFetchError::NotPermitted) => {
+                prepared.push(untranscribable(
+                    k,
+                    attachment,
+                    UntranscribableReason::FetchNotPermitted,
+                ));
                 continue;
             }
             Err(AttachmentFetchError::Unavailable(error)) => {
@@ -124,11 +207,12 @@ pub(super) async fn prepare_attachments(
                 media_type: attachment.media_type.clone(),
                 transcript,
             }),
-            Err(TranscribeError::CannotTranscribe { .. }) => {
-                prepared.push(PreparedAttachment::Untranscribable {
-                    name: attachment.name.clone(),
-                    media_type: attachment.media_type.clone(),
-                });
+            Err(TranscribeError::CannotTranscribe { detail }) => {
+                prepared.push(untranscribable(
+                    k,
+                    attachment,
+                    UntranscribableReason::TranscriptionRejected(detail),
+                ));
             }
             Err(TranscribeError::Unavailable { cause, wait }) => {
                 return Err(AttachmentPrepUnavailable { cause, wait });
@@ -208,13 +292,18 @@ mod tests {
         FetchedAttachment, Inbox, Limits, Place, Status,
     };
     use instrukt_core::config::{LlmAdmission, LlmEndpointConfig};
+    use instrukt_core::ids::ProjectSlug;
     use tokio::sync::watch;
 
     use super::{
-        MAX_TRANSCRIPTION_AUDIO_BYTES, PreparedAttachment, compose_member_body,
+        MAX_TRANSCRIPTION_AUDIO_BYTES, PreparedAttachment, TurnKey, compose_member_body,
         is_audio_media_type, prepare_attachments,
     };
     use crate::conversations::_transcribe::{AudioInput, TranscribeError, Transcriber};
+
+    fn test_company() -> ProjectSlug {
+        ProjectSlug::parse("acme").unwrap()
+    }
 
     struct StubConnector {
         fetches: AtomicUsize,
@@ -375,13 +464,20 @@ mod tests {
             locator: None,
         };
 
+        let company = test_company();
+        let k = TurnKey {
+            company: &company,
+            connector: "slack",
+            conversation: "D1",
+            message: "1.0",
+        };
+
         // Unconfigured skips fetch for audio and names video.
         let unconf = prepare_attachments(
             &connector,
             &transcriber,
             &LlmAdmission::Unconfigured,
-            "D1",
-            "1.0",
+            &k,
             &[audio_att.clone(), video_att.clone()],
         )
         .await
@@ -405,8 +501,7 @@ mod tests {
             &connector,
             &transcriber,
             &LlmAdmission::Withheld(vec![]),
-            "D1",
-            "1.0",
+            &k,
             &[audio_att],
         )
         .await
@@ -420,16 +515,10 @@ mod tests {
         );
 
         // Oversized skips fetch even when admitted.
-        let oversized = prepare_attachments(
-            &connector,
-            &transcriber,
-            &admitted(),
-            "D1",
-            "1.0",
-            &[oversized_att],
-        )
-        .await
-        .unwrap();
+        let oversized =
+            prepare_attachments(&connector, &transcriber, &admitted(), &k, &[oversized_att])
+                .await
+                .unwrap();
         assert_eq!(
             oversized,
             vec![PreparedAttachment::Untranscribable {
@@ -443,6 +532,13 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_attachments_preserves_order_and_surfaces_transient_errors() {
+        let company = test_company();
+        let k = TurnKey {
+            company: &company,
+            connector: "slack",
+            conversation: "D1",
+            message: "1.0",
+        };
         let connector = StubConnector::new(vec![
             Ok(FetchedAttachment {
                 bytes: b"clip1".to_vec(),
@@ -463,8 +559,7 @@ mod tests {
             &connector,
             &transcriber,
             &admitted(),
-            "D1",
-            "1.0",
+            &k,
             &[
                 Attachment {
                     id: "F1".into(),
@@ -515,8 +610,7 @@ mod tests {
             &c2,
             &t2,
             &admitted(),
-            "D1",
-            "1.0",
+            &k,
             &[Attachment {
                 id: "F4".into(),
                 name: "v.m4a".into(),

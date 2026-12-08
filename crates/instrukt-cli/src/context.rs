@@ -19,6 +19,13 @@ pub struct Ctx {
     /// The clock every command takes its time from.
     pub clock: Clock,
     pub receiver: Option<instrukt_runner::webhooks::PreparedReceiver>,
+    /// Optional pointer-only acted-on subject resolved during execution
+    /// (for example, the canonical snippet ids actually delivered by
+    /// `docs get --domain` or `docs get --closure`).
+    pub activity_subject: Option<String>,
+    /// Optional pointer reference produced by a command (commit SHA, stamp,
+    /// artifact) recorded on its governed-activity entry.
+    pub activity_ref: Option<String>,
 }
 
 impl Ctx {
@@ -40,6 +47,8 @@ impl Ctx {
             out: Output::stdout(),
             clock,
             receiver: None,
+            activity_subject: None,
+            activity_ref: None,
         })
     }
 

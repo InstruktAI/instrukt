@@ -51,8 +51,7 @@ impl ConversationHandler {
                     connector.as_ref(),
                     self.transcriber.as_ref(),
                     admitted_gen.llm_transcription(),
-                    k.conversation,
-                    k.message,
+                    k,
                     &incoming.attachments,
                 )
                 .await

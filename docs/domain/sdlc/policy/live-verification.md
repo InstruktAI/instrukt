@@ -8,7 +8,7 @@ visibility: public
 
 ## Required reads
 
-- [general/principle/verification-independence](../../../general/principle/verification-independence.md)
+- [general/principle/verification-independence](../../general/principle/verification-independence.md)
 - [sdlc/policy/testing](testing.md)
 - [sdlc/concept/defect-evidence](../concept/defect-evidence.md)
 - [sdlc/policy/state-storage](state-storage.md)

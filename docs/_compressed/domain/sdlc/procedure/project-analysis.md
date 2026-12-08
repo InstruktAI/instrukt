@@ -1,6 +1,6 @@
 ---
-source_sha256: 9039f87b58f0a8a5ae51f465c1246b82a0592cc660f24698d82837a227aab779
-model: antigravity
+source_sha256: 6eb3a3575a0247e024eb1ffec1cd21050658f69a459ec6a12493832634ab81ad
+model: gemini-4-neon
 ---
 - goal = systematic codebase analysis -> durable repository-specific snippets legible to AI from first session; every snippet grounded in concrete findings, not templates.
 - prerequisites = nonempty source tree, adoption via `instrukt init` (`instrukt.yaml` with `project` slug, `docs/project`, hook sections), snippet-authoring (`general/procedure/doc-snippet-authoring` transitively bringing value contract, doc discipline, agent-facing text and referencing; read `general/spec/snippet-authoring-schema` and `general/procedure/index-curation` on demand for `index.yaml`/specialized frontmatter, `instrukt docs schema` for folder sections) and agent-artifact governance reads, project-root session with full filesystem read access.

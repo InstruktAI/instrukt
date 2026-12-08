@@ -7,11 +7,12 @@
 
 use jiff::Timestamp;
 
+use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::events::{
     AppendOutcome, EmissionContext, Event, EventEnvelope, EventHome, EventHomeOwner, EventLog,
-    EventLogError,
+    EventLogError, EventRef,
 };
 use crate::state::{self, RunnerState, StateError};
 use crate::transport::{EventScope, TransportCoordinate};
@@ -122,6 +123,147 @@ pub(crate) fn record(
         .map_err(state::sql(&path))?;
         Ok(())
     })
+}
+
+/// The newest locally emitted standing of one maintenance-attention family
+/// for a single subject, derived from the event log without `writer.lock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LastStanding {
+    NotStuck {
+        last_id: Option<String>,
+    },
+    Stuck {
+        stalled_id: String,
+        stuck_state: String,
+    },
+}
+
+/// Reads the newest matching `stalled` or `recovered` fact of one upkeep family
+/// emitted by `local_machine_id` for `expected_subject`. Issues two indexed
+/// `ORDER BY seq DESC LIMIT 1` seeks over `events_name_project` (whose rowid
+/// suffix is `seq`), stepping backward via `AND seq < ?` only if a row for
+/// another source or subject is encountered.
+pub fn latest_upkeep_standing(
+    state: &RunnerState,
+    stalled_type: &str,
+    recovered_type: &str,
+    project: Option<&ProjectSlug>,
+    local_machine_id: &str,
+    expected_subject: &EventRef,
+) -> Result<LastStanding, StateError> {
+    let found = state.read(|conn, path| {
+        let stalled = find_latest_matching(
+            conn,
+            path,
+            stalled_type,
+            project,
+            local_machine_id,
+            expected_subject,
+        )?;
+        let recovered = find_latest_matching(
+            conn,
+            path,
+            recovered_type,
+            project,
+            local_machine_id,
+            expected_subject,
+        )?;
+        match (stalled, recovered) {
+            (None, None) => Ok(LastStanding::NotStuck { last_id: None }),
+            (None, Some((_, rec))) => Ok(LastStanding::NotStuck {
+                last_id: Some(rec.id),
+            }),
+            (Some((s_seq, _)), Some((r_seq, rec))) if r_seq > s_seq => Ok(LastStanding::NotStuck {
+                last_id: Some(rec.id),
+            }),
+            (Some((_, stalled_env)), _) => {
+                let stuck_state = stalled_env
+                    .data
+                    .get("stuck_state")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        state::invalid(
+                            path,
+                            format!("upkeep event {} missing string stuck_state", stalled_env.id),
+                        )
+                    })?
+                    .to_owned();
+                Ok(LastStanding::Stuck {
+                    stalled_id: stalled_env.id,
+                    stuck_state,
+                })
+            }
+        }
+    })?;
+    Ok(found.unwrap_or(LastStanding::NotStuck { last_id: None }))
+}
+
+fn find_latest_matching(
+    conn: &Connection,
+    path: &std::path::Path,
+    event_type: &str,
+    project: Option<&ProjectSlug>,
+    local_machine_id: &str,
+    expected_subject: &EventRef,
+) -> Result<Option<(u64, EventEnvelope)>, StateError> {
+    let sql = state::sql(path);
+    let mut before_seq: Option<u64> = None;
+    loop {
+        let row: Option<(u64, String)> = match (project, before_seq) {
+            (Some(slug), None) => conn
+                .query_row(
+                    "SELECT seq, envelope FROM events
+                     WHERE name = ?1 AND project = ?2
+                     ORDER BY seq DESC
+                     LIMIT 1",
+                    params![event_type, slug.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(&sql)?,
+            (Some(slug), Some(cursor)) => conn
+                .query_row(
+                    "SELECT seq, envelope FROM events
+                     WHERE name = ?1 AND project = ?2 AND seq < ?3
+                     ORDER BY seq DESC
+                     LIMIT 1",
+                    params![event_type, slug.as_str(), cursor],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(&sql)?,
+            (None, None) => conn
+                .query_row(
+                    "SELECT seq, envelope FROM events
+                     WHERE name = ?1 AND project IS NULL
+                     ORDER BY seq DESC
+                     LIMIT 1",
+                    params![event_type],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(&sql)?,
+            (None, Some(cursor)) => conn
+                .query_row(
+                    "SELECT seq, envelope FROM events
+                     WHERE name = ?1 AND project IS NULL AND seq < ?2
+                     ORDER BY seq DESC
+                     LIMIT 1",
+                    params![event_type, cursor],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(&sql)?,
+        };
+        let Some((seq, raw)) = row else {
+            return Ok(None);
+        };
+        let envelope = EventEnvelope::decode(&raw).map_err(|error| state::invalid(path, error))?;
+        if envelope.source == local_machine_id && &envelope.subject == expected_subject {
+            return Ok(Some((seq, envelope)));
+        }
+        before_seq = Some(seq);
+    }
 }
 
 impl EventLog for DbEventLog {

@@ -73,10 +73,10 @@ pub fn mask_published_commits(text: &str) -> String {
 }
 
 /// The repository root of the published position `domain` addresses:
-/// `docs/general` for `general`, `docs/domain/<domain>` for any other.
+/// `docs/system` for `system`, `docs/domain/<domain>` for any other.
 pub fn position_dir(domain: &str) -> String {
-    if domain == "general" {
-        "docs/general".to_owned()
+    if domain == "system" {
+        "docs/system".to_owned()
     } else {
         format!("docs/domain/{domain}")
     }
@@ -853,6 +853,21 @@ struct Stat {
     target: Option<(u64, Option<SystemTime>)>,
 }
 
+/// Whether `path` is one of the governed-activity store files (`state/activity.db*`
+/// or `state/activity.lock`) under `instrukt_home`.
+pub fn is_activity_store_path(instrukt_home: &Path, path: &Path) -> bool {
+    let state = instrukt_home.join("state");
+    [
+        state.join("activity.db"),
+        state.join("activity.db-wal"),
+        state.join("activity.db-shm"),
+        state.join("activity.db-journal"),
+        state.join("activity.lock"),
+    ]
+    .iter()
+    .any(|allowed| allowed == path)
+}
+
 /// A snapshot of files and directory trees of a test's own directory,
 /// compared later to show a command left them as they were. Symlinks are
 /// compared both as links and through their targets; any inspection
@@ -896,6 +911,27 @@ impl Snapshot {
         now.into_iter()
             .filter(|(path, state)| self.entries.get(path).unwrap_or(&absent) != state)
             .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// Paths that appeared, disappeared or changed since the snapshot,
+    /// excluding `state/activity.db*`, `state/activity.lock`, and directory
+    /// mtime/creation entries on `home` / `home/state` caused by recording
+    /// governed activity. Every other file (owned config, `state/instrukt.db`,
+    /// `state/writer.lock`, `log_dir`, `.t3`) remains strictly checked.
+    pub fn changed_excluding_activity(&self, instrukt_home: &Path) -> Vec<PathBuf> {
+        let state = instrukt_home.join("state");
+        self.changed()
+            .into_iter()
+            .filter(|path| {
+                if is_activity_store_path(instrukt_home, path) {
+                    return false;
+                }
+                if (path == instrukt_home || path == &state) && path.is_dir() {
+                    return false;
+                }
+                true
+            })
             .collect()
     }
 

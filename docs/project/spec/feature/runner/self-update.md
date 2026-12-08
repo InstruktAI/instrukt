@@ -83,6 +83,17 @@ standing `installation-inspector` agent on that machine.
   pre-migrate backup and the `instrukt install` repair boundary intact, without
   automatic binary or home-migration rollback.
 
+- A recorded failed stage stands only while that stage remains obstructed: a
+  `poll` failure ends at the next answered poll; an `install` failure ends at an
+  up-to-date poll or a later install assessed healthy; a `converge` or
+  `assessment` failure ends only at a healthy local assessment re-run against
+  the active release at each due pass while it stands, never at an up-to-date
+  poll (`project/instrukt/spec/domain/runner`, Self-update). Local update
+  standing and `instrukt events status` reflect this lifecycle, and persistent
+  failed standing also wakes this computer's standing `installation-inspector`
+  through `project/instrukt/spec/feature/runner/maintenance-attention` alongside
+  `project/instrukt/spec/feature/runner/anomaly-notification`.
+
 ### Local update standing query (`runner → publication`)
 
 - Runner owns the local-only, lock-free self-update standing query consumed

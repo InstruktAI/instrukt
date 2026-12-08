@@ -177,5 +177,5 @@ Then removal is refused
 - [project/instrukt/spec/domain/context-map](../../domain/context-map.md)
 - [project/instrukt/spec/feature/configuration/roles-and-capabilities](../configuration/roles-and-capabilities.md)
 - [project/instrukt/spec/feature/runner/home-backup](../runner/home-backup.md)
-- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md)
-- [general/spec/living-workspaces](../../../../general/spec/living-workspaces.md)
+- [general/principle/intelligence-boundaries](../../../../domain/general/principle/intelligence-boundaries.md)
+- [general/spec/living-workspaces](../../../../domain/general/spec/living-workspaces.md)

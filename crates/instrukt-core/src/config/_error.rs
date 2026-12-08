@@ -124,119 +124,257 @@ impl fmt::Display for Findings {
 }
 
 /// A configuration operation failed or was refused.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ConfigError {
-    #[error("cannot read {path}: {source}")]
     Read {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("{path} is not valid YAML: {source}")]
     Parse {
         path: PathBuf,
         source: serde_yaml_ng::Error,
     },
-    #[error("{path} is not a YAML mapping")]
-    NotAMapping { path: PathBuf },
-    #[error("{path}: `project` {source}")]
-    Slug { path: PathBuf, source: IdError },
-    #[error(
-        "{path} has schema_version {found}, newer than this instrukt supports ({current}); upgrade with `{}`",
-        crate::INSTALLER_COMMAND
-    )]
+    NotAMapping {
+        path: PathBuf,
+    },
+    Slug {
+        path: PathBuf,
+        source: IdError,
+    },
     NewerSchema {
         path: PathBuf,
         found: u64,
         current: u64,
     },
-    #[error(
-        "{path} has schema_version {found}, older than the current {current}; migrate it with `{door}`"
-    )]
     OlderSchema {
         path: PathBuf,
         found: u64,
         current: u64,
         door: String,
     },
-    #[error(
-        "{path} has schema_version {found}, older than the {baseline} this instrukt can bring forward"
-    )]
     UnsupportedSchema {
         path: PathBuf,
         found: u64,
         baseline: u64,
     },
-    #[error("{path}: schema_version is missing or not a positive integer")]
-    UnknownSchema { path: PathBuf },
-    #[error("{path} does not exist; create it with `{door}`")]
-    NoLayer { path: PathBuf, door: String },
-    #[error(
-        "{path} is a symbolic link, and a company home's ignore lines are never read or written through one; replace it in the company's repository with the file itself, then run the command again"
-    )]
-    LinkedIgnoreFile { path: PathBuf },
-    #[error(
-        "{path} is a symbolic link, and a company home's settings document is never read through one; replace it with the regular file itself, then run the command again"
-    )]
-    LinkedCompanyDocument { path: PathBuf },
-    #[error("cannot create the company home {path}: {source}")]
+    UnknownSchema {
+        path: PathBuf,
+    },
+    NoLayer {
+        path: PathBuf,
+        door: String,
+    },
+    LinkedIgnoreFile {
+        path: PathBuf,
+    },
+    LinkedCompanyDocument {
+        path: PathBuf,
+    },
     CreateHome {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("{dir} is not a company: {finding}")]
-    NotACompany { dir: PathBuf, finding: String },
-    #[error("{dir} is not inside a git repository; there is no project layer (use --global)")]
-    NotInProject { dir: PathBuf },
-    #[error("`{path}` does not exist: no `{segment}` in {parent}")]
+    NotACompany {
+        dir: PathBuf,
+        finding: String,
+    },
+    NotInProject {
+        dir: PathBuf,
+    },
     MissingKey {
         path: String,
         segment: String,
         parent: String,
     },
-    #[error("`{path}` is a mapping or list; a reference needs a scalar value")]
-    NotScalar { path: String },
-    #[error("environment variable `{name}` is not set")]
-    UnsetVariable { name: String },
-    #[error("reference cycle: {}", chain.join(" -> "))]
-    Cycle { chain: Vec<String> },
-    #[error(
-        "no selected runtime caller context is available; choose runner.runtime and run inside its caller session"
-    )]
+    NotScalar {
+        path: String,
+    },
+    UnsetVariable {
+        name: String,
+    },
+    Cycle {
+        chain: Vec<String>,
+    },
     NoActiveRuntime,
-    #[error("`runtime.{field}`: the active runtime `{runtime}` has no `{field}`")]
-    MissingRuntimeField { runtime: String, field: String },
-    #[error("`{key}` {message}")]
-    InvalidValue { key: String, message: String },
-    #[error(
-        "agents.yaml holds both `roles.{retired}` and `roles.{current}`; remove one, then run instrukt again"
-    )]
+    MissingRuntimeField {
+        runtime: String,
+        field: String,
+    },
+    InvalidValue {
+        key: String,
+        message: String,
+    },
     AgentsRoleConflict {
         retired: &'static str,
         current: &'static str,
     },
-    #[error(
-        "the configuration changed since revision {expected} (current revision {current}); the patch was not applied — read it again"
-    )]
-    RevisionMismatch { expected: String, current: String },
-    #[error("the patch is not a YAML mapping")]
+    RevisionMismatch {
+        expected: String,
+        current: String,
+    },
     PatchNotAMapping,
-    #[error("the patch is not valid YAML: {0}")]
     PatchParse(serde_yaml_ng::Error),
-    #[error("refused; nothing was written:\n{0}")]
     Invalid(Findings),
-    #[error(
-        "the primary worktree's folder `{folder}` normalizes to an empty project slug; run `instrukt init --slug <slug>`"
-    )]
-    EmptySlug { folder: String },
-    #[error("cannot render {path} as YAML: {source}")]
+    EmptySlug {
+        folder: String,
+    },
     Render {
         path: PathBuf,
         source: serde_yaml_ng::Error,
     },
-    #[error(transparent)]
-    Fs(#[from] FsError),
-    #[error(transparent)]
-    Git(#[from] GitError),
+    Fs(FsError),
+    Git(GitError),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { path, source } => write!(f, "cannot read {}: {source}", path.display()),
+            Self::Parse { path, source } => {
+                write!(f, "{} is not valid YAML: {source}", path.display())
+            }
+            Self::NotAMapping { path } => write!(f, "{} is not a YAML mapping", path.display()),
+            Self::Slug { path, source } => write!(f, "{}: `project` {source}", path.display()),
+            Self::NewerSchema {
+                path,
+                found,
+                current,
+            } => write!(
+                f,
+                "{} has schema_version {found}, newer than this instrukt supports ({current}); upgrade with `{}`",
+                path.display(),
+                crate::INSTALLER_COMMAND
+            ),
+            Self::OlderSchema {
+                path,
+                found,
+                current,
+                door,
+            } => write!(
+                f,
+                "{} has schema_version {found}, older than the current {current}; migrate it with `{door}`",
+                path.display()
+            ),
+            Self::UnsupportedSchema {
+                path,
+                found,
+                baseline,
+            } => write!(
+                f,
+                "{} has schema_version {found}, older than the {baseline} this instrukt can bring forward",
+                path.display()
+            ),
+            Self::UnknownSchema { path } => write!(
+                f,
+                "{}: schema_version is missing or not a positive integer",
+                path.display()
+            ),
+            Self::NoLayer { path, door } => {
+                write!(
+                    f,
+                    "{} does not exist; create it with `{door}`",
+                    path.display()
+                )
+            }
+            Self::LinkedIgnoreFile { path } => write!(
+                f,
+                "{} is a symbolic link, and a company home's ignore lines are never read or written through one; replace it in the company's repository with the file itself, then run the command again",
+                path.display()
+            ),
+            Self::LinkedCompanyDocument { path } => write!(
+                f,
+                "{} is a symbolic link, and a company home's settings document is never read through one; replace it with the regular file itself, then run the command again",
+                path.display()
+            ),
+            Self::CreateHome { path, source } => {
+                write!(
+                    f,
+                    "cannot create the company home {}: {source}",
+                    path.display()
+                )
+            }
+            Self::NotACompany { dir, finding } => {
+                write!(f, "{} is not a company: {finding}", dir.display())
+            }
+            Self::NotInProject { dir } => write!(
+                f,
+                "{} is not inside a git repository; there is no project layer (use --global)",
+                dir.display()
+            ),
+            Self::MissingKey {
+                path,
+                segment,
+                parent,
+            } => write!(f, "`{path}` does not exist: no `{segment}` in {parent}"),
+            Self::NotScalar { path } => {
+                write!(
+                    f,
+                    "`{path}` is a mapping or list; a reference needs a scalar value"
+                )
+            }
+            Self::UnsetVariable { name } => {
+                write!(f, "environment variable `{name}` is not set")
+            }
+            Self::Cycle { chain } => write!(f, "reference cycle: {}", chain.join(" -> ")),
+            Self::NoActiveRuntime => write!(
+                f,
+                "no selected runtime caller context is available; choose runner.runtime and run inside its caller session"
+            ),
+            Self::MissingRuntimeField { runtime, field } => write!(
+                f,
+                "`runtime.{field}`: the active runtime `{runtime}` has no `{field}`"
+            ),
+            Self::InvalidValue { key, message } => write!(f, "`{key}` {message}"),
+            Self::AgentsRoleConflict { retired, current } => write!(
+                f,
+                "agents.yaml holds both `roles.{retired}` and `roles.{current}`; remove one, then run instrukt again"
+            ),
+            Self::RevisionMismatch { expected, current } => write!(
+                f,
+                "the configuration changed since revision {expected} (current revision {current}); the patch was not applied — read it again"
+            ),
+            Self::PatchNotAMapping => write!(f, "the patch is not a YAML mapping"),
+            Self::PatchParse(err) => write!(f, "the patch is not valid YAML: {err}"),
+            Self::Invalid(findings) => write!(f, "refused; nothing was written:\n{findings}"),
+            Self::EmptySlug { folder } => write!(
+                f,
+                "the primary worktree's folder `{folder}` normalizes to an empty project slug; run `instrukt init --slug <slug>`"
+            ),
+            Self::Render { path, source } => {
+                write!(f, "cannot render {} as YAML: {source}", path.display())
+            }
+            Self::Fs(err) => fmt::Display::fmt(err, f),
+            Self::Git(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read { source, .. } | Self::CreateHome { source, .. } => Some(source),
+            Self::Parse { source, .. } | Self::Render { source, .. } => Some(source),
+            Self::Slug { source, .. } => Some(source),
+            Self::NewerSchema { .. }
+            | Self::OlderSchema { .. }
+            | Self::UnsupportedSchema { .. } => Some(&crate::VERSION_REFUSAL),
+            Self::Fs(err) => err.source(),
+            Self::Git(err) => err.source(),
+            _ => None,
+        }
+    }
+}
+
+impl From<FsError> for ConfigError {
+    fn from(err: FsError) -> Self {
+        Self::Fs(err)
+    }
+}
+
+impl From<GitError> for ConfigError {
+    fn from(err: GitError) -> Self {
+        Self::Git(err)
+    }
 }
 
 impl ConfigError {

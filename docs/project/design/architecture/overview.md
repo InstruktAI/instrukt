@@ -48,6 +48,13 @@ runtime adapter and consumed as facts by publication.
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
 
+Evaluation evidence has no module or switch. Every home records its governed
+actions whatever `modules.todos`, `modules.history` or `runner.runtime`; the
+runner adds session attribution and runtime-activity capture wherever it runs
+with a selected runtime, capture only where that runtime offers behavioral
+activity; `instrukt eval query` and `instrukt eval report` read wherever
+instrukt runs (`project/instrukt/design/architecture/evaluation-evidence`).
+
 One Cargo workspace, one binary `instrukt`. Crates: `instrukt-cli`,
 `instrukt-core`, `instrukt-blueprint`, `instrukt-runtime` (the runtime
 context's vendor-neutral `RuntimeAdapter` trait, structured active/recent turn
@@ -220,7 +227,7 @@ Deleting the home is not a lossless reset.
 
 **Two-heuristic locality rule** governs where instrukt places every artifact:
 
-1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/general/`,
+1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/system/`,
    `docs/domain/<x>/`, `docs/project/`, `docs/_compressed/`,
    root `AGENTS.md`) lives in the project repository.
 2. **Checkout-local tooling glue** (gitignored `.instrukt/schemas/`, generated
@@ -257,6 +264,8 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/company-generation.lock` | the lock under which company home adoptions take turns, held for one run of `instrukt init --company` across its GitHub calls and git transfers | taken again by the next adoption |
 | `state/history.db` | the history store (SQLite, WAL; `-wal` and `-shm` beside it): retained conversations with their documents, their messages and the full-text index over titles and message text, and each source's extraction position and capture confirmations; schema in `project/instrukt/spec/feature/runner/history` | must be preserved: only conversations still held by a source can be extracted again |
 | `state/history.lock` | the history store's write-isolation unit, held for each history write — schema migration and schema-freed reclamation at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), and ongoing dialogue extraction, capture, dialogue-selection pruning and post-pruning/resumed reclamation by the history maintenance writer; readers and non-boundary writers refuse an older schema version directing to `instrukt install` before waiting for the lock, and readers never acquire it. No history read or write takes the writer lock | taken again by the next history write |
+| `state/activity.db` | the activity store (SQLite, WAL; `-wal` and `-shm` beside it): evaluation evidence — governed actions, session attributions, compact runtime acts — and the capture bookkeeping that answers thread retention, owned by work; written in short transactions under `state/activity.lock` by each invoking process and the runner's capture, never under `state/writer.lock`; schema in `project/instrukt/spec/domain/work`, composition in `project/instrukt/design/architecture/evaluation-evidence` | nothing: evidence and examined revisions are kept nowhere else; must be preserved |
+| `state/activity.lock` | the activity store's write-isolation unit, held for each activity write — schema migration at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), each governed action's entry, session attribution and capture batch — and waited for within a bound; readers never acquire it, and no activity write takes the writer lock | taken again by the next activity write |
 | `state/runner.lock` | the lock serializing runner invocations | taken again by the next runner |
 | `state/runtime-dispatch.lock` | serializes runtime dispatch owners for one command or wake; released between long-lived runner wakes so agent-issued commands remain available | taken again by the next runtime invocation |
 | `state/computer-fleet.json` | the computer fleet's current failure on this computer, `{failure, since}`, written whole beside its previous version and renamed over it by `instrukt run`'s evaluation responder or `instrukt tick`'s fleet step while a failure lasts, removed on the next success or when no cluster connection is configured; readers take no lock; shown by `instrukt events status` as the worker `computer-fleet` (`project/instrukt/spec/domain/runner`) | nothing: the next attempt records the failure again |
@@ -371,14 +380,14 @@ A project carries `instrukt.yaml` (the project layer) and documentation in
 three positions:
 
 ```
-docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
+docs/system/        always on: rendered into every agent CLI's user-scope instruction file   ids system/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
 docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope, at the source's path relative to docs/
 ```
 
-Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
-publish it; one project owns each on a computer, and `general` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
+Holding `docs/system/` or a `docs/domain/<x>/` is what makes a project
+publish it; one project owns each on a computer, and `system` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
 what is rendered and a `schema.yaml` adding sections
 (`project/instrukt/spec/domain/docs`). The project also carries its one
 committed `AGENTS.md`, at its root, rendered at each commit from
@@ -532,9 +541,9 @@ flowchart LR
   Q -- yes --> C
   Q -- no --> P[return to git]
   C --> M[refused while the machine's configuration is older]
-  M --> F[validate and render main, units checked; claim and compare general, domain and project positions with their units]
+  M --> F[validate and render main, units checked; claim and compare system, domain and project positions with their units]
   F --> G[patch global index by owner, with lineage facts]
-  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of general]
+  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of system]
   H --> J[refresh editor schemas and modelines]
   J --> I[fingerprint: prose and units digests; write only what is missing or different; record published commit]
 ```
@@ -693,8 +702,11 @@ its own reviewed one-off worktree; main is integrator-only while `modules.todos`
 is enabled in an adopted project. Before dispatch
 each tick, the runner fetches canonical remote main and fast-forwards a clean
 canonical checkout when it lags. Post-merge publication and blueprint
-maintenance run on each computer; dirty or diverged checkouts are reported and
-preserved. No integrator-owned local sync or main-ahead event is needed. New
+maintenance run on each computer; dirty, misplaced or diverged checkouts are
+preserved untouched, and persistent upkeep obstructions wake their standing
+owner once per stuck state through
+`project/instrukt/spec/feature/runner/maintenance-attention`. No routine
+integrator local sync or main-ahead event is needed. New
 phase branches use freshly fetched origin/main. Session ending remains the
 runtime's responsibility. A step is done when the record carries its artifact
 and stamp, never when a session's reply says so. Whatever needs the human is a
@@ -727,8 +739,10 @@ Cold dialogue maintenance and retention compose the owner contracts in
 `project/instrukt/spec/domain/runner` and
 `project/instrukt/spec/domain/runtime`. The CLI wires company membership and
 hosted-home catalog lookups from company and protected-session snapshots from
-work. It supplies the independent behavioral-extraction completion query when
-that capability exists; absence reaches retention as a deferral.
+work. It wires work's behavioral extraction, whose capture runs in the
+runner's maintenance and whose completion answer retention reads
+(`project/instrukt/design/architecture/evaluation-evidence`); a runtime
+without behavioral activity reaches retention as a deferral.
 
 Periodic pulls, synchronous explicit `instrukt history extract`,
 dialogue-selection pruning and post-pruning or resumed reclamation run through
@@ -1048,9 +1062,9 @@ reading runner's files or contacting remote storage.
 - **Committed docs fail validation:** `sync` publishes nothing for that commit;
   the previous publication stays, and `instrukt hooks status` shows the
   refusal.
-- **Two projects claim one domain, or `docs/general/`:** the second `sync` is
+- **Two projects claim one domain, or `docs/system/`:** the second `sync` is
   refused and names the owner; the published tree is unchanged.
-- **The selected runtime cannot be asked:** the `general` owner's `sync`
+- **The selected runtime cannot be asked:** the `system` owner's `sync`
   writes no global agent file, publishes the rest and names the runtime and
   the cause; the next sync of that project writes them.
 - **A hook manager regenerated a hook file** and dropped instrukt's section:

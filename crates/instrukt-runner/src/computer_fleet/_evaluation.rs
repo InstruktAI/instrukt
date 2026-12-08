@@ -21,8 +21,26 @@ use super::_failure::{Clock, FailureFile, FailureRecorder, WORKER};
 use super::_members;
 use super::_query::{EVALUATION, Unopened, open, take, waiting};
 use super::_responder::{Answering, PollError, Responder, ResponderSpec, answer_request};
-use crate::interfaces::{EvaluationAnswers, RunnerWiring};
+use crate::interfaces::{EvaluationAnswers, HistoryScope, RunnerWiring};
 use crate::transport::{NatsClient, NatsError};
+
+/// Whether this home may participate in the operator evaluation fleet.
+/// Company environments never join, advertise, or answer evaluation queries;
+/// unreadable scope fails closed with a warning.
+fn fleet_evaluation_allowed(home: &Home, wiring: &RunnerWiring) -> bool {
+    match wiring.company.as_ref().map(|c| c.history_scope(home)) {
+        None | Some(Ok(HistoryScope::Operator)) => true,
+        Some(Ok(HistoryScope::Company(_))) => false,
+        Some(Err(error)) => {
+            tracing::warn!(
+                event = "eval_fleet_scope_unreadable",
+                worker = WORKER,
+                error = %error.0
+            );
+            false
+        }
+    }
+}
 
 /// How often a running responder writes its membership entry again.
 const MEMBERSHIP_INTERVAL: Duration = Duration::from_secs(30);
@@ -87,6 +105,9 @@ pub(crate) fn tick_step(
     wiring: &RunnerWiring,
     now: Timestamp,
 ) {
+    if !fleet_evaluation_allowed(home, wiring) {
+        return;
+    }
     let Some(answers) = &wiring.evaluation else {
         return;
     };
@@ -180,6 +201,10 @@ impl EvaluationHost {
         wiring: &RunnerWiring,
         clock: &Clock,
     ) {
+        if !fleet_evaluation_allowed(home, wiring) {
+            self.responder = None;
+            return;
+        }
         let Some(answers) = &wiring.evaluation else {
             self.responder = None;
             return;
@@ -265,5 +290,138 @@ impl EvaluationHost {
                 failure.record(Some(&error.to_string()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use instrukt_core::config::{Admitted, Configuration, Current, Env, GLOBAL_SCHEMA_VERSION};
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::ProjectSlug;
+
+    use super::{EvaluationHost, fleet_evaluation_allowed, tick_step};
+    use crate::interfaces::{
+        CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
+        EvaluationAnswers, HistoryScope, ProposalSource, ProposalStoreCondition, RunnerWiring,
+        UnestablishedProposal,
+    };
+
+    struct StubCompany {
+        scope: Result<HistoryScope, String>,
+    }
+
+    impl CompanyPorts for StubCompany {
+        fn history_scope(&self, _home: &Home) -> Result<HistoryScope, CompanyError> {
+            self.scope.clone().map_err(CompanyError)
+        }
+        fn demand(&self, _admitted: &Admitted) -> bool {
+            false
+        }
+        fn start(
+            &self,
+            _start: CompanyStart<'_>,
+        ) -> Result<Box<dyn CompanySupervision>, CompanyError> {
+            Err(CompanyError("unused".into()))
+        }
+        fn conversation_handler(
+            &self,
+            _ctx: ConversationConsumerContext,
+        ) -> Result<std::sync::Arc<dyn crate::consumers::KeyedHandler>, CompanyError> {
+            Err(CompanyError("unused".into()))
+        }
+        fn status(
+            &self,
+            _home: &Home,
+            _now: jiff::Timestamp,
+        ) -> Result<serde_json::Value, CompanyError> {
+            Ok(serde_json::json!({}))
+        }
+        fn admitted_proposal(
+            &self,
+            _home: &Home,
+            _root: &std::path::Path,
+            _head: &instrukt_core::ids::CommitSha,
+            _source: ProposalSource,
+        ) -> Result<bool, CompanyError> {
+            Ok(false)
+        }
+        fn unestablished_proposals(
+            &self,
+            _home: &Home,
+            _root: &std::path::Path,
+        ) -> Result<Vec<UnestablishedProposal>, CompanyError> {
+            Ok(Vec::new())
+        }
+        fn proposal_store(
+            &self,
+            _home: &Home,
+            _root: &std::path::Path,
+        ) -> Result<ProposalStoreCondition, CompanyError> {
+            Err(CompanyError("unused".into()))
+        }
+    }
+
+    struct StubAnswers;
+    impl EvaluationAnswers for StubAnswers {
+        fn answer(
+            &self,
+            _request: serde_json::Value,
+        ) -> Result<serde_json::Value, serde_json::Error> {
+            Ok(serde_json::json!({}))
+        }
+    }
+
+    #[test]
+    fn company_scope_and_unreadable_scope_gate_fleet_evaluation() {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        instrukt_core::fsx::create_dir_all(home.root()).unwrap();
+        // Configure an unusable NATS endpoint: if the gate failed open, tick_step/refresh
+        // would write a fleet failure file.
+        instrukt_core::fsx::write(
+            home.root().join("instrukt.yaml"),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats:\n  local: {{url: 'nats://127.0.0.1:1'}}\n  cluster: {{url: 'nats://127.0.0.1:1'}}\n"
+            ),
+        )
+        .unwrap();
+        let config = Configuration::load_global(&home).unwrap();
+        let admitted = Admitted::load(&home).unwrap();
+        let current = Current::new(admitted.generation);
+        let env = Env::default();
+        let now: jiff::Timestamp = "2026-12-08T10:00:00Z".parse().unwrap();
+        let clock: super::Clock = Arc::new(move || now);
+
+        for scope in [
+            Ok(HistoryScope::Company(ProjectSlug::parse("acme").unwrap())),
+            Err("unreadable company home".into()),
+        ] {
+            let wiring = RunnerWiring {
+                company: Some(Arc::new(StubCompany { scope })),
+                evaluation: Some(Arc::new(StubAnswers)),
+                ..RunnerWiring::default()
+            };
+            assert!(!fleet_evaluation_allowed(&home, &wiring));
+            tick_step(&home, &config, &wiring, now);
+            let mut host = EvaluationHost::default();
+            host.refresh(&home, &env, &current, &wiring, &clock);
+            assert!(host.responder.is_none());
+            assert!(
+                !home.root().join("state/runner-workers").exists(),
+                "gated company/unreadable scope must not attempt fleet open or write worker state"
+            );
+        }
+
+        // Operator scope is permitted.
+        let operator_wiring = RunnerWiring {
+            company: Some(Arc::new(StubCompany {
+                scope: Ok(HistoryScope::Operator),
+            })),
+            evaluation: Some(Arc::new(StubAnswers)),
+            ..RunnerWiring::default()
+        };
+        assert!(fleet_evaluation_allowed(&home, &operator_wiring));
     }
 }

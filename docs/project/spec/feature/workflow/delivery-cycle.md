@@ -172,5 +172,5 @@ But a pass by the claimant, driver or a writer is refused
 
 ## See Also
 
-- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
+- [general/principle/trust-and-guardrails](../../../../domain/general/principle/trust-and-guardrails.md)
 - [project/instrukt/spec/domain/workflow](../../domain/workflow.md)

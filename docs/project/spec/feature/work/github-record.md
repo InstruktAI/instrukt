@@ -271,10 +271,19 @@ withdrawn). Its owned cockpit views are:
   column per option).
 - `Needs you`: table layout, filter `needs-you:Yes`.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 Newly created cockpit views default to sorting by GitHub's built-in `Updated`
 field, newest first, when the field is available. Reflection does not enforce
 sorting on existing views; developers can change it in GitHub's view settings.
+<!-- change:hold-records-who-it-waits-on -->
+A newly created `Board` view sorts by `Needs you`, cards that carry the marker
+first, and then by GitHub's built-in `Updated` field, newest first. A newly
+created `Needs you` view sorts by `Updated`, newest first. A sort field GitHub
+does not offer is left out of the new view. Reflection does not enforce
+sorting on existing views; developers can change it in GitHub's view settings.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 The owned single-select `Needs you` field has exactly one option: `Yes`, red,
 with description `Waiting on a person; instrukt will not move it.` An item has
 this option when its record status is held, or a current approval gate waits
@@ -289,6 +298,27 @@ the marker when no other human wait remains. When the effective
 `Needs you` state changes, reflection flushes both the board card and the
 issue's body and labels together on the next tick. The marker
 is output, never an inbound command or a workflow fact.
+<!-- change:hold-records-who-it-waits-on -->
+The owned single-select `Needs you` field has exactly one option: `Yes`, red,
+with description `Waiting on a person; instrukt will not move it.` An item has
+this option when its todo waits on a person: its hold waits on a person
+(`project/instrukt/spec/feature/work/dependencies-and-holds`), or a current
+approval gate waits for a human (including an irreversibility sign-off wait
+once preparation is ready for build or after post-build-start classification).
+`Record status` and the marker are independent: a held todo shows as held
+whoever its hold waits on, and carries the marker only for one of those two
+waits. A PRD reaches that
+moment only after its current independent review approves its current target
+and report; drafting, revision and review work remain unmarked. Evidence or
+review invalidation returns the work to agents and clears the marker unless
+another person wait remains. Satisfying the gate, releasing the hold or
+recording that the hold does not wait on a person clears
+the marker when no other human wait remains. When the effective
+`workflow.irreversible_sign_off` setting changes for a classified todo so its
+`Needs you` state changes, reflection flushes both the board card and the
+issue's body and labels together on the next tick. The marker
+is output, never an inbound command or a workflow fact.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 The board is a display of the records: instrukt does not read back or write
 again what it wrote there. A todo's card is owed when its issue is not yet on
@@ -701,6 +731,7 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
 
 ### UC-GR5: A developer follows their work on a project board
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 ```gherkin
   Given a developer's project reflects its todos to GitHub
   When their todos are reflected without a board already set up
@@ -719,6 +750,28 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
   And unrelated user fields, views and built-in project workflows are preserved
 ```
+<!-- change:hold-records-who-it-waits-on -->
+```gherkin
+  Given a developer's project reflects its todos to GitHub
+  When their todos are reflected without a board already set up
+  Then instrukt sets up the project board and its views automatically
+  And the Board view uses board layout with columns by Record status and no filter
+  And the Needs you view uses table layout filtered by needs-you:Yes
+  And each todo appears with its current record status
+  And the Needs you field has only the red Yes option with its documented description
+  When an unheld todo is drafting, being revised or awaiting independent review
+  Then its Needs you marker is absent
+  When a todo is held for something agents resolve without a person
+  Then it shows as held and its Needs you marker is absent
+  When a todo is held for a person's decision or act, or has reached its current human approval gate
+  Then its Needs you marker is set
+  When that wait ends
+  Then the marker is cleared unless another human wait remains
+  When an owned cockpit field or view is missing or its options, layout, filter or column field drift
+  Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
+  And unrelated user fields, views and built-in project workflows are preserved
+```
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 ### UC-GR6: A developer whose code is not on GitHub is told todos need it there
 

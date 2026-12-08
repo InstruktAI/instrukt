@@ -1,5 +1,5 @@
 ---
-description: Durable project work, evidence, approvals, dependencies and evaluation within the todos module.
+description: Durable project work, evidence, approvals and dependencies within the todos module, and evaluation on every home.
 visibility: public
 ---
 # Work — Spec
@@ -8,10 +8,15 @@ visibility: public
 
 Work owns the durable record of a project's todos: their intent, kind,
 versioned artifacts, stamps, approval attribution, dependencies, group
-structure and dispatch holds. It supplies evidence to the workflow engine and
-evaluation reports within the optional todos module. It owns the record and
-its GitHub reflection; workflow owns derivation and execution decisions, the
+structure and dispatch holds. It supplies evidence to the workflow engine
+within the optional todos module. It owns the record and its GitHub
+reflection; workflow owns derivation and execution decisions, the
 runner owns dispatch, and the configured runtime owns conversations.
+
+Work also owns evaluation evidence: the governed actions agents and people
+take through instrukt, the runner's attribution of the sessions it starts,
+and compact runtime acts, kept in the activity store on every home whatever
+`modules.todos`, and the lenses and report that read them.
 
 ## Ubiquitous language
 
@@ -63,8 +68,14 @@ runner owns dispatch, and the configured runtime owns conversations.
 **Task schedule**
 : A task’s one-off `at` or recurring `cron` schedule and `catch_up` policy.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 **Dispatch hold**
 : An attributed pause on automatic pickup, carrying its cause.
+<!-- change:hold-records-who-it-waits-on -->
+**Dispatch hold**
+: An attributed pause on automatic pickup, carrying its cause and whether it waits on a
+person.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 **Reflection**
 : The one-way showing of a todo on GitHub — its issue, labels, board card,
@@ -90,6 +101,33 @@ runner owns dispatch, and the configured runtime owns conversations.
 
 **Eval fingerprint**
 : The identity of the process-document set in force when evidence is stamped.
+
+**Governed action**
+: One invocation of an instrukt command by an agent or a person to do work,
+  or its refusal at admission, recorded as evaluation evidence
+  (`project/instrukt/spec/feature/work/governed-activity`).
+
+**Session attribution**
+: The runner's record of a session it started or woke for a role: its role,
+  model, project or company and eval fingerprint. It is no governed action.
+
+**Runtime act**
+: A compact fact about something an agent did directly in its runtime,
+  captured off the command path
+  (`project/instrukt/spec/feature/work/runtime-activity`).
+
+**Examined revision**
+: The runtime execution revision of a session up to which capture has kept
+  every act; the basis of the behavioral-extraction completion answer.
+
+**Activity store**
+: The home's evaluation-evidence database, holding governed actions, session
+  attributions, runtime acts and capture bookkeeping, apart from the state
+  database.
+
+**Lens**
+: A named read-only question over evaluation evidence and the work record
+  (`project/instrukt/spec/feature/work/eval-query`).
 
 **Head verdict**
 : An independent review's recorded outcome for one exact commit that no todo's
@@ -173,6 +211,19 @@ runner owns dispatch, and the configured runtime owns conversations.
   Standing-agent event delivery is optional and is not the work record.
 - **Implementation roots:** the `instrukt-todos` crate.
 
+Work also owns evaluation evidence and the activity store
+(`project/instrukt/design/architecture/evaluation-evidence`): which commands
+are governed actions and what their entries hold, session attribution,
+which runtime acts are kept, the capture position and examined revisions,
+the behavioral-extraction completion answer, and the lenses. Its published
+contracts are `instrukt eval query` and `instrukt eval report`, the work
+recorder the CLI calls when a governed command ends or is refused, and its
+implementations of the runner-declared session-attribution and
+behavioral-extraction interfaces. It depends on the runtime's optional
+behavioral activity capability, workspace's typed listing, publication's eval
+fingerprints and published snippets, configuration's admission, and
+company's home scope. None of this needs `modules.todos`.
+
 The GitHub boundary also answers for adding a company
 (`project/instrukt/spec/feature/configuration/company-homes`, Generation).
 It tells whether a login names an organisation, a personal account or
@@ -204,6 +255,12 @@ repositories).
 - **Credential:** a readiness of its own for a company repository, apart
   from automatic review's, verified by requesting exactly its permissions
   (`project/instrukt/spec/feature/work/github-apps`, Company repositories).
+
+- **Answers:** the head lookup and the opening each answer their result, that
+  GitHub cannot be asked — the outside gate judged the call temporarily
+  unavailable, or held it inside a wait — or GitHub's refusal with its
+  redacted finding, so a temporary unavailability is never reported as a
+  refusal.
 
 When to open one, under which role's identity, and whether a closed pull
 request rules a head out, are the runner's decisions.
@@ -375,6 +432,57 @@ installation credentials under
   retired as history under the same contract.
 <!-- /planned-change:github-events-replace-minute-polling -->
 
+### Activity store
+
+- **Path:** `~/.instrukt/state/activity.db`, one per home, in WAL journal mode
+  with its `-wal` and `-shm` beside it; created at the current schema version
+  by the first write that needs it. Owner-only, as the state database.
+- **Holds:** governed actions, session attributions, the provider and model
+  capture observed for a session, and runtime acts, and the capture
+  bookkeeping: per runtime source incarnation its capture position,
+  per session its examined revision. Nothing else; no body, argument text,
+  output or credential is stored
+  (`project/instrukt/spec/feature/work/governed-activity`, Pointers, not
+  payloads).
+- **Nature and loss cost:** entries and examined revisions are authoritative
+  and kept nowhere else; losing them loses that evaluation history, and an
+  examined revision lost before retention reads it only keeps the thread
+  until capture examines it again. A capture position is external
+  bookkeeping: losing it costs reading the runtime's store again, and each act
+  is kept once under its native identity.
+- **Writing:** work is the one logical writer, in the invoking process for a
+  governed action and in the runner for attribution and capture. Each write is
+  one short local transaction under the store's own exclusive lock
+  `state/activity.lock`, held for that transaction alone and waited for within
+  a bound, as `state/history.db` is written under `state/history.lock`; no
+  network or runtime I/O runs inside it, and it never takes
+  `state/writer.lock` or opens `state/instrukt.db`. Through that lock the
+  upgrade boundary's migration and a live-home restore exclude every writer
+  (`project/instrukt/spec/feature/runner/home-backup`). A governed action's entry
+  that cannot be written within its bound is lost with a diagnostic. Capture
+  commits each batch of acts with the examined revisions they establish, and
+  commits it durably through a power loss, because retention deletes the
+  source on its strength; a governed action's entry survives a process crash
+  and may be lost with the newest entries on a power loss.
+- **Schema version:** `PRAGMA user_version` with ordered migrations owned by
+  work, declared to the upgrade boundary, which alone migrates the store after
+  its pre-migration backup
+  (`project/instrukt/spec/feature/runner/module-installation`). A writer that
+  meets an older or newer store writes nothing and leaves a diagnostic; the
+  command it records runs unchanged. Readers take no lock, permit queries
+  only, never migrate, and refuse an older store with the `instrukt install`
+  door and a newer one with the installer command.
+- **Scope:** the home. Entries name the project or company they concern; a
+  captured session's is the project or company whose checkout the behavioral
+  activity capability matched it to, so a session the runner never started is
+  grouped as one it did. A company environment's store holds that company's
+  evidence.
+- **Bound and retirement:** append-only and immutable. Growth follows activity,
+  on a busy computer some thousands of compact rows a day. No entry expires
+  automatically; retiring entries is a decision the human has deferred, and
+  would prune entries by age, never a capture position or an examined
+  revision still current.
+
 ### Domain events emitted
 
 Stamp history is durable work evidence, not an event bus. Workflow derives
@@ -432,12 +540,25 @@ record changes lead to are the runner's (`project/instrukt/spec/domain/runner`).
 - **Evaluation report** — `project/instrukt/spec/feature/work/eval-report`
   — compare delivery outcomes across process and model changes.
 
+- **Governed activity** — `project/instrukt/spec/feature/work/governed-activity`
+  — see governed actions from every deployment.
+- **Runtime activity** — `project/instrukt/spec/feature/work/runtime-activity`
+  — keep an agent's runtime behavior after its thread is deleted.
+- **Evaluation query** — `project/instrukt/spec/feature/work/eval-query`
+  — ask named lenses over evaluation evidence.
+
 ## Governing designs and decisions
 
 The feature contracts above carry this context's settled design. No separate
 owning design snippet or decision record is declared.
 
 - `project/instrukt/design/architecture/overview` — the module boundaries and shared publication, retrieval and integration flows.
+
+- `project/instrukt/design/architecture/evaluation-evidence` — where governed
+  actions, session attribution and runtime acts enter the activity store and
+  who reads them.
+- `project/instrukt/adr/0007-separate-activity-store-for-evaluation-evidence`
+  — why evaluation evidence has a store of its own.
 
 ## Context map position
 
@@ -572,3 +693,34 @@ owning design snippet or decision record is declared.
   monotonic polling watermarks and per-thread context boundaries) in
   `state/instrukt.db` and never writes runner-owned tables directly
   (`project/instrukt/spec/domain/context-map`).
+
+- **Runner → work (session attribution)** — customer-supplier. When the
+  runner starts or wakes a session for a role it hands work the session, role,
+  selected model, project or company and eval fingerprint through the
+  session-attribution interface the runner declares, work implements and the
+  CLI wires.
+- **Runner → work (behavioral extraction)** — customer-supplier. The runner's
+  maintenance decides when capture runs and how much a pass may do, and asks
+  work to capture; retention reads work's completion answer. Both cross the
+  behavioral-extraction interface the runner declares, work implements and the
+  CLI wires (`project/instrukt/spec/domain/runner`, Behavioral-extraction
+  handoff).
+- **Runtime → work (behavioral activity)** — customer-supplier. Capture reads
+  compact acts and examined execution revisions through the runtime's
+  optional non-live behavioral activity capability
+  (`project/instrukt/spec/feature/runtime/adapter`); work reads no runtime
+  database.
+- **Workspace → work (evaluation)** — customer-supplier. The `workspaces` lens
+  reads each living workspace's recorded extractions and storage location
+  through workspace's typed listing; work reads no workspace metadata file.
+- **Publication → work (evaluation)** — customer-supplier. The `docs` lens
+  reads the snippets currently published through publication's index; the
+  eval fingerprint is read as stamps read it.
+- **Configuration → work (evaluation)** — customer-supplier. Admission of
+  `instrukt eval query` and `instrukt eval report`, including the boundary
+  that keeps a company-assigned caller to its own company's evidence
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+- **Company → work (evaluation)** — customer-supplier. The home's scope,
+  operator or a company's, as company answers it for history's fleet search,
+  supplied by the CLI to the evaluation report and lenses; in a company
+  environment they ask no other computer and cover this computer alone.

@@ -307,8 +307,8 @@ impl Committed {
     pub(super) fn working_tree_confined_docs(
         root: &Path,
     ) -> Result<(Self, Vec<ReadIssue>), PublicationError> {
-        let above = links_at_or_above(root, "docs/general")?;
-        if above.is_empty() && !root.join("docs/general").is_dir() {
+        let above = links_at_or_above(root, "docs/system")?;
+        if above.is_empty() && !root.join("docs/system").is_dir() {
             return Ok((Self::default(), Vec::new()));
         }
         let mut failures = Vec::new();
@@ -317,7 +317,7 @@ impl Committed {
         for relative in [
             CONFIG_FILE_NAME,
             "docs",
-            "docs/general",
+            "docs/system",
             "docs/domain",
             super::_units::PLACE,
         ] {
@@ -631,9 +631,9 @@ fn links_at_or_above(root: &Path, place: &str) -> Result<Vec<String>, Publicatio
 fn is_budget_read(path: &str) -> bool {
     ordinary_source(path)
         && (path == CONFIG_FILE_NAME
-            || path.starts_with("docs/general/")
+            || path.starts_with("docs/system/")
             || path.starts_with("docs/domain/")
-            || path.starts_with("docs/_compressed/general/")
+            || path.starts_with("docs/_compressed/system/")
             || path.starts_with("docs/_compressed/domain/"))
 }
 
@@ -784,11 +784,11 @@ mod tests {
         let root = dir.path().join("repo");
         std::fs::create_dir_all(root.join("docs/_compressed")).unwrap();
         crate::git::run(&root, ["init", "-q"]).unwrap();
-        std::fs::write(root.join(".gitignore"), "docs/_compressed/general\n").unwrap();
-        std::os::unix::fs::symlink(dir.path(), root.join("docs/_compressed/general")).unwrap();
+        std::fs::write(root.join(".gitignore"), "docs/_compressed/system\n").unwrap();
+        std::os::unix::fs::symlink(dir.path(), root.join("docs/_compressed/system")).unwrap();
         let tree = Committed::working_tree(&root).unwrap();
         let links: Vec<&str> = tree.links().collect();
-        assert_eq!(links, ["docs/_compressed/general"]);
+        assert_eq!(links, ["docs/_compressed/system"]);
     }
 
     #[test]
@@ -816,6 +816,6 @@ mod tests {
         for path in ["../x", "/abs", "a/../b", "", "./a"] {
             assert!(safe_relative(path).is_err(), "{path}");
         }
-        assert!(safe_relative("docs/general/a.md").is_ok());
+        assert!(safe_relative("docs/system/a.md").is_ok());
     }
 }

@@ -53,6 +53,17 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         })
     }
 
+    fn behavioral_activity_source(
+        &self,
+        _home: &Home,
+        _env: &Env,
+    ) -> Result<Box<dyn crate::behavioral::BehavioralActivitySource>, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::BehavioralActivity,
+        })
+    }
+
     fn diagnostic(&self, operation: &str, error: &RuntimeError) -> NativeDiagnostic {
         diagnose(self.runtime_name(), operation, error, None)
     }

@@ -49,6 +49,7 @@ pub mod install;
 pub mod interfaces;
 pub mod keyed;
 pub mod launch;
+pub mod maintenance;
 pub mod process;
 pub mod reclamation;
 pub mod review;

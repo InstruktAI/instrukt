@@ -137,8 +137,9 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         )
     });
     let mut fetched = false;
+    let mut proposal_obs = None;
     if let Some(company) = proposals {
-        _proposals::open(pass, company)?;
+        proposal_obs = Some(_proposals::open(pass, company)?);
         fetched = true;
     }
     let mut interval = None;
@@ -177,7 +178,22 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
     observe_pull_coreview(pass, &heads);
     if let Some(company) = proposals {
         let pulls: Vec<&_eligibility::Eligible> = heads.values().flatten().collect();
-        _proposals::hand_off(pass, company, &pulls);
+        if let Some(mut obs) = proposal_obs {
+            _proposals::hand_off(pass, company, &pulls, &mut obs);
+            let maintenance_cx = crate::maintenance::EvalContext::new(
+                pass.home,
+                pass.state,
+                pass.config,
+                pass.now,
+                crate::maintenance::AnnouncePolicy::DeferToWake,
+            );
+            crate::maintenance::observe_proposals(
+                &maintenance_cx,
+                project,
+                obs.blocked,
+                obs.incomplete,
+            );
+        }
         _proposals::report(pass, company);
     }
     let recognised = match pass.port.publish(
