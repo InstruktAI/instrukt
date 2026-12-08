@@ -114,6 +114,7 @@ way, whatever was done before:
    - Anything else about instrukt: `instrukt -h` and `instrukt docs`.
 3. **Show the result** by reading `instrukt status` again.
 
+<!-- planned-change:local-transcription-server -->
 The setup is an interview the agent guides. It asks the human only what
 instrukt cannot answer: which runtime to call (no code detects or chooses
 one), which docs repository to adopt when the computer publishes none, the
@@ -124,6 +125,24 @@ role orders use the configuration skill's `agents.yaml` contract
 (`project/instrukt/spec/feature/configuration/agent-selection`). The skill never rewrites
 itself and keeps no state: the human's choices live in instrukt's
 configuration, so the same skill is opened again for any later change.
+<!-- change:local-transcription-server -->
+The setup is an interview the agent guides. It asks the human only what
+instrukt cannot answer: which runtime to call (no code detects or chooses
+one), which docs repository to adopt when the computer publishes none, the
+agent preferences and git authors, which modules, the values a module
+needs, and, when status reports an unmet speech-to-text need, which service
+transcribes company voice messages: on macOS the local service instrukt keeps
+or an endpoint they bring, on Linux an endpoint they bring
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+Everything instrukt can answer comes from status and `-h`, never from
+the human. After each batch of writes the agent reads status again and asks
+only what is then still needed, because a write can make a question needed or
+moot. Layered settings and secrets use instrukt's CLI; model profiles and
+role orders use the configuration skill's `agents.yaml` contract
+(`project/instrukt/spec/feature/configuration/agent-selection`). The skill never rewrites
+itself and keeps no state: the human's choices live in instrukt's
+configuration, so the same skill is opened again for any later change.
+<!-- /planned-change:local-transcription-server -->
 
 Once the computer is set up, the global agent files sync renders
 (`project/instrukt/spec/feature/publication/agent-entrypoints`) tell every
