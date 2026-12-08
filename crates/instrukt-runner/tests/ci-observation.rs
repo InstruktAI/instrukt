@@ -268,3 +268,53 @@ fn synchronize_main_maps_fast_forward_failure_into_structured_refusal()
     );
     Ok(())
 }
+
+#[test]
+fn observe_main_gated_defects_on_missing_remote_canonical_branch_and_allows_no_remote()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    let local = root.join("local");
+    instrukt_core::fsx::create_dir_all(&local)?;
+    git(&local, &["init", "--initial-branch=main"])?;
+    git(&local, &["commit", "--allow-empty", "-m", "init"])?;
+
+    let now: jiff::Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let gate = instrukt_outside::Gate::new(
+        std::sync::Arc::new(move || now),
+        std::sync::Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    );
+
+    // Without a configured origin remote, observation succeeds with no remote main.
+    let no_remote = observe_main_gated(&local, &gate);
+    assert!(
+        matches!(
+            no_remote,
+            MainObserveOutcome::Observed(ref obs) if obs.remote_main.is_none() && obs.candidate.is_none()
+        ),
+        "expected Observed(None) without origin remote, got: {no_remote:?}"
+    );
+
+    // With a configured origin remote whose canonical branch is absent, observation defects.
+    git(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    let origin = root.join("origin.git");
+    git(
+        &local,
+        &[
+            "remote",
+            "add",
+            "origin",
+            origin.to_str().ok_or("utf8 origin path")?,
+        ],
+    )?;
+    let missing_branch = observe_main_gated(&local, &gate);
+    assert!(
+        matches!(missing_branch, MainObserveOutcome::Defect(_)),
+        "expected Defect when configured origin lacks canonical branch, got: {missing_branch:?}"
+    );
+    Ok(())
+}

@@ -522,6 +522,14 @@ fn remote_heads(
     let mut attempt = 1;
     loop {
         let (main, integrate) = sample(root, branch)?;
+        if main.is_none() {
+            return Err(SourceError::LsRemote {
+                dir: root.display().to_string(),
+                remote: CANONICAL_REMOTE.to_owned(),
+                git_ref: format!("refs/heads/{branch}"),
+                detail: format!("remote `{CANONICAL_REMOTE}` has no `refs/heads/{branch}`"),
+            });
+        }
         let sampled: Vec<&CommitSha> = main.iter().chain(integrate.iter()).collect();
         let fetched = fetch_commits(root, &sampled)?;
         match after_sample(attempt, fetched) {
