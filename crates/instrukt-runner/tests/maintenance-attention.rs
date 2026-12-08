@@ -458,7 +458,7 @@ fn checkout_unique_local_commits_filters_patch_equivalent_commits_via_git_cherry
     git_cmd(&local, &["fetch", "origin"])?;
 
     // Patch-equivalent commit is filtered out by git cherry (- prefix).
-    assert!(unique_local_commits(&local, &remote_main, &local_shared).is_empty());
+    assert!(unique_local_commits(&local, &remote_main, &local_shared)?.is_empty());
 
     // Add a genuinely unique local commit -> reported by git cherry (+ prefix).
     fsx::write(local.join("unique.txt"), "only local\n")?;
@@ -466,7 +466,7 @@ fn checkout_unique_local_commits_filters_patch_equivalent_commits_via_git_cherry
     git_cmd(&local, &["commit", "-m", "unique local work"])?;
     let local_unique = git_cmd(&local, &["rev-parse", "HEAD"])?;
     assert_eq!(
-        unique_local_commits(&local, &remote_main, &local_unique),
+        unique_local_commits(&local, &remote_main, &local_unique)?,
         vec![local_unique]
     );
     Ok(())

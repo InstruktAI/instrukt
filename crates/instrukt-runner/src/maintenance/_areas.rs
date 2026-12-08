@@ -61,12 +61,31 @@ fn observe_publication(
     root: &std::path::Path,
     runs: &[&HookRunRecord],
 ) {
-    let branch = git::default_branch(root, CANONICAL_REMOTE).unwrap_or_else(|_| "main".into());
-    let Ok(canonical_head) = git::run(
+    let branch = match git::default_branch(root, CANONICAL_REMOTE) {
+        Ok(branch) => branch,
+        Err(error) => {
+            tracing::warn!(
+                event = "maintenance_publication_branch_unreadable",
+                project = %project,
+                error = %error
+            );
+            return;
+        }
+    };
+    let canonical_head = match git::run(
         root,
         ["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-    ) else {
-        return;
+    ) {
+        Ok(head) => head,
+        Err(error) => {
+            tracing::warn!(
+                event = "maintenance_publication_head_unreadable",
+                project = %project,
+                branch = %branch,
+                error = %error
+            );
+            return;
+        }
     };
     let published = match PublishedRecord::load(cx.home, project) {
         Ok(record) => record.map(|rec| rec.commit.as_str().to_owned()),
