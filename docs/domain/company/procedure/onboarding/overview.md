@@ -51,6 +51,11 @@ this procedure names none.
   answers uses the AI subscription or usage configured on this computer. Make
   no other claim about the computer, its isolation or how many companies it
   holds.
+<!-- planned:local-transcription-server -->
+- After every configuration or secret write, run `instrukt config validate`
+  (for the global or company layer you wrote) and ask again about what is still
+  needed.
+<!-- /planned:local-transcription-server -->
 
 ## Preconditions
 
@@ -176,6 +181,19 @@ onboarded company runs step 11, then step 7, then step 10.
      again. Once valid, commit `company.yaml` (with `pre-commit`-rendered
      `AGENTS.md`) and push `main` via normal `git` so the serving checkout
      returns to clean and CI updates `SKILL.md` on push.
+<!-- planned:local-transcription-server -->
+   - On Linux and in company guests (not on macOS, where `instrukt install`
+     places a local speech-to-text server without asking), ask the operator
+     whether they want to bring a public OpenAI-compatible speech-to-text
+     endpoint (such as OpenAI's) so that voice messages from the company's
+     messaging can be handled, and tell them that a voice message then leaves
+     the computer. When they bring one, store any API key through the private
+     secret entry (`instrukt secrets set <NAME> --from-file <file>`), record
+     `llm.transcription` in the global layer with `instrukt config patch
+     --global --revision <rev>`, and run `instrukt config validate --global`,
+     asking again about anything still missing. When they decline, leave
+     `llm.transcription` unset and continue.
+<!-- /planned:local-transcription-server -->
 
    When the company's messaging app has no kind there, the company cannot be
    reached in its messaging yet: report that as unfinished and continue with
