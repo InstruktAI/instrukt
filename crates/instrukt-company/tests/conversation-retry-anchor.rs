@@ -460,6 +460,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             text: "Generate the quarterly rollup.".to_owned(),
             is_direct: true,
             thread: None,
+            attachments: Vec::new(),
         },
     };
     let delivery = KeyedDelivery {

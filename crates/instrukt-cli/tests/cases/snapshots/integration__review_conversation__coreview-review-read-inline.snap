@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/review-conversation.rs
+expression: "normalize_coreview(&project, &read_stdout)"
+---
+pull #1 head <commit 1> base <commit 2> author dev (owner_gated=false, owner_approved=false)
+item pr-review-comment:1006 (pr_review_comments) thread=pr-thread:1:1006 diff=src/lib.rs:1 author=alice writers=alice owners_only=false at=<time> url=https://github.test/acme/demo/pull/1#discussion_r1006
+    | This line drops the trailing newline.

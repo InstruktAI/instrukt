@@ -1,5 +1,5 @@
 ---
-source_sha256: b2c593f73eae685f5a1bb93c6afc89bffa9e357d19d46e9c92eab15268d412c8
+source_sha256: 0fcbe6eefc5b101a08637238d90406ac6a8464d76795920292f8ed1abfb17a52
 model: gpt-6.2-astra
 ---
 - scope = all process-layer documentation and implementation in sdlc lifecycle projects; no exceptions.

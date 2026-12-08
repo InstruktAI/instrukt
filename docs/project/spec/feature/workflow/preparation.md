@@ -19,21 +19,37 @@ status of the human approval gates.
 
 - For a feature or any todo with a PRD, `--build-started` and
   `--finalize-ready` require a human approval of the current PRD.
+- For a repository todo classified irreversible while the project's effective
+  `workflow.irreversible_sign_off` setting is on, `--build-started` and
+  `--finalize-ready` require a human irreversibility sign-off bound to the
+  todo's current preparation digest
+  (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`). The
+  todo enters `waiting_for_human_approval` for this gate once it reaches a
+  blocked boundary: planned work with an approved `implementation-plan` and
+  satisfied PRD approval, a plan-less fast-tracked `change` or `bug` with a
+  current internal `irreversibility_wait` stamp recorded on its build-entry
+  attempt (`project/instrukt/spec/feature/work/stamps`), or a todo already in
+  active build. Unstarted and mid-preparation todos — including `change` or
+  `bug` todos classified during intake or diagnosis before planning — do not
+  wait prematurely.
 - Task-run dispatch and `--task-firing-started` require a human approval of
   the current task plan.
-- Only a human approval stamp satisfies either gate, bound to the current
+- Only a human approval stamp satisfies these gates, bound to the current
   target digest; nothing configures another approver. A peer approval stamp
-  recorded earlier stays in the record as history and satisfies neither gate.
+  recorded earlier stays in the record as history and satisfies no gate.
 
 ### Carry and attribution
 
-`--carry-from <stamp-id>` requires a standing preparation approval verdict
-with matching current artifact and findings digests, and is refused during a
-GitHub-mention turn (`project/instrukt/spec/feature/work/approvals`). It
-retains the original approver and approval source. GitHub gate approvals and
-change requests are recorded by `todo-orchestrator` through
-`instrukt todo stamp --github-comment` under `work`'s owner-only admission
-rules rather than by the runner's reflection pass.
+`--carry-from <stamp-id>` applies to PRD and task-plan approvals only,
+requires a standing preparation approval verdict with matching current
+artifact and findings digests, and is refused during a GitHub-mention turn
+(`project/instrukt/spec/feature/work/approvals`). It retains the original
+approver and approval source; an irreversibility sign-off is never carried.
+GitHub comment gate approvals and change requests are recorded by
+`todo-orchestrator` through `instrukt todo stamp --github-comment` under
+`work`'s owner-only admission rules; a project owner's one-click
+`needs-sign-off` label removal on a waiting todo's issue is admitted directly
+by `work`'s reflection pass (`project/instrukt/spec/feature/work/github-record`).
 
 ### Single workspace
 
@@ -72,5 +88,5 @@ Then the PRD gate admits the build-start stamp
 
 ## See Also
 
-- [general/policy/human-contract](../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../../domain/general/policy/human-contract.md)
 - [project/instrukt/spec/domain/workflow](../../domain/workflow.md)

@@ -1614,16 +1614,28 @@ serialization. Producer declarations expose the existing payloads as typed data.
 
 ### Domain events emitted
 
+<!-- planned-change:github-events-replace-minute-polling -->
 The first build reads watched upstream refs with `git ls-remote` and uses
 conditional requests for integrate candidates, canonical main and configured dependency-update branch heads.
 Polling follows the cost contract in
 `project/instrukt/spec/feature/runner/event-activation`. Missed
 ticks are caught by the next state read. Signed native and GitHub requests also enter as ordinary cluster events; polling remains source reconciliation, with its own authoritative state.
+<!-- change:github-events-replace-minute-polling -->
+Watched upstream refs are read with `git ls-remote` on each tick. A change
+to an integrate candidate, canonical main or a configured dependency-update
+branch head arrives as a signed GitHub event and is read with conditional
+requests; a sweep reads the same subjects at start and at the sweep cadence.
+Events, the sweep and their cost follow
+`project/instrukt/spec/feature/runner/event-activation`. A missed delivery is
+caught by the next sweep. Signed native and GitHub requests also enter as
+ordinary cluster events; the sweep remains source reconciliation, with its
+own authoritative state.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
 | `runner.upstream_changed` | A watched upstream ref changes | Project, remote, ref, observed revision | Project, remote, ref, revision | `sdlc/procedure/upstream-watch` |
-| `runner.ci_completed` | The integrate candidate's CI result completes, or the project has no CI | Project, candidate SHA, CI result (`success`, `failure` or `no_ci`) | Project, candidate SHA, CI result | Workflow's subscribed integrator |
+| `runner.ci_completed` | The integrate candidate's CI result completes, or the project has no CI | Project, candidate SHA, CI result (`success`, `failure` or `no_ci`) | Project, candidate SHA, CI result, scoped by the latest `runner.candidate_held` occurrence ID for `(project, candidate)` when one exists (emitting once per hold release while suppressing repeat ticks) | Workflow's subscribed integrator |
 | `runner.dependency_failing` | A check run on a current configured dependency-update head fails | Project, branch, head SHA, check run ID/name/conclusion | Project, branch, head, run ID and conclusion | Workflow's subscribed integrator, assessing and deduplicating bug work under its procedure |
 | `runner.main_failing` | The CI of remote canonical main's head commit completes red; a red result on a commit that is no longer the head is not observed, as the head's own CI covers the combined state | Project, failing head commit | Project, head commit: a commit's red result is reported once, and a new head is observed afresh | Workflow's subscribed integrator, woken to restore the canonical branch (revert first, repair as separate work); the event authorizes nothing by itself |
 
@@ -1643,12 +1655,23 @@ spine:
 | --- | --- | --- | --- | --- |
 | `runner.review_decision_needed` | A held integration candidate has an uncovered commit whose authoring session is held by the runtime | Project, candidate commit, uncovered commit, authoring session | Project, commit, session | Retained NATS `review-delivery` consumer (delivering once to the authoring session) |
 
+`runner.review_input_received` and `runner.review_successor_needed` are
+occurrences on the runner's NATS event spine with subject
+`pull_request:<project>/<number>` carrying coordinates only (never raw forge
+comment text; `project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/runner/pull-request-review`):
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.review_input_received` | Admitted pull-request co-review input reaches a pull request whose target reviewer session is `Held` by `SessionPresence` | Project, pull request, head, base, optional todo slug, `comment_key`, `surface_kind`, `thread_key`, optional `diff_path`/`diff_line`, `target_session` | Project, pull request, `comment_key` | Retained NATS `review-delivery` consumer alone (delivering once to `target_session` via `runtime_inputs`, never subscribed by procedures) |
+| `runner.review_successor_needed` | Admitted pull-request co-review input reaches a reviewed pull request whose recording reviewer session is confirmed `NotHeld` (absent, archived or misplaced) by `SessionPresence` | Project, pull request, head, base, optional todo slug, `comment_key`, `surface_kind`, `thread_key`, optional `diff_path`/`diff_line`, `original_session` | Project, pull request, `comment_key` | `sdlc/procedure/lifecycle/work/review-commits` (`commit-reviewer`, keyed by `pull_request:<project>/<number>` under `session-continuity`) |
+
 `runner.candidate_held` is an occurrence with the integration branch,
 `repository_ref:<project>/origin/integrate`, as its subject.
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
-| `runner.candidate_held` | On a project that opted in to automatic review, workflow finds the active integration candidate held (`project/instrukt/spec/feature/workflow/integration-gate`) and the runtime has answered for every session its uncovered commits name | Project, candidate commit, and each uncovered commit with the sessions it names and whether each was asked or no author of ours can decide for it | Project, candidate commit: a candidate is reported held once | Workflow's subscribed integrator, told which candidate waits on whose decisions; the event authorizes nothing by itself (`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held candidate's authors) |
+| `runner.candidate_held` | Workflow finds the active integration candidate held (`project/instrukt/spec/feature/workflow/integration-gate`) — either for commits held by a revised change request or unsatisfied pull-request owner gate (on every project, regardless of `review.automatic`), or for uncovered commits once every named session is answered (on a project opted in to `review.automatic`) | Project, candidate commit, uncovered commits with author-decision standing, and gate-held commits with their hold cause (`revised_changes_requested` or `owner_gate`) | Project, candidate commit, and hold fingerprint (so a post-green or post-derivation gate hold wakes the integrator even after an earlier report) | Workflow's subscribed integrator, told which candidate is held and why; the event authorizes nothing by itself (`project/instrukt/spec/feature/runner/pull-request-review`) |
 
 `runner.proposal_approved` is a state: a newer head of the same pull request
 takes the place of an older one that delivery has not selected for handover.

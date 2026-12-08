@@ -297,6 +297,12 @@ impl Configuration {
         super::_llm::from_effective(&self.home, &self.value)
     }
 
+    /// Read machine-owned audio transcription LLM endpoint settings,
+    /// resolving any optional `${NAME}` API key from `<selected INSTRUKT_HOME>/secrets.env`.
+    pub fn llm_transcription(&self) -> Result<Option<super::LlmEndpointConfig>, ConfigError> {
+        super::_llm::from_effective_transcription(&self.home, &self.value)
+    }
+
     fn recorded_path(home: &Home, project: &ProjectSlug) -> PathBuf {
         home.state_dir()
             .join("configuration")
@@ -619,6 +625,20 @@ impl Configuration {
             .is_some_and(|d| !d.is_null())
     }
 
+    /// Whether todos classified as irreversible require a human sign-off
+    /// (`workflow.irreversible_sign_off`, global default `false`, optional
+    /// project override).
+    pub fn workflow_irreversible_sign_off(&self) -> Result<bool, ConfigError> {
+        match self.at(&["workflow", "irreversible_sign_off"]) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(on)) => Ok(*on),
+            Some(_) => Err(invalid(
+                "workflow.irreversible_sign_off",
+                "is not a boolean",
+            )),
+        }
+    }
+
     /// `events.watch` (empty by default).
     pub fn events_watch(&self) -> Result<Vec<WatchedRef>, ConfigError> {
         let Some(list) = self.at(&["events", "watch"]) else {
@@ -648,6 +668,16 @@ impl Configuration {
             None | Some(Value::Null) => Ok(false),
             Some(Value::Bool(on)) => Ok(*on),
             Some(_) => Err(invalid("review.automatic", "is not a boolean")),
+        }
+    }
+
+    /// Whether every reviewed pull request requires an owner's approval
+    /// (`review.owner_approval`, `layered-configuration`, "Owner-review setting").
+    pub fn review_owner_approval(&self) -> Result<bool, ConfigError> {
+        match self.at(&["review", "owner_approval"]) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(on)) => Ok(*on),
+            Some(_) => Err(invalid("review.owner_approval", "is not a boolean")),
         }
     }
 
@@ -884,7 +914,7 @@ mod tests {
         .unwrap()
     }
 
-    const GLOBAL: &str = "schema_version: 13\nmodules: {history: false}\n\
+    const GLOBAL: &str = "schema_version: 14\nmodules: {history: false}\n\
         runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\
@@ -892,7 +922,7 @@ mod tests {
 
     #[test]
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
-        let project = "schema_version: 8\nproject: demo\nmodules: {todos: false, history: true}\n\
+        let project = "schema_version: 9\nproject: demo\nmodules: {todos: false, history: true}\n\
             runner: {autostart: {work: {bug: false}}, runtime: a}\nruntimes: []\nticks: 'off'\n\
             agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));
@@ -1119,5 +1149,57 @@ mod tests {
             Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
         );
         assert!(cfg.workflow_domain_configured());
+    }
+    #[test]
+    fn review_owner_approval_defaults_off_and_is_independent_of_automatic_and_todos() {
+        let g = super::super::GLOBAL_SCHEMA_VERSION;
+        let p = super::super::PROJECT_SCHEMA_VERSION;
+        let default_cfg = config(
+            &format!("schema_version: {g}\n"),
+            Some(&format!("schema_version: {p}\nproject: demo\n")),
+        );
+        assert!(!default_cfg.review_owner_approval().unwrap());
+
+        let independent = config(
+            &format!("schema_version: {g}\n"),
+            Some(&format!(
+                "schema_version: {p}\nproject: demo\nmodules: {{todos: false}}\nreview: {{automatic: false, owner_approval: true}}\n"
+            )),
+        );
+        assert!(independent.review_owner_approval().unwrap());
+        assert!(!independent.review_automatic().unwrap());
+    }
+
+    #[test]
+    fn workflow_irreversible_sign_off_defaults_off_and_project_overrides_global() {
+        let g = super::super::GLOBAL_SCHEMA_VERSION;
+        let p = super::super::PROJECT_SCHEMA_VERSION;
+        let default_cfg = config(
+            &format!("schema_version: {g}\n"),
+            Some(&format!("schema_version: {p}\nproject: demo\n")),
+        );
+        assert!(!default_cfg.workflow_irreversible_sign_off().unwrap());
+
+        let inherited = config(
+            &format!("schema_version: {g}\nworkflow: {{irreversible_sign_off: true}}\n"),
+            Some(&format!("schema_version: {p}\nproject: demo\n")),
+        );
+        assert!(inherited.workflow_irreversible_sign_off().unwrap());
+
+        let project_on = config(
+            &format!("schema_version: {g}\nworkflow: {{irreversible_sign_off: false}}\n"),
+            Some(&format!(
+                "schema_version: {p}\nproject: demo\nworkflow: {{irreversible_sign_off: true}}\n"
+            )),
+        );
+        assert!(project_on.workflow_irreversible_sign_off().unwrap());
+
+        let project_off = config(
+            &format!("schema_version: {g}\nworkflow: {{irreversible_sign_off: true}}\n"),
+            Some(&format!(
+                "schema_version: {p}\nproject: demo\nworkflow: {{irreversible_sign_off: false}}\n"
+            )),
+        );
+        assert!(!project_off.workflow_irreversible_sign_off().unwrap());
     }
 }

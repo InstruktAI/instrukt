@@ -15,11 +15,11 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 13;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 14;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
-pub const PROJECT_SCHEMA_VERSION: u64 = 8;
+pub const PROJECT_SCHEMA_VERSION: u64 = 9;
 
 /// The schema version of a company home's committed document
 /// (`company.yaml`) this instrukt writes. The first is 1.
@@ -248,7 +248,10 @@ fn schema() -> Node {
         ),
         (
             "workflow",
-            map(vec![("domain", Leaf(ProjectOnly, Shape::Domain))]),
+            map(vec![
+                ("domain", Leaf(ProjectOnly, Shape::Domain)),
+                ("irreversible_sign_off", Leaf(Both, Shape::Bool)),
+            ]),
         ),
         (
             "modules",
@@ -298,7 +301,10 @@ fn schema() -> Node {
         ),
         (
             "review",
-            map(vec![("automatic", Leaf(ProjectOnly, Shape::Bool))]),
+            map(vec![
+                ("automatic", Leaf(ProjectOnly, Shape::Bool)),
+                ("owner_approval", Leaf(ProjectOnly, Shape::Bool)),
+            ]),
         ),
         (
             "company_repository",
@@ -809,6 +815,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 &["runner", "purge_finished_after"],
                 text(super::_thread_retention::OFF),
             );
+            insert_at(
+                &mut root,
+                &["workflow", "irreversible_sign_off"],
+                Value::Bool(false),
+            );
         }
         LayerKind::Project => {
             insert_at(
@@ -824,6 +835,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 Value::Sequence(vec![text(DEFAULT_DEPENDENCY_BRANCH_PREFIX)]),
             );
             insert_at(&mut root, &["review", "automatic"], Value::Bool(false));
+            insert_at(&mut root, &["review", "owner_approval"], Value::Bool(false));
         }
         // A company home's document is read alone, without defaults.
         LayerKind::Company => {}
@@ -868,7 +880,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 13\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 14\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -1491,5 +1503,92 @@ runner: {{purge_finished_after: {window}}}
                 "ecma_pattern mismatch for {url:?}"
             );
         }
+    }
+    #[test]
+    fn review_owner_approval_is_project_only_boolean_in_validation_and_schema() {
+        let project_ok = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nreview:\n  owner_approval: true\n"
+        ));
+        assert!(check(&project_ok, LayerKind::Project).is_empty());
+        assert!(fits(
+            &editor_schema(),
+            &serde_json::to_value(&project_ok).unwrap()
+        ));
+
+        let project_bad = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nreview:\n  owner_approval: yes\n"
+        ));
+        assert_eq!(
+            judged(&check(&project_bad, LayerKind::Project)),
+            vec![("review.owner_approval", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &editor_schema(),
+            &serde_json::to_value(&project_bad).unwrap()
+        ));
+
+        let global_bad = yaml(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nreview:\n  owner_approval: true\n"
+        ));
+        assert_eq!(
+            judged(&check(&global_bad, LayerKind::Global)),
+            vec![("review.owner_approval", FindingKind::NotPermittedInLayer)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &serde_json::to_value(&global_bad).unwrap()
+        ));
+    }
+
+    #[test]
+    fn workflow_irreversible_sign_off_is_boolean_in_global_and_project_and_refused_in_company() {
+        let global_schema = layer_json_schema(LayerKind::Global);
+        assert_eq!(
+            global_schema["properties"]["workflow"]["properties"]["irreversible_sign_off"]["default"],
+            serde_json::json!(false)
+        );
+        let project_schema = editor_schema();
+        assert!(
+            project_schema["properties"]["workflow"]["properties"]["irreversible_sign_off"]
+                .get("default")
+                .is_none()
+        );
+        for (layer, schema, version) in [
+            (LayerKind::Global, &global_schema, GLOBAL_SCHEMA_VERSION),
+            (LayerKind::Project, &project_schema, PROJECT_SCHEMA_VERSION),
+        ] {
+            for value in ["true", "false"] {
+                let doc = format!(
+                    "schema_version: {version}\nworkflow: {{irreversible_sign_off: {value}}}\n"
+                );
+                assert_eq!(check(&yaml(&doc), layer), [], "{layer:?} {value}");
+                assert!(fits(schema, &as_json(&doc)), "{layer:?} {value}");
+            }
+            for invalid in ["'yes'", "1", "[]"] {
+                let doc = format!(
+                    "schema_version: {version}\nworkflow: {{irreversible_sign_off: {invalid}}}\n"
+                );
+                assert_eq!(
+                    judged(&check(&yaml(&doc), layer)),
+                    [("workflow.irreversible_sign_off", FindingKind::InvalidValue)],
+                    "{layer:?} {invalid}"
+                );
+                assert!(!fits(schema, &as_json(&doc)), "{layer:?} {invalid}");
+            }
+        }
+        let company_doc = format!(
+            "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nworkflow: {{irreversible_sign_off: true}}\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&company_doc), LayerKind::Company)),
+            [(
+                "workflow.irreversible_sign_off",
+                FindingKind::NotPermittedInLayer
+            )]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Company),
+            &as_json(&company_doc)
+        ));
     }
 }

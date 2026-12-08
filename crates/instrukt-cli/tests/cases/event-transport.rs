@@ -10,7 +10,10 @@ use common::nats::{
     LoopbackProxy, NatsServer, TlsTestPki, client_with_seed, localhost_probe_addrs, probe_tls_first,
 };
 use common::nats_proxy::{NatsGate, Rule};
-use instrukt_runner::transport::EventScope;
+use instrukt_core::config::Configuration;
+use instrukt_core::home::Home;
+use instrukt_runner::events::{EventEnvelope, occurrence_id};
+use instrukt_runner::transport::{EventScope, EventTransport};
 use transport_support::Computer;
 
 fn envelope(computer: &Computer, id: &str, name: &str) -> String {
@@ -50,8 +53,8 @@ fn a_local_runner_occurrence_is_published_only_to_the_local_endpoint() {
 
 // spec: project/instrukt/spec/feature/runner/event-transport UC-ET3
 #[test]
-fn an_absent_cluster_endpoint_reports_the_local_fallback() {
-    let computer = Computer::new();
+fn fallback_is_reported_only_for_an_unconfigured_cluster_endpoint() {
+    let computer = Computer::without_upstream(&[]);
     let server = NatsServer::new();
     computer.config(&server, None);
     computer.env.run(&computer.env.path(""), ["tick"]).success();
@@ -66,11 +69,14 @@ fn an_absent_cluster_endpoint_reports_the_local_fallback() {
     // A cluster event is carried on the local server.
     computer.subscribe("erp.invoice.*");
     computer.tick();
-    server.publish(
-        EventScope::Cluster.subject(),
-        "cluster-on-local",
-        envelope(&computer, "cluster-on-local", "erp.invoice.paid").as_bytes(),
-    );
+    let home = Home::at_user_home(computer.env.home().into());
+    let publish = |id: &str| {
+        let config = Configuration::load(&home, None).unwrap();
+        let transport = EventTransport::from_config(&config).unwrap();
+        let fact = EventEnvelope::decode(&envelope(&computer, id, "erp.invoice.paid")).unwrap();
+        transport.publish(EventScope::Cluster, &fact)
+    };
+    publish("cluster-on-local").unwrap();
     computer.tick();
     assert_eq!(
         (
@@ -79,11 +85,32 @@ fn an_absent_cluster_endpoint_reports_the_local_fallback() {
         ),
         (1, 1)
     );
+
+    let mut cluster = NatsServer::new();
+    computer.config(&cluster, Some(&server));
+    computer.tick();
+    publish("explicit-cluster").unwrap();
+    computer.tick();
+    let position = computer.reader(&cluster, EventScope::Cluster);
+    assert_eq!(position.position, 1);
+    cluster.stop();
+    assert!(publish("cluster-offline").is_err());
+    assert_eq!(server.messages(EventScope::Cluster.stream()).len(), 1);
+    server.publish(
+        EventScope::Cluster.subject(),
+        "not-a-fallback",
+        envelope(&computer, "not-a-fallback", "erp.invoice.paid").as_bytes(),
+    );
+    computer.tick();
+    assert_eq!(computer.accepted(), 2);
+    assert_eq!(computer.reader(&server, EventScope::Cluster).position, 1);
+    cluster.restart();
+    assert_eq!(computer.reader(&cluster, EventScope::Cluster), position);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-transport UC-ET5
+// The broker must deduplicate a retry after acceptance without confirmation.
 #[test]
-fn a_failed_publication_retries_the_committed_occurrence_with_the_same_id() {
+fn broker_refusal_and_unconfirmed_acceptance_preserve_publication_identity() {
     let computer = Computer::new();
     let server = NatsServer::new();
     let gate = NatsGate::new(&server);
@@ -122,7 +149,7 @@ fn a_failed_publication_retries_the_committed_occurrence_with_the_same_id() {
     assert!(!pending_publication(&computer));
 }
 
-// spec: project/instrukt/spec/feature/runner/event-transport UC-ET3
+// A configured local publisher must not send its pending facts to the cluster.
 #[test]
 fn a_configured_local_outage_does_not_reroute_to_cluster() {
     let computer = Computer::new();
@@ -202,7 +229,7 @@ fn cluster_outage_leaves_local_source_acceptance_responsive() {
 // spec: project/instrukt/spec/feature/runner/event-transport UC-ET7
 #[test]
 fn independent_source_positions_are_never_compared_across_scopes() {
-    let computer = Computer::new();
+    let computer = Computer::without_upstream(&[]);
     let cluster = NatsServer::new();
     let local = NatsServer::new();
     computer.config(&cluster, Some(&local));
@@ -219,6 +246,11 @@ fn independent_source_positions_are_never_compared_across_scopes() {
         envelope(&computer, "cluster-first", "erp.invoice.paid").as_bytes(),
     );
     computer.tick();
+    assert_eq!(computer.accepted(), 2);
+    assert_eq!(computer.reader(&local, EventScope::Local).position, 1);
+    assert_eq!(computer.reader(&cluster, EventScope::Cluster).position, 1);
+
+    // Each tick exits; the next process resumes both durable readers.
     cluster.publish(
         EventScope::Cluster.subject(),
         "cluster-next",
@@ -226,25 +258,90 @@ fn independent_source_positions_are_never_compared_across_scopes() {
     );
     computer.tick();
     assert_eq!(computer.accepted(), 3);
+    assert_eq!(computer.reader(&local, EventScope::Local).position, 1);
+    assert_eq!(computer.reader(&cluster, EventScope::Cluster).position, 2);
+    local.publish(
+        EventScope::Local.subject(),
+        "local-next",
+        envelope(&computer, "local-next", "erp.invoice.paid").as_bytes(),
+    );
+    computer.tick();
+    assert_eq!(computer.accepted(), 4);
     assert_eq!(
         (
             computer.reader(&local, EventScope::Local).position,
             computer.reader(&cluster, EventScope::Cluster).position
         ),
-        (1, 2)
+        (2, 2)
     );
+    let db = computer.db();
+    let local_source = occurrence_id(&["nats", &local.url]);
+    let cluster_source = occurrence_id(&["nats", &cluster.url]);
+    let mut statement = db.prepare(
+        "SELECT e.id,
+                CASE c.source WHEN ?1 THEN 'local endpoint' WHEN ?2 THEN 'cluster endpoint' ELSE 'unexpected endpoint' END,
+                c.stream, CAST(c.entry_id AS INTEGER)
+         FROM event_coordinates c JOIN events e ON e.seq = c.seq ORDER BY e.id",
+    ).unwrap();
+    let coordinates = statement
+        .query_map([local_source, cluster_source], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, u64>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    insta::assert_debug_snapshot!(coordinates, @r#"
+        [
+            (
+                "cluster-first",
+                "cluster endpoint",
+                "INSTRUKT_EVENTS",
+                1,
+            ),
+            (
+                "cluster-next",
+                "cluster endpoint",
+                "INSTRUKT_EVENTS",
+                2,
+            ),
+            (
+                "local",
+                "local endpoint",
+                "INSTRUKT_LOCAL",
+                1,
+            ),
+            (
+                "local-next",
+                "local endpoint",
+                "INSTRUKT_LOCAL",
+                2,
+            ),
+        ]
+        "#);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-transport UC-ET7
+// A reader's progress belongs to its server, even when configuration changes.
 #[test]
 fn a_cluster_endpoint_left_out_resumes_from_its_own_position_when_named_again() {
-    let computer = Computer::new();
+    let computer = Computer::without_upstream(&[]);
     let former = NatsServer::new();
     let replacement = NatsServer::new();
     let local = NatsServer::new();
     computer.config(&former, Some(&local));
     computer.subscribe("erp.invoice.*");
     computer.tick();
+    former.publish(
+        EventScope::Cluster.subject(),
+        "already-consumed",
+        envelope(&computer, "already-consumed", "erp.invoice.paid").as_bytes(),
+    );
+    computer.tick();
+    assert_eq!(computer.reader(&former, EventScope::Cluster).position, 1);
     // An event waits on the former cluster server when the configuration
     // names another one.
     former.publish(
@@ -272,18 +369,26 @@ fn a_cluster_endpoint_left_out_resumes_from_its_own_position_when_named_again() 
     };
     insta::assert_debug_snapshot!(accepted(), @r#"
         [
+            "already-consumed",
             "after-the-change",
         ]
         "#);
+    assert_eq!(computer.reader(&former, EventScope::Cluster).position, 1);
     // Named again, it is read from its own position.
     computer.config(&former, Some(&local));
     computer.tick();
     insta::assert_debug_snapshot!(accepted(), @r#"
         [
+            "already-consumed",
             "after-the-change",
             "left-on-the-former",
         ]
         "#);
+    assert_eq!(computer.reader(&former, EventScope::Cluster).position, 2);
+    assert_eq!(
+        computer.reader(&replacement, EventScope::Cluster).position,
+        1
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-transport UC-ET8
@@ -387,6 +492,7 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
         .env
         .git(path, ["push", "--quiet", "origin", "HEAD:handoff/work"]);
     project.repo.git(["fetch", "--quiet", "origin"]);
+    let committed_head = project.repo.git(["rev-parse", "origin/handoff/work"]);
     stamp(&finalizer, &["--role-complete"]);
     let reviewer = start(Some("crew/procedure/review-build"));
     crew.write(
@@ -410,12 +516,28 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
     .unwrap();
     let (id, pending, stamp_count): (String, bool, u64) = db.query_row("SELECT id, publication_state = 'pending', (SELECT count(*) FROM stamps WHERE fact = 'finalize_ready') FROM events WHERE name = 'workflow.finalized'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
     assert!(pending);
+    let unconfirmed_coordinates: u64 = db.query_row(
+        "SELECT count(*) FROM event_coordinates c JOIN events e ON c.seq = e.seq WHERE e.id = ?1",
+        [&id], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(unconfirmed_coordinates, 0);
     assert_eq!((stamp_count, crew.runtime.started_count()), (1, 3));
     server.restart();
     project.env.run(crew.root(), ["tick"]).success();
     let (confirmed, stamp_count): (bool, u64) = db.query_row("SELECT publication_state = 'confirmed', (SELECT count(*) FROM stamps WHERE fact = 'finalize_ready') FROM events WHERE id = ?1", [&id], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
     assert!(confirmed);
+    let (coordinate_count, reaction_activations): (u64, u64) = db.query_row(
+        "SELECT (SELECT count(*) FROM event_coordinates WHERE seq = events.seq AND stream = ?2 AND entry_id = '1'), (SELECT count(*) FROM procedure_activations WHERE event_id = events.id) FROM events WHERE id = ?1",
+        [&id, EventScope::Local.stream()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!((coordinate_count, reaction_activations), (1, 0));
     assert_eq!((stamp_count, crew.runtime.started_count()), (1, 3));
+    project.repo.git(["fetch", "--quiet", "origin"]);
+    assert_eq!(
+        project.repo.git(["rev-parse", "origin/handoff/work"]),
+        committed_head
+    );
     let stream = server.messages(EventScope::Local.stream());
     assert_eq!(stream.len(), 1);
     assert_eq!(

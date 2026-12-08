@@ -82,6 +82,7 @@ pub(super) fn act(
                 project: project.clone(),
                 candidate: candidate.clone(),
                 commits,
+                gate_holds: Vec::new(),
             })
             .map_err(|error| error.to_string())?;
     }

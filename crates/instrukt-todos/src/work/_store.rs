@@ -91,6 +91,9 @@ pub(crate) struct ReflectionState {
     pub publication_outstanding: Option<String>,
     /// Requests GitHub refused as invalid, at most one per reflected target.
     pub refusals: Vec<KeptRefusal>,
+    /// Whether the last accepted issue update reflected an active
+    /// irreversibility sign-off wait (`state-database`, `reflections.sign_off_reflected`).
+    pub sign_off_reflected: bool,
 }
 
 /// A request GitHub refused as invalid, kept for its reflected target
@@ -485,51 +488,116 @@ impl Store {
         })
     }
 
-    /// Recorded creator, bound and claimed sessions of non-terminal work, in text order.
-    pub fn open_work_sessions(&self) -> Result<Vec<SessionRef>, WorkError> {
+    /// Recorded creator, bound and claimed sessions of non-terminal work plus
+    /// reviewers of standing head verdicts whose commits have not yet reached
+    /// the canonical branch, resolving containment against `project_root` when
+    /// supplied (failing closed to protected if git cannot determine
+    /// containment), in text order.
+    pub fn open_work_sessions_at(
+        &self,
+        project_root: Option<&Path>,
+    ) -> Result<Vec<SessionRef>, WorkError> {
         let delivered = text_of(&TodoStatus::Delivered);
         let removed = text_of(&TodoStatus::Removed);
-        self.read(Vec::new(), |conn, path, project| {
-            let sql = StateDbError::sqlite(path);
-            let mut statement = conn
-                .prepare_cached(
-                    "SELECT b.session,0 FROM todos AS t
-                     JOIN session_bindings AS b ON b.todo_id = t.id
-                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
-                       AND b.session IS NOT NULL
-                     UNION
-                     SELECT t.claim_session,0 FROM todos AS t
-                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
-                       AND t.claim_session IS NOT NULL
-                     UNION
-                     SELECT t.created_by,1 FROM todos AS t
-                     WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
-                     ORDER BY 1,2",
-                )
-                .map_err(&sql)?;
-            let sessions = statement
-                .query_map(params![project.as_str(), delivered, removed], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-                })
-                .map_err(&sql)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(&sql)?;
-            let mut protected = std::collections::BTreeMap::new();
-            for (text, creator) in sessions {
-                let recorded = if creator {
-                    match actor(path, &text)? {
-                        Actor::Session(session) => Some(session),
-                        Actor::GitHub { .. } | Actor::Person { .. } => None,
+        let (mut protected, standing_reviewers) = self.read(
+            (std::collections::BTreeMap::new(), Vec::new()),
+            |conn, path, project| {
+                let sql = StateDbError::sqlite(path);
+                let mut statement = conn
+                    .prepare_cached(
+                        "SELECT b.session,0 FROM todos AS t
+                         JOIN session_bindings AS b ON b.todo_id = t.id
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                           AND b.session IS NOT NULL
+                         UNION
+                         SELECT t.claim_session,0 FROM todos AS t
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                           AND t.claim_session IS NOT NULL
+                         UNION
+                         SELECT t.created_by,1 FROM todos AS t
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                         ORDER BY 1,2",
+                    )
+                    .map_err(&sql)?;
+                let sessions = statement
+                    .query_map(params![project.as_str(), delivered, removed], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                    })
+                    .map_err(&sql)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(&sql)?;
+                let mut protected = std::collections::BTreeMap::new();
+                for (text, creator) in sessions {
+                    let recorded = if creator {
+                        match actor(path, &text)? {
+                            Actor::Session(session) => Some(session),
+                            Actor::GitHub { .. } | Actor::Person { .. } => None,
+                        }
+                    } else {
+                        Some(session(path, &text)?)
+                    };
+                    if let Some(recorded) = recorded {
+                        protected.insert(recorded.to_string(), recorded);
                     }
-                } else {
-                    Some(session(path, &text)?)
-                };
-                if let Some(recorded) = recorded {
-                    protected.insert(recorded.to_string(), recorded);
                 }
+                let mut review_stmt = conn
+                    .prepare_cached(
+                        "SELECT s.commit_id, v.reviewer
+                         FROM review_settlements AS s
+                         JOIN review_versions AS v ON v.settlement_id = s.id
+                         WHERE s.project = ?1
+                           AND s.standing = 'stands'
+                           AND v.number = (
+                               SELECT MAX(w.number) FROM review_versions AS w
+                               WHERE w.settlement_id = s.id
+                           )",
+                    )
+                    .map_err(&sql)?;
+                let reviewers = review_stmt
+                    .query_map(params![project.as_str()], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(&sql)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(&sql)?;
+                let mut parsed = Vec::with_capacity(reviewers.len());
+                for (commit_id, reviewer) in reviewers {
+                    parsed.push((commit_id, session(path, &reviewer)?));
+                }
+                Ok((protected, parsed))
+            },
+        )?;
+        let canonical = project_root.and_then(|root| {
+            let branch = instrukt_core::git::default_branch(root, "origin").ok()?;
+            let remote = format!("refs/remotes/origin/{branch}");
+            if instrukt_core::git::succeeds(root, ["rev-parse", "--verify", "--quiet", &remote])
+                .ok()
+                .unwrap_or(false)
+            {
+                Some((root, remote))
+            } else {
+                Some((root, branch))
             }
-            Ok(protected.into_values().collect())
-        })
+        });
+        for (commit_id, reviewer) in standing_reviewers {
+            let merged = canonical.as_ref().is_some_and(|(root, canon)| {
+                instrukt_core::git::succeeds(
+                    root,
+                    [
+                        "merge-base",
+                        "--is-ancestor",
+                        commit_id.as_str(),
+                        canon.as_str(),
+                    ],
+                )
+                .ok()
+                .unwrap_or(false)
+            });
+            if !merged {
+                protected.insert(reviewer.to_string(), reviewer);
+            }
+        }
+        Ok(protected.into_values().collect())
     }
 
     /// Every local item of the project, in identity order.
@@ -1300,7 +1368,8 @@ pub(crate) fn merge_reflection(
         publication_outstanding,
         refusals,
         pull_closed,
-        failure
+        failure,
+        sign_off_reflected
     );
     if !live.record.same_as(&loaded.record) {
         to.pending = true;
@@ -1560,6 +1629,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
                     match gate {
                         crate::evidence::ApprovalGate::Prd => "prd",
                         crate::evidence::ApprovalGate::Task => "task",
+                        crate::evidence::ApprovalGate::Irreversibility => "irreversibility",
                     }
                 }
                 _ => unreachable!(),
@@ -1632,9 +1702,9 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         "INSERT OR REPLACE INTO reflections (todo_id, issue_number, remote_revision, pending,
             failure, pull_number, issue_id, etag, pull_outstanding, reviews, pull_closed, board,
             board_item, board_status, board_failure, events_page, events_last,
-            published_head, publication_outstanding, refusals)
+            published_head, publication_outstanding, refusals, sign_off_reflected)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20)",
+            ?18, ?19, ?20, ?21)",
         params![
             id,
             f.issue.map(|i| i.number),
@@ -1656,6 +1726,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             f.published_head.as_ref().map(CommitSha::as_str),
             f.publication_outstanding,
             json_of(&f.refusals)?,
+            f.sign_off_reflected,
         ],
     )
     .map_err(&sql)?;
@@ -2160,7 +2231,7 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
             "SELECT issue_number, remote_revision, pending, failure, pull_number, issue_id, etag,
                 pull_outstanding, reviews, pull_closed, board, board_item, board_status,
                 board_failure, events_page, events_last, published_head,
-                publication_outstanding, refusals
+                publication_outstanding, refusals, sign_off_reflected
              FROM reflections WHERE todo_id = ?1",
             params![id],
             |row| {
@@ -2189,6 +2260,7 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
                         published_head: None,
                         publication_outstanding: row.get(17)?,
                         refusals: Vec::new(),
+                        sign_off_reflected: row.get(19)?,
                     },
                     row.get(8)?,
                     row.get(18)?,
@@ -2599,6 +2671,7 @@ mod tests {
                     "https://github.com/acme/demo/issues/9#issuecomment-777".into(),
                 ),
                 writers: Some(vec!["alice".into()]),
+                source_action: None,
             },
             at: Timestamp::from_second(1_800_000_000).unwrap(),
             actor: Actor::GitHub {
@@ -2736,5 +2809,45 @@ mod tests {
             0,
             "Store::delete_if must prune mentions:<todo_id>:% rows in request_validators"
         );
+    }
+
+    #[test]
+    fn merge_reflection_preserves_sign_off_reflected_updates() {
+        let base = LocalItem {
+            record: TodoRecord {
+                schema: super::super::_model::SCHEMA,
+                id: TodoId::parse(&"33".repeat(16)).unwrap(),
+                project: ProjectSlug::parse("demo").unwrap(),
+                slug: TodoSlug::parse("v51-item").unwrap(),
+                prior_slugs: Vec::new(),
+                kind: TodoKind::Feature,
+                status: TodoStatus::Active,
+                created: jiff::Timestamp::UNIX_EPOCH,
+                created_by: Actor::Person { name: "dev".into() },
+                human_involved: None,
+                revision: 1,
+                sequence: 1,
+                artifacts: Vec::new(),
+                stamps: Vec::new(),
+                claim: None,
+                bindings: Vec::new(),
+                hold: None,
+                hold_history: Vec::new(),
+                label_actions: Vec::new(),
+                after: Vec::new(),
+                group: None,
+                schedule: None,
+                catch_up: CatchUp::Skip,
+                agent: None,
+                branch: None,
+                delivery: None,
+                removal: None,
+            },
+            reflection: ReflectionState::default(),
+        };
+        let mut reflected = base.clone();
+        reflected.reflection.sign_off_reflected = true;
+        let merged = merge_reflection(&base, &base, &reflected);
+        assert!(merged.reflection.sign_off_reflected);
     }
 }

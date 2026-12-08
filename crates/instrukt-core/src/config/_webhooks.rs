@@ -438,7 +438,17 @@ impl WebhookSource {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigError, parse};
+    use super::{ConfigError, parse, webhook_name};
+
+    #[test]
+    fn event_name_segments_must_start_with_a_lowercase_letter() {
+        assert!(!webhook_name("Paid"));
+    }
+
+    #[test]
+    fn event_name_segments_admit_only_lowercase_digits_and_underscore() {
+        assert!(!webhook_name("paid-1"));
+    }
 
     fn refuses(declaration: &str, key: &str) {
         let raw = serde_yaml_ng::from_str(declaration).unwrap();

@@ -201,6 +201,52 @@ impl GitHubAccess {
             clock,
         )
     }
+    pub(crate) fn review_observe_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        let clock = Clock::starting(clock());
+        self.with_apps(|apps| {
+            let credential = apps.issue(repository, None, Operation::ReviewObserve, clock)?;
+            Ok(
+                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
+                    .with_gate(apps.gate.clone()),
+            )
+        })
+    }
+    pub(crate) fn review_read_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        let clock = Clock::starting(clock());
+        self.with_apps(|apps| {
+            let credential = apps.issue(repository, None, Operation::ReviewRead, clock)?;
+            Ok(
+                super::_github::GitHub::new(&apps.api, repository, credential.token().to_owned())
+                    .with_gate(apps.gate.clone()),
+            )
+        })
+    }
+    pub(crate) fn review_reply_client(
+        &self,
+        repository: &str,
+        role: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        self.role_client(repository, role, Operation::ReviewReply, clock)
+    }
+    pub(crate) fn project_bot(&self) -> Result<Bot, AppError> {
+        Ok(self.load_identity()?.selected(None).bot.clone())
+    }
+    pub(crate) fn role_selects_reviewer(&self, role: &str) -> Result<bool, AppError> {
+        let identity = self.load_identity()?;
+        Ok(identity.selected(Some(role)).app_id
+            == identity
+                .selected(Some(instrukt_core::config::REVIEW_ROLE))
+                .app_id)
+    }
     pub(crate) fn proposal_client(
         &self,
         repository: &str,
@@ -213,7 +259,7 @@ impl GitHubAccess {
             clock,
         )
     }
-    fn role_client(
+    pub(crate) fn role_client(
         &self,
         repository: &str,
         role: &str,
@@ -314,15 +360,33 @@ fn permissions_list(operation: Operation) -> &'static [(&'static str, &'static s
             ("pull_requests", "write"),
             ("issues", "write"),
         ],
-        Operation::Review => &[("contents", "read"), ("pull_requests", "write")],
+        Operation::Review => &[
+            ("contents", "read"),
+            ("pull_requests", "write"),
+            ("issues", "write"),
+        ],
         Operation::Board => &[("organization_projects", "write")],
         Operation::Observe => &[
             ("checks", "read"),
             ("statuses", "read"),
             ("contents", "read"),
         ],
-        Operation::ReviewObserve => &[("pull_requests", "read")],
-        Operation::ReviewPublish => &[("pull_requests", "write"), ("statuses", "write")],
+        Operation::ReviewObserve => &[
+            ("pull_requests", "read"),
+            ("issues", "write"),
+            ("contents", "read"),
+        ],
+        Operation::ReviewPublish => &[
+            ("pull_requests", "write"),
+            ("issues", "write"),
+            ("statuses", "write"),
+        ],
+        Operation::ReviewReply => &[("pull_requests", "write"), ("issues", "write")],
+        Operation::ReviewRead => &[
+            ("pull_requests", "read"),
+            ("issues", "read"),
+            ("contents", "read"),
+        ],
         Operation::CompanyRepository => &[("administration", "write")],
         Operation::ProposalOpen => &[("pull_requests", "write"), ("contents", "read")],
     }
@@ -1042,5 +1106,47 @@ mod tests {
         assert_eq!(identity.selected(Some("prepare-orchestrator")).app_id, 1);
         assert_eq!(identity.selected(Some("work-orchestrator")).app_id, 1);
         assert_eq!(identity.selected(None).app_id, 1);
+    }
+
+    #[test]
+    fn review_operations_request_required_coreview_and_publication_permissions() {
+        let map = |op| permissions_map(op);
+        let observe = map(Operation::ReviewObserve);
+        assert_eq!(
+            observe.get("pull_requests").map(String::as_str),
+            Some("read")
+        );
+        assert_eq!(observe.get("issues").map(String::as_str), Some("write"));
+        assert_eq!(observe.get("contents").map(String::as_str), Some("read"));
+
+        let publish = map(Operation::ReviewPublish);
+        assert_eq!(
+            publish.get("pull_requests").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(publish.get("issues").map(String::as_str), Some("write"));
+        assert_eq!(publish.get("statuses").map(String::as_str), Some("write"));
+
+        let review = map(Operation::Review);
+        assert_eq!(review.get("contents").map(String::as_str), Some("read"));
+        assert_eq!(
+            review.get("pull_requests").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(review.get("issues").map(String::as_str), Some("write"));
+
+        let reply = map(Operation::ReviewReply);
+        assert_eq!(
+            reply.get("pull_requests").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(reply.get("issues").map(String::as_str), Some("write"));
+        assert_eq!(reply.len(), 2);
+
+        let read = map(Operation::ReviewRead);
+        assert_eq!(read.get("pull_requests").map(String::as_str), Some("read"));
+        assert_eq!(read.get("issues").map(String::as_str), Some("read"));
+        assert_eq!(read.get("contents").map(String::as_str), Some("read"));
+        assert_eq!(read.len(), 3);
     }
 }

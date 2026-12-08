@@ -3,16 +3,20 @@
 //! workflow's coverage derivation reads, and what work does with its
 //! answer — the derived approval recorded and published, or withdrawn.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use instrukt_core::config::Configuration;
 use instrukt_core::git;
 use instrukt_core::ids::CommitSha;
+use instrukt_runner::events::{GateHoldCause, HeldGateFact};
 use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 
 use super::{
-    _recognition, _store, Derived, Moment, REMOTE, ReviewError, ReviewWork, approving,
-    derived_approval, derived_target, evidence, refused,
+    _coreview_store, _recognition, _store, Derived, Moment, REMOTE, ReviewError, ReviewWork,
+    Verdict, approving, derived_approval, derived_target, evidence, refused,
 };
-use crate::evidence::ContentDigest;
+use crate::evidence::{BuildVerdict, ContentDigest, StampFact, TodoStatus};
 
 /// The evidence candidate coverage reads, as work holds it.
 struct CoverageReader<'a> {
@@ -248,11 +252,188 @@ impl crate::workflow::CoverageEvidence for CoverageReader<'_> {
     }
 }
 
+/// Local-only reader for [`crate::workflow::gate_holds`]: reads `state/instrukt.db`
+/// and git with zero network I/O.
+struct GateHoldReader<'a> {
+    work: &'a ReviewWork,
+    project: &'a instrukt_runner::interfaces::ProjectRef,
+    owner_approval_required: bool,
+    /// Per-commit ordered `(verdict, at_ms, independent)` from non-removed todos
+    /// of this project, loaded once per derivation.
+    todo_verdicts: BTreeMap<CommitSha, Vec<(BuildVerdict, i64, bool)>>,
+}
+
+impl<'a> GateHoldReader<'a> {
+    fn open(
+        work: &'a ReviewWork,
+        project: &'a instrukt_runner::interfaces::ProjectRef,
+        owner_approval_required: bool,
+    ) -> Result<Self, String> {
+        let mut todo_verdicts: BTreeMap<CommitSha, Vec<(BuildVerdict, i64, bool)>> =
+            BTreeMap::new();
+        let store = crate::work::_store::Store::new(&work.home, &project.slug);
+        let items = store.items().map_err(|error| error.to_string())?;
+        for item in items {
+            if item.record.status == TodoStatus::Removed {
+                continue;
+            }
+            let claim_holder = item
+                .record
+                .claim
+                .as_ref()
+                .and_then(|c| c.session.clone())
+                .map(crate::evidence::Actor::Session);
+            for stamp in &item.record.stamps {
+                if let StampFact::BuildVerdict {
+                    verdict, target, ..
+                } = &stamp.fact
+                {
+                    let independent = claim_holder
+                        .as_ref()
+                        .is_none_or(|holder| holder != &stamp.actor);
+                    todo_verdicts.entry(target.clone()).or_default().push((
+                        *verdict,
+                        stamp.at.as_millisecond(),
+                        independent,
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            work,
+            project,
+            owner_approval_required,
+            todo_verdicts,
+        })
+    }
+}
+
+impl crate::workflow::GateHoldEvidence for GateHoldReader<'_> {
+    fn owner_gated_pulls(&self) -> Result<Vec<crate::workflow::OwnerGatedPull>, String> {
+        let Some(conn) = _store::reader(&self.work.home).map_err(|error| error.to_string())? else {
+            return Ok(Vec::new());
+        };
+        let gates = _coreview_store::load_gates(&conn, &self.project.slug)
+            .map_err(|error| error.to_string())?;
+        let heads = _coreview_store::load_pull_heads(&conn, &self.project.slug)
+            .map_err(|error| error.to_string())?;
+        let approvals = _coreview_store::load_owner_approvals(&conn, &self.project.slug)
+            .map_err(|error| error.to_string())?;
+
+        let mut gated_pulls: BTreeSet<u64> = gates.iter().map(|g| g.pull_request).collect();
+        if self.owner_approval_required {
+            gated_pulls.extend(heads.iter().map(|h| h.pull_request));
+        }
+        if gated_pulls.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut heads_by_pr: BTreeMap<u64, BTreeSet<CommitSha>> = BTreeMap::new();
+        for head in heads {
+            if gated_pulls.contains(&head.pull_request) {
+                heads_by_pr
+                    .entry(head.pull_request)
+                    .or_default()
+                    .insert(head.head_commit);
+            }
+        }
+        for gate in gates {
+            heads_by_pr
+                .entry(gate.pull_request)
+                .or_default()
+                .insert(gate.head_commit);
+        }
+
+        let mut approved_by_pr: BTreeMap<u64, Vec<CommitSha>> = BTreeMap::new();
+        for approval in approvals {
+            if gated_pulls.contains(&approval.pull_request) {
+                approved_by_pr
+                    .entry(approval.pull_request)
+                    .or_default()
+                    .push(approval.head_commit);
+            }
+        }
+
+        Ok(gated_pulls
+            .into_iter()
+            .filter_map(|pull_request| {
+                let heads: Vec<CommitSha> = heads_by_pr
+                    .remove(&pull_request)
+                    .map(|set| set.into_iter().collect())
+                    .unwrap_or_default();
+                if heads.is_empty() {
+                    return None;
+                }
+                let approved_heads = approved_by_pr.remove(&pull_request).unwrap_or_default();
+                Some(crate::workflow::OwnerGatedPull {
+                    pull_request,
+                    heads,
+                    approved_heads,
+                })
+            })
+            .collect())
+    }
+
+    fn revised_change_request_ms(&self, commit: &CommitSha) -> Result<Option<i64>, String> {
+        let mut revised_ms: Option<i64> = None;
+        let held = evidence(&self.work.home, &self.project.slug, commit)
+            .map_err(|error| error.to_string())?;
+        let had_todo_verdict = self
+            .todo_verdicts
+            .get(commit)
+            .is_some_and(|list| !list.is_empty());
+        if let Some(version) = held.current()
+            && version.verdict == Verdict::NeedsWork
+            && (version.number > 1 || had_todo_verdict)
+        {
+            revised_ms = Some(version.moment.as_millisecond());
+        }
+        if let Some(stamps) = self.todo_verdicts.get(commit)
+            && stamps.len() >= 2
+            && let Some((BuildVerdict::ChangesRequested, at_ms, _)) = stamps.last()
+        {
+            revised_ms = Some(revised_ms.map_or(*at_ms, |prev| prev.max(*at_ms)));
+        }
+        Ok(revised_ms)
+    }
+
+    fn approved_ms(&self, commit: &CommitSha) -> Result<Option<i64>, String> {
+        let mut best: Option<i64> = None;
+        let held = evidence(&self.work.home, &self.project.slug, commit)
+            .map_err(|error| error.to_string())?;
+        if let Some(version) = approving(&held) {
+            best = Some(version.moment.as_millisecond());
+        }
+        if let Some(stamps) = self.todo_verdicts.get(commit)
+            && let Some((BuildVerdict::Approve, at_ms, true)) = stamps.last()
+        {
+            best = Some(best.map_or(*at_ms, |prev| prev.max(*at_ms)));
+        }
+        Ok(best)
+    }
+}
+
+/// Local-only candidate gate-hold evaluation (`integration-gate`, A revised or
+/// owner-gated head), zero network I/O.
+pub(super) fn candidate_gate_holds(
+    work: &ReviewWork,
+    project: &instrukt_runner::interfaces::ProjectRef,
+    candidate: &CommitSha,
+    owner_approval_required: bool,
+) -> Result<Vec<HeldGateFact>, String> {
+    let canonical_branch =
+        git::default_branch(&project.root, REMOTE).map_err(|error| error.to_string())?;
+    let canonical = format!("refs/remotes/{REMOTE}/{canonical_branch}");
+    let reader = GateHoldReader::open(work, project, owner_approval_required)?;
+    crate::workflow::gate_holds(&project.root, candidate, &canonical, &reader)
+}
+
 /// Work's part of a candidate's coverage (`integration-gate`, Review
-/// coverage of a candidate): the candidate's own verdict settles it;
-/// otherwise workflow derives coverage, and the derived approval is
-/// recorded and published, or withdrawn while GitHub does not show it and
-/// the candidate held with workflow's decision on it.
+/// coverage of a candidate): gate holds are checked locally before any
+/// settled verdict or derived approval short-circuit; otherwise the
+/// candidate's own verdict settles it, or workflow derives coverage, and the
+/// derived approval is recorded and published, or withdrawn while GitHub does
+/// not show it and the candidate held with workflow's decision on it.
 pub(super) fn candidate_finding(
     work: &ReviewWork,
     query: &instrukt_runner::interfaces::CandidateQuery<'_>,
@@ -266,6 +447,89 @@ pub(super) fn candidate_finding(
         query.candidate,
         query.pulls,
     );
+    let recorded = derived_approval(&work.home, &project.slug, candidate)?;
+    let owner_approval_required = match Configuration::load(&work.home, Some(&project.root))
+        .and_then(|cfg| cfg.review_owner_approval())
+    {
+        Ok(value) => value,
+        Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
+    };
+    match candidate_gate_holds(work, project, candidate, owner_approval_required) {
+        Err(cause) => return Ok(CandidateFinding::CannotAnswer(cause)),
+        Ok(holds) if !holds.is_empty() => {
+            if let Some(approval) = recorded.as_ref().filter(|a| a.withdrawn.is_none())
+                && let Some(first) = holds.first()
+            {
+                let mut db = _store::open(&work.home)?;
+                db.write(|tx| _store::withdraw(tx, &project.slug, approval, &first.commit, now))?;
+                tracing::info!(
+                    event = "review_derived_approval_withdrawn_for_gate_hold",
+                    project = %project.slug,
+                    candidate = %candidate,
+                    held_commit = %first.commit,
+                    cause = first.cause.as_str()
+                );
+            }
+            let cause = if holds
+                .iter()
+                .any(|h| h.cause == GateHoldCause::RevisedChangesRequested)
+            {
+                GateHoldCause::RevisedChangesRequested
+            } else {
+                GateHoldCause::OwnerGate
+            };
+            let gh = match work.access.review_client(repository, clock) {
+                Ok(gh) => Some(gh),
+                Err(error) => {
+                    tracing::warn!(
+                        event = "review_gate_hold_status_client_unavailable",
+                        project = %project.slug,
+                        candidate = %candidate,
+                        cause = cause.as_str(),
+                        stage = "review_client",
+                        error = %error
+                    );
+                    None
+                }
+            };
+            if let Some(gh) = gh {
+                match work.access.review_identities() {
+                    Ok(identities) => {
+                        let publication = _recognition::Publication {
+                            validators: instrukt_runner::validators::RequestValidators::for_home(
+                                &work.home,
+                            ),
+                            gh: &gh,
+                            project: &project.slug,
+                            repository,
+                            reviewer: &identities.reviewer,
+                        };
+                        if let Err(error) = publication.publish_gate_hold_status(candidate, cause) {
+                            tracing::warn!(
+                                event = "review_gate_hold_status_failed",
+                                project = %project.slug,
+                                candidate = %candidate,
+                                cause = cause.as_str(),
+                                error = %error
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "review_gate_hold_status_client_unavailable",
+                            project = %project.slug,
+                            candidate = %candidate,
+                            cause = cause.as_str(),
+                            stage = "review_identities",
+                            error = %error
+                        );
+                    }
+                }
+            }
+            return Ok(CandidateFinding::HeldByGate(holds));
+        }
+        Ok(_) => {}
+    }
     let held = evidence(&work.home, &project.slug, candidate)?;
     if held
         .current()
@@ -273,7 +537,6 @@ pub(super) fn candidate_finding(
     {
         return Ok(CandidateFinding::Settled);
     }
-    let recorded = derived_approval(&work.home, &project.slug, candidate)?;
     if let Some(approval) = recorded.as_ref().filter(|a| a.withdrawn.is_none()) {
         let gh = match work.access.review_client(repository, clock) {
             Ok(gh) => gh,

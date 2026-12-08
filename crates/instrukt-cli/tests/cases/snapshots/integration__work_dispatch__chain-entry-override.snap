@@ -13,7 +13,7 @@ expression: "serde_json::to_string_pretty(&serde_json::from_slice::<serde_json::
   ],
   "standard": [
     {
-      "model": "gpt-6-sol",
+      "model": "gpt-6.1-terra",
       "effort": "high"
     }
   ],

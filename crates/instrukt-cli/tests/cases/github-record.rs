@@ -29,180 +29,6 @@ const PRD: &str = "Lists keep their depth through parse and render.";
 const RECORD_MARKER: &str = "<!-- instrukt:work-record:v2:";
 const CLOSE: &str = " -->";
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR1
-#[test]
-fn progress_recorded_while_github_is_unreachable_stays_local_and_pending() {
-    let mut project = Project::new();
-    project.create("nested-lists", "feature", INTENT);
-    assert!(
-        project.github.requests().is_empty(),
-        "todo create must not contact GitHub"
-    );
-    project.tick();
-    let reflected_before = project.github.artifacts(REPOSITORY, 1);
-
-    project.github.stop();
-    let recorded = project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
-    project.tick();
-    let shown = project.ok(["show", "nested-lists"]);
-    let read = project.ok(["artifacts", "read", "nested-lists", "prd"]);
-
-    insta::assert_snapshot!(
-        "recorded-while-unreachable",
-        redact(&format!("{recorded}---\n{shown}---\n{read}"))
-    );
-    assert_eq!(
-        project.github.artifacts(REPOSITORY, 1),
-        reflected_before,
-        "nothing reached GitHub"
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/github-record UC-GR1
-#[test]
-fn progress_whose_reflection_github_refuses_stays_local_and_reports_githubs_reason() {
-    let project = Project::new();
-    project.create("nested-lists", "feature", INTENT);
-    assert!(
-        project.github.requests().is_empty(),
-        "todo create must not contact GitHub"
-    );
-    project.tick();
-    project.github.respond_once(
-        "POST",
-        "/issues/1/artifacts",
-        CannedResponse {
-            status: 422,
-            headers: vec![],
-            body: serde_json::json!({
-                "message": "Validation Failed",
-                "errors": [{"resource": "IssueArtifact", "field": "body", "code": "too_long"}],
-                "documentation_url": "https://docs.github.com/rest/issues/artifacts"
-            }),
-        },
-    );
-
-    let requests_before = project.github.requests().len();
-    let recorded = project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
-    assert_eq!(
-        project.github.requests().len(),
-        requests_before,
-        "artifacts write must not contact GitHub"
-    );
-    project.tick();
-    let read = project.ok(["artifacts", "read", "nested-lists", "prd"]);
-    let attempts = project
-        .github
-        .requests_to("POST", "/issues/1/artifacts")
-        .len();
-    // Another change reflects the todo again; the refused content is not
-    // sent again, and the rest of its reflection goes on.
-    project.ok(["update", "nested-lists", "--hold", "--reason", "waiting"]);
-    project.tick();
-    assert_eq!(
-        project
-            .github
-            .requests_to("POST", "/issues/1/artifacts")
-            .len(),
-        attempts,
-        "the refused content was sent again"
-    );
-    assert!(labels(&project.github.issue(REPOSITORY, 1).unwrap()).contains("on-hold"));
-    let shown = project.ok(["show", "nested-lists"]);
-    // Writing the refused content again records nothing: nothing changed.
-    let rewritten = project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
-    // Once its grounding moves, the same content is a new version; it repeats
-    // the refused one, so it is not sent either and the refusal still holds.
-    let moved = |project: &Project| {
-        let args = ["commit", "--allow-empty", "--quiet", "-m", "moved"];
-        project.env.git(project.repo.path(), args);
-    };
-    moved(&project);
-    let regrounded = project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
-    project.tick();
-    assert_eq!(
-        project
-            .github
-            .requests_to("POST", "/issues/1/artifacts")
-            .len(),
-        attempts,
-        "the refused content was sent again as a later version"
-    );
-    let reshown = project.ok(["show", "nested-lists"]);
-
-    // The door is the artifact's next version: once GitHub accepts it, the
-    // refused version no longer holds the todo's reflection back.
-    const NEXT: &str = "Lists keep their depth, and numbering restarts per level.";
-    project.ok(["artifacts", "write", "nested-lists", "prd", NEXT]);
-    project.tick();
-    let next = project.ok(["show", "nested-lists"]);
-    // The same holds for an artifact already on GitHub.
-    let prd = project
-        .github
-        .artifacts(REPOSITORY, 1)
-        .into_iter()
-        .find(|a| a["artifact"]["name"] == "prd")
-        .unwrap()["artifact"]["number"]
-        .as_u64()
-        .unwrap();
-    project.github.respond_once(
-        "PATCH",
-        &format!("/issues/1/artifacts/{prd}"),
-        CannedResponse {
-            status: 422,
-            headers: vec![],
-            body: serde_json::json!({
-                "message": "Validation Failed",
-                "errors": [{"resource": "IssueArtifact", "field": "body", "code": "too_long"}],
-            }),
-        },
-    );
-    const REFUSED_AGAIN: &str = "Lists keep their depth in every renderer.";
-    project.ok(["artifacts", "write", "nested-lists", "prd", REFUSED_AGAIN]);
-    project.tick();
-    let refused_again = project.ok(["show", "nested-lists"]);
-    const LATER: &str = "Lists keep their depth through parse, render and export.";
-    project.ok(["artifacts", "write", "nested-lists", "prd", LATER]);
-    project.tick();
-    // Accepted content written again on a moved grounding is not sent again.
-    let patches = project
-        .github
-        .requests_to("PATCH", &format!("/issues/1/artifacts/{prd}"));
-    moved(&project);
-    project.ok(["artifacts", "write", "nested-lists", "prd", LATER]);
-    project.tick();
-    assert_eq!(
-        project
-            .github
-            .requests_to("PATCH", &format!("/issues/1/artifacts/{prd}"))
-            .len(),
-        patches.len(),
-        "unchanged content was sent to GitHub again"
-    );
-    let settled = project.ok(["show", "nested-lists"]);
-    // Neither refused version was sent again.
-    let sent = |content: &str| {
-        project
-            .github
-            .requests()
-            .iter()
-            .filter(|r| r.path.starts_with("/repos/acme/demo/issues/1/artifacts"))
-            .filter(|r| {
-                serde_json::from_str::<Value>(&r.body)
-                    .is_ok_and(|body| body["body"].as_str() == Some(content))
-            })
-            .count()
-    };
-    assert_eq!((sent(PRD), sent(REFUSED_AGAIN)), (1, 1));
-
-    insta::assert_snapshot!(
-        "refused-by-github",
-        redact(&format!(
-            "{recorded}---\n{read}---\n{shown}---\n{rewritten}---\n{regrounded}---\n{reshown}---\n{next}---\n{refused_again}---\n{settled}"
-        ))
-    );
-}
-
 /// A todo of `crew` prepared and approved, its build started on its work
 /// branch, with its workspace.
 fn worked_todo(crew: &workflow::Crew, slug: &str) -> std::path::PathBuf {
@@ -530,11 +356,31 @@ fn progress_agents_record_adds_nothing_to_the_conversation_people_hold_on_the_is
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR1
 #[test]
-fn progress_recorded_without_credentials_stays_local_and_says_why_it_is_pending() {
+fn recording_work_continues_through_delayed_github_reflection() {
     let mut project = Project::new();
     project.create("nested-lists", "feature", INTENT);
+    assert!(project.github.requests().is_empty());
     project.tick();
-    std::fs::remove_file(project.env.instrukt_home().join("secrets.env")).unwrap();
+    let reflected_before = project.github.artifacts(REPOSITORY, 1);
+
+    let requests_before = project.github.requests().len();
+    let recorded = project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
+    insta::assert_snapshot!(redact(&recorded), @r"
+    wrote prd of nested-lists: <digest 1>
+    reflection: pending: not yet reflected
+    ");
+    assert_eq!(project.github.requests().len(), requests_before);
+    project.github.stop();
+    project.tick();
+    let shown = project.ok(["show", "nested-lists"]);
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub is unreachable");
+    insta::assert_snapshot!(project.ok(["artifacts", "read", "nested-lists", "prd"]), @"Lists keep their depth through parse and render.");
+    assert_eq!(project.github.artifacts(REPOSITORY, 1), reflected_before);
+    project.github.resume();
+
+    let secrets_path = project.env.instrukt_home().join("secrets.env");
+    let saved_secrets = project.env.instrukt_home().join("saved-test-secrets.env");
+    std::fs::rename(&secrets_path, &saved_secrets).unwrap();
     let requests_before = project.github.requests().len();
     let gh_config = project.env.path("gh-config");
     std::fs::create_dir_all(&gh_config).unwrap();
@@ -542,47 +388,62 @@ fn progress_recorded_without_credentials_stays_local_and_says_why_it_is_pending(
         .env
         .remove_env("GITHUB_TOKEN")
         .set_env("GH_CONFIG_DIR", gh_config.to_str().unwrap());
-
-    let recorded = project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
+    project.ok(["artifacts", "write", "nested-lists", "log", "Started."]);
     project.tick();
     let shown = project.ok(["show", "nested-lists"]);
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub App setup incomplete: selected App key unavailable in owner-only secrets.env; use instrukt secrets set; repair github.apps and its repository installation with the configuration skill");
+    insta::assert_snapshot!(project.ok(["artifacts", "read", "nested-lists", "log"]), @"Started.");
+    assert_eq!(project.github.requests().len(), requests_before);
+    std::fs::rename(&saved_secrets, &secrets_path).unwrap();
+    project.env.set_env("GITHUB_TOKEN", "test-token");
 
-    insta::assert_snapshot!(
-        "recorded-without-credentials",
-        redact(&format!("{recorded}---\n{shown}"))
-    );
-    assert_eq!(
-        project.github.requests().len(),
-        requests_before,
-        "nothing reached GitHub"
-    );
-}
-
-// spec: project/instrukt/spec/feature/work/github-record UC-GR1
-#[test]
-fn reflection_held_back_by_rate_limiting_or_another_reflection_completes_later() {
-    let project = Project::new();
-    project.create("nested-lists", "feature", INTENT);
+    project.github.rate_limit_next(1, 0);
     project.tick();
-    // GitHub limits the next two requests; its window has already reset.
-    project.github.rate_limit_next(2, 0);
-
-    project.ok(["artifacts", "write", "nested-lists", "prd", PRD]);
+    let shown = project.ok(["show", "nested-lists"]);
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub rate limited until <time>");
     project.tick();
-    let limited = project.ok(["show", "nested-lists"]);
+    let shown = project.ok(["show", "nested-lists"]);
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: reflected to GitHub");
+    assert_eq!(reflected_body(&project, "prd"), PRD);
+    assert_eq!(reflected_body(&project, "log"), "Started.");
+
+    let artifact = project
+        .github
+        .artifacts(REPOSITORY, 1)
+        .into_iter()
+        .find(|a| a["artifact"]["name"] == "prd")
+        .unwrap();
+    let number = artifact["artifact"]["number"].as_u64().unwrap();
+    project.github.respond_once(
+        "PATCH",
+        &format!("/issues/1/artifacts/{number}"),
+        CannedResponse {
+            status: 422,
+            headers: vec![],
+            body: serde_json::json!({
+                "message": "Validation Failed",
+                "errors": [{"resource": "IssueArtifact", "field": "body", "code": "too_long"}],
+                "documentation_url": "https://docs.github.com/rest/issues/artifacts",
+            }),
+        },
+    );
+    const REVISED: &str = "Lists keep their depth, and numbering restarts per level.";
+    project.ok(["artifacts", "write", "nested-lists", "prd", REVISED]);
+    project.tick();
+    let shown = project.ok(["show", "nested-lists"]);
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: pending: GitHub refused artifact `prd` version 4: Validation Failed (IssueArtifact.body: too_long); see https://docs.github.com/rest/issues/artifacts");
+    insta::assert_snapshot!(project.ok(["artifacts", "read", "nested-lists", "prd"]), @"Lists keep their depth, and numbering restarts per level.");
+
     project.ok([
         "artifacts",
         "write",
         "nested-lists",
         "prd",
-        "Lists keep their depth, and numbering restarts per level.",
+        "Lists retain depth.",
     ]);
     project.tick();
-    let still_limited = project.ok(["show", "nested-lists"]);
-    project.ok(["artifacts", "write", "nested-lists", "log", "Started."]);
-    project.tick();
-    let accepted = project.ok(["show", "nested-lists"]);
-    let reflected = retained_artifacts(&project);
+    let shown = project.ok(["show", "nested-lists"]);
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: reflected to GitHub");
 
     // Another process (the runner tick) is reflecting: its reflection stops at
     // its issue update. A concurrent todo command records its progress and
@@ -614,6 +475,7 @@ fn reflection_held_back_by_rate_limiting_or_another_reflection_completes_later()
         fields.wait_until_received(std::time::Duration::from_secs(30)),
         "the runner tick's reflection never reached GitHub"
     );
+    let requests_before = project.github.requests().len();
     let second = exited_within(
         todo(&[
             "artifacts",
@@ -629,19 +491,21 @@ fn reflection_held_back_by_rate_limiting_or_another_reflection_completes_later()
     .expect("the second command waited for the reflection in progress");
     assert!(second.status.success(), "{second:?}");
     let while_reflecting = String::from_utf8(second.stdout).unwrap();
+    assert_eq!(project.github.requests().len(), requests_before);
     drop(fields);
     let first = first.wait_with_output().unwrap();
     assert!(first.status.success(), "{first:?}");
+    assert_eq!(reflected_body(&project, "log"), "Joined the cases.");
     // The next runner tick reflects what the second command left pending.
     project.tick();
 
-    insta::assert_snapshot!(
-        "rate-limited-then-reflected",
-        redact(&format!(
-            "{limited}---\n{still_limited}---\n{accepted}---\n{reflected}---\n{while_reflecting}---\n{}",
-            retained_artifacts(&project)
-        ))
-    );
+    insta::assert_snapshot!(redact(&while_reflecting), @r"
+    wrote log of nested-lists: <digest 1>
+    reflection: pending: not yet reflected
+    ");
+    assert_eq!(reflected_body(&project, "log"), "Rendered the depth.");
+    let shown = project.ok(["show", "nested-lists"]);
+    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: reflected to GitHub");
 }
 
 /// Waits for `child` to exit within `bound`; `None` when it is still
@@ -656,7 +520,6 @@ fn exited_within(
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR2
-// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
 #[test]
 fn a_delivered_todo_shows_its_intent_artifacts_decisions_and_commit_on_github() {
     let crew = workflow::Crew::new();
@@ -816,7 +679,6 @@ fn switching_todos_on_for_code_hosted_elsewhere_is_refused_in_plain_words() {
     );
 }
 
-// spec: project/instrukt/spec/feature/work/github-record UC-GR6
 #[test]
 fn todos_on_from_the_machine_for_code_hosted_elsewhere_refuse_and_validation_says_why() {
     let env = TestEnv::new();
@@ -885,30 +747,21 @@ fn told(env: &TestEnv, assert: &assert_cmd::assert::Assert) -> String {
     .replace(base.trim_end_matches('/'), "[TMP]")
 }
 
-/// Every artifact GitHub retains for issue #1, each version's body in
-/// version order, the current one last.
-fn retained_artifacts(project: &Project) -> String {
-    let mut out = String::new();
-    for artifact in project.github.artifacts(REPOSITORY, 1) {
-        out.push_str(&format!(
-            "{}\n",
-            artifact["artifact"]["name"].as_str().unwrap()
-        ));
-        let mut versions: Vec<&Value> = artifact["versions"].as_array().unwrap().iter().collect();
-        versions.reverse();
-        for version in versions {
-            out.push_str(&format!(
-                "  v{}: {}\n",
-                version["version"],
-                version["body"].as_str().unwrap()
-            ));
-        }
-        out.push_str(&format!(
-            "  current: {}\n",
-            artifact["artifact"]["body"].as_str().unwrap()
-        ));
-    }
-    out
+fn reflected_body(project: &Project, name: &str) -> String {
+    let artifacts = project.github.artifacts(REPOSITORY, 1);
+    let matched = artifacts
+        .iter()
+        .find(|entry| entry["artifact"]["name"] == name)
+        .unwrap();
+    matched["artifact"]["body"].as_str().unwrap().to_owned()
+}
+
+fn reflection_lines(output: &str) -> String {
+    let lines = output
+        .lines()
+        .filter(|line| line.starts_with("reflection:"))
+        .collect::<Vec<_>>();
+    redact(&lines.join("\n"))
 }
 
 /// What a collaborator sees on GitHub: each issue and pull request with

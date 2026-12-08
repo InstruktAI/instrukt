@@ -43,6 +43,18 @@ meaning and the writes of the conversation tables.
   (`project/instrukt/spec/feature/work/github-apps`,
   `project/instrukt/spec/feature/runner/pull-request-review`).
 
+- **Pull-request co-review state lives inside it:** Work-owned `review_gates`,
+  `review_owner_approvals`, `review_pull_heads`, and `review_input_cursors`
+  live in `state/instrukt.db` under `state/writer.lock` in short WAL
+  transactions (no satellite SQLite store, no extra lock file, and no local
+  pre-effect outbox; `project/instrukt/adr/0003-two-store-sqlite-ceiling`,
+  `sdlc/policy/state-storage`). None carries a foreign key to `todos` or
+  `reflections`, keeping todo and automatic pull-request co-review
+  forge-agnostic and decoupled from optional GitHub reflection. Conditional
+  ETag validators for co-review surface reads reuse Runner-owned
+  `request_validators` under the disjoint `coreview:` prefix
+  (`coreview:<pull_request>:<surface_kind>`) via `RequestValidators`.
+
 
 
 - **Runner background worker failures and wake-loop state stay outside it:**
@@ -309,14 +321,14 @@ Approvals and intent checks are stamps: `fact = 'approval'` and
 | Column | Meaning |
 | --- | --- |
 | `todo_id`, `sequence` | The todo and record order. |
-| `fact` | The fact kind, in snake case (`preparation_verdict`, `build_verdict`, `approval`, `intent_checked`, `kickback`, `build_started`, `build_complete`, `role_complete`, `verification_disposition`, `finalize_ready`, `task_firing_started`, `task_outcome`, …). |
+| `fact` | The fact kind, in snake case (`preparation_verdict`, `build_verdict`, `approval`, `intent_checked`, `irreversibility`, `irreversibility_wait`, `kickback`, `build_started`, `build_complete`, `role_complete`, `verification_disposition`, `finalize_ready`, `task_firing_started`, `task_outcome`, …). |
 | `at`, `actor` | Time and acting session, GitHub account or person. |
-| `source_comment_key` | Canonical GitHub decision comment identity (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`), or `NULL` for non-GitHub stamps. Unique per todo when present (`stamps_decision_source_key`), so citing the same comment again records no second decision. Schema migration v49 converts existing non-null `source_comment` values forward into `'issue-comment:' \|\| source_comment`, drops the retired `stamps_decision_source` index and `source_comment` column, and normalizes `evidence` JSON forward (`sdlc/policy/backward-compatibility-hygiene`). |
+| `source_comment_key` | Canonical GitHub decision comment identity (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`), or `NULL` for non-GitHub stamps and comment-less GitHub label-action sign-offs. Unique per todo when present (`stamps_decision_source_key`), so citing the same comment again records no second decision. Schema migration v49 converts existing non-null `source_comment` values forward into `'issue-comment:' \|\| source_comment`, drops the retired `stamps_decision_source` index and `source_comment` column, and normalizes `evidence` JSON forward (`sdlc/policy/backward-compatibility-hygiene`). |
 | `role` | The role the acting session played, or `NULL`. |
 | `model`, `model_version`, `model_provenance` | Model identity, or `NULL` with `outside_session` or `unknown`. |
 | `eval_fingerprint` | The published fingerprint copied at write time. |
 | `human_involved` | The audit-only declaration, or `NULL`. |
-| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, and for GitHub decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional non-GitHub approvals and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward). |
+| `evidence` | The fact's bound evidence (digests, commit, phase, round, reason, occurrence, carried-from stamp, disposition, follow-up todo, irreversibility boolean + reason, `irreversibility_wait` preparation digest, `gate: "irreversibility"` on irreversibility sign-off `approval` stamps, `source_action` `{ issue, action_id, label, event }` on comment-less GitHub label-action sign-offs, and for GitHub comment decisions: `decision_words`, `source_comment_url`, and `writers` — with `Option<...>` solely for domain-optional fields and zero backward-compatibility serde defaults for retired shapes; schema migration v49 normalizes existing `approval` and `changes_requested` JSON forward and schema migration v52 normalizes pre-v52 `approval` JSON forward with `"source_action": null`). |
 
 
 **`holds`** — the current dispatch hold and the ordered hold audit. Row order
@@ -367,8 +379,9 @@ reflection. Key: `todo_id`.
 | `published_head` | The work-branch commit the last publication left on the remote; `NULL` before the first. |
 | `publication_outstanding` | Why the work branch's local head is not on the remote — the remote branch moved where the local one cannot fast-forward it, or no remote is tracked — as the last publication found it; `NULL` once a publication leaves the local head there or none is owed. |
 | `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in runner's `request_validators` table (`mentions:<todo_id>:<surface_kind>:<target_number>`) via `RequestValidators`, and their monotonic polling watermarks live in `github_mention_cursors` in this database. |
-| `events_page`, `events_last` | The page of the issue's events holding the last event read before the first hold-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
+| `events_page`, `events_last` | The page of the issue's events holding the last event read before the first bidirectional-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
+| `sign_off_reflected` | Whether the last accepted issue update reflected an active irreversibility sign-off wait (`0` or `1`, added with default `0` by schema migration v52), so mid-flight `workflow.irreversible_sign_off` changes flush the issue body and `needs-sign-off` label independently of board state and without bypassing `If-None-Match` conditional reads. |
 | `issue_id`, `pull_outstanding`, `pull_closed`, `board`, `board_item`, `board_status`, `board_failure` | Reflection bookkeeping. |
 
 
@@ -415,12 +428,74 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   `project/instrukt/spec/feature/work/github-record` `UC-GR18`, and tolerating
   rare crash-window duplicates per `sdlc/policy/state-storage`).
 
-**`github_label_actions`** — applied inbound hold-label actions. Key:
-`(project, issue_number, action_id)`. Retains todo ID, add/remove, acting GitHub
-login, verified write access, source time and accepted/ignored outcome. Its
-application and hold audit commit together. Reflection-originated output
-changes are recognized separately and do not become inbound commands. A
-snapshot alone supplies no new action identity or attribution.
+Pull-request co-review keeps four forge-agnostic `work`-owned tables in
+`state/instrukt.db` (with zero foreign keys to `todos` or `reflections`, no
+satellite database, no extra lock file, and no local pre-effect outbox;
+`sdlc/policy/state-storage`, `project/instrukt/adr/0003-two-store-sqlite-ceiling`):
+
+- **`review_gates`** — Nature: `Authoritative` (owner involvement and
+  reviewer-asked owner questions that engage the pull-request owner gate under
+  `project/instrukt/spec/feature/work/review-conversation`); Owner: `work`;
+  Loss cost: loses recorded owner-gate holds on active pull requests until
+  re-observed or imported; Scope: per home (`INSTRUKT_HOME`), exported and
+  imported with review evidence; Bound and retirement: one row per owner-gated
+  `(project, pull_request)`, retired once the pull request's head reaches the
+  canonical branch or passes review-evidence retention. Key: `(project,
+  pull_request)`. Columns: `cause` (`'owner_asked'` | `'owner_involved'`),
+  `asked_by` (nullable `<runtime>:<id>` session), `owner_actor` (nullable actor
+  JSON), `source_ref` (canonical review/comment reference), `head_commit`,
+  `involved_at`, `todo_id` (nullable correlation id, no FK).
+- **`review_owner_approvals`** — Nature: `Authoritative` (owner approvals of
+  exact pull-request heads, whether native approving review, verbal approval on
+  an owner's own pull request, or reviewer-carried approval); Owner: `work`;
+  Loss cost: loses recorded owner approvals, causing heads to wait again until
+  re-observed or re-recorded; Scope: per home (`INSTRUKT_HOME`), exported and
+  imported with review evidence; Bound and retirement: at most one row per
+  `(project, pull_request, head_commit)`, retired with commit review history.
+  Key: `id` + `UNIQUE (project, pull_request, head_commit)`. Columns:
+  `owner_actor` (original owner actor JSON), `source_kind` (`'native_review'` |
+  `'comment_words'` | `'carried'`), `source_ref`, `source_url`, `writers` (JSON
+  array), `decision_words`, `carried_from_head` (nullable), `carried_by_session`
+  (nullable), `recorded_at`.
+- **`review_pull_heads`** — Nature: `Authoritative` (pull-request-to-head
+  association required for local owner-gate enforcement across historical,
+  force-pushed, or closed pull-request heads and serving-computer transfers, so
+  `workflow`'s integration-gate derivation resolves pull-request commit
+  ancestry without network I/O); Owner: `work`; Loss cost: losing historical or
+  force-pushed head associations would allow an owner-gated commit to bypass
+  the integration gate because GitHub's open-PR listing returns only open PRs'
+  current heads; Scope: per home (`INSTRUKT_HOME`), exported and imported with
+  review evidence for every head not yet contained in the canonical branch;
+  Bound and retirement: bounded by observed pull-request heads not yet on the
+  canonical branch per project, pruned once commits reach the canonical branch.
+  Key: `(project, pull_request, head_commit)`. Columns: `todo_id` (nullable
+  correlation id, no FK), `observed_at`.
+- **`review_input_cursors`** — Nature: `External bookkeeping` (per-pull-request
+  monotonic surface watermarks for co-review observation across both todo and
+  automatic pull requests, decoupled from `github_mention_cursors`'s `todos.id`
+  FK); Owner: `work`; Loss cost: `a conditional cold re-read` (duplicate wake
+  events are deduplicated by deterministic occurrence ID in `events` and NATS
+  JetStream); Scope: per home (`INSTRUKT_HOME`); Bound and retirement: at most
+  3 `surface:*` rows (`surface:pr_issue_comments`, `surface:pr_reviews`,
+  `surface:pr_review_comments`) per observed active pull request, pruned when
+  the pull request closes or its head reaches the canonical branch. Key:
+  `(project, pull_request, scope_key)`. Columns: `last_comment_key`,
+  `last_comment_at`.
+
+Every co-review write commits in a short local WAL transaction under
+`state/writer.lock` strictly outside GitHub, Git, screening, and runtime I/O.
+Reviewer bot replies post directly through the forge boundary outside
+`state/writer.lock` with no local outbox or receipt table.
+
+**`github_label_actions`** — applied inbound bidirectional-label actions
+(`on-hold` and `needs-sign-off`). Key: `(project, issue_number, action_id)`.
+Retains todo ID, label-qualified action (`labeled`/`unlabeled` for `on-hold`,
+`needs-sign-off:labeled`/`needs-sign-off:unlabeled` for `needs-sign-off`),
+acting GitHub login, verified authorization, source time and accepted/ignored
+outcome. Its application and resulting hold audit or sign-off stamp commit
+together in one transaction under `state/writer.lock`. Reflection-originated output changes
+are recognized separately and do not become inbound commands. A snapshot alone
+supplies no new action identity or attribution.
 
 **`provider_deferrals`** — per project, the time until which GitHub deferred
 requests (rate limiting). Key: `project`.
@@ -947,19 +1022,18 @@ exchanged in one transaction.
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
 reuses for CI polling and review observation/recognition reads, or `''` for
-ETag-only GitHub-mention surface reads). GitHub-mention surface validators use
-the `mentions:` key prefix (`MENTIONS_PREFIX`,
-`mentions:<todo_id>:<surface_kind>:<target_number>`) and review
-observation/recognition validators use the `review:` key prefix
-(`REVIEW_PREFIX`), both accessed exclusively through runner's unified
-`RequestValidators` contract (`get_etag`, `put_etag_in_tx`, `delete_in_tx`,
-`delete_prefix_in_tx`, `put_etag`, `delete`, `delete_prefix` for mentions;
-`get`, `load_prefix`, `save`, `prune_prefix`, `save_and_prune_prefix` for
-cached review responses), while CI polling excludes both `mentions:` and
-`review:` prefixes via literal prefix checks. Mention validator entries are
-pruned transactionally with todo delivery, withdrawal completion, purge,
-`forget_etag`, reactivation, and target-number changes; review validator
-entries are pruned by prefix as active pull requests and heads change.
+ETag-only GitHub-mention and co-review surface reads). GitHub-mention surface
+validators use the `mentions:` key prefix (`MENTIONS_PREFIX`,
+`mentions:<todo_id>:<surface_kind>:<target_number>`), co-review surface
+validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
+`coreview:<pull_request>:<surface_kind>`), and review observation/recognition
+validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
+exclusively through runner's unified `RequestValidators` contract, while CI
+polling excludes `mentions:`, `coreview:`, and `review:` prefixes via literal
+prefix checks. Mention validator entries are pruned transactionally with todo
+delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
+target-number changes; co-review and review validator entries are pruned by
+prefix as active pull requests and heads change.
 
 **`poll_deferrals`** — per project, the earliest time the next poll of a
 source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:

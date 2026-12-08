@@ -6,10 +6,10 @@ use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{InterfaceError, TodoExistence};
 use instrukt_runner::interfaces::{
     ActiveTodoSummary, AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover,
-    Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions, PendingGitHubMention,
-    Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass, ReflectionReport,
-    RefreshedMention, RetentionPurge, SessionBinding, SessionBindings, SessionOwner, TaskFirings,
-    TaskOutcome, TaskTiming, TodoKind, WorkInterfaceError,
+    Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions, Pickup, PickupCandidate,
+    ProjectRef, Reflection, ReflectionPass, ReflectionReport, RefreshedMention, RetentionPurge,
+    SessionBinding, SessionBindings, SessionOwner, TaskFirings, TaskOutcome, TaskTiming, TodoKind,
+    WorkInterfaceError,
 };
 use jiff::Timestamp;
 
@@ -721,6 +721,31 @@ impl SessionBindings for Work {
             )
             .optional()
             .map_err(|error| store(error.to_string()))?;
+        let row = match row {
+            Some(found) => Some(found),
+            None => db
+                .conn()
+                .query_row(
+                    "SELECT b.semantic_key,t.project,b.worktree
+                     FROM session_bindings b
+                     JOIN todos t ON t.id = b.todo_id
+                     WHERE b.session = ?1
+                       AND b.released_at IS NOT NULL
+                       AND t.status NOT IN ('delivered', 'removed')
+                     ORDER BY b.released_at DESC, b.rowid DESC
+                     LIMIT 1",
+                    [session.to_string()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|error| store(error.to_string()))?,
+        };
         row.map(|(key, project, worktree)| {
             Ok(SessionOwner {
                 key,
@@ -867,7 +892,7 @@ impl ReflectionPass for ReflectionSession<'_> {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
-    ) -> Result<Vec<PendingGitHubMention>, WorkInterfaceError> {
+    ) -> Result<instrukt_runner::interfaces::InboundPull, WorkInterfaceError> {
         Ok(ReflectionSession::pull_inbound(self, standing)?)
     }
 
@@ -876,6 +901,14 @@ impl ReflectionPass for ReflectionSession<'_> {
         confirmed: &[ConfirmedMentionHandover],
     ) -> Result<(), WorkInterfaceError> {
         ReflectionSession::confirm_mention_handovers(self, confirmed)?;
+        Ok(())
+    }
+
+    fn confirm_coreview_handovers(
+        &mut self,
+        confirmed: &[instrukt_runner::interfaces::ConfirmedCoreviewWake],
+    ) -> Result<(), WorkInterfaceError> {
+        ReflectionSession::confirm_coreview_handovers(self, confirmed)?;
         Ok(())
     }
 
@@ -1054,7 +1087,7 @@ impl OpenWorkSessions for Work {
             &self.home().opened(instrukt_core::home::Opening::Quiet),
             &project.slug,
         )
-        .open_work_sessions()?)
+        .open_work_sessions_at(Some(&project.root))?)
     }
 }
 
@@ -1068,9 +1101,15 @@ impl WorkEvidence for Work {
         let Some(index) = s.find(todo, true) else {
             return Ok(None);
         };
+        let pull = s.items[index].reflection.pull;
         let record = s.items[index].record.clone();
         let prerequisites = expand(&s, &record);
-        Ok(Some(to_evidence(record, prerequisites)))
+        let owner_gate = owner_gate_for_todo(self.home(), project, pull)?;
+        Ok(Some(to_evidence_with_gate(
+            record,
+            prerequisites,
+            owner_gate,
+        )))
     }
 
     fn evidence_by_id(
@@ -1082,9 +1121,15 @@ impl WorkEvidence for Work {
         let Some(index) = s.find_id(id) else {
             return Ok(None);
         };
+        let pull = s.items[index].reflection.pull;
         let record = s.items[index].record.clone();
         let prerequisites = expand(&s, &record);
-        Ok(Some(to_evidence(record, prerequisites)))
+        let owner_gate = owner_gate_for_todo(self.home(), project, pull)?;
+        Ok(Some(to_evidence_with_gate(
+            record,
+            prerequisites,
+            owner_gate,
+        )))
     }
 
     fn local_evidence(
@@ -1097,11 +1142,14 @@ impl WorkEvidence for Work {
             .iter()
             .map(|path| path.display().to_string())
             .collect();
-        Ok(_store::Store::new(self.home(), &project.slug)
+        let mut out = Vec::new();
+        for item in _store::Store::new(self.home(), &project.slug)
             .items_naming(&worktrees, &listed.branches)?
-            .into_iter()
-            .map(|item| to_evidence(item.record, Vec::new()))
-            .collect())
+        {
+            let owner_gate = owner_gate_for_todo(self.home(), project, item.reflection.pull)?;
+            out.push(to_evidence_with_gate(item.record, Vec::new(), owner_gate));
+        }
+        Ok(out)
     }
 }
 
@@ -1193,7 +1241,45 @@ pub(crate) fn waits_on_person<E>(
     awaiting_human_approval()
 }
 
+pub(crate) fn owner_gate_for_todo(
+    home: &instrukt_core::home::Home,
+    project: &ProjectRef,
+    pull_number: Option<u64>,
+) -> Result<Option<crate::evidence::PullRequestOwnerGate>, WorkError> {
+    let owner_approval_required =
+        instrukt_core::config::Configuration::load(home, Some(&project.root))
+            .and_then(|cfg| cfg.review_owner_approval())?;
+    if let Some(pr) = pull_number {
+        let (owner_gated, approved_heads) = super::review::_coreview_store::pull_owner_gate_facts(
+            home,
+            &project.slug,
+            pr,
+            owner_approval_required,
+        )
+        .map_err(|error| WorkError::refused(error.to_string()))?;
+        Ok(Some(crate::evidence::PullRequestOwnerGate {
+            owner_gated,
+            approved_heads,
+        }))
+    } else if owner_approval_required {
+        Ok(Some(crate::evidence::PullRequestOwnerGate {
+            owner_gated: true,
+            approved_heads: std::collections::BTreeSet::new(),
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn to_evidence(record: TodoRecord, prerequisites: Vec<Prerequisite>) -> TodoEvidence {
+    to_evidence_with_gate(record, prerequisites, None)
+}
+
+pub(crate) fn to_evidence_with_gate(
+    record: TodoRecord,
+    prerequisites: Vec<Prerequisite>,
+    owner_gate: Option<crate::evidence::PullRequestOwnerGate>,
+) -> TodoEvidence {
     TodoEvidence {
         branch: record.branch.clone(),
         timing: timing(&record),
@@ -1247,6 +1333,7 @@ pub(crate) fn to_evidence(record: TodoRecord, prerequisites: Vec<Prerequisite>) 
         prerequisites,
         delivery: record.delivery.map(|d| d.commit),
         agent: record.agent,
+        owner_gate,
     }
 }
 
@@ -1300,7 +1387,7 @@ mod tests {
     fn waits(evidence: &TodoEvidence) -> bool {
         let shown = ShownStatus::of(evidence.status, evidence.hold.is_some());
         let Ok(waits) = waits_on_person(shown, || {
-            Ok::<_, Infallible>(waiting_for_human_approval(evidence))
+            Ok::<_, Infallible>(waiting_for_human_approval(evidence, false))
         });
         waits
     }

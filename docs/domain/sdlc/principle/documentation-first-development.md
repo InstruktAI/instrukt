@@ -7,7 +7,7 @@ visibility: 'public'
 
 ## Required reads
 
-- [general/principle/documentation-first-development](../../../general/principle/documentation-first-development.md)
+- [general/principle/documentation-first-development](../../general/principle/documentation-first-development.md)
 
 ## Principle
 

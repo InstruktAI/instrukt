@@ -1,7 +1,7 @@
 //! Where a documentation file sits, and the identity that follows from it.
 //!
 //! Identity is derived, never authored (`general/spec/snippet-authoring-schema`):
-//! `general/<taxonomy>/<rest>` under `docs/general/`,
+//! `system/<taxonomy>/<rest>` under `docs/system/`,
 //! `<domain>/<taxonomy>/<rest>` under `docs/domain/<domain>/` and
 //! `project/<slug>/<taxonomy>/<rest>` under `docs/project/`.
 
@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::_position::{GENERAL, Position, is_reserved_domain_folder};
+use super::_position::{Position, SYSTEM, is_reserved_domain_folder};
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
 
 /// A snippet's type, from its taxonomy directory. Ordered as listings order
@@ -79,13 +79,13 @@ impl fmt::Display for Taxonomy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
-    /// A published position: `docs/general/` or a `docs/domain/<x>/`.
+    /// A published position: `docs/system/` or a `docs/domain/<x>/`.
     Global,
     /// `docs/project/`: a project's own snippet.
     Project,
 }
 
-/// A snippet's derived domain: a published domain (`general` among them),
+/// A snippet's derived domain: a published domain (`system` among them),
 /// or the structural marker `project` of a project snippet.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DocDomain {
@@ -130,7 +130,7 @@ pub(super) struct Classification {
 /// Who a baseline manifest belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BaselineOwner {
-    /// `docs/general/baseline.md`, `docs/domain/<domain>/baseline.md` or
+    /// `docs/system/baseline.md`, `docs/domain/<domain>/baseline.md` or
     /// their `baseline-progressive.md`.
     Domain(DomainName),
     /// `docs/project/baseline.md`.
@@ -155,7 +155,7 @@ pub(super) enum Unplaced {
     /// A file directly under `docs/domain/`, or a domain folder whose name
     /// is not a domain name.
     MissingDomain(String),
-    /// A domain folder carrying a reserved name (`general`, `project`).
+    /// A domain folder carrying a reserved name (`system`, `project`).
     ReservedDomain(String),
     /// A project snippet in a repository whose `instrukt.yaml` declares no
     /// `project`.
@@ -195,8 +195,8 @@ pub(super) fn place(rel: &str, project: Option<&ProjectSlug>) -> Option<Placemen
         return None;
     }
     Some(match rest {
-        [GENERAL, tail @ ..] => match DomainName::parse(GENERAL) {
-            Ok(general) => place_published(general, tail),
+        [SYSTEM, tail @ ..] => match DomainName::parse(SYSTEM) {
+            Ok(system) => place_published(system, tail),
             Err(_) => Placement::Unplaced(Unplaced::Outside),
         },
         ["domain", domain, tail @ ..] if !tail.is_empty() => {
@@ -216,8 +216,8 @@ pub(super) fn place(rel: &str, project: Option<&ProjectSlug>) -> Option<Placemen
     })
 }
 
-/// The repository path of a published snippet's file: `general/…` below
-/// `docs/general/`, `<x>/…` below `docs/domain/<x>/`, or
+/// The repository path of a published snippet's file: `system/…` below
+/// `docs/system/`, `<x>/…` below `docs/domain/<x>/`, or
 /// `project/<slug>/…` below `docs/project/`.
 pub fn published_source(id: &SnippetId) -> Option<String> {
     if let Some(rest) = id.as_str().strip_prefix("project/") {
@@ -231,7 +231,7 @@ pub fn published_source(id: &SnippetId) -> Option<String> {
 
 /// The repository path a path below the home's published tree
 /// (`<x>/<rest>`, relative to `~/.instrukt/docs/`) is published from:
-/// `docs/general/<rest>` or `docs/domain/<x>/<rest>`. `None` for a path
+/// `docs/system/<rest>` or `docs/domain/<x>/<rest>`. `None` for a path
 /// with no domain segment or one that names no domain.
 pub fn published_origin(home_rel: &str) -> Option<String> {
     let (domain, rest) = home_rel.split_once('/')?;
@@ -239,13 +239,13 @@ pub fn published_origin(home_rel: &str) -> Option<String> {
     Some(format!("{}/{rest}", Position::of_domain(&domain).dir()))
 }
 
-/// Where a file below a published position (`docs/general/…`,
+/// Where a file below a published position (`docs/system/…`,
 /// `docs/domain/<x>/…`) is published, relative to `~/.instrukt/docs/`:
-/// `general/…` or `<x>/…`. `None` for a path outside every published
+/// `system/…` or `<x>/…`. `None` for a path outside every published
 /// position.
 pub fn published_destination(repo_rel: &str) -> Option<String> {
-    if let Some(rest) = repo_rel.strip_prefix(&format!("docs/{GENERAL}/")) {
-        return Some(format!("{GENERAL}/{rest}"));
+    if let Some(rest) = repo_rel.strip_prefix(&format!("docs/{SYSTEM}/")) {
+        return Some(format!("{SYSTEM}/{rest}"));
     }
     let rest = repo_rel.strip_prefix("docs/domain/")?;
     let (domain, _) = rest.split_once('/')?;
@@ -355,7 +355,11 @@ mod tests {
     #[test]
     fn each_position_derives_its_identities() {
         assert_eq!(
-            id_of("docs/general/policy/x.md", None),
+            id_of("docs/system/policy/x.md", None),
+            id("system/policy/x")
+        );
+        assert_eq!(
+            id_of("docs/domain/general/policy/x.md", None),
             id("general/policy/x")
         );
         assert_eq!(
@@ -382,6 +386,7 @@ mod tests {
             ),
             ("docs/project/spec/x.md", Unplaced::UndeclaredProject),
             ("docs/x.md", Unplaced::Outside),
+            ("docs/general/policy/x.md", Unplaced::Outside),
         ];
         for (rel, why) in cases {
             assert_eq!(place(rel, None), Some(Placement::Unplaced(why)), "{rel}");
@@ -390,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_domain_folder_with_a_reserved_name_yields_no_identity() {
-        for name in ["general", "project"] {
+        for name in ["system", "project"] {
             assert_eq!(
                 place(&format!("docs/domain/{name}/policy/x.md"), None),
                 Some(Placement::Unplaced(Unplaced::ReservedDomain(name.into()))),
@@ -441,11 +446,16 @@ mod tests {
 
     #[test]
     fn a_published_snippet_maps_between_its_source_and_its_home_path() {
+        let system = SnippetId::parse("system/policy/x").unwrap();
         let general = SnippetId::parse("general/policy/x").unwrap();
         let sdlc = SnippetId::parse("sdlc/policy/x").unwrap();
         assert_eq!(
+            published_source(&system).as_deref(),
+            Some("docs/system/policy/x.md")
+        );
+        assert_eq!(
             published_source(&general).as_deref(),
-            Some("docs/general/policy/x.md")
+            Some("docs/domain/general/policy/x.md")
         );
         assert_eq!(
             published_source(&sdlc).as_deref(),
@@ -456,12 +466,24 @@ mod tests {
             Some("docs/domain/sdlc/workflow/work.yaml")
         );
         assert_eq!(
+            published_origin("system/policy/x.md").as_deref(),
+            Some("docs/system/policy/x.md")
+        );
+        assert_eq!(
+            published_origin("general/policy/x.md").as_deref(),
+            Some("docs/domain/general/policy/x.md")
+        );
+        assert_eq!(
             published_destination("docs/domain/sdlc/policy/x.md").as_deref(),
             Some("sdlc/policy/x.md")
         );
         assert_eq!(
-            published_destination("docs/general/policy/x.md").as_deref(),
+            published_destination("docs/domain/general/policy/x.md").as_deref(),
             Some("general/policy/x.md")
+        );
+        assert_eq!(
+            published_destination("docs/system/policy/x.md").as_deref(),
+            Some("system/policy/x.md")
         );
         assert_eq!(published_destination("docs/project/spec/x.md"), None);
     }

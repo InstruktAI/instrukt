@@ -132,19 +132,22 @@ pub fn commit(
     let root = _git::root(cwd)?;
     let configuration = Configuration::load(home, Some(&root))?;
     let adopted = configuration.project()?.is_some();
-    if adopted
-        && configuration.module_enabled(Module::Todos)?
-        && git::run(&root, ["branch", "--show-current"])? == crate::github::default_branch(&root)?
-    {
-        return Err(RepositoryError::CanonicalAuthoring);
-    }
+    let branch = if adopted && configuration.module_enabled(Module::Todos)? {
+        let branch = git::run(&root, ["branch", "--show-current"])?;
+        if branch == crate::github::default_branch(&root)? {
+            return Err(RepositoryError::CanonicalAuthoring);
+        }
+        Some(branch)
+    } else {
+        None
+    };
     let admitted = admit_routing(
         adopted,
         request.routing.as_ref(),
         wiring.commit_exemption.as_deref(),
     )?;
     if adopted {
-        doc_gate(home, &root, wiring, request.todo.as_ref())?;
+        doc_gate(home, &root, wiring, branch.as_deref())?;
     }
     let author = author(&configuration, env, wiring)?;
     let caller = configuration.caller(env)?;
@@ -193,14 +196,29 @@ pub fn commit(
     Ok(sha)
 }
 
+/// Selects the target todo lens for `doc_gate` from the current git branch.
+/// Only a pre-fold todo work branch (`<slug>/work`, where `<slug>` is a valid
+/// [`TodoSlug`]) evaluates under `Lens::Target(<slug>)`, because only work
+/// branches fold before reaching the canonical branch; all other branches land
+/// unfolded and use `Lens::Current`.
+fn work_branch_target(branch: &str) -> Option<TodoSlug> {
+    branch
+        .strip_suffix("/work")
+        .and_then(|slug| TodoSlug::parse(slug).ok())
+}
+
 /// Runs the fail-fast documentation gate against the staged index whenever the
 /// staged diff touches any path under `docs/`: validation, compressed-unit
-/// inspection, and runtime entrypoint budgets in one aggregated pass.
+/// inspection, and runtime entrypoint budgets in one aggregated pass. Unit and
+/// budget checks evaluate under `Lens::Target(<slug>)` on a pre-fold
+/// `<slug>/work` branch and `Lens::Current` on every other branch, reusing
+/// `known_branch` when the caller already queried the current branch and
+/// reading it lazily only after confirming `docs/` paths are staged.
 fn doc_gate(
     home: &Home,
     root: &Path,
     wiring: &CoreWiring,
-    todo: Option<&TodoSlug>,
+    known_branch: Option<&str>,
 ) -> Result<(), RepositoryError> {
     let touched = git::run_bytes(
         root,
@@ -231,8 +249,12 @@ fn doc_gate(
     }
     drop(staged);
 
+    let target = match known_branch {
+        Some(branch) => work_branch_target(branch),
+        None => work_branch_target(&git::run(root, ["branch", "--show-current"])?),
+    };
     let view = RepositoryView::Index { root, index: None };
-    let units = publication::inspect_units_in_view(view, todo)?;
+    let units = publication::inspect_units_in_view(view, target.as_ref())?;
     if units.outcome() != UnitsOutcome::NothingToCompress {
         for item in &units.stale {
             diagnostics.push(format!(
@@ -256,7 +278,7 @@ fn doc_gate(
         }
     }
 
-    let budget = publication::check_budget_in_view(view, todo)?;
+    let budget = publication::check_budget_in_view(view, target.as_ref())?;
     if !budget.passed() {
         for entry in budget
             .entrypoints
@@ -695,6 +717,24 @@ mod tests {
             admit_routing(false, Some(&exempt), Some(&Recording)),
             Err(RepositoryError::ExemptOutsideProject)
         ));
+    }
+
+    #[test]
+    fn valid_work_branch_selects_target_slug() {
+        assert_eq!(
+            work_branch_target("wave/work"),
+            Some(TodoSlug::parse("wave").unwrap())
+        );
+    }
+
+    #[test]
+    fn non_work_branch_uses_current_lens() {
+        assert_eq!(work_branch_target("docs/wave"), None);
+    }
+
+    #[test]
+    fn work_branch_with_invalid_slug_uses_current_lens() {
+        assert_eq!(work_branch_target("BadCase/work"), None);
     }
 
     #[test]

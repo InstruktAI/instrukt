@@ -12,6 +12,7 @@ parameters:
 
 ## Required reads
 
+- general
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)
@@ -489,6 +490,8 @@ defective — the builder will discover the error at build time, wasting a sessi
 Plans that place a rule in its caller, adapter, runner, scheduler, shared
 utility, or current file location without establishing that context as owner
 are also defective, even when the proposed layer is otherwise correct.
+
+**Irreversibility and rollback analysis (repository todos).** Re-evaluate irreversibility against the grounded blast radius and concrete file, storage, and contract changes (never for `kind: task`; `general/principle/intelligence-boundaries`). Record or update the irreversibility classification and grounded basis through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`). Whenever the todo is classified irreversible, include explicit mitigation steps, pre-change safeguards, and concrete rollback/recovery procedures in the plan so independent review and build execute and verify them without guesswork (`general/policy/leadership`).
 
 ### 3b. Intelligence-boundary check
 

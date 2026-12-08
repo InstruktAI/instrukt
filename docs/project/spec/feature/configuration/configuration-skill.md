@@ -130,6 +130,14 @@ LM Studio that need no key), and optional `timeout`. Tell the operator to bring
 a plain model with no built-in search or browsing; instrukt performs no runtime
 check on which model is configured.
 
+For voice-message speech-to-text (`llm.transcription` in the global layer,
+`project/instrukt/spec/feature/configuration/layered-configuration`), record
+`url`, `model`, optional `${NAME}` `api_key`, and optional `timeout`. Tell an
+operator running an isolated company guest that a speech server on the host box
+is not on the guest's loopback and is reached only at an `https` address, and
+that pointing `llm.transcription` at a cloud endpoint sends members' voice
+messages off the computer while a local model keeps them on it.
+
 Write instrukt-owned signing and `llm.*` API key secrets only through
 `instrukt secrets set` or `instrukt secrets generate`, without echoing values.
 Every computer's interactive and scheduled paths read its one protected
@@ -252,4 +260,4 @@ And it offers the local skill path for that computer without claiming cluster co
 - [project/instrukt/spec/feature/configuration/configuration-editing](configuration-editing.md)
 - [project/instrukt/spec/feature/runner/module-installation](../runner/module-installation.md)
 - [project/instrukt/spec/feature/runner/single-ingress-webhook-termination](../runner/single-ingress-webhook-termination.md)
-- [general/policy/agent-facing-text](../../../../general/policy/agent-facing-text.md)
+- [general/policy/agent-facing-text](../../../../domain/general/policy/agent-facing-text.md)

@@ -102,7 +102,7 @@ not permission for an upstream module to depend on its consumer.
 | blueprint → runner | Customer / Supplier | Blueprint-owned release pin and tool lifecycle consumed by module installation |
 | configuration → blueprint | Customer / Supplier | Project-only `modules.todos` enablement (implicit blueprint activation) and `blueprint.engine` selection |
 | configuration → work, workflow, runner | Customer / Supplier | Board, approval gates, runtime choice, role classes/scoped grants/model selection, App configuration, runner settings and company homes |
-| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors |
+| configuration → company | Customer / Supplier | Company homes with their settings, members, resolved secrets and declared connectors, plus admitted global `llm.transcription` settings (withheld alone when invalid so screening, `modules.todos`, and company conversations run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`) |
 | company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
 | runtime → configuration | Published language | Each compiled runtime's declaration (`RuntimeDeclaration` values, capability flags, shipped instruction catalog, and static legacy-history normalizer hook) and environment-only caller-identity lookup, installed once at CLI startup (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/domain/configuration`) |
 | runtime → publication | Customer / Supplier | Optional configured agent runtimes and their instruction homes reported by the selected runtime's adapter for global agent files; core-declared interface wired by the CLI |
@@ -328,6 +328,25 @@ their contracts are `project/instrukt/spec/feature/work/github-record`,
 | runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; published conditional-request validator contract (`RequestValidators` over `request_validators`, `mentions:%` namespace isolated from `ci.rs`) for GitHub-mention surface ETags and lifecycle pruning; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) and lock-free handover-existence check (`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions (including earlier-cited mentions without a separate receipt table) and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
 | work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work advancing its single compact cursor table (`github_mention_cursors`: per-surface monotonic high-water marks and per-thread context boundaries) and runner-owned ETag validators (`request_validators` via `RequestValidators`) atomically in `state/instrukt.db` |
 
+Pull-request co-review, owner gates and pre-delivery verdict revision add these
+crossings; their contracts are
+`project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/work/github-apps`,
+`project/instrukt/spec/feature/work/stamps`,
+`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/feature/workflow/delivery-cycle`,
+`project/instrukt/spec/feature/workflow/integration-gate`,
+`project/instrukt/spec/feature/runner/pull-request-review` and
+`project/instrukt/spec/feature/runner/thread-retention`:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → work, workflow, runner | Customer / Supplier | Project-only forge-agnostic `review.owner_approval` setting (default `false`, independent of `review.automatic` and `modules.todos`) |
+| runner → work | Customer / Supplier | `SessionPresence` (`RuntimePresence`) consulted fail-closed on head-verdict and todo `build_review` revision admission and co-review wake routing, plus `RequestValidators` under the disjoint `coreview:` prefix (`coreview:<pull_request>:<surface_kind>`) |
+| work → workflow | Customer / Supplier | Forge-agnostic owner-gate holds (`review_gates`, `review_owner_approvals`, `review_pull_heads`) and revised change-requesting verdicts consulted locally without network I/O by integration-gate coverage, candidate CI/review classification, `--finalize-ready` admission and `waiting_for_human_approval` |
+| work → runner | Customer / Supplier | Shared co-review observation and admission across todo and automatic pull requests, owner-gate satisfaction in company-home `approved_head` handoff, and protected recording reviewer sessions (`review_versions.reviewer` of unmerged standing head verdicts) added to `open_work_sessions` for thread retention |
+| runner → reviewer, workflow | Published language | Coordinates-only `runner.review_input_received` (delivered via `review-delivery` to a live reviewer), `runner.review_successor_needed` (activating `review-commits` keyed by `pull_request:<project>/<number>` when the prior reviewer is `NotHeld`), and extended `runner.candidate_held` reporting revised-change-request and owner-gate holds |
+
 External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into
 issues, artifacts, the work branch, its pull request and reviews, and people's
@@ -341,6 +360,10 @@ retention, and restore operations into provider-neutral S3 API calls; the
 company context's connectors translate a channel provider's messages into
 conversation turns and explicit answers, at the connector interface company
 defines.
+Company's audio transcription adapter translates the configured OpenAI-compatible
+`POST {url}/audio/transcriptions` endpoint (`llm.transcription`) behind its
+internal `Transcriber` port through the host-supplied outside gate
+(`project/instrukt/design/architecture/outside-gate`).
 
 Distribution is **Conformist** to the Agent Skills format,
 the `skills` command and GitHub's release assets.

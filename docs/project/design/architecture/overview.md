@@ -220,7 +220,7 @@ Deleting the home is not a lossless reset.
 
 **Two-heuristic locality rule** governs where instrukt places every artifact:
 
-1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/general/`,
+1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/system/`,
    `docs/domain/<x>/`, `docs/project/`, `docs/_compressed/`,
    root `AGENTS.md`) lives in the project repository.
 2. **Checkout-local tooling glue** (gitignored `.instrukt/schemas/`, generated
@@ -244,7 +244,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
 | `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; agent runtimes' model-provider keys remain with the selected runtime, and API keys for configured capability-free model endpoints (`llm.*`) are instrukt secrets (`project/instrukt/spec/feature/configuration/owned-files`) |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's committed settings document in its repository checkout (alongside committed `instrukt.yaml`) and its owner-only machine-local `secrets.env` (`project/instrukt/spec/feature/configuration/company-homes`) | the company's repository checkout (`company.yaml`); protected secrets commands or home backup (`secrets.env`) |
-| `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
+| `docs/system/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
 | `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
@@ -265,7 +265,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/runner-admission.json` | the run loop's last configuration admission outcome (`{at, outcome}`), written whole atomically on startup and each wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next wake overwrites it |
 | `state/eval-fingerprint/current.yaml` | the current eval fingerprint with its prose digest and units digest (`project/instrukt/spec/feature/publication/eval-fingerprint`) | the next `sync` |
 | `state/eval-fingerprint/<commit>.yaml` | one record per published commit: the fingerprint it was published under and its prose and units digests; history that stamps' evaluation windows are attributed against, kept as written, a record that holds no digests holding its fingerprint alone | nothing: a lost record loses that commit's attribution; must be preserved |
-| `rendered/<runtime>.uncompressed.md` | per runtime with a global agent file, that file's rendering with every source in its prose, under a name no agent runtime loads | the `docs/general/` owner's `sync` |
+| `rendered/<runtime>.uncompressed.md` | per runtime with a global agent file, that file's rendering with every source in its prose, under a name no agent runtime loads | the `docs/system/` owner's `sync` |
 | `state/blueprint/<project>/<sha>/` | the latest complete graph and the one before it, per remote-main revision | the next push or pull |
 | `workspaces/` | durable living workspaces across explicit global and project scopes (`project/instrukt/spec/domain/workspace`, declared below) | nothing locally (preserved by home backup) |
 | `state/workspace.lock` | per-home advisory lock serializing mutating workspace commands (`project/instrukt/spec/domain/workspace`, declared below) | taken again by the next mutating workspace command |
@@ -371,14 +371,14 @@ A project carries `instrukt.yaml` (the project layer) and documentation in
 three positions:
 
 ```
-docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
+docs/system/        always on: rendered into every agent CLI's user-scope instruction file   ids system/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
 docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope, at the source's path relative to docs/
 ```
 
-Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
-publish it; one project owns each on a computer, and `general` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
+Holding `docs/system/` or a `docs/domain/<x>/` is what makes a project
+publish it; one project owns each on a computer, and `system` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
 what is rendered and a `schema.yaml` adding sections
 (`project/instrukt/spec/domain/docs`). The project also carries its one
 committed `AGENTS.md`, at its root, rendered at each commit from
@@ -447,6 +447,7 @@ the command-line parser's own text and exit status 2.
 | Configured graph engine | blueprint | an adapter emitting the node-link contract |
 | Declared MCP servers | runner | `instrukt mcp`: a connection per call over the network, carrying the login `project/instrukt/spec/feature/runner/mcp-access` selects |
 | Configured model endpoint | screening | one OpenAI-compatible `POST {url}/chat/completions` request per capability-free call (omitting `tools`, no redirects, 1 MiB body cap) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.screening` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
+| Configured transcription endpoint | company | one OpenAI-compatible `POST {url}/audio/transcriptions` `multipart/form-data` request per voice message (no redirects, code-owned upload and response body caps) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.transcription` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
 | OS scheduler | runner | `instrukt tick` each minute; when global `backup` is validly configured, one owned daily timer invoking `instrukt backup run` at the configured local time (`project/instrukt/spec/feature/runner/module-installation`) |
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
 | OS service manager | runner | the ingress receiver's socket and service, and with a company's connector declared the owned service that keeps `instrukt run` running (`project/instrukt/spec/feature/runner/module-installation`) |
@@ -531,9 +532,9 @@ flowchart LR
   Q -- yes --> C
   Q -- no --> P[return to git]
   C --> M[refused while the machine's configuration is older]
-  M --> F[validate and render main, units checked; claim and compare general, domain and project positions with their units]
+  M --> F[validate and render main, units checked; claim and compare system, domain and project positions with their units]
   F --> G[patch global index by owner, with lineage facts]
-  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of general]
+  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of system]
   H --> J[refresh editor schemas and modelines]
   J --> I[fingerprint: prose and units digests; write only what is missing or different; record published commit]
 ```
@@ -882,11 +883,11 @@ outside author's work is not reviewed.
 
 | Author kind | Who decides review | The review | A revised head | Where the verdict reaches | The human gate |
 | --- | --- | --- | --- | --- | --- |
-| Todo (a session of ours in a todo's lifecycle) | The lifecycle: every delivery is build-reviewed, and each commit carries its author's choice from the commit (`project/instrukt/spec/feature/repository/attributed-commit`) | Build review of the finalized head (`project/instrukt/spec/feature/workflow/delivery-cycle`) | The lifecycle's fix and re-review loop (`sdlc/procedure/lifecycle/fix-review-findings`) | The todo's record, reflected on its pull request (`project/instrukt/spec/feature/work/github-record`); the finalized head's approval covers it in the candidate | The approval gates the workflow configures |
-| One-off worktree (a session of ours outside a todo) | Its author, per commit, when committing: it delegates an independent `commit-reviewer` child sub-thread for a head that contains the commit, or records the exemption with its basis (`general/procedure/repository-authoring`) | A natively delegated `commit-reviewer` child sub-thread with shared workspace isolation running `sdlc/procedure/lifecycle/work/review-commits` | The authoring session continues the same child reviewer with coordinates only (falling back to a fresh `commit-reviewer` child on re-review only if the prior child is unavailable) | Work's head verdict in `state/instrukt.db` (`project/instrukt/spec/feature/work/github-apps`) and native runtime completion delivery to the delegating session | None of its own |
-| Trusted pull request no session of ours authored | instrukt: the runner asks for every eligible head (`project/instrukt/spec/feature/runner/pull-request-review`) | A standing reviewer answering `runner.review_needed` | A new push is a new head, reviewed in its own right | The reviewer bot's pull-request review and commit status (`project/instrukt/spec/feature/work/github-apps`) | Branch protection requiring the review status, the repository owner's act |
+| Todo (a session of ours in a todo's lifecycle) | The lifecycle: every delivery is build-reviewed, and each commit carries its author's choice from the commit (`project/instrukt/spec/feature/repository/attributed-commit`) | Build review of the finalized head (`project/instrukt/spec/feature/workflow/delivery-cycle`), plus co-review and pre-delivery revision on the todo's pull request (`project/instrukt/spec/feature/work/review-conversation`) | The lifecycle's fix and re-review loop (`sdlc/procedure/lifecycle/fix-review-findings`); a revised `changes_requested` clears finalize readiness and returns work to `todo-orchestrator` | The todo's record, reflected on its pull request (`project/instrukt/spec/feature/work/github-record`); the finalized head's approval covers it in the candidate unless held by revision or owner gate | Workflow's approval gates, plus the pull-request owner gate when an owner is involved or `review.owner_approval` is on |
+| One-off worktree (a session of ours outside a todo) | Its author, per commit, when committing: it delegates an independent `commit-reviewer` child sub-thread for a head that contains the commit, or records the exemption with its basis (`general/procedure/repository-authoring`) | A natively delegated `commit-reviewer` child sub-thread with shared workspace isolation running `sdlc/procedure/lifecycle/work/review-commits` | The authoring session continues the same child reviewer with coordinates only (falling back to a fresh `commit-reviewer` child on re-review only if the prior child is unavailable) | Work's head verdict in `state/instrukt.db` (`project/instrukt/spec/feature/work/github-apps`) and native runtime completion delivery to the delegating session | None of its own (outside a pull request) |
+| Trusted pull request no session of ours authored | instrukt: the runner asks for every eligible head (`project/instrukt/spec/feature/runner/pull-request-review`) | A standing reviewer answering `runner.review_needed`, plus co-review and pre-delivery revision (`project/instrukt/spec/feature/work/review-conversation`) | A new push is a new head, reviewed in its own right; co-review can revise the current head's verdict until it reaches the canonical branch | The reviewer bot's pull-request review and commit status (`project/instrukt/spec/feature/work/github-apps`; `pending` status while owner-gated without owner approval) | Branch protection requiring the review status, plus the pull-request owner gate when an owner is involved or `review.owner_approval` is on |
 | Outside pull request | Nobody: it is not reviewed (`project/instrukt/spec/feature/runner/pull-request-review`, Which heads are reviewed) | None | None | None | None |
-| Integration gate (the candidate) | The record: each commit the candidate adds is covered by its evidence or goes back to its author to decide; instrukt decides only for commits no author of ours can decide (`project/instrukt/spec/feature/workflow/integration-gate`) | A review of the exact candidate, asked only when no uncovered commit has an author of ours who can decide | A changed candidate is a new commit, derived afresh | The derived approval, or the candidate's own verdict, as its review status (`project/instrukt/spec/feature/work/github-apps`) | Branch protection's required checks and review status |
+| Integration gate (the candidate) | The record: each commit the candidate adds is checked against revised-change-request and pull-request owner-gate holds first, then covered by evidence or returned to its author; instrukt decides only for uncovered commits no author of ours can decide (`project/instrukt/spec/feature/workflow/integration-gate`) | A review of the exact candidate, asked only when no commit is gate-held and no uncovered commit has an author of ours who can decide | A changed candidate is a new commit, derived afresh; a post-green revision or owner-gate hold withdraws an already-published derived approval and notifies the integrator | The derived approval, or the candidate's own verdict, as its review status (`project/instrukt/spec/feature/work/github-apps`), replaced by `failure` or `pending` when gate-held | Branch protection's required checks and review status |
 
 Five contexts take part in the gate and each keeps its own decision; the
 review itself belongs to the procedure that answers the request.
@@ -894,10 +895,10 @@ review itself belongs to the procedure that answers the request.
 | Context | Decides | Contract |
 | --- | --- | --- |
 | repository | The routing choice the commit command takes from the author, and handing a no-review choice to work as the commit's exemption | `project/instrukt/spec/feature/repository/attributed-commit` |
-| runner | Which pull-request heads are owed a review; the one live request per commit and its repetition until a verdict exists; whether the runtime holds a named session; asking a held candidate's authors and telling the integrator | `project/instrukt/spec/feature/runner/pull-request-review` |
-| work | Review evidence and its admission, the exemption a commit's author records when committing among it, which evidence is current, its publication and transfer, and the two identities' readiness | `project/instrukt/spec/feature/work/github-apps` |
-| workflow | Whether a candidate's content is covered, commit by commit, and what follows an uncovered commit: its author is asked, or the candidate owes a review | `project/instrukt/spec/feature/workflow/integration-gate` |
-| configuration | The per-project opt-in and where its prerequisites are refused | `project/instrukt/spec/feature/configuration/layered-configuration` |
+| runner | Which pull-request heads are owed a review; one `runner.review_needed` per owed commit (with NATS JetStream retry/DLQ); whether the runtime holds a named session (including released todo reviewer bindings); routing coordinates-only co-review wakes (`runner.review_input_received` / `runner.review_successor_needed`); running local candidate gate-hold checks regardless of `review.automatic`; asking a held candidate's authors and telling the integrator | `project/instrukt/spec/feature/runner/pull-request-review` |
+| work | Review evidence, authoritative forge-agnostic co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`) and `review_input_cursors`, live co-review reading/replying/owner-approval recording with reviewer-App role and independence admission, revision admission, publication (including idempotent `pending` owner-gate status and gate-held derived-approval withdrawal), transfer, protected reviewer sessions, and aligned App readiness (`ReviewObserve`/`ReviewPublish`/`ReviewReply`/`ReviewRead`) | `project/instrukt/spec/feature/work/github-apps`, `project/instrukt/spec/feature/work/review-conversation` |
+| workflow | Whether a candidate is held by a revised change request or pull-request owner gate (via local PR ancestry on every project regardless of `review.automatic`), whether its remaining content is covered commit by commit, `--finalize-ready` owner-gate refusal, `waiting_for_human_approval` for owner-gated todos awaiting owner approval, and what follows an uncovered commit | `project/instrukt/spec/feature/workflow/integration-gate`, `project/instrukt/spec/feature/workflow/delivery-cycle` |
+| configuration | Per-project `review.automatic` opt-in (with its prerequisites) and forge-agnostic `review.owner_approval` | `project/instrukt/spec/feature/configuration/layered-configuration` |
 
 ```mermaid
 sequenceDiagram
@@ -991,6 +992,20 @@ the integrator receives `runner.candidate_held` once per candidate
 (`project/instrukt/spec/feature/runner/pull-request-review`, Asking a held
 candidate's authors).
 
+Pull-request co-review, owner gates and pre-delivery verdict revision compose
+over these same homes (`project/instrukt/design/architecture/homes`,
+`project/instrukt/spec/feature/work/review-conversation`): forge-agnostic
+co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`,
+`review_input_cursors`) lives in `state/instrukt.db` decoupled from `todos.id`
+and `reflections`; co-review inputs wake the live reviewer via coordinates-only
+`runner.review_input_received` (`review-delivery`) or a keyed `review-commits`
+successor via `runner.review_successor_needed` (which reads prior transcripts
+through `@config: runtime.read_thread` without vendor-specific transcript code);
+reviewers read admitted input via `instrukt review read`, reply in-thread as
+the reviewer bot via `instrukt review reply`, and record verbal or carried
+owner approvals via `instrukt review owner-approve` (never using user-credential
+runtime PR tools for bot writes or untrusted-text screening).
+
 ### Home backup and restore
 
 ```mermaid
@@ -1033,9 +1048,9 @@ reading runner's files or contacting remote storage.
 - **Committed docs fail validation:** `sync` publishes nothing for that commit;
   the previous publication stays, and `instrukt hooks status` shows the
   refusal.
-- **Two projects claim one domain, or `docs/general/`:** the second `sync` is
+- **Two projects claim one domain, or `docs/system/`:** the second `sync` is
   refused and names the owner; the published tree is unchanged.
-- **The selected runtime cannot be asked:** the `general` owner's `sync`
+- **The selected runtime cannot be asked:** the `system` owner's `sync`
   writes no global agent file, publishes the rest and names the runtime and
   the cause; the next sync of that project writes them.
 - **A hook manager regenerated a hook file** and dropped instrukt's section:
@@ -1124,9 +1139,10 @@ reading runner's files or contacting remote storage.
   and observe turn progress directly through `runtime`'s live `read_state`.
 
 - **A reviewer's turn ends without a verdict for a head it was handed:** the
-  head stays owed. While it is still current the runner asks again at growing
-  intervals; the head carries no review status meanwhile and, where the status
-  is required, cannot merge.
+  head stays owed and carries no review status (where the status is required,
+  it cannot merge); delivery retries and dead-letter parking belong to NATS
+  JetStream and `instrukt events status`, with no per-commit re-emit schedule
+  in the review pass (`project/instrukt/spec/feature/runner/pull-request-review`).
 - **A review request is accepted by the runtime and never seen entering a
   turn:** the request ends as unconfirmed and the commit is asked for again.
   If the first handover enters after the commit was settled, its procedure

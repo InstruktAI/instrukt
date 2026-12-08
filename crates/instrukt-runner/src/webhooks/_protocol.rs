@@ -130,3 +130,122 @@ fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
     }
     serde_json::from_str(&fields[0].1).map_err(|_| ())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SigningSecrets, WebhookProtocol, WebhookSource, decode, strict_form, verify};
+
+    #[test]
+    fn native_wrapper_rejects_unknown_fields() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource = serde_yaml_ng::from_str("{secret: '${HOOK_KEY}'}")?;
+        assert!(
+            decode(
+                &source,
+                "erp",
+                br#"{"name":"paid","payload":{},"extra":true}"#,
+                None,
+                None
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_wrapper_cannot_select_another_domain() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource = serde_yaml_ng::from_str("{secret: '${HOOK_KEY}'}")?;
+        assert!(
+            decode(
+                &source,
+                "erp",
+                br#"{"domain":"other","name":"paid","payload":{}}"#,
+                None,
+                None
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn github_form_requires_the_payload_field() {
+        assert!(strict_form(b"x=y").is_err());
+    }
+
+    #[test]
+    fn github_form_requires_an_object_payload() {
+        assert!(strict_form(b"payload=%5B%5D").is_err());
+    }
+
+    #[test]
+    fn github_form_rejects_fields_alongside_the_payload() {
+        assert!(strict_form(b"payload=%7B%7D&note=x").is_err());
+    }
+
+    #[test]
+    fn github_form_rejects_empty_trailing_fields() {
+        assert!(strict_form(b"payload=%7B%7D&").is_err());
+    }
+
+    #[test]
+    fn unrelated_digest_is_refused_during_key_rotation() {
+        let keys = SigningSecrets {
+            current: "current-test-key".into(),
+            previous: Some("previous-test-key".into()),
+        };
+        let unrelated_digest = hex::encode([0; 32]);
+        assert!(!verify(
+            b"{}",
+            Some(&unrelated_digest),
+            &keys,
+            WebhookProtocol::HmacSha256
+        ));
+    }
+
+    #[test]
+    fn generic_verification_requires_a_decodable_digest() {
+        let keys = SigningSecrets {
+            current: "current-test-key".into(),
+            previous: None,
+        };
+        assert!(!verify(b"{}", None, &keys, WebhookProtocol::HmacSha256));
+        assert!(!verify(
+            b"{}",
+            Some("invalid"),
+            &keys,
+            WebhookProtocol::HmacSha256
+        ));
+    }
+
+    #[test]
+    fn a_fixed_name_does_not_admit_a_nonobject_body() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource =
+            serde_yaml_ng::from_str("{secret: '${HOOK_KEY}', name: issue_alert}")?;
+        assert!(decode(&source, "erp", b"[]", None, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_unrecognized_event_type_is_not_inferred_from_the_document()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source: WebhookSource =
+            serde_yaml_ng::from_str("{verify: github, secret: '${HOOK_KEY}'}")?;
+        let (name, data) = decode(
+            &source,
+            "github",
+            br#"{"ref":"refs/heads/main"}"#,
+            None,
+            Some("push invalid"),
+        )
+        .map_err(|()| "GitHub document was rejected")?;
+        insta::assert_json_snapshot!((name, data), @r#"
+        [
+          "github.unknown",
+          {
+            "ref": "refs/heads/main"
+          }
+        ]
+        "#);
+        Ok(())
+    }
+}

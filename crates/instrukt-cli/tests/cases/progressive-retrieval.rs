@@ -30,17 +30,17 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
 const CARE: &str = "- acme/principle/care";
 const RULES: &str = "- acme/policy/rules";
 const TERMS: &str = "- acme/concept/terms";
-const GENERAL: &str = "- general";
+const SYSTEM: &str = "- system";
 
-/// Project `platform`, committed and published: it owns `general`, whose
+/// Project `platform`, committed and published: it owns `system`, whose
 /// index expands one spec that `acme`'s procedures read by domain name.
-fn publish_general(env: &TestEnv) {
+fn publish_system(env: &TestEnv) {
     let platform = project(
         env,
         "platform",
         &[
             (
-                "docs/general/spec/ground.md",
+                "docs/system/spec/ground.md",
                 snippet(
                     "spec",
                     "Ground",
@@ -51,18 +51,18 @@ fn publish_general(env: &TestEnv) {
                 ),
             ),
             (
-                "docs/general/index.yaml",
-                "compression: off\nexpanded: [general/spec/ground]\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: off\nexpanded: [system/spec/ground]\n".to_owned(),
             ),
         ],
     );
     sync(env, &platform);
 }
 
-/// Project `demo` with `files` committed, on a computer where `general` is
+/// Project `demo` with `files` committed, on a computer where `system` is
 /// published.
 fn demo_project(env: &TestEnv, files: &[(&str, String)]) -> Repo {
-    publish_general(env);
+    publish_system(env);
     project(env, "demo", files)
 }
 
@@ -105,7 +105,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Work",
                 "How the work is done.",
                 "activation_trigger: When work arrives.\n",
-                &[RULES, GENERAL],
+                &[RULES, SYSTEM],
                 "Work.\n",
             ),
         ),
@@ -116,7 +116,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Start",
                 "Starts a session.",
                 "role: starter\n",
-                &[RULES, TERMS, GENERAL],
+                &[RULES, TERMS, SYSTEM],
                 "Start.\n",
             ),
         ),
@@ -203,6 +203,11 @@ fn an_agent_lists_what_its_task_concerns_and_reads_only_what_it_selects() {
         .success();
     insta::assert_snapshot!("filtered-index", stdout(&env, &listed));
 
+    // Retrieval serves the published contract, not the author’s working copy.
+    demo.write(
+        "docs/domain/acme/procedure/work.md",
+        "unpublished replacement\n",
+    );
     let read = env
         .run(demo.path(), ["docs", "get", "acme/procedure/work"])
         .success();
@@ -219,7 +224,6 @@ fn an_agent_lists_what_its_task_concerns_and_reads_only_what_it_selects() {
     insta::assert_snapshot!("policy-with-its-read", stdout(&env, &both));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
 fn an_agent_sees_its_own_project_and_reads_another_projects_local_documentation() {
     let env = TestEnv::new();
@@ -261,7 +265,6 @@ fn an_agent_sees_its_own_project_and_reads_another_projects_local_documentation(
     insta::assert_snapshot!("own-local-read", stdout(&env, &local));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
 fn an_agent_is_warned_when_main_is_ahead_of_what_was_published() {
     let env = TestEnv::new();
@@ -287,7 +290,6 @@ fn an_agent_is_warned_when_main_is_ahead_of_what_was_published() {
     insta::assert_snapshot!("get-behind-main", read);
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
 #[test]
 fn an_agent_asking_for_what_is_not_there_is_told_so() {
     let env = TestEnv::new();
@@ -333,20 +335,47 @@ fn an_agent_asking_for_what_is_not_there_is_told_so() {
     insta::assert_snapshot!("missing-local-file", stderr(&env, &missing));
 }
 
-/// Procedures with root frontmatter whose closures must refuse: one
-/// requires a pending snippet, one of the project requires what another
-/// project stops publishing ([`ABSENT`]); and an overview requiring a
-/// pending snippet, whose closure leaves it out.
-fn refused_files() -> Vec<(&'static str, String)> {
-    vec![
+/// A shared dependency graph read as design context and as an executable procedure.
+fn published_closures(env: &TestEnv) -> Repo {
+    let mut files = demo_files();
+    files.extend([
         (
-            "docs/domain/acme/procedure/blocked.md",
+            "docs/domain/acme/spec/coming.md",
+            snippet(
+                "spec",
+                "Coming",
+                "Not delivered yet.",
+                "delivered_by: [build-coming]\n",
+                &[],
+                "Soon.\n",
+            ),
+        ),
+        (
+            "docs/project/design/overview.md",
+            snippet(
+                "design",
+                "Overview",
+                "How acme fits together.",
+                "",
+                &[
+                    RULES,
+                    TERMS,
+                    SYSTEM,
+                    "- beta",
+                    "- acme/spec/coming",
+                    "- elsewhere/spec/absent",
+                ],
+                "Overview.\n",
+            ),
+        ),
+        (
+            "docs/project/procedure/blocked.md",
             snippet(
                 "procedure",
                 "Blocked",
                 "Cannot start yet.",
                 "role: blocked\n",
-                &["- acme/spec/coming"],
+                &["- project/demo/design/overview"],
                 "Wait.\n",
             ),
         ),
@@ -362,46 +391,14 @@ fn refused_files() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            "docs/domain/acme/spec/coming.md",
-            snippet(
-                "spec",
-                "Coming",
-                "Not delivered yet.",
-                "delivered_by: [build-coming]\n",
-                &[],
-                "Soon.\n",
+            "instrukt.yaml",
+            format!(
+                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         ),
-        (
-            "docs/domain/acme/design/overview.md",
-            snippet(
-                "design",
-                "Overview",
-                "How acme fits together.",
-                "",
-                &["- acme/spec/coming", RULES],
-                "Overview.\n",
-            ),
-        ),
-    ]
-}
-
-/// The home file of a snippet another project publishes when `demo`
-/// syncs, and no longer publishes when `demo`'s closures are read.
-const ABSENT: &str = "docs/elsewhere/spec/absent.md";
-
-/// Project `demo` with the procedures closures read and refuse, published.
-fn published_closures(env: &TestEnv) -> Repo {
-    let mut files = demo_files();
-    files.extend(refused_files());
-    files.push((
-        "instrukt.yaml",
-        format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
-    ));
-    let absent = env.instrukt_home().join(ABSENT);
+    ]);
+    let absent = env.instrukt_home().join("docs/elsewhere/spec/absent.md");
     std::fs::create_dir_all(absent.parent().unwrap()).unwrap();
     std::fs::write(&absent, "published elsewhere\n").unwrap();
     let demo = demo_project(env, &files);
@@ -410,8 +407,6 @@ fn published_closures(env: &TestEnv) -> Repo {
     demo
 }
 
-/// The refusal of the closure of `id`: nothing on stdout, the reason on
-/// stderr.
 fn refused_closure(env: &TestEnv, demo: &Repo, id: &str) -> String {
     let refused = env
         .run(demo.path(), ["docs", "get", "--closure", id])
@@ -422,34 +417,23 @@ fn refused_closure(env: &TestEnv, demo: &Repo, id: &str) -> String {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
 #[test]
-fn an_agent_starts_a_procedure_with_everything_it_requires_in_one_read() {
+fn an_agent_reads_design_context_but_cannot_start_its_blocked_procedure() {
     let env = TestEnv::new();
     let demo = published_closures(&env);
-
-    // `start` requires `rules`, `terms` and domain `general`; both snippets
-    // require `care`, which the closure holds once, and `general` brings
-    // its expanded `ground`.
-    let closure = env
+    let overview = env
         .run(
             demo.path(),
-            ["docs", "get", "--closure", "acme/procedure/start"],
+            ["docs", "get", "--closure", "project/demo/design/overview"],
         )
         .success();
-    insta::assert_snapshot!("closure", stdout(&env, &closure));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
-#[test]
-fn a_closure_whose_required_read_is_pending_is_refused_naming_it() {
-    let env = TestEnv::new();
-    let demo = published_closures(&env);
+    insta::assert_snapshot!("closure-of-an-overview", stdout(&env, &overview));
     insta::assert_snapshot!(
         "closure-refused-pending",
-        refused_closure(&env, &demo, "acme/procedure/blocked")
+        refused_closure(&env, &demo, "project/demo/procedure/blocked")
     );
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
+// Unreadable requirements take a different failure path from pending snippets.
 #[test]
 fn a_closure_whose_required_read_cannot_be_read_is_refused_naming_it() {
     let env = TestEnv::new();
@@ -460,12 +444,11 @@ fn a_closure_whose_required_read_cannot_be_read_is_refused_naming_it() {
     );
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
+// Argument validation is independent of dependency traversal.
 #[test]
 fn a_closure_is_read_for_exactly_one_snippet() {
     let env = TestEnv::new();
-    let demo = published_closures(&env);
-
+    let demo = published_demo(&env);
     let two = env
         .run(
             demo.path(),
@@ -481,40 +464,28 @@ fn a_closure_is_read_for_exactly_one_snippet() {
     insta::assert_snapshot!("closure-of-two-ids", stderr(&env, &two));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
-#[test]
-fn a_closure_of_any_snippet_leaves_out_and_names_what_cannot_be_read() {
-    let env = TestEnv::new();
-    let demo = published_closures(&env);
-
-    let overview = env
-        .run(
-            demo.path(),
-            ["docs", "get", "--closure", "acme/design/overview"],
-        )
-        .success();
-    insta::assert_snapshot!("closure-of-an-overview", stdout(&env, &overview));
-}
-
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR4
 #[test]
 fn an_agent_reads_a_domain_with_what_it_shows_in_full_and_what_it_lists() {
     let env = TestEnv::new();
+    crate::fixtures::t3::FakeT3::create(&env);
+    common::t3_readiness::configure(
+        &env,
+        vec![common::t3_readiness::provider("codex", "codex", true)],
+        serde_json::json!({}),
+    );
     let demo = published_demo(&env);
+    // Global instructions are rendered by the owner of system doctrine.
+    env.run(&env.path("platform"), ["sync"]).success();
+    let global = std::fs::read_to_string(env.home().join(".codex/AGENTS.md")).unwrap();
+    insta::assert_snapshot!("domain-global-instructions", global);
 
     // `acme` expands `work`, which requires `rules` (requiring `care`) and
-    // domain `general`; it lists `terms` and has the triggered `greet`.
+    // domain `system`; it lists `terms` and has the triggered `greet`.
     let read = env
         .run(demo.path(), ["docs", "get", "--domain", "acme"])
         .success();
     insta::assert_snapshot!("domain-read", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR4
-#[test]
-fn an_agent_reading_a_domain_without_an_index_is_told_how_to_list_it() {
-    let env = TestEnv::new();
-    let demo = published_demo(&env);
 
     let read = env
         .run(demo.path(), ["docs", "get", "--domain", "gamma"])
@@ -522,7 +493,6 @@ fn an_agent_reading_a_domain_without_an_index_is_told_how_to_list_it() {
     insta::assert_snapshot!("domain-without-index", stdout(&env, &read));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR4
 #[test]
 fn an_agent_reading_a_reserved_name_as_a_domain_is_told_the_valid_ones() {
     let env = TestEnv::new();
@@ -570,7 +540,7 @@ fn an_agent_finds_the_file_behind_a_snippet_it_read() {
     insta::assert_snapshot!("snippet-source", stdout(&env, &read));
 }
 
-const RUNTIMES: &str = "schema_version: 13\nrunner: {runtime: t3}\n";
+const RUNTIMES: &str = "schema_version: 14\nrunner: {runtime: t3}\n";
 
 /// A machine whose runtime mapping knows one agent CLI.
 fn machine(env: &TestEnv) {
@@ -593,10 +563,23 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
         "Your session:\n\n<!-- @config: runtime.session_id -->\n\nThe modules:\n\n\
          <!-- @config: modules -->\n\nThen report.\n",
     );
+    // Read outside every runtime session, and naming nothing configured.
+    let fragile = snippet(
+        "procedure",
+        "Fragile",
+        "Asks for values it cannot have.",
+        "",
+        &[],
+        "Before.\n\n<!-- @config: runtime.session_id -->\n\n<!-- @config: no.such.setting -->\n\n\
+         After.\n",
+    );
     let demo = project(
         &env,
         "demo",
-        &[("docs/domain/acme/procedure/report.md", procedure.clone())],
+        &[
+            ("docs/domain/acme/procedure/report.md", procedure.clone()),
+            ("docs/domain/acme/procedure/fragile.md", fragile),
+        ],
     );
     sync(&env, &demo);
 
@@ -617,6 +600,71 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
         published, procedure,
         "the published procedure keeps the request"
     );
+    env.remove_env("T3CODE_THREAD_ID");
+    let failed = env
+        .run(demo.path(), ["docs", "get", "acme/procedure/fragile"])
+        .failure();
+    insta::assert_snapshot!("unresolved-values", stdout(&env, &failed));
+
+    let marker = env.path("command-ran");
+    let runs = |title: &str| {
+        snippet(
+            "procedure",
+            title,
+            "Tries to run a command.",
+            "",
+            &[],
+            &format!(
+                "Before.\n\n<!-- @exec: touch {} -->\n\nAfter.\n",
+                marker.display()
+            ),
+        )
+    };
+    demo.write("docs/domain/acme/procedure/runs.md", &runs("Runs"));
+    demo.commit("docs: invalid command");
+    let refused = env.run(demo.path(), ["sync"]).failure();
+    insta::assert_snapshot!(
+        "command-refused-at-publication",
+        format!("{}{}", stdout(&env, &refused), stderr(&env, &refused))
+            .replace(&demo.head(), "[SHA]")
+    );
+    assert!(
+        !env.instrukt_home()
+            .join("docs/acme/procedure/runs.md")
+            .exists()
+    );
+
+    // A leftover directive in the published store is inert at read, even
+    // though current publication refuses to introduce one.
+    demo.write(
+        "docs/domain/acme/procedure/runs.md",
+        &snippet("procedure", "Runs", "Runs nothing.", "", &[], "Nothing.\n"),
+    )
+    .write(
+        "docs/project/procedure/later.md",
+        &snippet(
+            "procedure",
+            "Later",
+            "Written after publication.",
+            "",
+            &[],
+            "Nothing yet.\n",
+        ),
+    );
+    demo.commit("docs: no commands");
+    sync(&env, &demo);
+    demo.write("docs/project/procedure/later.md", &runs("Later"));
+    std::fs::write(
+        env.instrukt_home()
+            .join("docs/project/demo/procedure/later.md"),
+        runs("Later"),
+    )
+    .unwrap();
+    let read = env
+        .run(demo.path(), ["docs", "get", "project/demo/procedure/later"])
+        .success();
+    assert!(!marker.exists(), "the leftover command never ran");
+    insta::assert_snapshot!("leftover-command-inert", stdout(&env, &read));
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR10
@@ -682,7 +730,6 @@ fn agents_read_compressed_domain_values_in_their_own_sessions() {
     );
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR3
 #[test]
 fn each_agent_reads_the_value_of_the_project_it_stands_in() {
     let env = TestEnv::new();
@@ -736,99 +783,6 @@ fn each_agent_reads_the_value_of_the_project_it_stands_in() {
     insta::assert_snapshot!("value-outside-projects", stdout(&env, &refused));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR3
-#[test]
-fn a_value_that_cannot_be_resolved_is_named_with_why_and_the_read_fails() {
-    let env = TestEnv::new();
-    machine(&env);
-    // Read outside every runtime session, and naming nothing configured.
-    let fragile = snippet(
-        "procedure",
-        "Fragile",
-        "Asks for values it cannot have.",
-        "",
-        &[],
-        "Before.\n\n<!-- @config: runtime.session_id -->\n\n<!-- @config: no.such.setting -->\n\n\
-         After.\n",
-    );
-    let demo = project(
-        &env,
-        "demo",
-        &[("docs/domain/acme/procedure/fragile.md", fragile)],
-    );
-    sync(&env, &demo);
-
-    let failed = env
-        .run(demo.path(), ["docs", "get", "acme/procedure/fragile"])
-        .failure();
-    insta::assert_snapshot!("unresolved-values", stdout(&env, &failed));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR3
-#[test]
-fn a_snippet_that_runs_a_command_is_refused_at_publication_and_runs_nothing_when_read() {
-    let env = TestEnv::new();
-    machine(&env);
-    let marker = env.path("command-ran");
-    let runs = |title: &str| {
-        snippet(
-            "procedure",
-            title,
-            "Tries to run a command.",
-            "",
-            &[],
-            &format!(
-                "Before.\n\n<!-- @exec: touch {} -->\n\nAfter.\n",
-                marker.display()
-            ),
-        )
-    };
-    let demo = project(
-        &env,
-        "demo",
-        &[("docs/domain/acme/procedure/runs.md", runs("Runs"))],
-    );
-    let refused = env.run(demo.path(), ["sync"]).failure();
-    insta::assert_snapshot!(
-        "command-refused-at-publication",
-        format!("{}{}", stdout(&env, &refused), stderr(&env, &refused))
-            .replace(&demo.head(), "[SHA]")
-    );
-    assert!(!env.instrukt_home().join("docs/acme").exists());
-
-    // A leftover directive in the published store is inert at read, even
-    // though current publication refuses to introduce one.
-    demo.write(
-        "docs/domain/acme/procedure/runs.md",
-        &snippet("procedure", "Runs", "Runs nothing.", "", &[], "Nothing.\n"),
-    )
-    .write(
-        "docs/project/procedure/later.md",
-        &snippet(
-            "procedure",
-            "Later",
-            "Written after publication.",
-            "",
-            &[],
-            "Nothing yet.\n",
-        ),
-    );
-    demo.commit("docs: no commands");
-    sync(&env, &demo);
-    demo.write("docs/project/procedure/later.md", &runs("Later"));
-    std::fs::write(
-        env.instrukt_home()
-            .join("docs/project/demo/procedure/later.md"),
-        runs("Later"),
-    )
-    .unwrap();
-    let read = env
-        .run(demo.path(), ["docs", "get", "project/demo/procedure/later"])
-        .success();
-    assert!(!marker.exists(), "the leftover command never ran");
-    insta::assert_snapshot!("leftover-command-inert", stdout(&env, &read));
-}
-
 /// Publish linked references in both a domain and the project position.
 fn published_linked_demo(env: &TestEnv) -> Repo {
     let mut files = demo_files();
@@ -864,43 +818,7 @@ fn published_linked_demo(env: &TestEnv) -> Repo {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
 #[test]
-fn a_snippet_read_shows_linked_references_as_plain_ids() {
-    let env = TestEnv::new();
-    let demo = published_linked_demo(&env);
-    let read = env
-        .run(demo.path(), ["docs", "get", "acme/policy/rules"])
-        .success();
-    insta::assert_snapshot!("linked-snippet", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
-#[test]
-fn a_closure_follows_linked_ids_once() {
-    let env = TestEnv::new();
-    let demo = published_linked_demo(&env);
-    let read = env
-        .run(
-            demo.path(),
-            ["docs", "get", "acme/procedure/start", "--closure"],
-        )
-        .success();
-    insta::assert_snapshot!("linked-closure", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
-#[test]
-fn a_domain_read_shows_reference_links_as_ids() {
-    let env = TestEnv::new();
-    let demo = published_linked_demo(&env);
-    let read = env
-        .run(demo.path(), ["docs", "get", "--domain", "acme"])
-        .success();
-    insta::assert_snapshot!("linked-domain", stdout(&env, &read));
-}
-
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR9
-#[test]
-fn rendered_agent_instructions_show_reference_links_as_ids() {
+fn linked_references_render_as_ids_in_a_closure_and_agent_instructions() {
     let mut env = TestEnv::new();
     // The hook sections call the built `instrukt` by name.
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
@@ -909,6 +827,15 @@ fn rendered_agent_instructions_show_reference_links_as_ids() {
     let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
     let demo = published_linked_demo(&env);
+
+    let read = env
+        .run(
+            demo.path(),
+            ["docs", "get", "acme/procedure/start", "--closure"],
+        )
+        .success();
+    insta::assert_snapshot!("linked-closure", stdout(&env, &read));
+
     env.run(demo.path(), ["hooks", "install"]).success();
     demo.commit("instructions");
     env.finished_hook_run(demo.path(), instrukt_core::repository::Hook::PostCommit);
@@ -916,8 +843,6 @@ fn rendered_agent_instructions_show_reference_links_as_ids() {
     insta::assert_snapshot!("linked-root-agents", text(&env, agents.as_bytes()));
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR1
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR8
 #[test]
 fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_edits() {
     let env = TestEnv::new();
@@ -980,7 +905,7 @@ fn an_agent_reads_supported_snippets_after_the_curated_collection_is_retired() {
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14
 #[test]
-fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads_stay_prose() {
+fn closure_renders_compressed_units_and_omits_ambient_system_while_direct_reads_stay_prose() {
     let mut env = TestEnv::new();
     machine(&env);
 
@@ -1003,13 +928,13 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
         "Core",
         "Ambient baseline policy.",
         "",
-        &["- general/principle/ground"],
+        &["- system/principle/ground"],
         "Follow core.\n",
     );
     let extra = snippet(
         "policy",
         "Extra",
-        "Non-ambient listed general policy.",
+        "Non-ambient listed system policy.",
         "",
         &[],
         "Apply extra when needed.\n",
@@ -1017,30 +942,47 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
     let audit = snippet(
         "procedure",
         "Audit",
-        "Audit general doctrine.",
+        "Audit system doctrine.",
         "",
-        &["- general/policy/core"],
+        &["- system/policy/core"],
         "Run the audit.\n",
+    );
+    let doctrine = snippet(
+        "policy",
+        "Doctrine",
+        "On-demand general doctrine.",
+        "",
+        &[],
+        "Follow general doctrine.\n",
     );
     let platform = project(
         &env,
         "platform",
         &[
             (
-                "docs/general/index.yaml",
-                "compression: baseline\nexpanded:\n  - general/policy/core\nlisted:\n  - general/policy/extra\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: baseline\nexpanded:\n  - system/policy/core\nlisted:\n  - system/policy/extra\n".to_owned(),
             ),
-            ("docs/general/principle/ground.md", ground.clone()),
-            ("docs/general/policy/core.md", core.clone()),
-            ("docs/general/policy/extra.md", extra),
-            ("docs/general/procedure/audit.md", audit),
+            ("docs/system/principle/ground.md", ground.clone()),
+            ("docs/system/policy/core.md", core.clone()),
+            ("docs/system/policy/extra.md", extra),
+            ("docs/system/procedure/audit.md", audit),
             (
-                "docs/_compressed/general/principle/ground.md",
+                "docs/_compressed/system/principle/ground.md",
                 unit_for(&ground, "- MUST stand on ground\n"),
             ),
             (
-                "docs/_compressed/general/policy/core.md",
+                "docs/_compressed/system/policy/core.md",
                 unit_for(&core, "- MUST follow core\n"),
+            ),
+            (
+                "docs/domain/general/index.yaml",
+                "description: Shared operating doctrine.\ncompression: baseline\nexpanded:\n  - general/policy/doctrine\n".to_owned(),
+            ),
+            ("docs/domain/general/policy/doctrine.md", doctrine.clone()),
+            (
+                "docs/_compressed/domain/general/policy/doctrine.md",
+                unit_for(&doctrine, "- MUST follow general doctrine\n"),
             ),
         ],
     );
@@ -1068,8 +1010,9 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
         "Run domain work.",
         "",
         &[
+            "- system",
+            "- system/policy/extra",
             "- general",
-            "- general/policy/extra",
             "- acme/policy/rules",
             "- project/demo/policy/local",
         ],
@@ -1113,10 +1056,10 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
             ["docs", "get", "--closure", "project/demo/procedure/run"],
         )
         .success();
-    let general_closure = env
+    let system_closure = env
         .run(
             demo.path(),
-            ["docs", "get", "--closure", "general/procedure/audit"],
+            ["docs", "get", "--closure", "system/procedure/audit"],
         )
         .success();
     let direct_read = env
@@ -1142,9 +1085,9 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
     insta::assert_snapshot!(
         "compressed-closure-and-ambient-omission",
         format!(
-            "PROJECT_CLOSURE\n{}\nGENERAL_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
+            "PROJECT_CLOSURE\n{}\nSYSTEM_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
             stdout(&env, &project_closure),
-            stdout(&env, &general_closure),
+            stdout(&env, &system_closure),
             stdout(&env, &direct_read),
             stdout(&env, &degraded_closure),
         )

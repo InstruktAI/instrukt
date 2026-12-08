@@ -60,7 +60,9 @@ pin the shared client to one authorization server. Before sending the host
 client's secret to any authorization server endpoint, sign-in verifies that the
 server's discovered authorization server issuer matches `mcp_clients.<name>.issuer`;
 any mismatch is refused so a company declaration can never redirect a host client
-secret to another server.
+secret to another server. The discovered issuer is the one the authorization
+server's own metadata names, compared character for character; `instrukt mcp
+discover` reports it as `issuer`.
 
 `instrukt config schema --company <name> mcp` shows these fields with their
 contracts for a company home, and `instrukt config schema --global mcp` (and
@@ -295,7 +297,8 @@ differs from the server's `url` is not used. When it lists several
 authorization servers, the first is selected and recorded with the
 registration. The authorization server's metadata is read at its well-known
 addresses, OAuth's first and OpenID Connect's next; metadata whose `issuer`
-differs from the issuer identifier its address was built from is not used. An
+differs from the issuer identifier its address was built from is not used, a
+trailing slash on an issuer without a path being no difference. An
 authorization server whose metadata does not list `S256` among its code
 challenge methods is not used; a call that needs it is refused naming the
 server and the missing `S256`.
@@ -312,7 +315,10 @@ When it is not, the call is refused naming the server and the missing
 - **`instrukt mcp discover <url> [--json]`** probes a remote MCP server's HTTPS
   endpoint, follows RFC 9728 protected resource metadata and RFC 8414 / OpenID
   Connect authorization server metadata, and reports: `resource`,
-  `authorization_servers`, `scopes_supported`, `registration_supported` (whether
+  `authorization_servers`, `issuer` (the issuer the authorization server's
+  metadata names, which a declared client's pin is held to; it can differ from
+  the `authorization_servers` entry in that trailing slash),
+  `scopes_supported`, `registration_supported` (whether
   dynamic client registration is offered — Bucket A vs. pre-registered client
   Bucket B), `pkce_s256_supported`, `iss_parameter_supported` (RFC 9207),
   `openid_provider` (whether UserInfo and JWKS are published), and

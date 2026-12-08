@@ -17,17 +17,20 @@ use super::_handler::{ConversationHandler, HandlerArgs};
 use super::_intake::admitted_demand;
 use super::_status::status_at;
 use super::_store::{prune_removed_connectors, prune_settled_turns};
+use super::_transcribe::OpenAiTranscriber;
 use super::read_back;
 
 struct HostedState {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
+    gate: instrukt_outside::Gate,
 }
 
 /// The company's ports as the runner hosts it: built by the CLI with its
 /// registry's connector builders, it builds the kinds when the runner starts
-/// hosting and shares the connector directory and ephemeral tracker between
-/// the connector host and the keyed conversation consumer handler.
+/// hosting and shares the connector directory, outside gate, and ephemeral
+/// tracker between the connector host and the keyed conversation consumer
+/// handler.
 pub struct Ports {
     builders: Vec<crate::BuildKind>,
     hosted: Mutex<Option<HostedState>>,
@@ -41,12 +44,24 @@ impl Ports {
         }
     }
 
-    fn hosted(&self) -> Option<(Arc<dyn Connectors>, Arc<EphemeralTracker>)> {
+    fn hosted(
+        &self,
+    ) -> Option<(
+        Arc<dyn Connectors>,
+        Arc<EphemeralTracker>,
+        instrukt_outside::Gate,
+    )> {
         self.hosted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|state| (Arc::clone(&state.connectors), Arc::clone(&state.ephemeral)))
+            .map(|state| {
+                (
+                    Arc::clone(&state.connectors),
+                    Arc::clone(&state.ephemeral),
+                    state.gate.clone(),
+                )
+            })
     }
 }
 
@@ -166,6 +181,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         *self.hosted.lock().unwrap_or_else(PoisonError::into_inner) = Some(HostedState {
             connectors: Arc::clone(&directory),
             ephemeral: Arc::clone(&ephemeral),
+            gate,
         });
         crate::connector_host::Connections::start(crate::connector_host::StartConnections {
             home: start.home,
@@ -184,14 +200,16 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         &self,
         cx: ConversationConsumerContext,
     ) -> Result<Arc<dyn KeyedHandler>, CompanyError> {
-        let (connectors, ephemeral) = self
+        let (connectors, ephemeral, gate) = self
             .hosted()
             .ok_or_else(|| CompanyError("company connector host has not started yet".into()))?;
+        let transcriber = Arc::new(OpenAiTranscriber::new(gate));
         Ok(Arc::new(ConversationHandler::new(HandlerArgs {
             home: cx.home,
             current: cx.current,
             connectors,
             ephemeral,
+            transcriber,
             env: cx.env,
             runtimes: Arc::new(cx.runtimes),
             clock: cx.clock,

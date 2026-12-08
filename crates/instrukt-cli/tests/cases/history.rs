@@ -381,7 +381,7 @@ fn human_dialogue_survives_source_removal_and_disable() {
     insta::assert_snapshot!(
         String::from_utf8_lossy(&older_maintain.get_output().stderr)
             .replace(config.to_str().unwrap(), "[GLOBAL]"),
-        @"instrukt: [GLOBAL] has schema_version 9, older than the current 13; migrate it with `instrukt install`"
+        @"instrukt: [GLOBAL] has schema_version 9, older than the current 14; migrate it with `instrukt install`"
     );
     assert!(!agents.exists());
     // Disabled `modules.history` refuses before turning writing (no `agents.yaml` or request DB).

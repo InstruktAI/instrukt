@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/review-conversation.rs
+expression: "normalize_coreview(&project, &rendered_status)"
+---
+pending: <digest 1> <time> awaiting owner approval

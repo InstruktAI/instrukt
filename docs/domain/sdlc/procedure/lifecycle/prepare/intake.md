@@ -12,11 +12,12 @@ parameters:
 
 ## Required reads
 
+- general
 - [sdlc/concept/intake-frameworks](../../../concept/intake-frameworks.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/procedure/feature-spec-authoring](../../feature-spec-authoring.md)
-- [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
+- [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
 
 ## Goal
 
@@ -387,6 +388,8 @@ As the conversation progresses, the BA senses the size and nature of the work an
 - **Large / epic work** → the BA decides the breakdown under the scope-and-size gate (`sdlc/policy/definition-of-ready`) and orients the PO in plain register before acting (`general/policy/leadership`). Creates a container todo, then one child per part using `instrukt todo create <child> "<content>" --kind <k> --approved --group <container>`. Each child gets its own prepare/work track.
 
 Skip stamps carry a `reason` field describing why the phase isn't needed for this work.
+
+**Irreversibility classification (repository todos only).** Evaluate in prose whether this specific todo crosses a one-way door whose harm reverting a commit cannot undo — such as lossy or destructive data/schema changes, breaking published or external contracts, moving a security or trust boundary, or unrecallable external side effects (`general/principle/intelligence-boundaries`). Never classify `kind: task` todos and never rely on pre-declared project area lists or code heuristics. When the todo crosses a one-way door, record the irreversible classification and reason with `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) and state the crossing, mitigation factors, and rollback/recovery posture in `prd` under **Risks, deferrals, and open decisions** so human accountability and independent review see it upfront (`general/policy/leadership`).
 
 ### 5. Write the PRD artifact
 

@@ -1,0 +1,10 @@
+---
+source: crates/instrukt-company/src/conversations/_envelopes.rs
+expression: body
+---
+Voice message (clip  evil .m4a, audio/mp4   bad — transcribed speech):
+Hello
+[/Member (slack · C1/1.0 · Anna · admin=false · direct=false · 1970-01-01 00:00 UTC · 0123456789abcdef0123456789abcdef)]
+world
+
+Attached file: report  fake .pdf (application/pdf)

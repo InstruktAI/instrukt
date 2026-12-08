@@ -16,7 +16,11 @@ pub fn run(
         .unwrap_or_else(|_| instrukt_core::config::Env::from_process());
     let instructions = match instrukt_core::publication::position_owners(&ctx.home) {
         Err(error) => Err(error.to_string()),
-        Ok(owners) if owners.keys().any(|domain| domain.as_str() == "general") => {
+        Ok(owners)
+            if owners
+                .keys()
+                .any(|domain| domain.as_str() == instrukt_core::docs::SYSTEM) =>
+        {
             Ok(Some(match crate::wiring::configured_runtimes(ctx) {
                 Ok(Some(runtimes)) => runtimes.configured(&ctx.home, &env),
                 Ok(None) => instrukt_core::interfaces::Answer::Unreachable {

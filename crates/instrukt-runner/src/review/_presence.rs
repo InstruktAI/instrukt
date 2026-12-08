@@ -19,7 +19,7 @@ use crate::runtime::{Presence, RuntimeAdapter, RuntimeError, RuntimeRegistry};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::RunnerState;
 
-pub(crate) struct RuntimePresence<'a> {
+pub struct RuntimePresence<'a> {
     home: &'a Home,
     env: &'a Env,
     runtimes: &'a RuntimeRegistry,
@@ -32,7 +32,7 @@ pub(crate) struct RuntimePresence<'a> {
 }
 
 impl<'a> RuntimePresence<'a> {
-    pub(crate) fn new(
+    pub fn new(
         home: &'a Home,
         env: &'a Env,
         runtimes: &'a RuntimeRegistry,

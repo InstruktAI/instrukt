@@ -31,11 +31,11 @@ and the report procedure itself are outside this shipped process set.
 ### The fingerprint
 
 - **Input.** After this sync's patch, from what the home publishes from
-  `docs/general/` and the `docs/domain/<x>/` positions of any project:
+  `docs/system/` and the `docs/domain/<x>/` positions of any project:
   - the evaluated snippets: every published snippet whose frontmatter
     declares `eval: true`;
   - the always-on sources: every published snippet the published
-    `docs/general/index.yaml` selects — its `expanded` ids and the ids of
+    `docs/system/index.yaml` selects — its `expanded` ids and the ids of
     every `agents` list — with their transitive required reads.
 - **Prose digest.** Over the committed raw content of every evaluated
   snippet and every always-on source, each once.
@@ -45,7 +45,7 @@ and the report procedure itself are outside this shipped process set.
 - **The fingerprint** is derived from the prose digest and the units digest
   together.
 - **Determinism.** The same published snippets, units and
-  `docs/general/index.yaml` yield the same two digests and the same
+  `docs/system/index.yaml` yield the same two digests and the same
   fingerprint, whichever project's sync computed them, in whatever order the
   projects published, and whichever agent runtimes the computer has
   configured.
@@ -74,7 +74,7 @@ and the report procedure itself are outside this shipped process set.
   project may have changed evaluated doctrine since, which changes the
   fingerprint of an unchanged commit.
 
-When `docs/general/index.yaml` sets compression scope `off`
+When `docs/system/index.yaml` sets compression scope `off`
 (`project/instrukt/spec/feature/publication/compressed-units`), global agent
 files hold no units and the units digest records each always-on source with
 the mark that it has no active unit, regardless of unit files on disk.
@@ -87,7 +87,7 @@ fingerprint computation as part of publication.
 
 ## Known caveats
 
-- Only what the home publishes from `docs/general/` and `docs/domain/<x>/`, and the units of always-on sources, enter the fingerprint; no `docs/project/` snippet, project index or unit a project's own `AGENTS.md` holds does.
+- Only what the home publishes from `docs/system/` and `docs/domain/<x>/`, and the units of always-on sources, enter the fingerprint; no `docs/project/` snippet, project index or unit a project's own `AGENTS.md` holds does.
 - Both digests hash committed raw content — snippets, and unit bodies without their frontmatter — before read-time expansion.
 
 ## See Also

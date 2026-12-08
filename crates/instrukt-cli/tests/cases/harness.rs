@@ -285,10 +285,10 @@ fn a_test_whose_temporary_directory_lies_under_a_fenced_location_runs() {
         "platform",
         &[
             (
-                "docs/general/index.yaml",
-                "compression: off\nexpanded:\n  - general/policy/care\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: off\nexpanded:\n  - system/policy/care\n".to_owned(),
             ),
-            ("docs/general/policy/care.md", care),
+            ("docs/system/policy/care.md", care),
         ],
     );
     // Publishing works in a temporary checkout under the session's
@@ -359,7 +359,7 @@ fn extract(env: &TestEnv) -> Option<i32> {
     history::computer(env, "aaaaaaaaaaaaaaaa");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 13\nrunner: {runtime: t3}\n",
+        "schema_version: 14\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     env.instrukt(env.home())
@@ -429,10 +429,10 @@ fn republication(env: &mut TestEnv) -> Republication {
         "platform",
         &[
             (
-                "docs/general/index.yaml",
-                "compression: off\nexpanded:\n  - general/policy/care\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: off\nexpanded:\n  - system/policy/care\n".to_owned(),
             ),
-            ("docs/general/policy/care.md", care("First.\n")),
+            ("docs/system/policy/care.md", care("First.\n")),
         ],
     );
     documented::sync(env, &repo);
@@ -446,7 +446,7 @@ fn republication(env: &mut TestEnv) -> Republication {
         claude.clone(),
     ];
     let previous = published_files(&roots);
-    repo.write("docs/general/policy/care.md", &care("Second.\n"));
+    repo.write("docs/system/policy/care.md", &care("Second.\n"));
     repo.commit("docs: change the care policy");
     env.fence(&claude);
     Republication {

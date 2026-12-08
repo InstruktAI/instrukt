@@ -169,6 +169,23 @@ pub(super) fn require_prd_approval(record: &TodoRecord) -> Result<(), WorkError>
     }
     Ok(())
 }
+
+/// Invariant 3: enforce human irreversibility sign-off before build or
+/// finalization when `workflow.irreversible_sign_off` is on and the todo is
+/// classified as irreversible.
+pub(super) fn require_irreversibility_sign_off(
+    record: &TodoRecord,
+    setting_on: bool,
+) -> Result<(), WorkError> {
+    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+    if crate::workflow::irreversibility_sign_off_owed(&evidence, setting_on) {
+        return Err(WorkError::refused(format!(
+            "irreversibility sign-off is required before build or finalization; record it with `instrukt todo stamp {} --irreversible-sign-off --by human` or by a project owner removing `needs-sign-off` on GitHub",
+            record.slug
+        )));
+    }
+    Ok(())
+}
 /// Invariant 3: enforce human task-plan approval before executing a task firing.
 pub(super) fn require_task_approval(record: &TodoRecord) -> Result<(), WorkError> {
     let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
@@ -768,7 +785,7 @@ pub(super) fn completes_attempt(request: &super::StampRequest) -> bool {
         request,
         StampRequest::RoleComplete
             | StampRequest::BuildComplete
-            | StampRequest::BuildVerdict { .. }
+            | StampRequest::BuildVerdict { commit: None, .. }
             | StampRequest::PreparationVerdict { .. }
             | StampRequest::DeferralsProcessed
             | StampRequest::VerificationDisposition { .. }
@@ -824,6 +841,7 @@ pub(super) fn readiness(
     record: &TodoRecord,
     cwd: &Path,
     root: &Path,
+    irreversible_sign_off: bool,
 ) -> Result<CommitSha, WorkError> {
     if record.bindings.iter().any(Binding::is_open_role_attempt) {
         return Err(WorkError::refused(
@@ -831,6 +849,7 @@ pub(super) fn readiness(
         ));
     }
     require_prd_approval(record)?;
+    require_irreversibility_sign_off(record, irreversible_sign_off)?;
     let (binding, path) = record
         .bindings
         .iter()

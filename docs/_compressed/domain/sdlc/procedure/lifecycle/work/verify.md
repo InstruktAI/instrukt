@@ -1,5 +1,5 @@
 ---
-source_sha256: 5a21e8221d18a29fc5f1ebc9f13f384ed8019c99f96bb1b7894723f2996de127
+source_sha256: 67d8479b4b8d379037e2aa784f04368b57c44c5ab5c2bbab2a2d3a45a1649fb8
 model: gpt-6.2-astra
 ---
 - MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-orchestrator` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).

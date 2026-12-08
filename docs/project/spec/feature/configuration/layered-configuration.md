@@ -140,6 +140,26 @@ that computer; its other capabilities are unaffected. The readiness findings nee
 GitHub; while GitHub cannot be asked, admission waits and retries rather than
 refusing or admitting.
 
+### Owner-review setting
+
+`review.owner_approval` is a boolean allowed in the project layer only and
+defaults off (`false`). On, every pull request covered by
+`project/instrukt/spec/feature/work/review-conversation` (both todo pull
+requests and pull requests under automatic review) is owner-gated from its
+first review, requiring a project owner's approval (given on that head or
+carried by the independent reviewer) before that head carries instrukt's
+approving review status or reaches the canonical branch
+(`project/instrukt/spec/feature/workflow/integration-gate`).
+
+The key lives under the forge-agnostic `review:` map beside `review.automatic`
+(never under `github:`), is independent of both `review.automatic` and
+`modules.todos`, and introduces no extra readiness findings of its own. A
+global value or non-boolean value is a validation finding at
+`review.owner_approval`: `config patch` refuses it and `config validate`
+reports it without changing anything. The setting governs final pull-request
+approval only: preparation reviews, change-requesting rounds and commits
+outside a pull request are unaffected.
+
 ### Regenerable output declaration
 
 `regenerable` is a list of paths allowed in the project layer only; absent or
@@ -271,6 +291,25 @@ finding withholding `todos` admission as well: capability-free calls,
 configuration/secrets door without disclosing secret or embedded credential
 material, while every other capability the global layer admits runs unchanged.
 
+`llm.transcription` (`project/instrukt/spec/feature/company/message-attachments`)
+declares the same fields under the same rules as `llm.screening`, with `url`
+the base address of an OpenAI-compatible audio transcription service, `model`
+a speech-to-text model that service serves, and `timeout` within the bounds and
+default the global configuration schema declares for it
+(`instrukt config schema --global llm.transcription`). An unknown subkey under
+`llm.transcription`, a missing or invalid field, a literal `api_key` or an
+out-of-range `timeout` is the same finding at `llm`. When absent, transcription
+is unconfigured and voice messages reach agents as ones that could not be
+transcribed. An invalid `llm.transcription` in a loaded global layer (including
+an unresolved or blank `api_key` secret) withholds transcription alone, with
+the same effect as absence; screening, `modules.todos` and company
+conversations run unchanged.
+
+Inside an isolated company guest
+(`project/instrukt/design/architecture/company-hosting`) loopback is the
+guest's own, so a speech-to-text service running on the host box is reachable
+only at an `https` address.
+
 ### Machine release channel configuration
 
 The machine's release channel is allowed in the global layer only; a project
@@ -292,6 +331,20 @@ layer or company home never decides or overrides a machine's release channel
   advertisement
   (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`).
 
+### Irreversible work sign-off
+
+`workflow.irreversible_sign_off` is a boolean permitted in both the global and
+project layers (`Rule::Both`, `Shape::Bool`). Its machine-global default is
+`false` (off). The project layer omits it by default so a project inherits the
+machine default unless it explicitly overrides the setting in `instrukt.yaml`.
+When effectively `true`, active non-task todos classified as irreversible must
+receive a current human irreversibility sign-off before entering build or
+finalization (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`).
+Configuration exposes the effective boolean through
+`Configuration::workflow_irreversible_sign_off`. Older global and project
+documents without this key convert forward losslessly without modifying
+unrelated settings, and the generated editor schema declares the key.
+
 ### Layer rules
 
 | Key | Layer | Meaning owned by |
@@ -312,6 +365,7 @@ layer or company home never decides or overrides a machine's release channel
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
 | `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
 | `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
+| `llm.transcription` (under top-level `llm` map; the same fields and rules as `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
 | `runner.notify` | global only | the runner |
@@ -326,6 +380,8 @@ layer or company home never decides or overrides a machine's release channel
 | `github.approvers` (GitHub logins) | project only | work |
 | `github.repository` (`owner/repo`; default derived from the remote the default branch tracks) | project only | work, runner |
 | `github.api_url` (default `https://api.github.com`) | global only | work, workflow, runner |
+| `review.automatic` (boolean, default `false`) | project only | runner automatic pull-request review and integration gate |
+| `review.owner_approval` (boolean, default `false`; independent of `review.automatic` and `modules.todos`) | project only | work review conversation and workflow integration gate (`project/instrukt/spec/feature/work/review-conversation`) |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
 
@@ -810,6 +866,7 @@ And the configuration is unchanged
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
 | `blueprint.engine` | shipped adapter name (either layer) or command string (global layer only; in the project layer a finding, ignored like project-layer `runner.runtime`) | the shipped adapter |
+| `workflow.irreversible_sign_off` | boolean (`true` or `false`) | global: `false`; project: absent (inherits global; explicit project value overrides global). |
 | `schema_version` | schema version number written by init | current schema version; the first is `1`. |
 
 ### UC-CL5: Configure external state in its owning source
@@ -937,7 +994,7 @@ Then validation reports the offending setting and configuration writes refuse it
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a
-  project publishes follows from its `docs/general/` and `docs/domain/<x>/`
+  project publishes follows from its `docs/system/` and `docs/domain/<x>/`
   positions, and a leftover `publishes` is an unknown key, never migrated.
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting

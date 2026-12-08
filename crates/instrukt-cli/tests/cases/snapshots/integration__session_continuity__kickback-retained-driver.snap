@@ -27,7 +27,7 @@ artifacts:
     <digest 3> by Test Developer at <time>
 stamps:
   #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by Test Developer, eval <digest 4>
-  #5 <time> kickback: Revise the plan while preserving implementation. — input <digest 1>, invalidated plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-opus-5-5, eval <digest 4>
+  #5 <time> kickback: Revise the plan while preserving implementation. — input <digest 1>, invalidated plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-orchestrator, model claudeAgent claude-sonnet-5-5, eval <digest 4>
 workspace:
   branch: round-trip/work
   worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)

@@ -1,6 +1,111 @@
 # Upgrading instrukt
 
 ## 0.1.0
+
+### Always-on `docs/system/` bootstrap position and on-demand `docs/domain/general/`
+
+The always-on documentation position moves from `docs/general/` to
+`docs/system/` (carrying only the minimal bootstrap policies and per-runtime
+`agents` entries), and `general` becomes an ordinary on-demand domain under
+`docs/domain/general/` (`skill: false`). Reserved domain folder names change
+from `general` and `project` to `system` and `project`, and the generated
+editor schema renames from `.instrukt/schemas/general-index.schema.json` to
+`.instrukt/schemas/system-index.schema.json`.
+
+There is no automatic forward migration or compatibility reader for pre-cutover
+`~/.instrukt/docs/general/index.yaml`. Complete this one-time ordered manual
+cutover on each computer:
+
+1. **Install the new release binary and run `instrukt install`.**
+   Upgrade the host through the authorized release path so the installed binary
+   recognizes `docs/system/` and `docs/domain/general/`.
+2. **Pull `main` and sync the `docs/system/` owner repository first.**
+   In the repository that publishes `docs/system/` (such as `instrukt`), pull
+   `main` and run `instrukt sync` first so `~/.instrukt/docs/system/` is
+   published, `~/.instrukt/docs/general/index.yaml` is replaced with the new
+   `DomainIndex`, and each configured runtime's global instruction file is
+   re-rendered cleanly under the `# System` bootstrap heading.
+3. **Sync other adopted repositories as normal.**
+   Once the `docs/system/` owner repository has synced, run `instrukt sync` in
+   every other adopted repository on the computer.
+
+### Pull-request co-review, owner gate, and GitHub App permission updates (schema v53)
+
+Pull-request co-review observation, reviewer replies (`instrukt review reply`),
+on-demand admitted input reading (`instrukt review read`), pre-merge verdict
+revisions, and pull-request owner gates (`review.owner_approval`) add four
+tables to `state/instrukt.db` at schema version `53` (`review_gates`,
+`review_owner_approvals`, `review_pull_heads`, and `review_input_cursors`) and
+expand the GitHub App repository permissions required for review observation
+and publication (`project/instrukt/spec/feature/work/github-apps`).
+
+Complete these steps in order for each serving host and opted-in repository:
+
+1. **Upgrade the host through the authorized release and install path.**
+   Install the published release binary through the installer and run
+   `instrukt install`. `instrukt install` writes a pre-migration backup under
+   `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
+   forward to schema version `53`, and restarts the runner service onto the new
+   binary.
+2. **Add newly required repository permissions to your GitHub Apps.**
+   - **Reviewer App** (configured under `roles.build-reviewer.github_app` /
+     `roles.commit-reviewer.github_app`, e.g. `instruktai-reviewer`): grant
+     **`Issues: Read and write`** alongside existing `Pull requests: Read and
+     write`, `Commit statuses: Read and write`, and `Contents: Read-only`. This
+     is newly required by `Operation::Review`, `Operation::ReviewPublish`, and
+     `Operation::ReviewReply` so the reviewer bot can post pull-request
+     conversation replies and owner questions without human credentials.
+   - **Project App** (configured under `github.project_app`, e.g. `instruktai`):
+     confirm **`Issues: Read and write`** and **`Contents: Read-only`**
+     alongside existing `Pull requests: Read-only`, `Commit statuses: Read-only`,
+     and `Checks: Read-only`. Installations using only automatic review
+     (without `modules.todos`) previously needed only `Pull requests: Read-only`
+     on `Operation::ReviewObserve` and now require `Issues: Read and write` and
+     `Contents: Read-only` for co-review observation, collaborator permission
+     checks, and fixed non-collaborator/screening replies (and `Operation::ReviewRead`).
+3. **Accept the updated App permissions on every GitHub installation.**
+   In GitHub Settings for each organization or repository installation of the
+   Reviewer App and Project App, review and accept the pending permission
+   update request. Until accepted, GitHub refuses token issuance for
+   `Operation::ReviewObserve`, `Operation::ReviewPublish`, and
+   `Operation::ReviewReply`.
+4. **Verify host health and App readiness.**
+   Run `instrukt install --check` on the host and `instrukt config validate` in
+   each opted-in project checkout. Projects that want every pull request to
+   wait for an owner's approval before integration may additionally set
+   `review.owner_approval: true` in project `instrukt.yaml` via
+   `instrukt config patch`.
+
+### Voice-message transcription (`llm.transcription`) and Slack `files:read` scope
+
+Company conversations now transcribe voice messages automatically through an
+optional OpenAI-compatible audio transcription endpoint (`llm.transcription`)
+and surface non-audio message attachments to the agent by filename and media
+type.
+
+1. **Reinstall existing Slack apps to grant `files:read`.** The Slack app
+   manifest printed by `instrukt config schema --company <name> connectors.slack`
+   now includes the `files:read` bot scope so `instrukt` can download voice
+   message audio from Slack. Existing Slack connectors stay connected and keep
+   serving typed messages without interruption while `files:read` is missing;
+   `instrukt events status` surfaces the missing-scope finding and voice
+   messages are delivered as untranscribable until the app is reinstalled in
+   Slack with the updated manifest, after which the connector detects the grant
+   in the background and clears the finding automatically.
+2. **Optionally configure global `llm.transcription`.** To transcribe incoming
+   voice messages, add `llm.transcription` beside `llm.screening` in the global
+   layer (`~/.instrukt/instrukt.yaml`) using `instrukt config patch --global`
+   with `url` (`https://...` or loopback `http://...` with no embedded
+   credentials, query, or fragment), `model`, optional `${NAME}` `api_key`
+   stored via `instrukt secrets set <NAME>` (omitted for local servers that need
+   no key), and optional `timeout` (see `instrukt config schema --global
+   llm.transcription`). When `instrukt` runs inside an isolated company guest
+   while the speech server runs on the host machine, expose the endpoint over
+   `https` so the guest can reach it (loopback `http` applies only when the
+   speech server shares `instrukt`'s own loopback interface). Cloud endpoints
+   receive raw spoken audio; operators with strict voice-privacy requirements
+   should configure a local self-hosted OpenAI-compatible speech endpoint.
+
 ### Committed `company.yaml`, connector handles (schema v8), and computed Company Capabilities
 
 `company.yaml` is now committed repository configuration in each private company

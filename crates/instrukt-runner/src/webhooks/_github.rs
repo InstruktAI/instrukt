@@ -67,3 +67,28 @@ pub fn github_view(event: &EventEnvelope) -> Option<GithubView> {
         payload: event.data.clone(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{EventEnvelope, github_view};
+    use instrukt_core::config::WebhookProtocol;
+
+    #[test]
+    fn provider_view_preserves_the_event_timestamp_and_payload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let event = EventEnvelope::decode(
+            r#"{
+            "id": "delivery-1", "type": "github.push", "source": "computer-one",
+            "subject": "inbound_source:github:project:fork", "time": "2026-11-05T03:04:05Z",
+            "data": {"ref": "refs/heads/main"}, "home": "project:fork",
+            "home_owner": "unresolved", "inbound_verify": "github"
+        }"#,
+        )?;
+        let view = github_view(&event).ok_or("missing GitHub view")?;
+        assert_eq!(view.source, WebhookProtocol::Github.as_str());
+        assert_eq!(format!("{}.{}", view.source, view.r#type), event.event_type);
+        assert_eq!(view.timestamp, event.time);
+        assert_eq!(view.payload, event.data);
+        Ok(())
+    }
+}

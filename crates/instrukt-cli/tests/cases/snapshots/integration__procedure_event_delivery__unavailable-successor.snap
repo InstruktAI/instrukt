@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/procedure-event-delivery.rs
+expression: "status[\"activation_failures\"]"
+---
+[
+  {
+    "id": "older-pending",
+    "state": "pending",
+    "failure": "successor needs the currently published procedure"
+  }
+]

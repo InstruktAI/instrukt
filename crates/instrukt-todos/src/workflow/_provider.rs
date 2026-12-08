@@ -271,11 +271,20 @@ pub struct PrerequisiteFact {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IrreversibilityFact {
+    pub irreversible: bool,
+    pub reason: String,
+    pub by: String,
+    pub sequence: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GatesFact {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_workspace_attempt: Option<String>,
     pub prd_approval: ApprovalStatus,
     pub task_approval: ApprovalStatus,
+    pub irreversibility_sign_off: ApprovalStatus,
     pub integrate_review_gate: IntegrateGateStatus,
 }
 
@@ -294,6 +303,8 @@ pub struct TodoLedger {
     pub hold_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_commit: Option<CommitSha>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub irreversibility: Option<IrreversibilityFact>,
     pub workspace: WorkspaceFact,
     pub active_attempts: Vec<AttemptFact>,
     pub artifacts: Vec<ArtifactFact>,
@@ -332,6 +343,12 @@ impl TodoLedger {
         }
         if let Some(commit) = &self.delivery_commit {
             lines.push(format!("delivered: {commit}"));
+        }
+        if let Some(irr) = &self.irreversibility {
+            lines.push(format!(
+                "irreversible: {} ({}; by {} #{})",
+                irr.irreversible, irr.reason, irr.by, irr.sequence
+            ));
         }
 
         // Workspace / git state
@@ -502,6 +519,12 @@ impl TodoLedger {
             lines.push(format!(
                 "  task approval: {}",
                 render_approval(&self.gates.task_approval)
+            ));
+        }
+        if self.gates.irreversibility_sign_off != ApprovalStatus::NotRequired {
+            lines.push(format!(
+                "  irreversibility sign-off: {}",
+                render_approval(&self.gates.irreversibility_sign_off)
             ));
         }
         match &self.gates.integrate_review_gate {
@@ -773,23 +796,10 @@ pub fn task_approval_satisfied(evidence: &TodoEvidence) -> bool {
         == Some(digest)
 }
 
-/// Pure derivation of the lifecycle phase (`prep` or `work`) a todo's current
-/// recorded evidence places it in (`workflow` domain, `work-dispatch`).
-pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
-    if evidence.kind == TodoKind::Task {
-        return if task_approval_satisfied(evidence) {
-            AutostartPhase::Work
-        } else {
-            AutostartPhase::Prep
-        };
-    }
-    if crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts)
-        || crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
-    {
-        return AutostartPhase::Work;
-    }
-    let ledger = Ledger::new(evidence);
-    let plan_approved = ledger
+/// Whether the todo carries a standing `plan_review: approve` verdict for its
+/// current `implementation-plan` and `plan-review-findings`.
+fn plan_approved(ledger: &Ledger<'_>) -> bool {
+    ledger
         .latest_after(
             ledger.latest_invalidation(PreparationReview::PlanReview),
             |fact| match fact {
@@ -806,8 +816,76 @@ pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
             verdict == ReviewVerdict::Approve
                 && ledger.current(artifact_names::IMPLEMENTATION_PLAN) == Some(target)
                 && ledger.current(artifact_names::PLAN_REVIEW_FINDINGS) == Some(report)
-        });
-    if plan_approved && prd_approval_satisfied(evidence) {
+        })
+}
+
+/// The latest human irreversibility sign-off bound to the current preparation
+/// digest and strictly following the latest preparation artifact version.
+pub fn current_irreversibility_sign_off(
+    evidence: &TodoEvidence,
+) -> Option<(ApprovedBy, ContentDigest)> {
+    let prep_digest = crate::evidence::preparation_digest(&evidence.artifacts)?;
+    let latest_prep_seq = crate::evidence::latest_preparation_artifact_seq(&evidence.artifacts);
+    evidence
+        .stamps
+        .iter()
+        .rev()
+        .find_map(|stamp| match &stamp.fact {
+            StampFact::Approval {
+                gate: ApprovalGate::Irreversibility,
+                by: ApprovedBy::Human,
+                target,
+                ..
+            } if *target == prep_digest && stamp.sequence > latest_prep_seq => {
+                Some((ApprovedBy::Human, target.clone()))
+            }
+            _ => None,
+        })
+}
+
+/// Whether `evidence` currently owes a human irreversibility sign-off under
+/// effective `workflow.irreversible_sign_off == setting_on`.
+pub fn irreversibility_sign_off_owed(evidence: &TodoEvidence, setting_on: bool) -> bool {
+    setting_on
+        && evidence.kind != TodoKind::Task
+        && crate::evidence::latest_irreversibility(&evidence.stamps)
+            .is_some_and(|(_, flag, _)| flag)
+        && current_irreversibility_sign_off(evidence).is_none()
+}
+
+/// Whether an active todo is currently stopped at a blocked boundary waiting
+/// for a human irreversibility sign-off (`workflow` Invariant 3).
+pub fn waiting_for_irreversibility_sign_off(evidence: &TodoEvidence, setting_on: bool) -> bool {
+    if evidence.status != TodoStatus::Active || !irreversibility_sign_off_owed(evidence, setting_on)
+    {
+        return false;
+    }
+    if crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
+        || crate::evidence::current_irreversibility_wait(&evidence.stamps, &evidence.artifacts)
+    {
+        return true;
+    }
+    let ledger = Ledger::new(evidence);
+    plan_approved(&ledger) && prd_approval_satisfied(evidence)
+}
+
+/// Pure derivation of the lifecycle phase (`prep` or `work`) a todo's current
+/// recorded evidence places it in (`workflow` domain, `work-dispatch`).
+pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
+    if evidence.kind == TodoKind::Task {
+        return if task_approval_satisfied(evidence) {
+            AutostartPhase::Work
+        } else {
+            AutostartPhase::Prep
+        };
+    }
+    if crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts)
+        || crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
+    {
+        return AutostartPhase::Work;
+    }
+    let ledger = Ledger::new(evidence);
+    if plan_approved(&ledger) && prd_approval_satisfied(evidence) {
         AutostartPhase::Work
     } else {
         AutostartPhase::Prep
@@ -816,7 +894,7 @@ pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
 
 /// Whether current evidence still needs a human's approval (for board
 /// `Needs you` reflection and suppressing premature runner re-dispatch).
-pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
+pub fn waiting_for_human_approval(evidence: &TodoEvidence, irreversible_sign_off: bool) -> bool {
     if evidence.status != TodoStatus::Active {
         return false;
     }
@@ -844,6 +922,48 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
             && ledger.current(artifact_names::PRD) == Some(target)
             && ledger.current(artifact_names::PRD_REVIEW_FINDINGS) == Some(report)
     });
+    let awaiting_pr_owner = evidence.owner_gate.as_ref().is_some_and(|gate| {
+        if !gate.owner_gated || current_finalize_ready(evidence).is_some() {
+            return false;
+        }
+        let empty_writers = BTreeSet::new();
+        let current_approved_build = evidence
+            .stamps
+            .iter()
+            .rev()
+            .find_map(|s| match &s.fact {
+                StampFact::BuildVerdict {
+                    verdict,
+                    target,
+                    report,
+                } => Some(Some((s, *verdict, target, report))),
+                StampFact::BuildComplete { .. } | StampFact::Kickback { .. } => Some(None),
+                _ => None,
+            })
+            .flatten()
+            .filter(|(stamp, verdict, _, report)| {
+                *verdict == BuildVerdict::Approve
+                    && ledger.current(artifact_names::REVIEW_FINDINGS) == Some(*report)
+                    && is_independent_reviewer(evidence, &stamp.actor, &empty_writers)
+            });
+        let Some((_, _, target, _)) = current_approved_build else {
+            return false;
+        };
+        if gate.approved_heads.contains(target) {
+            return false;
+        }
+        let disposition_fresh = evidence
+            .stamps
+            .iter()
+            .rev()
+            .find_map(|s| match &s.fact {
+                StampFact::VerificationDisposition { .. } => Some(true),
+                StampFact::BuildComplete { .. } | StampFact::Kickback { .. } => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        disposition_fresh && handoff_disposition(evidence, target, &empty_writers).is_ok()
+    });
     eligible_prd
         && needs(
             ApprovalGate::Prd,
@@ -852,6 +972,8 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence) -> bool {
         )
         || (evidence.kind == TodoKind::Task
             && needs(ApprovalGate::Task, artifact_names::TASK_PLAN, None))
+        || awaiting_pr_owner
+        || waiting_for_irreversibility_sign_off(evidence, irreversible_sign_off)
 }
 
 /// The current build verdict if any (ignoring superseded verdicts).
@@ -937,7 +1059,7 @@ pub(crate) fn handoff_disposition(
 }
 
 /// The latest finalize-ready commit if it still stands (no later build
-/// completion or kickback).
+/// completion, kickback, or `changes_requested` build-review revision).
 pub(crate) fn current_finalize_ready(evidence: &TodoEvidence) -> Option<&CommitSha> {
     evidence
         .stamps
@@ -945,7 +1067,12 @@ pub(crate) fn current_finalize_ready(evidence: &TodoEvidence) -> Option<&CommitS
         .rev()
         .find_map(|s| match &s.fact {
             StampFact::FinalizeReady { commit } => Some(Some(commit)),
-            StampFact::BuildComplete { .. } | StampFact::Kickback { .. } => Some(None),
+            StampFact::BuildComplete { .. }
+            | StampFact::Kickback { .. }
+            | StampFact::BuildVerdict {
+                verdict: BuildVerdict::ChangesRequested,
+                ..
+            } => Some(None),
             _ => None,
         })
         .flatten()
@@ -1092,6 +1219,7 @@ pub(crate) fn derive_ledger(
     evidence: &TodoEvidence,
     observed: &Observations,
     prerequisites: Vec<(TodoSlug, PrerequisiteStanding)>,
+    irreversible_sign_off: bool,
 ) -> TodoLedger {
     let ledger = Ledger::new(evidence);
     let branch = evidence
@@ -1330,6 +1458,32 @@ pub(crate) fn derive_ledger(
         }
     };
 
+    let irreversibility =
+        crate::evidence::latest_irreversibility(&evidence.stamps).map(|(stamp, flag, reason)| {
+            IrreversibilityFact {
+                irreversible: flag,
+                reason: reason.to_owned(),
+                by: actor_word(&stamp.actor),
+                sequence: stamp.sequence,
+            }
+        });
+
+    let irreversibility_sign_off = if !irreversible_sign_off
+        || evidence.kind == TodoKind::Task
+        || !irreversibility
+            .as_ref()
+            .is_some_and(|fact| fact.irreversible)
+    {
+        ApprovalStatus::NotRequired
+    } else if let Some((by, target_digest)) = current_irreversibility_sign_off(evidence) {
+        ApprovalStatus::Approved { by, target_digest }
+    } else {
+        ApprovalStatus::Pending {
+            approver: "human".to_owned(),
+            target_digest: crate::evidence::preparation_digest(&evidence.artifacts),
+        }
+    };
+
     // Gate 2: Independent exact-SHA handoff gate for integrate
     let integrate_review_gate = {
         let mut reasons = Vec::new();
@@ -1338,6 +1492,9 @@ pub(crate) fn derive_ledger(
         }
         if matches!(prd_approval, ApprovalStatus::Pending { .. }) {
             reasons.push("PRD approval required".to_owned());
+        }
+        if matches!(irreversibility_sign_off, ApprovalStatus::Pending { .. }) {
+            reasons.push("irreversibility sign-off required".to_owned());
         }
         match &observed.worktree {
             None => reasons.push("worktree not present".to_owned()),
@@ -1407,6 +1564,7 @@ pub(crate) fn derive_ledger(
         claim_session: evidence.claim.as_ref().and_then(|c| c.session.clone()),
         hold_reason: evidence.hold.as_ref().map(|h| h.reason.clone()),
         delivery_commit: evidence.delivery.clone(),
+        irreversibility,
         workspace,
         active_attempts,
         artifacts,
@@ -1422,6 +1580,7 @@ pub(crate) fn derive_ledger(
             active_workspace_attempt,
             prd_approval,
             task_approval,
+            irreversibility_sign_off,
             integrate_review_gate,
         },
     }
@@ -1664,7 +1823,7 @@ mod tests {
             remote_head: Some(head.clone()),
             ..Default::default()
         };
-        let ledger = derive_ledger(&evidence, &observed, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new(), false);
         assert_eq!(ledger.gates.prd_approval, ApprovalStatus::NotRequired);
         // The handoff gate's second half: no disposition is current yet,
         // and that is the gate's one reason.
@@ -1690,7 +1849,7 @@ mod tests {
             &head,
             "tier 0",
         );
-        let ledger = derive_ledger(&evidence, &observed, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new(), false);
         assert_eq!(
             ledger.gates.integrate_review_gate,
             IntegrateGateStatus::Ready {
@@ -1739,7 +1898,7 @@ mod tests {
             remote_head: Some(head),
             ..Default::default()
         };
-        let ledger = derive_ledger(&evidence, &observed, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new(), false);
         assert!(matches!(
             ledger.gates.integrate_review_gate,
             IntegrateGateStatus::Blocked { .. }
@@ -1781,7 +1940,7 @@ mod tests {
             remote_head: Some(head),
             ..Default::default()
         };
-        let ledger = derive_ledger(&evidence, &observed, Vec::new());
+        let ledger = derive_ledger(&evidence, &observed, Vec::new(), false);
         assert!(matches!(
             ledger.gates.prd_approval,
             ApprovalStatus::Pending { .. }
@@ -1853,6 +2012,24 @@ mod tests {
             .push(stamp(StampFact::BuildComplete { head: head.clone() }, 2));
         assert_eq!(current_finalize_ready(&rebuilt), None);
         assert!(!finalize_handoff_pending(&rebuilt, &observed));
+
+        let mut revised = todo(TodoKind::Change).build();
+        revised.stamps.push(stamp(
+            StampFact::FinalizeReady {
+                commit: head.clone(),
+            },
+            1,
+        ));
+        revised.stamps.push(stamp(
+            StampFact::BuildVerdict {
+                verdict: BuildVerdict::ChangesRequested,
+                target: head.clone(),
+                report: digest("findings"),
+            },
+            2,
+        ));
+        assert_eq!(current_finalize_ready(&revised), None);
+        assert!(!finalize_handoff_pending(&revised, &observed));
     }
 
     fn phase_stamp(fact: StampFact, seq: u64) -> crate::evidence::StampRecord {
@@ -1891,6 +2068,7 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             },
             10,
         ));
@@ -1914,6 +2092,7 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             },
             10,
         ));
@@ -2025,9 +2204,387 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             },
             10,
         ));
         assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+    }
+    #[test]
+    fn waiting_for_human_approval_reflects_owner_gated_pr_approval_state() {
+        let head = sha('a');
+        let review_stamp =
+            |verdict, report: &str, actor: &str, seq: u64| crate::evidence::StampRecord {
+                source_comment_key: None,
+                fact: StampFact::BuildVerdict {
+                    verdict,
+                    target: head.clone(),
+                    report: digest(report),
+                },
+                at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+                actor: Actor::Session(session(actor)),
+                model: None,
+                eval_fingerprint: None,
+                role: Some(RoleName::parse("build-reviewer").unwrap()),
+                human_involved: None,
+                sequence: seq,
+                model_provenance: Default::default(),
+            };
+        let verify_stamp =
+            |disposition, report: &str, actor: &str, seq: u64| crate::evidence::StampRecord {
+                source_comment_key: None,
+                fact: StampFact::VerificationDisposition {
+                    disposition,
+                    commit: head.clone(),
+                    report: digest(report),
+                    follow_up: None,
+                },
+                at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+                actor: Actor::Session(session(actor)),
+                model: None,
+                eval_fingerprint: None,
+                role: Some(RoleName::parse("verifier").unwrap()),
+                human_involved: None,
+                sequence: seq,
+                model_provenance: Default::default(),
+            };
+
+        let mut evidence = todo(TodoKind::Bug)
+            .claimed()
+            .artifact(artifact_names::REVIEW_FINDINGS, "findings-v1")
+            .artifact(artifact_names::VERIFICATION_FINDINGS, "verify-v1")
+            .build();
+        evidence.owner_gate = Some(crate::evidence::PullRequestOwnerGate {
+            owner_gated: true,
+            approved_heads: std::collections::BTreeSet::new(),
+        });
+        assert!(!waiting_for_human_approval(&evidence, false));
+
+        // Build review approval alone (before verification) must NOT wait on owner.
+        evidence.stamps.push(review_stamp(
+            BuildVerdict::Approve,
+            "findings-v1",
+            "rev-1",
+            1,
+        ));
+        assert!(!waiting_for_human_approval(&evidence, false));
+
+        // Non-handoff verification disposition (Fail) must NOT wait on owner.
+        evidence.stamps.push(verify_stamp(
+            VerificationDisposition::Fail,
+            "verify-v1",
+            "ver-1",
+            2,
+        ));
+        assert!(!waiting_for_human_approval(&evidence, false));
+
+        // Self-verified Pass by claim holder ("orchestrator") must NOT wait on owner.
+        evidence.stamps.push(verify_stamp(
+            VerificationDisposition::Pass,
+            "verify-v1",
+            "orchestrator",
+            3,
+        ));
+        assert!(!waiting_for_human_approval(&evidence, false));
+
+        // Independent Pass on exact head with current findings -> waits on owner.
+        evidence.stamps.push(verify_stamp(
+            VerificationDisposition::Pass,
+            "verify-v1",
+            "ver-1",
+            4,
+        ));
+        assert!(waiting_for_human_approval(&evidence, false));
+
+        // Stale review-findings digest clears owner wait.
+        let mut stale_review = evidence.clone();
+        stale_review
+            .artifacts
+            .iter_mut()
+            .find(|a| a.name.as_str() == artifact_names::REVIEW_FINDINGS)
+            .unwrap()
+            .versions
+            .push(crate::evidence::ArtifactVersion {
+                digest: digest("findings-v2"),
+                writer: Actor::Session(session("rev-1")),
+                created: jiff::Timestamp::from_second(1_800_000_050).unwrap(),
+                derived_from: Vec::new(),
+                sequence: 5,
+                grounding: Default::default(),
+            });
+        assert!(!waiting_for_human_approval(&stale_review, false));
+
+        // Later BuildComplete clears owner wait.
+        let mut rebuilt = evidence.clone();
+        rebuilt.stamps.push(phase_stamp(
+            StampFact::BuildComplete { head: head.clone() },
+            6,
+        ));
+        assert!(!waiting_for_human_approval(&rebuilt, false));
+
+        // Already finalized todo must NOT show waiting on owner.
+        let mut finalized = evidence.clone();
+        finalized.stamps.push(phase_stamp(
+            StampFact::FinalizeReady {
+                commit: head.clone(),
+            },
+            6,
+        ));
+        assert!(!waiting_for_human_approval(&finalized, false));
+
+        // Revised changes_requested clears owner wait.
+        let mut revised = evidence.clone();
+        revised.stamps.push(review_stamp(
+            BuildVerdict::ChangesRequested,
+            "findings-v1",
+            "rev-1",
+            6,
+        ));
+        assert!(!waiting_for_human_approval(&revised, false));
+
+        // Owner approval on exact head clears owner wait.
+        evidence
+            .owner_gate
+            .as_mut()
+            .unwrap()
+            .approved_heads
+            .insert(head);
+        assert!(!waiting_for_human_approval(&evidence, false));
+    }
+
+    fn irr_stamp(irreversible: bool, reason: &str, sequence: u64) -> StampRecord {
+        phase_stamp(
+            StampFact::Irreversibility {
+                irreversible,
+                reason: reason.to_owned(),
+            },
+            sequence,
+        )
+    }
+
+    fn sign_off_stamp(target: ContentDigest, sequence: u64) -> StampRecord {
+        phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Irreversibility,
+                by: ApprovedBy::Human,
+                target,
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            sequence,
+        )
+    }
+
+    #[test]
+    fn irreversibility_sign_off_not_required_when_setting_off_unclassified_or_task() {
+        let mut feat = todo(TodoKind::Feature)
+            .artifact(artifact_names::INPUT, "intent")
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .artifact(artifact_names::PLAN_REVIEW_FINDINGS, "ok")
+            .build();
+        feat.stamps.push(irr_stamp(true, "drops column", 10));
+        // Setting off -> NotRequired, never waits.
+        let ledger_off = derive_ledger(&feat, &Observations::default(), Vec::new(), false);
+        assert_eq!(
+            ledger_off.gates.irreversibility_sign_off,
+            ApprovalStatus::NotRequired
+        );
+        assert!(!waiting_for_irreversibility_sign_off(&feat, false));
+        assert!(
+            ledger_off
+                .irreversibility
+                .as_ref()
+                .is_some_and(|i| i.irreversible)
+        );
+
+        // Setting on + unclassified -> NotRequired.
+        let unclassified = todo(TodoKind::Change)
+            .artifact(artifact_names::INPUT, "intent")
+            .build();
+        let ledger_unclassified =
+            derive_ledger(&unclassified, &Observations::default(), Vec::new(), true);
+        assert_eq!(
+            ledger_unclassified.gates.irreversibility_sign_off,
+            ApprovalStatus::NotRequired
+        );
+        assert!(!waiting_for_irreversibility_sign_off(&unclassified, true));
+
+        // Setting on + task -> NotRequired even if stamped.
+        let mut task = todo(TodoKind::Task)
+            .artifact(artifact_names::INPUT, "intent")
+            .artifact(artifact_names::TASK_PLAN, "task-v1")
+            .build();
+        task.stamps
+            .push(irr_stamp(true, "external side effect", 10));
+        let ledger_task = derive_ledger(&task, &Observations::default(), Vec::new(), true);
+        assert_eq!(
+            ledger_task.gates.irreversibility_sign_off,
+            ApprovalStatus::NotRequired
+        );
+        assert!(!waiting_for_irreversibility_sign_off(&task, true));
+    }
+
+    #[test]
+    fn irreversibility_wait_timing_avoids_mid_prep_deadlock_and_activates_at_plan_ready() {
+        // Classified mid-prep feature/change/bug does not wait before reaching a blocked boundary.
+        for (kind, extra) in [
+            (TodoKind::Feature, Some((artifact_names::PRD, "prd-v1"))),
+            (TodoKind::Change, None),
+            (TodoKind::Bug, Some((artifact_names::DIAGNOSIS, "diag-v1"))),
+        ] {
+            let mut b = todo(kind).artifact(artifact_names::INPUT, "intent");
+            if let Some((name, text)) = extra {
+                b = b.artifact(name, text);
+            }
+            let mut ev = b.build();
+            ev.stamps.push(irr_stamp(true, "one-way door", 10));
+            assert!(irreversibility_sign_off_owed(&ev, true), "{kind:?}");
+            assert!(!waiting_for_irreversibility_sign_off(&ev, true), "{kind:?}");
+        }
+
+        // Planned feature with approved PRD + approved plan enters wait.
+        let mut planned = todo(TodoKind::Feature)
+            .artifact(artifact_names::INPUT, "intent")
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
+            .artifact(artifact_names::PLAN_REVIEW_FINDINGS, "ok")
+            .build();
+        planned.stamps.push(irr_stamp(true, "one-way door", 10));
+        planned.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: digest("prd-v1"),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            11,
+        ));
+        planned.stamps.push(phase_stamp(
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                target: digest("plan-v1"),
+                report: digest("ok"),
+            },
+            12,
+        ));
+        assert!(waiting_for_irreversibility_sign_off(&planned, true));
+        assert!(waiting_for_human_approval(&planned, true));
+    }
+
+    #[test]
+    fn fast_track_irreversibility_wait_enters_wait_and_clears_on_prep_revision() {
+        let mut bug = todo(TodoKind::Bug)
+            .artifact(artifact_names::INPUT, "bug v1")
+            .build();
+        bug.stamps.push(irr_stamp(true, "lossy repair", 10));
+        let prep_v1 = crate::evidence::preparation_digest(&bug.artifacts).unwrap();
+        bug.stamps.push(phase_stamp(
+            StampFact::IrreversibilityWait { target: prep_v1 },
+            11,
+        ));
+        assert!(waiting_for_irreversibility_sign_off(&bug, true));
+
+        // Revising input clears the stale wait marker so prep can continue.
+        bug.artifacts[0].versions.push(ArtifactVersion {
+            digest: digest("bug v2"),
+            writer: Actor::Person { name: "dev".into() },
+            created: jiff::Timestamp::from_second(1_800_000_020).unwrap(),
+            derived_from: Vec::new(),
+            sequence: 12,
+            grounding: crate::evidence::Grounding::default(),
+        });
+        assert!(!waiting_for_irreversibility_sign_off(&bug, true));
+    }
+
+    #[test]
+    fn active_build_classified_irreversible_blocks_handoff_and_sign_off_survives_build_commits_but_not_revert()
+     {
+        let mut ev = todo(TodoKind::Change)
+            .artifact(artifact_names::INPUT, "change v1")
+            .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan v1")
+            .build();
+        ev.stamps.push(phase_stamp(
+            StampFact::BuildStarted {
+                base: sha('a'),
+                plan: digest("plan v1"),
+            },
+            10,
+        ));
+        ev.stamps.push(irr_stamp(true, "migrates table", 11));
+        assert!(waiting_for_irreversibility_sign_off(&ev, true));
+
+        let ledger_blocked = derive_ledger(&ev, &Observations::default(), Vec::new(), true);
+        assert!(matches!(
+            &ledger_blocked.gates.integrate_review_gate,
+            IntegrateGateStatus::Blocked { reasons }
+                if reasons.iter().any(|r| r == "irreversibility sign-off required")
+        ));
+
+        // Human sign-off satisfies gate and survives build commits + build-lane artifacts.
+        let prep_v1 = crate::evidence::preparation_digest(&ev.artifacts).unwrap();
+        ev.stamps.push(sign_off_stamp(prep_v1.clone(), 12));
+        ev.stamps
+            .push(phase_stamp(StampFact::BuildComplete { head: sha('b') }, 13));
+        ev.artifacts.push(crate::evidence::ArtifactHistory {
+            name: crate::evidence::ArtifactName::new(artifact_names::REVIEW_FINDINGS),
+            versions: vec![ArtifactVersion {
+                digest: digest("review ok"),
+                writer: Actor::Person { name: "rev".into() },
+                created: jiff::Timestamp::from_second(1_800_000_030).unwrap(),
+                derived_from: Vec::new(),
+                sequence: 14,
+                grounding: crate::evidence::Grounding::default(),
+            }],
+        });
+        assert!(!irreversibility_sign_off_owed(&ev, true));
+        assert!(!waiting_for_irreversibility_sign_off(&ev, true));
+        let ledger_ok = derive_ledger(&ev, &Observations::default(), Vec::new(), true);
+        assert_eq!(
+            ledger_ok.gates.irreversibility_sign_off,
+            ApprovalStatus::Approved {
+                by: ApprovedBy::Human,
+                target_digest: prep_v1.clone(),
+            }
+        );
+
+        // Revise plan to v2 then revert content back to v1: sequence guard must still invalidate sign-off.
+        let plan_hist = ev
+            .artifacts
+            .iter_mut()
+            .find(|a| a.name.as_str() == artifact_names::IMPLEMENTATION_PLAN)
+            .unwrap();
+        plan_hist.versions.push(ArtifactVersion {
+            digest: digest("plan v2"),
+            writer: Actor::Person { name: "dev".into() },
+            created: jiff::Timestamp::from_second(1_800_000_040).unwrap(),
+            derived_from: Vec::new(),
+            sequence: 15,
+            grounding: crate::evidence::Grounding::default(),
+        });
+        plan_hist.versions.push(ArtifactVersion {
+            digest: digest("plan v1"),
+            writer: Actor::Person { name: "dev".into() },
+            created: jiff::Timestamp::from_second(1_800_000_050).unwrap(),
+            derived_from: Vec::new(),
+            sequence: 16,
+            grounding: crate::evidence::Grounding::default(),
+        });
+        assert_eq!(
+            crate::evidence::preparation_digest(&ev.artifacts).as_ref(),
+            Some(&prep_v1)
+        );
+        assert!(irreversibility_sign_off_owed(&ev, true));
+        assert!(current_irreversibility_sign_off(&ev).is_none());
     }
 }

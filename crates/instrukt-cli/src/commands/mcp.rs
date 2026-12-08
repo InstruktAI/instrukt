@@ -165,6 +165,10 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     }
                 ))?;
                 ctx.out.line(&format!(
+                    "issuer: {}",
+                    report.issuer.as_deref().unwrap_or("none")
+                ))?;
+                ctx.out.line(&format!(
                     "scopes_supported: {}",
                     if report.scopes_supported.is_empty() {
                         "none".to_owned()

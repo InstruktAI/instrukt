@@ -41,7 +41,7 @@ the kept copy and that the file is now generated; the next commit through the
 hook writes the rendering over the hand-written file. Init never deletes or
 edits the file itself: the kept copy is what holds the developer's words
 until they are placed. The global agent files are instrukt's own, and
-the sync of the project that owns `docs/general/` writes them whole
+the sync of the project that owns `docs/system/` writes them whole
 (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
 ### What init establishes
@@ -79,14 +79,14 @@ the sync of the project that owns `docs/general/` writes them whole
 
 ### The claims report
 
-In a repository whose working tree holds `docs/general/` or any
+In a repository whose working tree holds `docs/system/` or any
 `docs/domain/<x>/`, init reports, before anything is published:
 
-- each position the repository's first sync will claim — `general` and each
+- each position the repository's first sync will claim — `system` and each
   domain by name — and, for each, whether it is free, already owned by this
   repository, or owned by another project on this computer (naming that
   owner, since the sync would be refused);
-- each `docs/domain/general/` or `docs/domain/project/`, as refused because
+- each `docs/domain/system/` or `docs/domain/project/`, as refused because
   the names are reserved;
 - whether the sync will write the global agent files and, for the agent
   runtimes the selected runtime reports as configured, each file it will

@@ -75,8 +75,18 @@ runner owns dispatch, and the configured runtime owns conversations.
 : A comment addressing the todo's orchestrator on a todo's reflected issue or
   pull request (handed over once with bounded, HTML-stripped, safety-screened
   thread context, from which the orchestrator records any owner-only approval
-  or change request) or an `on-hold` label action on its issue, each entering
+  or change request), an `on-hold` label action on its issue, or a project
+  owner's removal of the `needs-sign-off` label on its issue, each entering
   the record as that person's attributed change, once.
+
+**Irreversibility classification**
+: An attributed stamp recording whether a repository todo crosses a one-way
+  door and why (`project/instrukt/spec/feature/work/stamps`); every revision is
+  retained in the stamp ledger and workflow reads the latest entry.
+
+**Irreversibility sign-off**
+: A human approval stamp binding a classified repository todo's current
+  preparation digest, never carried (`project/instrukt/spec/feature/work/approvals`).
 
 **Eval fingerprint**
 : The identity of the process-document set in force when evidence is stamped.
@@ -142,9 +152,11 @@ runner owns dispatch, and the configured runtime owns conversations.
   `instrukt todo deliver <slug> --commit <sha>`, `instrukt todo reply <slug> --comment <comment-key>`
   for author-App orchestrator replies on GitHub, `instrukt todo stamp <slug> --build-started`,
   `--finalize-ready`, verdict stamps, verification disposition stamps
-  (`--verification`), `--prd-approved` / `--task-approved` with `--by human
+  (`--verification`), `--irreversible <true|false> --reason <text>`,
+  `--prd-approved` / `--task-approved` / `--irreversible-sign-off` with `--by human
   [--session <runtime:id>]` (refused during GitHub-mention turns), and
-  `--prd-approved` / `--task-approved` / `--request-changes <prd|task>` with
+  `--prd-approved` / `--task-approved` / `--irreversible-sign-off` /
+  `--request-changes <prd|task|irreversibility>` with
   `--github-comment <comment-key>`; evidence read capabilities for workflow, and
   `instrukt eval report`. Workflow-driving subcommands belong to the workflow
   contract even though they share the todo namespace.
@@ -211,6 +223,21 @@ through the core-declared interface the CLI wires
 owed a review and which review requests exist is the runner's decision,
 whether a candidate's content is covered and what follows an uncovered commit
 is workflow's, and how a head is reviewed is its review procedure's.
+
+Work also owns forge-agnostic pull-request co-review state (`review_gates`,
+`review_owner_approvals`, `review_pull_heads`, `review_input_cursors` in
+`state/instrukt.db`, decoupled from `todos.id` and `reflections`), co-review
+input observation and admission at its forge boundary, reviewer-bot in-thread
+replies (`instrukt review reply`), live admitted co-review reads (`instrukt
+review read`), owner-approval recording and carry (`instrukt review
+owner-approve`), owner-gate status withholding (`pending` on `instrukt/review`),
+and post-attempt verdict revision admission on both head verdicts and todo
+build reviews (`project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/work/github-apps`,
+`project/instrukt/spec/feature/work/stamps`). Work's protected-session snapshot
+for thread retention also includes the recording reviewer session
+(`review_versions.reviewer`) of every standing head verdict whose commit is not
+yet contained in the canonical branch (failing closed if git cannot answer).
 
 Work also answers whether a project's local work record claims a linked
 worktree path or a local branch name for any `active`, `iceboxed`, or
@@ -354,6 +381,9 @@ record changes lead to are the runner's (`project/instrukt/spec/domain/runner`).
   — retain local progress through outages, discuss and decide on a todo's
   issue, follow the live pull request and read its reviews, and follow
   reflected delivery evidence.
+- **Review conversation** — `project/instrukt/spec/feature/work/review-conversation`
+  — co-review a pull request with its independent reviewer, gate its final
+  approval on an involved owner and revise its verdict before delivery.
 - **Stamps** — `project/instrukt/spec/feature/work/stamps` — retain
   attributed evidence for approval, workflow and evaluation goals.
 - **Approvals** — `project/instrukt/spec/feature/work/approvals` —
