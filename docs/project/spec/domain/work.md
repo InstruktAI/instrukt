@@ -309,6 +309,7 @@ installation credentials under
 
 #### Review evidence
 
+<!-- planned-change:github-events-replace-minute-polling -->
 - **Root entity:** the review evidence of one exact commit of a project's
   repository.
 - **Contains:** its head verdict with its versions, each with verdict, pinned
@@ -339,6 +340,40 @@ installation credentials under
   approval; published on ticks by a computer the project is admitted on;
   moved to another computer by an export and an import; kept while current and
   retired as history under the same contract.
+<!-- change:github-events-replace-minute-polling -->
+- **Root entity:** the review evidence of one exact commit of a project's
+  repository.
+- **Contains:** its head verdict with its versions, each with verdict, pinned
+  base, report, reviewing session, the request it answers and its moment, and
+  with whether it stands on this computer, was handed off by an export or was
+  set aside by an import; its exemption; for an integration candidate its
+  derived approval with the coverage it rests on; and what this computer last
+  wrote of a verdict at each destination on GitHub.
+- **Invariants:** evidence is recorded before anything of it is published; a
+  verdict names one commit and no other commit inherits it; a verdict covers
+  the whole range from a pinned base its reviewer cannot narrow; no reviewed
+  commit names the verdict's reviewing session as its author; a commit's
+  review is settled by the first verdict admitted for it, and only its
+  settling session revises it; a verdict and an exemption of one commit never
+  replace each other; each publication follows the current verdict; a
+  derived approval is first published as the commit's status, by a tick that
+  found its coverage again; a verdict an export carried is handed off where
+  it was exported and stands where its file is imported; an import never
+  changes which verdict of a commit is current where another one stands
+  here, unless its operator states which stands; a current version carries
+  its own report and moment and rests on no earlier one; only the reviewer
+  identity publishes. Admission, publication,
+  storage, transfer and readiness belong to
+  `project/instrukt/spec/feature/work/github-apps`.
+- **Identifier:** project and commit.
+- **Lifecycle:** recorded by the reviewing session, by the commit's author for
+  an exemption, or by the runner through work's command contract for a derived
+  approval; published by a computer the project is admitted on where the
+  current verdict differs from what it last wrote at a destination, or where
+  a GitHub change or the sweep shows a destination someone else changed;
+  moved to another computer by an export and an import; kept while current and
+  retired as history under the same contract.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 ### Domain events emitted
 
@@ -514,6 +549,17 @@ owning design snippet or decision record is declared.
   branches out of `instrukt repo submit` and ad-hoc reclamation
   (`project/instrukt/spec/feature/runner/worktree-submission`,
   `project/instrukt/spec/feature/runner/worktree-reclamation`).
+
+<!-- planned:github-events-replace-minute-polling -->
+- **Runner → work (GitHub change notices)** — customer-supplier. The runner
+  opens work's reflection pass either for a sweep or with the GitHub subjects
+  its change notices name: issue and pull-request numbers of the project's
+  repository (`project/instrukt/spec/feature/runner/event-activation`). Work
+  decides which of its todos those subjects are and reads GitHub only for
+  them; a number that is none of its todos' is read for nothing. Work's
+  GitHub calls are counted through the runner's published count contract
+  (`project/instrukt/spec/domain/runner`, Outside call count).
+<!-- /planned:github-events-replace-minute-polling -->
 
 - **Runner → work (GitHub mentions)** — customer-supplier. Runner supplies
   `runner.autostart` and live-orchestrator standing for mention routing, the

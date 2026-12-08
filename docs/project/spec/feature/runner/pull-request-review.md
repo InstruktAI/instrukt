@@ -23,6 +23,7 @@ canonical branch through the integration candidate.
 
 ### Observation
 
+<!-- planned-change:github-events-replace-minute-polling -->
 Each runner tick observes the opted-in project repository's open pull requests
 and their current heads, with conditional requests, under the same source
 acquisition rules as the other GitHub sources in
@@ -30,6 +31,19 @@ acquisition rules as the other GitHub sources in
 costs no rate quota, and a missed tick is caught by the next tick reading
 current state. The tick is the only trigger: observation needs no public
 address, and a webhook delivery starts no review.
+<!-- change:github-events-replace-minute-polling -->
+The runner observes the opted-in project repository's open pull requests and
+their current heads, with conditional requests, at the round after a GitHub
+change names a pull request of the repository and at the sweep, under the same
+source acquisition rules as the other GitHub sources in
+`project/instrukt/spec/feature/runner/event-activation`. Between those
+moments it reads nothing of them, and a missed event is caught by the next
+sweep reading current state. A webhook delivery only causes the read: what
+the read finds, not the delivery, decides which reviews are owed. A read or
+an opening a round could not finish stays owed to the next round, after any
+wait the outside gate set. A company home's knowledge-proposal pass also runs
+when its Git fetch finds a proposal head it has not opened yet.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 The listing is read page by page until a short page ends it, each page under
 its own conditional validator, and eligibility is decided from the complete
@@ -277,6 +291,7 @@ request is emitted as under Candidate requests.
 
 ### Observing pull-request co-review input
 
+<!-- planned-change:github-events-replace-minute-polling -->
 On every tick (for automatic pull requests on projects admitted for
 `review.automatic`, and in work's todo reflection pass for active reflected
 todo pull requests), work's shared co-review observation reads pull-request
@@ -285,6 +300,17 @@ using conditional requests backed by `request_validators` under the `coreview:`
 prefix (`coreview:<pull_request>:<surface_kind>`) and `review_input_cursors`
 (`project/instrukt/spec/feature/work/review-conversation`,
 `project/instrukt/spec/feature/work/state-database`):
+<!-- change:github-events-replace-minute-polling -->
+For a pull request a GitHub change names, and for every such pull request at
+the sweep (automatic pull requests on projects admitted for
+`review.automatic`, and active reflected todo pull requests in work's todo
+reflection pass), work's shared co-review observation reads pull-request
+conversation comments, native pull-request reviews and inline diff comments
+using conditional requests backed by `request_validators` under the `coreview:`
+prefix (`coreview:<pull_request>:<surface_kind>`) and `review_input_cursors`
+(`project/instrukt/spec/feature/work/review-conversation`,
+`project/instrukt/spec/feature/work/state-database`):
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 - **Native owner approval:** every verified owner-only non-bot GitHub
   `APPROVED` review observed on a pull request commits directly into
@@ -394,11 +420,19 @@ review enablement); what is verified about the two identities belongs to
 `project/instrukt/spec/feature/work/github-apps` (Readiness for automatic
 review).
 
+<!-- planned-change:github-events-replace-minute-polling -->
 | Project on this computer | What the runner does |
 | --- | --- |
 | Admitted for automatic review | Observes its pull requests on every tick, asks for the reviews that are owed and has work publish what is outstanding. |
 | Opted in and not admitted here | Observes no pull requests, emits no review request and has nothing published. |
 | Not opted in | Observes no pull requests, emits no review request and has nothing published. Reviews the project already receives are unaffected, and so is how its CI results are read. |
+<!-- change:github-events-replace-minute-polling -->
+| Project on this computer | What the runner does |
+| --- | --- |
+| Admitted for automatic review | Observes its pull requests when a GitHub change names one and at the sweep (Observation), asks for the reviews that are owed and has work publish what is outstanding. |
+| Opted in and not admitted here | Observes no pull requests, emits no review request and has nothing published. |
+| Not opted in | Observes no pull requests, emits no review request and has nothing published. Reviews the project already receives are unaffected, and so is how its CI results are read. |
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 The capability does not depend on the project's todos module.
 

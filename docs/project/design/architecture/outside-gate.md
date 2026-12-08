@@ -18,6 +18,7 @@ defect — holds shared in-process cooldowns across callers of the same scope or
 key, decides when the next try may happen, and tells the operator once per
 outage episode.
 
+<!-- planned-change:github-events-replace-minute-polling -->
 The gate governs availability for long-lived daemon loops, not transport and
 not one-shot CLI invocations. Each caller talks to its service through an
 established off-the-shelf SDK, protocol client, or CLI
@@ -26,6 +27,21 @@ route through the gate. One-shot CLI commands exit immediately (so an
 in-process wait table carries no cross-call value) and use their client
 directly with ordinary error handling. HTTP status semantics are one adapter of
 the gate.
+<!-- change:github-events-replace-minute-polling -->
+The gate governs availability for long-lived daemon loops, not transport and
+not one-shot CLI invocations. Each caller talks to its service through an
+established off-the-shelf SDK, protocol client, or CLI
+(`sdlc/policy/substrate-anchoring`) and never wraps or fights an SDK just to
+route through the gate. One-shot CLI commands exit immediately (so an
+in-process wait table carries no cross-call value) and use their client
+directly with ordinary error handling. HTTP status semantics are one adapter of
+the gate.
+
+The gate also counts. Every call to an outside service, a one-shot command's
+included, is counted where it leaves (Counting calls,
+`sdlc/policy/outside-call-cost`). Counting holds no wait, so a one-shot
+command uses the count and not the waits.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 The term is always "the outside gate". "Gate" alone refers to an entry or
 integrity check that refuses with its door (`general/principle/trust-and-guardrails`).
@@ -127,6 +143,47 @@ HTTP-date in any of the three formats RFC 9110 requires a recipient to accept.
 An unreadable value is treated as absent. A moment too far to represent is
 taken as the farthest representable one.
 
+<!-- planned:github-events-replace-minute-polling -->
+### Counting calls
+
+Every call a part or a one-shot command makes to an outside service is
+counted once its answer, or its failure after sending, is in, whether or not
+it went through an attempt or a call of the gate. A count is kept per hour of
+the host's clock for:
+
+- **what the call spent**: the service and the scope whose allowance it
+  spends, as the call's key names them, and the resource the service says the
+  call counted against where its answer names one;
+- **the caller**: the stable name of the part or command that decided to make
+  the call, which the operator recognises. A long-lived part names one caller
+  per loop or pass it runs; a one-shot command is named by its command path;
+- **charged or not**: the part's service rules name the answers the service
+  does not charge, each citing the service's own documentation; every other
+  call, a transport failure after sending included, counts as charged. A
+  service whose rules name nothing free has every call counted as charged.
+  For GitHub, an authorized conditional request answered `304 Not Modified`
+  is not charged.
+
+The host keeps the counts in its process and hands them to the runner's
+record (`project/instrukt/spec/domain/runner`, Outside call count) at the end
+of each pass of a long-lived loop and when a one-shot command ends, in one
+short local transaction that spans no network call
+(`sdlc/policy/state-storage`).
+
+Where a service states on its answers how much of an allowance remains, the
+part's adapter reads it from each answer: for GitHub the `x-ratelimit-limit`,
+`x-ratelimit-remaining`, `x-ratelimit-reset` and `x-ratelimit-resource`
+headers. An answer saying that a fifth or less of the allowance's limit
+remains marks that allowance as nearing its end for the window the answer
+names, together with the caller whose call received it. A service that states
+no allowance on its answers has none to near; its limits are met by the
+gate's waits.
+
+Each operator surface of the count belongs to its owner: the runner shows it
+in `instrukt status` and notifies a nearing allowance as an anomaly
+(`project/instrukt/spec/feature/runner/anomaly-notification`).
+<!-- /planned:github-events-replace-minute-polling -->
+
 ## Invariants
 
 - **The service's word governs.** Where the service names a moment, the next
@@ -151,6 +208,14 @@ taken as the farthest representable one.
 - **The host makes the gate.** The host of the parts makes the gate and hands
   it to them, so every client of one service in a process shares its waits.
   Nothing is a global.
+<!-- planned:github-events-replace-minute-polling -->
+- **Counting never holds a call.** A count is taken after the answer is in;
+  it delays, retries and refuses nothing, and a count that cannot be handed
+  to the runner's record is logged and dropped, never retried by the call.
+- **The service's word decides the allowance.** The remaining allowance is
+  read from the service's answers and never computed from the count: other
+  computers and other clients of the same credential spend it too.
+<!-- /planned:github-events-replace-minute-polling -->
 
 ## Primary flows
 
@@ -207,3 +272,12 @@ wait the part received; it is not a second report.
   pre-effect intent store (`sdlc/policy/state-storage`).
 - **The caller's wait is shorter than the outage:** the caller receives the
   wait within it (`sdlc/principle/architectural-defaults`).
+<!-- planned:github-events-replace-minute-polling -->
+- **The process ends before its counts are handed over:** the counts since
+  its last hand-over are lost; the count shows less than was spent, never
+  more, and the service's stated allowance still raises attention.
+- **A part leaves a call uncounted:** the count cannot name who spent the
+  allowance; the part's call site is corrected, as the cost review of
+  `sdlc/policy/outside-call-cost` finds when the count and the service's
+  stated use disagree.
+<!-- /planned:github-events-replace-minute-polling -->

@@ -96,6 +96,7 @@ session for a todo, the runner commits a claim on it in that record; the
 claim needs no answer from GitHub, so an unreachable GitHub delays the
 claim's reflection and never the session.
 
+<!-- planned-change:github-events-replace-minute-polling -->
 A claim is held by a computer, identified by the id created once in
 `~/.instrukt/state/machine-id`. Like the rest of the home it is re-creatable;
 deleting it orphans this computer's live claims until they are released. On that
@@ -122,6 +123,37 @@ wake. Ordinary `todo` commands never flush reflection and never acquire
 their own targeted GitHub calls outside both `reflection.lock` and
 `state/writer.lock`. Lock order is always reflection → writer. Local readers
 take neither lock.
+<!-- change:github-events-replace-minute-polling -->
+A claim is held by a computer, identified by the id created once in
+`~/.instrukt/state/machine-id`. Like the rest of the home it is re-creatable;
+deleting it orphans this computer's live claims until they are released. On that
+computer the holder is a session bound to the todo, or the session that claimed
+it through `instrukt todo work`; any other caller is refused as "claimed
+elsewhere". After the claim, `instrukt todo update <slug> --unclaim` releases
+it. The dispatcher records the handoff and retains conversations needed for
+later rounds or human questions. The runtime owns session ending and cleanup;
+which finished threads are archived, and when, is the runner's thread
+retention (`project/instrukt/spec/feature/runner/thread-retention`).
+Every tick is the single path that talks to GitHub for work-record reflection.
+Its inbound reads cover the reflected issues and pull requests a GitHub change
+named since the last round, and every live one at the sweep
+(`project/instrukt/spec/feature/work/github-record`, Reading GitHub). Before
+pickup it reads those inbound human controls (`on-hold` hold-label actions, owner-only
+`needs-sign-off` sign-off label removals, and addressed GitHub mentions on
+reflected issues and pull requests, consulting local `workflow` and `runner`
+standing for fixed-reply state selection and invoking
+`instrukt-screening::is_safe` outside every lock), runs pickup,
+enqueues admitted mentions into `runtime_inputs` (waking or rolling over a
+bound orchestrator waiting at `waiting_for_human_approval` when needed) so work
+commits its surface and thread cursors once retained, flushes pending
+work-record reflection after pickup, and delivers queued inputs in the same
+wake. Ordinary `todo` commands never flush reflection and never acquire
+`reflection.lock`; only the orchestrator's explicit GitHub-mention commands
+(`instrukt todo reply` and `instrukt todo stamp --github-comment`) perform
+their own targeted GitHub calls outside both `reflection.lock` and
+`state/writer.lock`. Lock order is always reflection → writer. Local readers
+take neither lock.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 ### Enablement and infrastructure
 
