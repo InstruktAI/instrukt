@@ -219,7 +219,7 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
 }
 
 #[test]
-fn new_and_revised_verdicts_publish_without_reading_statuses_or_reviews_first() {
+fn unrecorded_destination_reads_conditionally_before_writing() {
     use crate::fixtures::reviewed::{REPOSITORY, Reviewed};
 
     let mut project = Reviewed::opted_in();
@@ -229,22 +229,29 @@ fn new_and_revised_verdicts_publish_without_reading_statuses_or_reviews_first() 
     project.tick_at(t0);
     let reviewer = project.rt.native_id("s1");
 
-    // (a) Brand-new local verdict publishes review + linked status with 0 prior GETs.
+    // Brand-new local verdict has no `review_publications` record yet, so
+    // publication reads each destination conditionally before posting to
+    // prevent duplicate writes after an unknown prior outcome (`github-apps`,
+    // Verdict publication).
     project
         .record_at(&reviewer, &head, "needs_work", Some("2030-04-02T12:01:00Z"))
         .success();
-    let before_new = project.github.requests().len();
+    let before = project.github.requests().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
-    let new_reqs = &project.github.requests()[before_new..];
+    let reqs = &project.github.requests()[before..];
     assert_eq!(
-        new_reqs
-            .iter()
-            .filter(|r| r.method == "GET"
-                && (r.path.ends_with(&format!("/commits/{head}/statuses"))
-                    || r.path.ends_with(&format!("/pulls/{pull}/reviews"))))
+        reqs.iter()
+            .filter(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
             .count(),
-        0,
-        "new verdict must write review and status without reading /statuses or /reviews first: {new_reqs:?}"
+        1,
+        "unrecorded pull-review destination must perform 1 conditional GET before POST: {reqs:?}"
+    );
+    assert_eq!(
+        reqs.iter()
+            .filter(|r| r.method == "GET" && r.path.ends_with(&format!("/commits/{head}/statuses")))
+            .count(),
+        1,
+        "unrecorded status destination must perform 1 conditional GET before POST: {reqs:?}"
     );
     let reviews = project.github.reviews(REPOSITORY, pull);
     assert_eq!(reviews.len(), 1);
@@ -255,8 +262,28 @@ fn new_and_revised_verdicts_publish_without_reading_statuses_or_reviews_first() 
         statuses[0]["target_url"].as_str(),
         Some(review_url.as_str())
     );
+}
 
-    // (b) Revising the verdict writes the new review + linked status with 0 prior GETs.
+#[test]
+fn revised_verdict_publishes_directly_without_reading_statuses_or_reviews_first() {
+    use crate::fixtures::reviewed::{REPOSITORY, Reviewed};
+
+    let mut project = Reviewed::opted_in();
+    let head = project.push("feature", "one.txt");
+    let pull = project.open("feature", false);
+    let t0: jiff::Timestamp = "2030-04-02T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+    let reviewer = project.rt.native_id("s1");
+
+    // First publication establishes the `review_publications` record.
+    project
+        .record_at(&reviewer, &head, "needs_work", Some("2030-04-02T12:01:00Z"))
+        .success();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 1);
+
+    // Revising the verdict writes the new review + linked status directly with
+    // ZERO prior GET /statuses or GET /reviews calls.
     project
         .record_at(&reviewer, &head, "approve", Some("2030-04-02T12:03:00Z"))
         .success();
@@ -281,21 +308,6 @@ fn new_and_revised_verdicts_publish_without_reading_statuses_or_reviews_first() 
     assert_eq!(
         statuses_after[0]["target_url"].as_str(),
         Some(new_review_url.as_str())
-    );
-
-    // Idle round between sweeps (+6m): review_publications already matches -> 0 GETs and 0 POSTs.
-    let before_idle = project.github.requests().len();
-    project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
-    let idle_reqs = &project.github.requests()[before_idle..];
-    assert_eq!(
-        idle_reqs
-            .iter()
-            .filter(|r| r.path.ends_with(&format!("/commits/{head}/statuses"))
-                || r.path.ends_with(&format!("/statuses/{head}"))
-                || r.path.ends_with(&format!("/pulls/{pull}/reviews")))
-            .count(),
-        0,
-        "matched review_publications must perform 0 status/review reads or writes between sweeps: {idle_reqs:?}"
     );
 }
 
@@ -491,5 +503,20 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
         project.rt.started_count(),
         starts_before,
         "cold computer must recognise existing bot verdict and start no new review"
+    );
+
+    // On the next idle round between sweeps (+36m): the head stays unasked for
+    // review from cached validators with ZERO GitHub requests.
+    let reqs_before_idle = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(36));
+    assert_eq!(
+        project.rt.started_count(),
+        starts_before,
+        "recognised verdict must stay unasked for review on idle rounds between sweeps"
+    );
+    assert_eq!(
+        project.github.requests().len(),
+        reqs_before_idle,
+        "idle round after cold recognition must make 0 GitHub requests"
     );
 }

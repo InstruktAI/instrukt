@@ -428,6 +428,24 @@ pub(super) fn candidate_gate_holds(
     crate::workflow::gate_holds(&project.root, candidate, &canonical, &reader)
 }
 
+/// Single-owner precedence rule for candidate gate-hold statuses: a revised
+/// change request supersedes an owner gate hold.
+pub(super) fn primary_gate_hold_cause(
+    holds: &[instrukt_runner::events::HeldGateFact],
+) -> Option<GateHoldCause> {
+    if holds.is_empty() {
+        return None;
+    }
+    if holds
+        .iter()
+        .any(|h| h.cause == GateHoldCause::RevisedChangesRequested)
+    {
+        Some(GateHoldCause::RevisedChangesRequested)
+    } else {
+        Some(GateHoldCause::OwnerGate)
+    }
+}
+
 /// Work's part of a candidate's coverage (`integration-gate`, Review
 /// coverage of a candidate): gate holds are checked locally before any
 /// settled verdict or derived approval short-circuit; otherwise the
@@ -470,31 +488,34 @@ pub(super) fn candidate_finding(
                     cause = first.cause.as_str()
                 );
             }
-            let cause = if holds
-                .iter()
-                .any(|h| h.cause == GateHoldCause::RevisedChangesRequested)
-            {
-                GateHoldCause::RevisedChangesRequested
-            } else {
-                GateHoldCause::OwnerGate
-            };
-            match work.access.review_identities() {
-                Ok(identities) => {
-                    match _recognition::Publication::new(_recognition::PublicationContext {
-                        home: &work.home,
-                        access: &work.access,
-                        project: &project.slug,
-                        repository,
-                        reviewer: &identities.reviewer,
-                        now,
-                        clock,
-                    }) {
-                        Ok(publication) => {
-                            if let Err(error) = publication.publish_gate_hold_status(
-                                candidate,
-                                cause,
-                                query.trigger,
-                            ) {
+            if let Some(cause) = primary_gate_hold_cause(&holds) {
+                match work.access.review_identities() {
+                    Ok(identities) => {
+                        match _recognition::Publication::new(_recognition::PublicationContext {
+                            home: &work.home,
+                            access: &work.access,
+                            project: &project.slug,
+                            repository,
+                            reviewer: &identities.reviewer,
+                            now,
+                            clock,
+                        }) {
+                            Ok(publication) => {
+                                if let Err(error) = publication.publish_gate_hold_status(
+                                    candidate,
+                                    cause,
+                                    query.trigger,
+                                ) {
+                                    tracing::warn!(
+                                        event = "review_gate_hold_status_failed",
+                                        project = %project.slug,
+                                        candidate = %candidate,
+                                        cause = cause.as_str(),
+                                        error = %error
+                                    );
+                                }
+                            }
+                            Err(error) => {
                                 tracing::warn!(
                                     event = "review_gate_hold_status_failed",
                                     project = %project.slug,
@@ -504,26 +525,17 @@ pub(super) fn candidate_finding(
                                 );
                             }
                         }
-                        Err(error) => {
-                            tracing::warn!(
-                                event = "review_gate_hold_status_failed",
-                                project = %project.slug,
-                                candidate = %candidate,
-                                cause = cause.as_str(),
-                                error = %error
-                            );
-                        }
                     }
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        event = "review_gate_hold_status_client_unavailable",
-                        project = %project.slug,
-                        candidate = %candidate,
-                        cause = cause.as_str(),
-                        stage = "review_identities",
-                        error = %error
-                    );
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "review_gate_hold_status_client_unavailable",
+                            project = %project.slug,
+                            candidate = %candidate,
+                            cause = cause.as_str(),
+                            stage = "review_identities",
+                            error = %error
+                        );
+                    }
                 }
             }
             return Ok(CandidateFinding::HeldByGate(holds));
@@ -551,7 +563,7 @@ pub(super) fn candidate_finding(
             now,
             clock,
         })?;
-        match publication.status_shows(candidate, &derived_target(approval), query.trigger) {
+        match publication.status_shows(candidate, &derived_target(approval), query.trigger, true) {
             Ok(true) => return Ok(CandidateFinding::Settled),
             Ok(false) => {}
             Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
