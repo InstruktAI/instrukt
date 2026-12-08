@@ -1,6 +1,6 @@
 ---
 description: Carry the OpenID Connect hybrid-flow relying-party pieces of the MCP sign-in's signed return on the already-adopted jsonwebtoken and rmcp stack — an in-house OIDC claim layer and a direct RFC 7591 registration request — instead of adopting openidconnect.
-number: 7
+number: 8
 date: 2026-12-08
 ---
 
