@@ -117,6 +117,17 @@ pub struct IndexEntry {
     pub compressed_content_sha256: Option<String>,
 }
 
+impl IndexEntry {
+    /// Decodes `visibility` into the closed `Visibility` enum, defaulting to
+    /// `Visibility::Internal` when omitted.
+    pub fn visibility_level(&self) -> crate::docs::Visibility {
+        self.visibility
+            .as_deref()
+            .and_then(crate::docs::Visibility::parse)
+            .unwrap_or_default()
+    }
+}
+
 /// One declared procedure parameter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexParameter {
@@ -355,10 +366,10 @@ fn upcast_paths(entries: &mut [IndexEntry]) {
     }
 }
 
-fn decode_entries<T: serde::de::DeserializeOwned>(
+fn decode_entries(
     values: Vec<serde_yaml_ng::Value>,
     dropped: &mut Vec<DroppedEntry>,
-) -> Vec<T> {
+) -> Vec<IndexEntry> {
     values
         .into_iter()
         .filter_map(|value| {
@@ -366,8 +377,21 @@ fn decode_entries<T: serde::de::DeserializeOwned>(
                 .get("id")
                 .and_then(serde_yaml_ng::Value::as_str)
                 .map(str::to_owned);
-            match serde_yaml_ng::from_value(value) {
-                Ok(entry) => Some(entry),
+            match serde_yaml_ng::from_value::<IndexEntry>(value) {
+                Ok(entry) => {
+                    if let Some(raw) = entry.visibility.as_deref()
+                        && crate::docs::Visibility::parse(raw).is_none()
+                    {
+                        dropped.push(DroppedEntry {
+                            id: Some(entry.id.as_str().to_owned()),
+                            reason: format!(
+                                "invalid visibility `{raw}`: expected `local`, `internal`, or `public`"
+                            ),
+                        });
+                        return None;
+                    }
+                    Some(entry)
+                }
                 Err(error) => {
                     dropped.push(DroppedEntry {
                         id,
@@ -689,5 +713,86 @@ snippets:
             GlobalIndex::parse(Path::new("index.yaml"), newer, Path::new(NO_TREE)),
             Err(IndexError::Version { found: 5, .. })
         ));
+    }
+
+    #[test]
+    fn visibility_decodes_all_levels_defaults_when_omitted_and_drops_corrupt_entries() {
+        use crate::docs::Visibility;
+
+        let yaml = "schema_version: 4
+snippets:
+- id: acme/policy/local-only
+  description: Local.
+  type: policy
+  scope: global
+  domain: acme
+  path: acme/policy/local-only.md
+  source_project: demo
+  visibility: local
+- id: acme/policy/internal-explicit
+  description: Internal.
+  type: policy
+  scope: global
+  domain: acme
+  path: acme/policy/internal-explicit.md
+  source_project: demo
+  visibility: internal
+- id: acme/policy/internal-omitted
+  description: Omitted.
+  type: policy
+  scope: global
+  domain: acme
+  path: acme/policy/internal-omitted.md
+  source_project: demo
+- id: acme/policy/public-doc
+  description: Public.
+  type: policy
+  scope: global
+  domain: acme
+  path: acme/policy/public-doc.md
+  source_project: demo
+  visibility: public
+- id: acme/policy/corrupt-vis
+  description: Corrupt.
+  type: policy
+  scope: global
+  domain: acme
+  path: acme/policy/corrupt-vis.md
+  source_project: demo
+  visibility: secret
+- id: acme/policy/empty-vis
+  description: Empty.
+  type: policy
+  scope: global
+  domain: acme
+  path: acme/policy/empty-vis.md
+  source_project: demo
+  visibility: ''
+";
+        let loaded =
+            GlobalIndex::entries(Path::new("index.yaml"), yaml, Path::new(NO_TREE)).unwrap();
+        let levels: Vec<(&str, Visibility)> = loaded
+            .entries
+            .iter()
+            .map(|e| (e.id.as_str(), e.visibility_level()))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                ("acme/policy/local-only", Visibility::Local),
+                ("acme/policy/internal-explicit", Visibility::Internal),
+                ("acme/policy/internal-omitted", Visibility::Internal),
+                ("acme/policy/public-doc", Visibility::Public),
+            ]
+        );
+        assert_eq!(loaded.dropped.len(), 2);
+        assert_eq!(
+            loaded.dropped[0].id.as_deref(),
+            Some("acme/policy/corrupt-vis")
+        );
+        assert_eq!(
+            loaded.dropped[1].id.as_deref(),
+            Some("acme/policy/empty-vis")
+        );
     }
 }
