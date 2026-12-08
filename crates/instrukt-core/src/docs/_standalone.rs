@@ -8,7 +8,7 @@ use super::_refs::{self, Slot, SlotSection};
 use super::_render::{resolve_values, splice, strip_required_reads};
 use super::{
     Corpus, DocsError, DomainIndex, Lens, Listing, Position, PositionIndex, PositionSchema,
-    RefTarget, SourceFile, Values, View,
+    RefTarget, SourceFile, Values, Version, View, Visibility,
 };
 use crate::config::SkillValues;
 use crate::ids::{DomainName, ProjectSlug, SnippetId};
@@ -314,11 +314,24 @@ pub fn admit_standalone(
         documents: BTreeMap::new(),
         findings,
     };
+    let is_local = |id: &SnippetId| -> bool {
+        corpus.snippet(id).is_some_and(|snippet| {
+            matches!(
+                snippet.view(Lens::Current),
+                View::Visible { version, .. }
+                    if valid_visibility(version) == Some(Visibility::Local)
+            )
+        })
+    };
     for position in &positions {
         for id in position.index.expanded() {
+            if is_local(id) {
+                continue;
+            }
             walk.follow(
                 id,
                 &PathBuf::from(position.position.dir()).join(super::INDEX_FILE),
+                None,
             );
         }
     }
@@ -331,14 +344,22 @@ pub fn admit_standalone(
             .iter()
             .filter(|s| {
                 s.path().starts_with(position.position.dir())
-                    && matches!(s.view(Lens::Current), View::Visible { .. })
-                    && s.current().frontmatter().entry.activation_trigger.is_some()
+                    && matches!(
+                        s.view(Lens::Current),
+                        View::Visible { version, .. }
+                            if valid_visibility(version) != Some(Visibility::Local)
+                                && version.frontmatter().entry.activation_trigger.is_some()
+                    )
             })
             .map(|s| s.id());
         for id in position.index.listed().iter().chain(triggers) {
+            if is_local(id) {
+                continue;
+            }
             walk.follow(
                 id,
                 &PathBuf::from(position.position.dir()).join(super::INDEX_FILE),
+                None,
             );
             if expanded.contains(id) || !listed_ids.insert(id.clone()) {
                 continue;
@@ -401,6 +422,18 @@ struct Walk<'a> {
     findings: Vec<Finding>,
 }
 
+fn valid_visibility(version: &Version) -> Option<Visibility> {
+    if !version.frontmatter_valid() {
+        return None;
+    }
+    if let Some(raw_vis) = version.frontmatter().raw.get("visibility")
+        && raw_vis.as_str().and_then(Visibility::parse).is_none()
+    {
+        return None;
+    }
+    Some(version.frontmatter().visibility)
+}
+
 impl Walk<'_> {
     fn refused(&mut self, path: &Path, raw: &str, reason: &str) {
         let chain = self
@@ -416,9 +449,26 @@ impl Walk<'_> {
         ));
     }
 
-    fn follow(&mut self, id: &SnippetId, from: &Path) {
+    fn follow(&mut self, id: &SnippetId, from: &Path, required_by: Option<(Visibility, &str)>) {
         if self.stack.contains(id) {
             self.refused(from, id.as_str(), "cyclic prerequisite");
+            return;
+        }
+        if let Some((source_vis, raw)) = required_by
+            && let Some(snippet) = self.corpus.snippet(id)
+            && let View::Visible { version, .. } = snippet.view(Lens::Current)
+            && let Some(target_vis) = valid_visibility(version)
+            && target_vis < source_vis
+        {
+            self.findings.push(Finding::new(
+                from,
+                FindingCode::ReferenceVisibility,
+                Some(format!(
+                    "{} cannot require {raw} ({})",
+                    source_vis.as_str(),
+                    target_vis.as_str()
+                )),
+            ));
             return;
         }
         if self.seen.contains(id) {
@@ -440,6 +490,10 @@ impl Walk<'_> {
             self.refused(from, id.as_str(), "pending-only prerequisite");
             return;
         };
+        let source_vis = valid_visibility(version);
+        if source_vis == Some(Visibility::Local) {
+            return;
+        }
         self.stack.push(id.clone());
         let path = version.path();
         let body = version.lens_body(Lens::Current);
@@ -454,7 +508,13 @@ impl Walk<'_> {
         );
         for read in super::body_required_reads(&body, self.corpus.project()) {
             match read.target {
-                Some(RefTarget::Snippet(nested)) => self.follow(&nested, path),
+                Some(RefTarget::Snippet(nested)) => {
+                    self.follow(
+                        &nested,
+                        path,
+                        source_vis.map(|vis| (vis, read.raw.as_str())),
+                    );
+                }
                 Some(RefTarget::Domain(domain)) => {
                     if let Some(owner) = self
                         .positions
@@ -462,7 +522,8 @@ impl Walk<'_> {
                         .find(|p| p.position.domain().as_ref() == Some(&domain))
                     {
                         for nested in owner.index.expanded() {
-                            self.follow(nested, path);
+                            let label = format!("{} -> {nested}", read.raw);
+                            self.follow(nested, path, source_vis.map(|vis| (vis, label.as_str())));
                         }
                     } else {
                         self.refused(path, &read.raw, "outside the declared body");
