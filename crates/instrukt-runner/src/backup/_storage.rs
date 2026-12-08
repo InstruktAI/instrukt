@@ -1532,9 +1532,12 @@ mod tests {
     #[test]
     fn meter_counts_post_send_connection_drop_after_request_reaches_wire() {
         use std::io::Read as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_server = Arc::clone(&accepted);
         let drop_thread = thread::spawn(move || {
             // Standard AWS retry runs up to 3 attempts; accept and drop each
             // connection only after receiving the client's request bytes.
@@ -1544,6 +1547,7 @@ mod tests {
                 };
                 let mut buf = [0u8; 512];
                 let _ = stream.read(&mut buf);
+                accepted_server.fetch_add(1, Ordering::SeqCst);
                 drop(stream);
             }
         });
@@ -1556,6 +1560,11 @@ mod tests {
         assert!(storage.head_object("missing-key").is_err());
         let _ = drop_thread.join();
 
+        let attempts = accepted.load(Ordering::SeqCst) as u64;
+        assert!(
+            attempts >= 2,
+            "AWS standard retry must issue multiple wire attempts, got {attempts}"
+        );
         let snapshot = meter.drain();
         let total: u64 = snapshot
             .counts
@@ -1563,9 +1572,9 @@ mod tests {
             .filter(|b| b.charged)
             .map(|b| b.count)
             .sum();
-        assert!(
-            total >= 1,
-            "post-send connection drop must record wire attempts, got: {:?}",
+        assert_eq!(
+            total, attempts,
+            "every post-send attempt must be counted once (expected {attempts}, got {total}): {:?}",
             snapshot.counts
         );
     }

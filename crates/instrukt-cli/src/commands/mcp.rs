@@ -265,8 +265,9 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             list(ctx, &view, json)
         }
         Command::ListTools { obo, name, json } => {
+            const CALLER: &str = "mcp.list-tools";
             let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?
-                .with_meter(ctx.meter.clone(), "mcp.list-tools");
+                .with_meter(ctx.meter.clone(), CALLER);
             // The speaker comes first: a session whose speaker cannot be
             // established is refused before its server is resolved.
             speak(ctx, &caller, &mut view)?;
@@ -285,7 +286,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &visible,
                 target_speaker,
                 sign_in_mode,
-                |auth| mcp::list_tools(&target(&visible, auth, &meter, "mcp.list-tools")),
+                |auth| mcp::list_tools(&target(&visible, auth, &meter, CALLER)),
             ) {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -336,6 +337,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             tool,
             arguments,
         } => {
+            const CALLER: &str = "mcp.call";
             let arguments: serde_json::Value = serde_json::from_str(&arguments)
                 .ok()
                 .filter(serde_json::Value::is_object)
@@ -343,7 +345,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     anyhow::anyhow!("--json takes the tool's arguments as one JSON object")
                 })?;
             let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?
-                .with_meter(ctx.meter.clone(), "mcp.call");
+                .with_meter(ctx.meter.clone(), CALLER);
             // The speaker comes first: a session whose speaker cannot be
             // established is refused before its server is resolved.
             speak(ctx, &caller, &mut view)?;
@@ -370,7 +372,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 sign_in_mode,
                 |auth| {
                     mcp::call(
-                        &target(&visible, auth, &meter, "mcp.call"),
+                        &target(&visible, auth, &meter, CALLER),
                         &tool,
                         arguments.clone(),
                     )

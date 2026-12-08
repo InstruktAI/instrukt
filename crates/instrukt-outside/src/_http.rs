@@ -156,14 +156,18 @@ pub fn reqwest_error_reached_wire(error: &reqwest::Error) -> bool {
 
 /// Like [`reqwest_error_reached_wire`] for SDK-wrapped error chains
 /// (`aws-smithy-http-client`, `octocrab`, `slack-morphism`): walks `source()`
-/// to exclude request-building and connection-establishment failures (URI/URL
-/// parse, header validation, DNS resolution, TCP connect, TLS handshake,
-/// connect timeout) so only attempts that could have left this process count.
+/// using typed dependency error APIs to exclude request-building and
+/// connection-establishment failures (URI/URL parse, header validation,
+/// `reqwest` builder/connect, and `hyper_util::client::legacy::Error::is_connect`)
+/// so only attempts that could have left this process count.
 pub fn error_chain_reached_wire(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(cur) = current {
         if let Some(req_err) = cur.downcast_ref::<reqwest::Error>() {
             return reqwest_error_reached_wire(req_err);
+        }
+        if let Some(hyper_err) = cur.downcast_ref::<hyper_util::client::legacy::Error>() {
+            return !hyper_err.is_connect();
         }
         if cur.is::<url::ParseError>()
             || cur.is::<http::Error>()
@@ -172,16 +176,28 @@ pub fn error_chain_reached_wire(error: &(dyn std::error::Error + 'static)) -> bo
         {
             return false;
         }
-        let message = cur.to_string();
-        if message == "client error (Connect)"
-            || message.starts_with("HTTP connect timeout ")
-            || message.starts_with("failed to resolve DNS")
-        {
-            return false;
-        }
         current = cur.source();
     }
     true
+}
+
+/// Whether an [`octocrab::Error`] indicates the request could have reached the
+/// wire rather than failing while building the request, authenticating locally,
+/// or opening the transport connection.
+pub fn octocrab_error_reached_wire(error: &octocrab::Error) -> bool {
+    match error {
+        octocrab::Error::JWT { .. }
+        | octocrab::Error::UriParse { .. }
+        | octocrab::Error::Uri { .. }
+        | octocrab::Error::Installation { .. }
+        | octocrab::Error::InstallationTokenInvalidAuth { .. }
+        | octocrab::Error::InvalidHeaderValue { .. }
+        | octocrab::Error::Http { .. }
+        | octocrab::Error::Encoder { .. } => false,
+        octocrab::Error::Reqwest { source, .. } => reqwest_error_reached_wire(source),
+        octocrab::Error::Service { source, .. } => error_chain_reached_wire(source.as_ref()),
+        _ => true,
+    }
 }
 
 /// Sends a `reqwest::RequestBuilder` and records the HTTP response (or
@@ -670,26 +686,129 @@ mod tests {
     }
 
     #[test]
-    fn error_chain_excludes_connect_and_uri_parse_failures() {
+    fn url_parse_error_did_not_reach_wire() {
         let parse_err = url::Url::parse("http://[::1").unwrap_err();
         assert!(!super::error_chain_reached_wire(&parse_err));
+    }
 
-        let connect_err = std::io::Error::other("client error (Connect)");
-        assert!(!super::error_chain_reached_wire(&connect_err));
+    #[tokio::test]
+    async fn reqwest_builder_error_did_not_reach_wire() {
+        let client = super::build_client(&super::ClientConfig::default()).unwrap();
+        let err = client.get("not a valid url").send().await.unwrap_err();
+        assert!(!super::reqwest_error_reached_wire(&err));
+        assert!(!super::error_chain_reached_wire(&err));
+    }
 
-        let connect_timeout = std::io::Error::other("HTTP connect timeout occurred after 30s");
-        assert!(!super::error_chain_reached_wire(&connect_timeout));
+    #[tokio::test]
+    async fn reqwest_connect_refusal_did_not_reach_wire() {
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let client = super::build_client(&super::ClientConfig::default()).unwrap();
+        let err = client
+            .get(format!("http://127.0.0.1:{closed_port}/ping"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!super::reqwest_error_reached_wire(&err));
+        assert!(!super::error_chain_reached_wire(&err));
+    }
+
+    #[tokio::test]
+    async fn reqwest_post_send_eof_reached_wire() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            drop(stream);
+        });
+
+        let client = super::build_client(&super::ClientConfig::default()).unwrap();
+        let err = client
+            .get(format!("http://{addr}/drop"))
+            .send()
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(super::reqwest_error_reached_wire(&err));
+        assert!(super::error_chain_reached_wire(&err));
+    }
+
+    #[tokio::test]
+    async fn reqwest_read_timeout_reached_wire() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            let _ = done_rx.await;
+        });
+
+        let client = super::build_client(&super::ClientConfig {
+            connect_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_millis(80),
+            ..super::ClientConfig::default()
+        })
+        .unwrap();
+        let err = client
+            .get(format!("http://{addr}/slow"))
+            .send()
+            .await
+            .unwrap_err();
+        let _ = done_tx.send(());
+        server.await.unwrap();
+        assert!(super::reqwest_error_reached_wire(&err));
+        assert!(super::error_chain_reached_wire(&err));
     }
 
     #[test]
-    fn error_chain_counts_post_send_read_and_eof_failures() {
-        let read_timeout = std::io::Error::other("HTTP read timeout occurred after 120s");
-        assert!(super::error_chain_reached_wire(&read_timeout));
+    fn octocrab_invalid_base_uri_did_not_reach_wire() {
+        let Err(err) = octocrab::Octocrab::builder().base_uri("://bad uri") else {
+            panic!("invalid base_uri should fail");
+        };
+        assert!(!super::octocrab_error_reached_wire(&err));
+    }
 
-        let reset = std::io::Error::new(
-            std::io::ErrorKind::ConnectionReset,
-            "connection closed before message completed",
-        );
-        assert!(super::error_chain_reached_wire(&reset));
+    #[tokio::test]
+    async fn octocrab_connect_refusal_did_not_reach_wire() {
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let client = super::build_client(&super::ClientConfig::default()).unwrap();
+        let crab = octocrab::Octocrab::builder()
+            .base_uri(format!("http://127.0.0.1:{closed_port}"))
+            .unwrap()
+            .build_with_reqwest(client)
+            .unwrap();
+        let err = crab._get("/repos/o/r").await.unwrap_err();
+        assert!(!super::octocrab_error_reached_wire(&err));
+    }
+
+    #[tokio::test]
+    async fn octocrab_post_send_eof_reached_wire() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            drop(stream);
+        });
+
+        let client = super::build_client(&super::ClientConfig::default()).unwrap();
+        let crab = octocrab::Octocrab::builder()
+            .base_uri(format!("http://{addr}"))
+            .unwrap()
+            .build_with_reqwest(client)
+            .unwrap();
+        let err = crab._get("/repos/o/r").await.unwrap_err();
+        server.await.unwrap();
+        assert!(super::octocrab_error_reached_wire(&err));
     }
 }

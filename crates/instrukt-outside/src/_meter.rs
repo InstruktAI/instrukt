@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn all_charged_rule_charges_304_responses_and_ignores_allowance_headers() {
         let meter = CallMeter::new();
-        let key = CallKey::new("llm", "https://llm.example", "cli.is-safe");
+        let key = CallKey::new("llm", "https://llm.example", "is-safe");
         let now = ts("2026-12-08T14:05:00Z");
         let headers = gh_headers(100, 5, 1_796_744_400, "core");
 

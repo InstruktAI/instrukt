@@ -308,9 +308,9 @@ fn one_shot_is_safe_hands_over_exact_llm_count_to_status() -> anyhow::Result<()>
     );
     assert_eq!(llm_service["last_hour_uncharged"].as_u64(), Some(0));
     assert_eq!(
-        caller_charged(llm_service, "cli.is_safe"),
+        caller_charged(llm_service, "is-safe"),
         2,
-        "cli.is_safe caller must be attributed: {llm_service}"
+        "is-safe caller must be attributed: {llm_service}"
     );
     Ok(())
 }

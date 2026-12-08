@@ -57,7 +57,7 @@ pub fn run(args: IsSafeArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             &text,
             &gate,
             &ctx.meter,
-            "cli.is_safe",
+            "is-safe",
             CallerWait::UntilReturns,
             &stop_check,
         );
