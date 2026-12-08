@@ -939,6 +939,7 @@ fn wake(
         }
         crate::maintenance::observe_project_hooks(&maintenance_cx, considered);
     }
+    crate::maintenance::observe_installation(&maintenance_cx);
     let mut todo_events_appended = false;
     std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
