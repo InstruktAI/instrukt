@@ -890,16 +890,42 @@ impl std::fmt::Display for DeliveredResource {
     }
 }
 
+/// Structured cause for a delivered todo resource kept during release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveredKeepKind {
+    Uncommitted,
+    Locked,
+    OpenAttempt,
+    NotOurs,
+    BranchCheckedOut,
+    BranchAdvanced,
+    TransientFailure,
+}
+
+/// A delivered todo resource kept during release, with its closed cause kind
+/// and human-readable detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredKept {
+    pub kind: DeliveredKeepKind,
+    pub detail: String,
+}
+
+impl std::fmt::Display for DeliveredKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
 /// What a delivered release did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveredRelease {
     /// Another delivered release runs on this computer: nothing was done
     /// and the cleanup stays owed.
     Busy,
-    /// What was released, and what stays with its cause.
+    /// What was released, and what stays with its structured cause.
     Done {
         released: Vec<DeliveredResource>,
-        kept: Vec<(DeliveredResource, String)>,
+        kept: Vec<(DeliveredResource, DeliveredKept)>,
     },
 }
 
