@@ -357,11 +357,35 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["fake_operations"]["settle/pin/open"] = json!(
             "fixture controls for what the release reaches with thread.settle, thread.pin and thread.visit; their projection is compared through the production purge boundary"
         );
-        manifest["operation"] = json!("behavioral activity source read and cursor advancement");
+        manifest["operation"] = json!(
+            "behavioral activity source read, purge revision parity, settledness and cursor advancement"
+        );
         assert_eq!(real["behavioral_activity"], emulated["behavioral_activity"]);
+        assert_eq!(real["behavioral_activity"]["supports"], json!(true));
+        assert_eq!(real["behavioral_activity"]["observed_thread"], json!(true));
+        assert_eq!(
+            real["behavioral_activity"]["observed_idle_thread"],
+            json!(true)
+        );
+        assert_eq!(
+            real["behavioral_activity"]["observed_active_thread"],
+            json!(true)
+        );
+        assert_eq!(real["behavioral_activity"]["idle_settled"], json!(true));
+        assert_eq!(real["behavioral_activity"]["unchanged_empty"], json!(true));
+        if real["retention"]["purge_qualified"] == json!(true) {
+            assert_eq!(
+                real["behavioral_activity"]["execution_revision_matches_purge"],
+                json!(true)
+            );
+            assert_eq!(
+                real["behavioral_activity"]["idle_execution_revision_matches_purge"],
+                json!(true)
+            );
+        }
         manifest["behavioral_activity"] = real["behavioral_activity"].clone();
         manifest["fake_operations"]["behavioral_activity"] = json!(
-            "compared capability advertisement, read-only projection observation, exact execution revision presence and idempotent cursor advancement on both boundaries"
+            "compared capability advertisement, read-only projection observation across contract/idle/active threads, exact execution_revision parity against ThreadPurge::observe, idle/active settledness, empty provider-free acts shape, and idempotent cursor advancement on both boundaries; provider-generated turn_items (command_execution, file_change, file_search, web_search, mcp_tool_call) require live provider execution and are explicitly excluded here and covered by SQLite projection tests"
         );
         let mut observed = real["adapter"].clone();
         let mut fake_observed = emulated["adapter"].clone();

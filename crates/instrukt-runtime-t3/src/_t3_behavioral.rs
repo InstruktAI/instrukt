@@ -265,18 +265,25 @@ fn has_active_run(
     thread_id: &str,
     run_cols: &BTreeSet<String>,
 ) -> Result<bool, SourceError> {
-    if !run_cols.contains("status") {
-        return Ok(false);
-    }
-    let active: bool = db.query_row(
+    let sql = if run_cols.contains("status") {
         "SELECT EXISTS(
              SELECT 1 FROM orchestration_v2_projection_runs
              WHERE thread_id = ?1
                AND (status IS NULL OR status IN ('preparing', 'queued', 'starting', 'running', 'waiting'))
-         )",
-        [thread_id],
-        |row| row.get(0),
-    )?;
+         )"
+    } else if run_cols.contains("payload_json") {
+        "SELECT EXISTS(
+             SELECT 1 FROM orchestration_v2_projection_runs
+             WHERE thread_id = ?1
+               AND (
+                   json_extract(payload_json, '$.status') IS NULL
+                   OR json_extract(payload_json, '$.status') IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+               )
+         )"
+    } else {
+        return Ok(false);
+    };
+    let active: bool = db.query_row(sql, [thread_id], |row| row.get(0))?;
     Ok(active)
 }
 
