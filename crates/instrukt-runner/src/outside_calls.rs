@@ -26,29 +26,6 @@ const ANOMALY_TOP_SPENDERS_LIMIT: usize = 5;
 /// Allowance window duration assumed when summing window spenders ending at `reset_at`.
 const ALLOWANCE_WINDOW: SignedDuration = SignedDuration::from_hours(1);
 
-/// Whether an [`octocrab::Error`] indicates the request could have reached the
-/// wire rather than failing while building the request, authenticating locally,
-/// or opening the transport connection.
-pub fn octocrab_error_reached_wire(error: &octocrab::Error) -> bool {
-    match error {
-        octocrab::Error::JWT { .. }
-        | octocrab::Error::UriParse { .. }
-        | octocrab::Error::Uri { .. }
-        | octocrab::Error::Installation { .. }
-        | octocrab::Error::InstallationTokenInvalidAuth { .. }
-        | octocrab::Error::InvalidHeaderValue { .. }
-        | octocrab::Error::Http { .. }
-        | octocrab::Error::Encoder { .. } => false,
-        octocrab::Error::Reqwest { source, .. } => {
-            instrukt_outside::http::reqwest_error_reached_wire(source)
-        }
-        octocrab::Error::Service { source, .. } => {
-            instrukt_outside::http::error_chain_reached_wire(source.as_ref())
-        }
-        _ => true,
-    }
-}
-
 /// Hands a drained [`MeterSnapshot`] over to this home's authoritative
 /// `state/instrukt.db` in one short `state/writer.lock` transaction, pruning
 /// buckets and ended allowance marks older than [`RETENTION_WINDOW`].
