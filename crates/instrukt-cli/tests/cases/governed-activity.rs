@@ -374,3 +374,173 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         "expected refused eval.report entry with company_boundary_refused: {entries:?}"
     );
 }
+
+#[test]
+fn producing_commands_record_result_ref_and_non_producing_leave_it_none() {
+    use crate::fixtures::work::Project;
+    use instrukt_todos::activity::{ActionOutcome, GovernedAction};
+
+    let project = Project::new();
+    let repo_path = project.repo.path();
+
+    // Publish docs so `sync` and `docs get` run against a real project.
+    project.repo.write(
+        "docs/domain/ideas/concept/idea.md",
+        &documented::snippet("concept", "Idea", "An idea.", "", &[], "A fact."),
+    );
+    project.repo.commit("docs: add idea");
+    project.env.run(repo_path, ["sync"]).success();
+    let head_before = project.repo.head();
+
+    // Non-producing read: `docs get` leaves `result_ref == None`.
+    project
+        .env
+        .run(repo_path, ["docs", "get", "ideas/concept/idea"])
+        .success();
+
+    // Producing workspace mutation: `workspace init` records `<scope>/<slug>`.
+    project
+        .env
+        .run(
+            repo_path,
+            [
+                "workspace",
+                "init",
+                "result-ref-ws",
+                "--title",
+                "Result Ref",
+                "--summary",
+                "Checks result_ref.",
+            ],
+        )
+        .success();
+
+    // Producing todo lifecycle: create, artifacts write, stamp.
+    project
+        .env
+        .run(
+            repo_path,
+            [
+                "todo",
+                "create",
+                "ref-todo",
+                "Verify result_ref recording.",
+                "--kind",
+                "feature",
+                "--approved",
+            ],
+        )
+        .success();
+    project
+        .env
+        .run(
+            repo_path,
+            ["todo", "artifacts", "write", "ref-todo", "prd", "# PRD\n"],
+        )
+        .success();
+    project
+        .env
+        .run(
+            repo_path,
+            [
+                "todo",
+                "stamp",
+                "ref-todo",
+                "--prd-approved",
+                "--by",
+                "human",
+            ],
+        )
+        .success();
+    // Non-producing todo read: `todo list` leaves `result_ref == None`.
+    project.env.run(repo_path, ["todo", "list"]).success();
+
+    // Producing commit in an authoring worktree: `repo commit --review` records the exact commit SHA.
+    let wt_path = project.env.home().join("ref-todo-wt");
+    project.repo.git([
+        "worktree",
+        "add",
+        "-b",
+        "ref-todo/work",
+        wt_path.to_str().unwrap(),
+    ]);
+    std::fs::write(wt_path.join("hello.txt"), "hi\n").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&wt_path)
+            .args(["add", "hello.txt"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let commit_out = project
+        .env
+        .run(
+            &wt_path,
+            [
+                "repo",
+                "commit",
+                "--todo",
+                "ref-todo",
+                "--review",
+                "-m",
+                "chore: add hello",
+            ],
+        )
+        .success();
+    let commit_sha = String::from_utf8_lossy(&commit_out.get_output().stdout)
+        .trim()
+        .to_owned();
+    assert_eq!(commit_sha.len(), 40);
+
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let snap = ActivityStore::read_all(&home).unwrap();
+
+    let find = |action: GovernedAction| {
+        snap.governed_actions
+            .iter()
+            .rev()
+            .find(|r| r.action == action && r.outcome == ActionOutcome::Completed)
+            .unwrap_or_else(|| panic!("missing completed row for {action}"))
+    };
+
+    assert_eq!(
+        find(GovernedAction::Sync).result_ref.as_deref(),
+        Some(head_before.as_str())
+    );
+    assert_eq!(
+        find(GovernedAction::WorkspaceInit).result_ref.as_deref(),
+        Some("project/demo/result-ref-ws")
+    );
+    assert!(
+        find(GovernedAction::TodoCreate)
+            .result_ref
+            .as_deref()
+            .is_some_and(|r| !r.is_empty()),
+        "todo.create must populate result_ref with produced todo id"
+    );
+    assert!(
+        find(GovernedAction::TodoArtifactsWrite)
+            .result_ref
+            .as_deref()
+            .is_some_and(|r| r.starts_with("prd@sha256:")),
+        "todo.artifacts.write must populate result_ref with <name>@<digest>, got {:?}",
+        find(GovernedAction::TodoArtifactsWrite).result_ref
+    );
+    assert!(
+        find(GovernedAction::TodoStamp)
+            .result_ref
+            .as_deref()
+            .is_some_and(|r| r.starts_with("stamp:ref-todo:")),
+        "todo.stamp must populate result_ref with stamp ref, got {:?}",
+        find(GovernedAction::TodoStamp).result_ref
+    );
+    assert_eq!(
+        find(GovernedAction::RepoCommit).result_ref.as_deref(),
+        Some(commit_sha.as_str())
+    );
+
+    // Non-producing commands leave result_ref empty.
+    assert_eq!(find(GovernedAction::DocsGet).result_ref, None);
+    assert_eq!(find(GovernedAction::TodoList).result_ref, None);
+}
