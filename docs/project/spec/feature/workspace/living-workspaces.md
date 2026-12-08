@@ -116,53 +116,35 @@ runs only with a mutating workspace command.
 <!-- planned:restore-company-analysis -->
 ### Source records
 
-A workspace keeps one record of what was taken into it and what came of it,
-so a later session continues a body of intake work from what was already done
-instead of redoing it. The record is the one shared content-identity record
-over a folder, which in itself knows nothing of workspaces or snippets; the
-workspace surfaces it for its material and gives each entry's outcomes their
-meaning as canonical snippet identities. For each source taken in, the record
-holds the source's identity, where it was when taken in, when it was taken in,
-and what it produced, none when it produced none.
+A workspace keeps one record of what was extracted from it or read for it and
+what came of it, so a later session continues from what was already done
+instead of redoing it. The record follows the one content-identity record
+method every host shares: each entry names its source's identity, when it was
+handled and what it produced, none when it produced none, and the identity,
+not a name, decides sameness. A workspace's entries are of two kinds.
 
-- **Material has one place.** A workspace holding material keeps it in one
-  material place, apart from its entry document and notes; only files there
-  are material, so the workspace's own prose is never taken for material.
-- **Material is identified by content.** A material file whose content is
-  already recorded is unchanged wherever it now lies in the material place or
-  whatever it is now called; a recorded location whose content differs is
-  changed.
-- **An external repository is identified by the revision read.** Its record
-  names the repository and the revision the work read. Whether the repository
-  moved on since is answered with plain git against the clone cache
+- **Extraction from the workspace's own prose.** The entry names the entry
+  document or note extracted from, its content identity at that time, when,
+  and the canonical snippet identities produced. An extraction recorded
+  before the record existed keeps the snippets it produced, with its source
+  and time recorded as unknown.
+- **An external repository read.** The entry names the repository and the
+  revision the work read. Whether the repository moved on since is answered
+  with plain git against the clone cache
   (`general/procedure/git-repo-ingestion`), never by the workspace; the
   workspace's linked repositories stay the discovery link to it.
-- **Extraction from the workspace's own prose is an extraction entry.** Its
-  record names the entry document or note extracted from, when, and the
-  snippets it produced. It is never material: it is neither compared with the
-  material place nor reported as new, changed, unchanged or removed. An
-  extraction recorded before the record existed keeps the snippets it
-  produced, with its source and time recorded as unknown.
-- **Asking changes nothing.** Asked what changed since its record, the
-  workspace reports each recorded or present material file as new, changed,
-  unchanged or removed, each recorded one with its disposition, what it
-  produced and its left-out notes; it lists
-  recorded repository sources with their revisions and extraction entries
-  with their outcomes; it alters neither files nor record.
-- **An entry may carry a disposition.** A material entry is either taken in,
-  with what it produced and optional notes of parts left out, or discarded,
-  with nothing produced.
-- **Recording is explicit.** A source or extraction enters or updates the
-  record only when an agent records it, with what it produced, so the record
-  is the workspace's one account of what was taken in or extracted and
-  when.
-- **Removal keeps history.** A recorded file no longer present stays in the
-  record with its disposition, what it produced and its left-out notes,
-  reported as removed; when its content is present again it is reported
-  unchanged with that same recorded outcome, discarded entries included.
+- **Asking changes nothing.** Asked for its record, the workspace lists every
+  entry with what it produced, reports an extraction whose note's content now
+  differs from its recorded identity as changed since extraction and one
+  whose note is gone as removed, and alters neither files nor record.
+- **Recording is explicit.** An entry enters the record only when an agent
+  records it, with what it produced, so the record is the workspace's one
+  account of what was extracted or read and when.
+- **Removal keeps history.** An entry stays in the record when its note is
+  removed.
 
 The record is structured data only instrukt's commands write, apart from
-prose and material, which stay native files
+prose, which stays native files
 (`general/principle/intelligence-boundaries`).
 <!-- /planned:restore-company-analysis -->
 
@@ -265,21 +247,18 @@ Then removal is refused
 ```
 
 <!-- planned:restore-company-analysis -->
-### UC-WS5: An agent continues a body of intake from what the workspace already took in
+### UC-WS5: An agent continues a workspace from what was already extracted and read
 
 ```gherkin
-Given a developer's workspace holds material an agent acting for the developer took in earlier, recorded with the snippets each source produced
-And an extraction from its entry document was recorded with the snippets it produced
-And since then one material file was added, one recorded file was changed, one was renamed without changing its content, and one was deleted
-And the workspace's entry document and notes were revised
-When an agent acting for the developer asks the workspace what changed since its record
-Then the added file is reported new, the changed file changed, the renamed file unchanged and the deleted file removed, each recorded one with the snippets it produced
-And the entry document and notes are not reported as material
-And extractions recorded from the entry document are listed with the snippets they produced
+Given a developer's workspace whose entry document an agent acting for the developer extracted a snippet from, recorded with that snippet
+And research for it recorded against an external repository at the revision read
+And since then the entry document was revised
+When an agent acting for the developer asks the workspace for its record
+Then the extraction is listed with its snippet and reported changed since extraction
+And the repository read is listed with its revision
 And neither the workspace's files nor its record change
-When the agent records the new and changed files as taken in, with the snippets they produced
-Then asking again reports no new or changed source
-And the deleted file stays in the record as removed with the snippets it produced
+When the agent records a new extraction from the revised entry document, with the snippet it produced
+Then asking again lists both extractions and reports the new one unchanged
 ```
 <!-- /planned:restore-company-analysis -->
 
