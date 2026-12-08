@@ -46,6 +46,14 @@ upgrade through `sdlc/procedure/maintenance/installation/breaking-release-upgrad
    If the upgrade procedure identifies an input only a person can supply
    (`general/policy/human-contract`), surface that exact question and pause
    until answered.
+<!-- planned:operator-alerting-via-slack-and-standing-wait -->
+   Before pausing for human-only operator input — here or under Recovery below —
+   run `instrukt events alert --episode <stable-key> --summary "<concise one-line blocker>"`
+   (for example `--episode release-held:<held_tag>`) so the operator is
+   notified once per distinct waiting episode with a link to this thread; reuse
+   the same `--episode` key while the same blocker remains unresolved and keep
+   `--summary` free of secrets or raw untrusted payloads.
+<!-- /planned:operator-alerting-via-slack-and-standing-wait -->
 
 ## Outputs
 

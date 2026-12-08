@@ -1,5 +1,5 @@
 ---
-source_sha256: 9c6eaf9545ad7063f173ca0ba041484eafddd5b280f6817f5061d332b86deb77
+source_sha256: 27c55cec8621b89f02adf43243a7bdb24a43da5c3fbad3fad6fcbf35cc9457df
 model: gemini-4-neon
 ---
 - goal = standing integrator composes finalized work, ready one-off heads, approved company knowledge proposals into verified candidate (company rendered agent material included), advances canonical main to exact commit, restores red baseline before cause repair, assesses failed dependency updates; owns composition/failure interpretation/promotion/recovery.
@@ -73,6 +73,7 @@ model: gemini-4-neon
 
 - MUST revert offending delivery first if main red despite gate; revert removing more than red head's own promotion = own change, record review-routing choice; compose/push via `integrate`, CI | local `test` absent CI; prioritize verified restoration before subsequent deliveries on known red; separate cause repair todo; judge bug per `sdlc/policy/todo-creation-discipline`, check existing file once kind `bug` if warranted or add evidence to owner.
 - MUST if cannot restore preserve failure here, ask human-owned questions here leaving waiting thread; failure without waiting thread anomaly; notification may deliver session ref only never failure content.
+- MUST before ending turn when pausing on human-only operator decision/blocker (unrecoverable red main, human-owned conflict) run `instrukt events alert --episode <stable-key> --summary "<concise one-line blocker>"` -- one deduplicated alert with thread link; reuse `--episode` while unresolved; NEVER put secrets or raw untrusted payloads in `--summary`.
 
 ### 6. Complete handoff and park
 

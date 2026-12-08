@@ -368,7 +368,11 @@ unrelated settings, and the generated editor schema declares the key.
 | `llm.transcription` (under top-level `llm` map; the same fields and rules as `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
+<!-- planned-change:operator-alerting-via-slack-and-standing-wait -->
 | `runner.notify` | global only | the runner |
+<!-- change:operator-alerting-via-slack-and-standing-wait -->
+| `runner.notify` (`'off'`, command string, or strict mapping `{company, connector, target}` naming an existing company home, connector slug, and `TargetSpec` destination) | global only | the runner |
+<!-- /planned-change:operator-alerting-via-slack-and-standing-wait -->
 | `runner.runtime` (compiled adapter name registered via `RuntimeDeclaration`; unset selects the default compiled adapter) | global only | runtime |
 | `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
@@ -860,7 +864,11 @@ And the configuration is unchanged
 | `ticks` | `on` or `off` | `on` (installation registers one wake-up only with enabled project demand; `off` selects operator scheduling). |
 | `backup` | global-only mapping with required `endpoint` (`https` URL, or loopback `http`, without credentials), `region`, `bucket`, `access_key_id` and `secret_access_key` (`${NAME}` references resolving to non-blank values in `~/.instrukt/secrets.env`), `age_recipient` (public `age` recipient); optional `prefix`, `keep` (positive integer), `time` (`HH:MM` 24-hour local time) | absent (unconfigured); when present, `keep` defaults to `14`, `prefix` defaults to empty, and `time` follows the published global schema default (`instrukt config schema --global`). |
 | `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
+<!-- planned-change:operator-alerting-via-slack-and-standing-wait -->
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
+<!-- change:operator-alerting-via-slack-and-standing-wait -->
+| `runner.notify` | `'off'`, non-blank command string, or strict mapping (`additionalProperties: false`) with required `company` (valid company slug), `connector` (valid connector slug), and `target` (valid `TargetSpec`: `<email>`, `#<channel>`, or raw conversation id). Earlier global documents without a connector mapping convert forward losslessly to schema v15. | the selected runtime’s notification capability when unset |
+<!-- /planned-change:operator-alerting-via-slack-and-standing-wait -->
 | `runner.autostart` | strict mapping (`additionalProperties: false`) with optional boolean `enabled` and optional phase mappings `prep` and `work`, each holding optional booleans `enabled`, `feature`, `change`, `bug` and `task` (`additionalProperties: false`). Earlier `bool` and `{<kind>: bool}` documents migrate forward to this shape on upgrade and in-memory read. | global: `enabled: false`, `prep` and `work` `enabled` and all four kinds `true`; project: absent (inherits global; explicit project fields override global). |
 | `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |

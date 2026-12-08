@@ -1,5 +1,5 @@
 ---
-source_sha256: 83fcbac24a5714ee36c3fde6017af45b925518333c73d98729d3bc9f0aa2f4f7
+source_sha256: 3f17a44577b8a54c3a962c9e3056cea9f369ff68a08b330dd844c4daf21af62f
 model: gemini-4-neon
 ---
 - coordinator = one standing agent for gaps between active todo owners in assigned project home on this computer; other projects out of scope, other computers' conditions go to their coordinators. Project fleet attention (`runner.attention.*`, `instrukt events list`) and people/agent messages wake it; idle consumes nothing.
@@ -45,5 +45,6 @@ model: gemini-4-neon
 ### 6. Rest
 - MUST before rest read every project manual hold awaiting stated condition outside project's todos; release each evidenced met by sources named in reason (`sdlc/concept/coordination-cases`). While parked, satisfier releases hold or messages thread; either wakes it.
 - MUST read `instrukt todo list` every turn end; any active unheld nonstructural todo -> end turn with thread unfinished for next event/message. None -> park via configured `runtime.finish_thread` under `general/procedure/event-handling/overview`; operator question waits on todo hold. `runner.attention.fleet_quiet` signals episode ended after last active turn; next attention event (including release) or message wakes same thread/context.
+- MUST before ending turn while waiting on human-only operator decision/host action run `instrukt events alert --episode <stable-key> --summary "<concise one-line blocker>"` -- notifies operator with thread link; reuse deterministic `--episode` key if rewoken for same unresolved blocker for per-episode dedup; NEVER put secrets or raw untrusted payloads in `--summary`.
 - NEVER issue routine report or journal; durable dispositions in work record, todo `log` or filed defect. Leave nothing superseded behind.
 - MUST keep ungrounded condition explicitly unresolved here; broken observation/delivery path is finding. Unanswered return keeps named hold/release; ask again only on evidence of nondelivery. After compaction recover open returns/pauses from todo holds/logs, never memory. Avoid unneeded pointers; rest only when nothing owed.
