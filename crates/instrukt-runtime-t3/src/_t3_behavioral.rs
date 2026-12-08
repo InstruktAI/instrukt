@@ -565,12 +565,14 @@ pub(crate) fn normalize_command_target(input: &str) -> Option<String> {
     let mut iter = tokens.into_iter().peekable();
     // Skip leading VAR=val assignments and optional `env` wrapper.
     while let Some(tok) = iter.peek() {
-        if is_env_assignment(tok) {
+        if is_env_assignment(&tok.text) {
             iter.next();
-        } else if Path::new(tok).file_name().and_then(|s| s.to_str()) == Some("env") {
+        } else if !tok.quoted
+            && Path::new(&tok.text).file_name().and_then(|s| s.to_str()) == Some("env")
+        {
             iter.next();
             while let Some(next) = iter.peek() {
-                if next.starts_with('-') || is_env_assignment(next) {
+                if next.text.starts_with('-') || is_env_assignment(&next.text) {
                     iter.next();
                 } else {
                     break;
@@ -582,10 +584,13 @@ pub(crate) fn normalize_command_target(input: &str) -> Option<String> {
     }
 
     let raw_prog = iter.next()?;
-    let prog = Path::new(&raw_prog)
+    if raw_prog.quoted {
+        return None;
+    }
+    let prog = Path::new(&raw_prog.text)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(&raw_prog)
+        .unwrap_or(&raw_prog.text)
         .trim();
     if prog.is_empty()
         || prog.contains("://")
@@ -597,9 +602,10 @@ pub(crate) fn normalize_command_target(input: &str) -> Option<String> {
     }
 
     if let Some(second) = iter.next()
-        && is_plain_subcommand_word(&second)
+        && !second.quoted
+        && is_plain_subcommand_word(&second.text)
     {
-        return Some(format!("{prog} {second}"));
+        return Some(format!("{prog} {}", second.text));
     }
     Some(prog.to_owned())
 }
@@ -628,31 +634,53 @@ fn split_first_command_segment(s: &str) -> &str {
     s
 }
 
-fn shell_tokens(s: &str) -> Vec<String> {
+struct ShellToken {
+    text: String,
+    quoted: bool,
+}
+
+fn shell_tokens(s: &str) -> Vec<ShellToken> {
     let mut tokens = Vec::new();
     let mut current = String::new();
+    let mut has_token = false;
+    let mut quoted = false;
     let mut in_single = false;
     let mut in_double = false;
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\'' && !in_double {
             in_single = !in_single;
+            has_token = true;
+            quoted = true;
         } else if c == '"' && !in_single {
             in_double = !in_double;
+            has_token = true;
+            quoted = true;
         } else if c == '\\' && !in_single {
             if let Some(next) = chars.next() {
                 current.push(next);
+                has_token = true;
+                quoted = true;
             }
         } else if c.is_ascii_whitespace() && !in_single && !in_double {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
+            if has_token {
+                tokens.push(ShellToken {
+                    text: std::mem::take(&mut current),
+                    quoted,
+                });
+                has_token = false;
+                quoted = false;
             }
         } else {
             current.push(c);
+            has_token = true;
         }
     }
-    if !current.is_empty() {
-        tokens.push(current);
+    if has_token {
+        tokens.push(ShellToken {
+            text: current,
+            quoted,
+        });
     }
     tokens
 }
@@ -730,6 +758,24 @@ mod tests {
             normalize_command_target("git status && rm -rf /"),
             Some("git status".into())
         );
+        // Quoted strings never pass as subcommands or programs (AD-7).
+        assert_eq!(
+            normalize_command_target("printf 'privatevalue'"),
+            Some("printf".into())
+        );
+        assert_eq!(
+            normalize_command_target("echo \"secret_token\""),
+            Some("echo".into())
+        );
+        assert_eq!(
+            normalize_command_target("git 'clone' https://example.com/repo"),
+            Some("git".into())
+        );
+        assert_eq!(
+            normalize_command_target("cmd foo\"bar\""),
+            Some("cmd".into())
+        );
+        assert_eq!(normalize_command_target("'secret_cmd' arg"), None);
     }
 
     fn seed_projection_db(path: &Path) -> Connection {
