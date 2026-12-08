@@ -75,13 +75,6 @@ refused sender's files are neither fetched nor sent anywhere.
   (`project/instrukt/spec/feature/company/conversations`, The minute). Once
   the service answers, the agent receives the transcript.
 
-<!-- planned:local-transcription-server -->
-When a voice message cannot be transcribed because no speech-to-text service
-is configured on the computer, the member envelope also tells the agent, in
-plain words, that speech recognition is not set up on this computer yet, so the
-agent can tell the member and ask them to type it.
-<!-- /planned:local-transcription-server -->
-
 The speech-to-text service is a computer-wide OpenAI-compatible audio
 transcription endpoint declared in the global configuration layer
 (`project/instrukt/spec/feature/configuration/layered-configuration`, LLM

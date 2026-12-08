@@ -130,7 +130,6 @@ LM Studio that need no key), and optional `timeout`. Tell the operator to bring
 a plain model with no built-in search or browsing; instrukt performs no runtime
 check on which model is configured.
 
-<!-- planned-change:local-transcription-server -->
 For voice-message speech-to-text (`llm.transcription` in the global layer,
 `project/instrukt/spec/feature/configuration/layered-configuration`), record
 `url`, `model`, optional `${NAME}` `api_key`, and optional `timeout`. Tell an
@@ -138,21 +137,6 @@ operator running an isolated company guest that a speech server on the host box
 is not on the guest's loopback and is reached only at an `https` address, and
 that pointing `llm.transcription` at a cloud endpoint sends members' voice
 messages off the computer while a local model keeps them on it.
-<!-- change:local-transcription-server -->
-For voice-message speech-to-text, ask the operator which service transcribes
-for the computer whenever `instrukt config validate --global` or
-`instrukt config validate --company <name>` reports a company's speech-to-text
-prerequisite finding
-(`project/instrukt/spec/feature/configuration/company-homes`):
-on macOS the local service installation keeps
-(`project/instrukt/spec/feature/runner/local-speech-to-text`) or an endpoint
-they bring, on Linux an endpoint they bring. For an endpoint they bring, record
-`llm.transcription` with `url`, `model`, optional `${NAME}` `api_key`, and
-optional `timeout`. Tell an operator running an isolated company guest that a
-speech server on the host box is not on the guest's loopback and is reached
-only at an `https` address, and that a cloud endpoint sends members' voice
-messages off the computer while the local service keeps them on it.
-<!-- /planned-change:local-transcription-server -->
 
 Write instrukt-owned signing and `llm.*` API key secrets only through
 `instrukt secrets set` or `instrukt secrets generate`, without echoing values.
