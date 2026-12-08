@@ -892,8 +892,7 @@ as temporarily unavailable at the remote's scope, reading Git's diagnostics in
 the C locale; every other failure is a defect. A refusal, and a defect in
 observing remote main, is a maintenance obstruction of the checkout area
 (Maintenance attention); a temporary unavailability is waited out under the
-outside gate and is an obstruction only once it persists past that backing
-off.
+outside gate and is never an obstruction, however long it lasts.
 <!-- /planned-change:route-automation-anomalies-to-standing-owners -->
 
 ### Mechanical worktree reclamation
@@ -1040,28 +1039,20 @@ one subject per project or per installation:
 
 | Area | Observed where | Counts as stuck | Waits, never stuck | Stuck-state identity |
 | --- | --- | --- | --- | --- |
-| `checkout` | The canonical checkout step of each wake, per considered project | A refusal: local changes, not on the canonical branch, a canonical branch that is not an ancestor of remote main, or a failed fast-forward; a failure to observe remote main that the outside gate's judgment of the Git remote finds no temporary unavailability; or a temporary unavailability of the remote persisting past backing off | A temporary unavailability of the remote within backing off | The refusal kind and the local head, with the changed paths and whether remote main holds exactly their local content for local changes, the checked-out branch and whether the checkout is clean for a misplaced checkout, and the local commits remote main lacks for diverged history |
+| `checkout` | The canonical checkout step of each wake, per considered project | A refusal: local changes, not on the canonical branch, a canonical branch that is not an ancestor of remote main, or a failed fast-forward; or a failure to observe remote main that the outside gate's judgment of the Git remote finds no temporary unavailability | A temporary unavailability of the remote, however long it lasts | The refusal kind and the local head, with the changed paths and whether remote main holds exactly their local content for local changes, the checked-out branch and whether the checkout is clean for a misplaced checkout, and the local commits remote main lacks for diverged history |
 | `publication` | After the canonical checkout step, per considered project | The published commit differs from the head of the checkout's canonical branch while no sync a hook run started is running: the latest one failed, timed out, was not started or succeeded without reaching that head, or none was started | A sync still running | The latest hook-started sync's outcome and exit code, or that none was started |
 | `graph_handoff` | After the canonical checkout step, per considered project with blueprint active | The latest post-merge or post-rewrite run failed to hand the revision to graph generation | — | The failed handoff |
 | `reclamation` | At the end of one whole reclamation pass, per considered project | A worktree or branch stays owed because it holds uncommitted changes, is locked, has a declared regenerable path that is tracked, not ignored, a Git directory or behind a link, or the runtime cannot report worktree activity at all | A session active in the worktree, another pass holding the release lock, a transient Git, remote, runtime or record failure, and canonical main being unobservable | The set of owed items with their causes |
 | `proposals` | The company home's review pass | A proposal identity whose readiness is unmet, a proposal whose pull request GitHub refused to open, or a proposal whose handoff failed | GitHub cannot be asked | The set of blocked proposals with their causes |
 | `review_readiness` | The GitHub pass of each project opted in to automatic review | Readiness unmet | GitHub cannot be asked | Unmet readiness |
 | `backup` | Each wake, from the local home backup standing query | A failed latest run, staleness past the backup staleness threshold, or unreadable backup bookkeeping | Backup unconfigured or never yet attempted | The standing |
-| `self_update` | At the end of each self-update pass that polled the channel, and of each completion of a pending convergence, from that pass's own outcome; a poll that settles up to date, or an installed release assessed healthy, is not stuck | A failed stage: a poll the channel refused, an install (download and verification included), a convergence or a post-install assessment; or a temporary unavailability of the release channel persisting past backing off | A temporary unavailability of the release channel within backing off | The failed stage and the release that stage was bringing the installation to, none for a poll |
+| `self_update` | At the end of each self-update pass that polled the channel, and of each completion of a pending convergence, from that pass's own outcome; a poll that settles up to date, or an installed release assessed healthy, is not stuck | A failed stage: a poll the channel refused, an install (download and verification included), a convergence or a post-install assessment | A poll the release channel answered as temporarily unavailable, however long that lasts | The failed stage and the release that stage was bringing the installation to, none for a poll |
 
 An area not observed in a wake — its project not considered, its pass not run,
-its outside system temporarily unavailable within backing off, a sync still
-running — changes nothing. Upkeep retries mechanically whether or not an
-obstruction is open.
-
-**Persisting past backing off.** An outside system's temporary unavailability
-persists past backing off once a try the outside gate makes after the longest
-pause of its backoff for that scope still finds the system unavailable, as the
-wait the gate answers shows. Its stuck-state identity marks the system
-unavailable — the checkout refusal `remote_unavailable` with the local head,
-the self-update `poll` stage marked unavailable — and the wait's rendering
-travels in the fact's data, never in the identity. The next try that succeeds
-ends it.
+its outside system temporarily unavailable, a sync still running — changes
+nothing: an open obstruction stays open and none is opened, however long the
+unavailability lasts, and no record of when it started is kept. Upkeep retries
+mechanically whether or not an obstruction is open.
 
 **Open state comes from the event log.** The newest `stalled` or `recovered`
 fact of an area's family for the subject, among this computer's own
@@ -1859,7 +1850,7 @@ is redacted and file contents never travel (`sdlc/policy/security-awareness`).
 
 | Event | Emitted when | Payload beside `project` and `stuck_state` | Occurrence identity | Consumer |
 | --- | --- | --- | --- | --- |
-| `instrukt.upkeep.checkout.stalled` | The checkout area is stuck with a stuck-state identity other than the last published | `refusal` (`local_changes`, `wrong_branch`, `diverged`, `fast_forward_failed`, `remote_unobservable` or `remote_unavailable`), `branch` (the canonical branch), nullable `checked_out`, nullable `local_head`, nullable `remote_main`, `changed_paths` (array), nullable boolean `remote_holds_changes`, nullable boolean `clean`, `unique_commits` (array), nullable `failure` | Type, subject, stuck-state identity and the occurrence identity of the family's previous fact for the subject | The project's subscribed integrator |
+| `instrukt.upkeep.checkout.stalled` | The checkout area is stuck with a stuck-state identity other than the last published | `refusal` (`local_changes`, `wrong_branch`, `diverged`, `fast_forward_failed` or `remote_unobservable`), `branch` (the canonical branch), nullable `checked_out`, nullable `local_head`, nullable `remote_main`, `changed_paths` (array), nullable boolean `remote_holds_changes`, nullable boolean `clean`, `unique_commits` (array), nullable `failure` | Type, subject, stuck-state identity and the occurrence identity of the family's previous fact for the subject | The project's subscribed integrator |
 | `instrukt.upkeep.publication.stalled` | The publication area is stuck with a stuck-state identity other than the last published | `revision` (the canonical branch head), nullable `published`, `outcome` (`failed`, `timed_out`, `not_started`, `succeeded` or `none`), nullable integer `exit_code`, nullable `failure` | As for checkout | The project's subscribed integrator |
 | `instrukt.upkeep.graph_handoff.stalled` | The graph-handoff area is stuck with a stuck-state identity other than the last published | `revision`, `failure` | As for checkout | The project's subscribed integrator |
 | `instrukt.upkeep.reclamation.stalled` | The reclamation area is stuck with a stuck-state identity other than the last published | `owed` (array of objects naming the worktree or branch and the cause) | As for checkout | The project's subscribed integrator |
@@ -1907,10 +1898,10 @@ only. Their occurrence identities derive as the project families' do. A
 `stalled` fact carries `stuck_state` and, for backup, `standing` (`failed`,
 `stale` or `bookkeeping_unreadable`), boolean `stale`, nullable `last_success`
 and nullable redacted `failure`; for self-update, `stage` (`poll`, `install`,
-`converge` or `assessment`), boolean `unavailable` (a `poll` whose release
-channel stayed temporarily unavailable past backing off), `active_release`,
-nullable `target_release` (the release the failed stage was bringing the
-installation to, absent for a poll) and redacted `failure`. A `recovered` fact carries the `stuck_state` it ends. They
+`converge` or `assessment`), `active_release`, nullable `target_release` (the
+release the failed stage was bringing the installation to, absent for a poll)
+and redacted `failure`. A `recovered` fact carries the `stuck_state` it ends.
+They
 activate the local standing `installation-inspector` where published; operator
 notification of the same conditions stays as
 `project/instrukt/spec/feature/runner/anomaly-notification` states.
