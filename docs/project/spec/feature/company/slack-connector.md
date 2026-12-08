@@ -511,9 +511,15 @@ remain opaque to runner. No new required scope is introduced.
   not answered.
 - The agent reads no more of a conversation than what accompanies an addressed
   message.
+<!-- planned-change:restore-company-analysis -->
 - Reactions are not carried. A message's audio files are transcribed and its
   other files are named to the agent without their content
   (`project/instrukt/spec/feature/company/message-attachments`).
+<!-- change:restore-company-analysis -->
+- Reactions are not carried. A message's audio files are transcribed and its
+  other files reach the agent readable
+  (`project/instrukt/spec/feature/company/message-attachments`).
+<!-- /planned-change:restore-company-analysis -->
 - An image the agent writes in an answer shows as a link with its text, not as
   an image.
 - Formatting of anything that crosses a split can be lost: a code block, a
