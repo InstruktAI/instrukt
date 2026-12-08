@@ -1851,18 +1851,10 @@ mod tests {
         );
         assert_eq!(stt.name, ResourceKind::Transcription);
         let stt_plist = stt.files.values().next().unwrap();
-        assert!(stt_plist.contains(&format!(
-            "<key>WorkingDirectory</key><string>{}</string>",
-            xml(&work_dir.display().to_string())
-        )));
-        assert!(stt_plist.contains("<string>--host</string><string>127.0.0.1</string>"));
-        assert!(stt_plist.contains("<string>--port</string><string>8178</string>"));
-        assert!(stt_plist.contains("<string>--convert</string>"));
-        assert!(stt_plist.contains(
-            "<string>--inference-path</string><string>/v1/audio/transcriptions</string>"
-        ));
-        assert!(!stt_plist.contains("StandardOutPath"));
-        assert!(!stt_plist.contains("StandardErrorPath"));
+        insta::assert_snapshot!(
+            stt_plist,
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.transcription</string><key>ProgramArguments</key><array><string>/opt/homebrew/bin/whisper-server</string><string>--host</string><string>127.0.0.1</string><string>--port</string><string>8178</string><string>-m</string><string>/tmp/model.bin</string><string>-l</string><string>auto</string><string>--convert</string><string>--inference-path</string><string>/v1/audio/transcriptions</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>WorkingDirectory</key><string>/tmp/instrukt-unit-fixture/work&amp;dir</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>"#
+        );
 
         let nats_def = nats(
             &request,
@@ -1870,24 +1862,16 @@ mod tests {
             Path::new("/tmp/n.conf"),
         );
         assert_eq!(nats_def.name, ResourceKind::Nats);
-        assert!(
-            !nats_def
-                .files
-                .values()
-                .next()
-                .unwrap()
-                .contains("<key>WorkingDirectory</key>")
+        insta::assert_snapshot!(
+            nats_def.files.values().next().unwrap(),
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.nats</string><key>ProgramArguments</key><array><string>/bin/nats-server</string><string>-c</string><string>/tmp/n.conf</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>"#
         );
 
         let runner_def = runner(&request);
         assert_eq!(runner_def.name, ResourceKind::Runner);
-        assert!(
-            !runner_def
-                .files
-                .values()
-                .next()
-                .unwrap()
-                .contains("<key>WorkingDirectory</key>")
+        insta::assert_snapshot!(
+            runner_def.files.values().next().unwrap(),
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.runner</string><key>ProgramArguments</key><array><string>/tmp/instrukt-unit-fixture/instrukt</string><string>run</string><string>--service</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>"#
         );
     }
 
