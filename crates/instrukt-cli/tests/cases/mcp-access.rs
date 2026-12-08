@@ -1145,11 +1145,46 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
         expected_client: None,
     });
 
-    // Snapshot global config and state DB before discovery to prove `discover` writes nothing.
+    // Snapshot global config and non-metering state tables before discovery to
+    // prove `discover` writes no configuration or MCP/application state (only
+    // runner outside-call accounting hands over at command exit).
     let global_path = computer.env.instrukt_home().join("instrukt.yaml");
-    let state_db_path = computer.env.instrukt_home().join("state/instrukt.db");
     let before_yaml = std::fs::read_to_string(&global_path).unwrap();
-    let before_db = std::fs::read(&state_db_path).ok();
+    let non_metering_counts = || -> std::collections::BTreeMap<String, i64> {
+        let home = instrukt_core::home::Home::at_user_home(
+            computer.env.instrukt_home().parent().unwrap().to_path_buf(),
+        );
+        let Some(db) = instrukt_core::state_db::StateRead::open(&home).unwrap() else {
+            return std::collections::BTreeMap::new();
+        };
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                   AND name NOT IN ('outside_call_counts', 'outside_allowance_marks')
+                 ORDER BY name",
+            )
+            .unwrap();
+        let tables: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        tables
+            .into_iter()
+            .map(|name| {
+                let count: i64 = db
+                    .conn()
+                    .query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                (name, count)
+            })
+            .collect()
+    };
+    let before_tables = non_metering_counts();
 
     let disc_full = stdout(
         &computer
@@ -1190,7 +1225,32 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     assert_eq!(restricted_json["ema_jwt_bearer_supported"], false);
 
     assert_eq!(std::fs::read_to_string(&global_path).unwrap(), before_yaml);
-    assert_eq!(std::fs::read(&state_db_path).ok(), before_db);
+    assert_eq!(non_metering_counts(), before_tables);
+    let status_out = stdout(
+        &computer
+            .env
+            .run(&computer.env.path(""), ["status", "--json"])
+            .success(),
+    );
+    let status_json: serde_json::Value = serde_json::from_str(&status_out).unwrap();
+    let mcp_services: Vec<&serde_json::Value> = status_json["outside_calls"]["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["service"] == "mcp")
+        .collect();
+    assert!(
+        !mcp_services.is_empty(),
+        "expected mcp.discover calls in status: {status_json}"
+    );
+    assert!(
+        mcp_services.iter().all(|entry| {
+            entry["top_callers"]
+                .as_array()
+                .is_some_and(|callers| callers.iter().all(|c| c["caller"] == "mcp.discover"))
+        }),
+        "expected every discover call attributed to `mcp.discover`: {mcp_services:?}"
+    );
 
     // N1 check: even 4xx error responses on `/hooks/inbound/sign-in/...` carry
     // Cache-Control: no-store and Referrer-Policy: no-referrer.

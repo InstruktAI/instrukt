@@ -144,9 +144,14 @@ impl SlackApi {
                 WEB_API_TIMEOUT
             };
             let result = tokio::time::timeout(timeout, call).await;
-            self.endpoint
-                .meter
-                .record_call(&self.call_key(), "", true, self.endpoint.meter.now());
+            if slack_outcome_reached_wire(&result) {
+                self.endpoint.meter.record_call(
+                    &self.call_key(),
+                    "",
+                    true,
+                    self.endpoint.meter.now(),
+                );
+            }
             sdk_answer(method, result, self.endpoint.gate.now())
         })
         .await
@@ -396,6 +401,24 @@ impl SlackApi {
             channel: post.channel,
             message_id: post.ts,
         })
+    }
+}
+
+fn slack_outcome_reached_wire<T>(
+    outcome: &Result<ClientResult<T>, tokio::time::error::Elapsed>,
+) -> bool {
+    use slack_morphism::errors::SlackClientError;
+    match outcome {
+        Err(_) | Ok(Ok(_)) => true,
+        Ok(Err(SlackClientError::HttpProtocolError(err))) => err
+            .cause
+            .as_deref()
+            .is_some_and(|cause| instrukt_outside::http::error_chain_reached_wire(cause)),
+        Ok(Err(SlackClientError::SystemError(err))) => err
+            .cause
+            .as_deref()
+            .is_some_and(|cause| instrukt_outside::http::error_chain_reached_wire(cause)),
+        Ok(Err(_)) => true,
     }
 }
 

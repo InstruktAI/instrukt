@@ -85,7 +85,7 @@ pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
         .map(|(sum, _)| sum)
         .ok_or_else(|| anyhow::anyhow!("no pinned checksum for {asset}"))?;
     let url = format!("https://github.com/nats-io/nats-server/releases/download/v{pin}/{asset}");
-    let call_key = instrukt_outside::CallKey::new("github", "https://github.com", "runner.install");
+    let call_key = instrukt_outside::CallKey::new("github", "https://github.com", "cli.install");
     let archive = instrukt_outside::runtime::block_on(async {
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
             request_timeout: Duration::from_secs(300),

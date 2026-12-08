@@ -737,7 +737,9 @@ pub(crate) fn conditional_get(
                     let resp = match crab._get_with_headers(route, headers).await {
                         Ok(resp) => resp,
                         Err(e) => {
-                            if let Some(m) = &meter_inner {
+                            if let Some(m) = &meter_inner
+                                && crate::outside_calls::octocrab_error_reached_wire(&e)
+                            {
                                 m.record_transport_failure(&call_key_inner, m.now());
                             }
                             return instrukt_outside::Tried::Unavailable(

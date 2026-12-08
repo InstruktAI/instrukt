@@ -265,8 +265,8 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             list(ctx, &view, json)
         }
         Command::ListTools { obo, name, json } => {
-            let mut view =
-                mcp::view(&ctx.home, &caller, asked.as_ref())?.with_meter(ctx.meter.clone());
+            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?
+                .with_meter(ctx.meter.clone(), "mcp.list-tools");
             // The speaker comes first: a session whose speaker cannot be
             // established is refused before its server is resolved.
             speak(ctx, &caller, &mut view)?;
@@ -342,8 +342,8 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 .ok_or_else(|| {
                     anyhow::anyhow!("--json takes the tool's arguments as one JSON object")
                 })?;
-            let mut view =
-                mcp::view(&ctx.home, &caller, asked.as_ref())?.with_meter(ctx.meter.clone());
+            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?
+                .with_meter(ctx.meter.clone(), "mcp.call");
             // The speaker comes first: a session whose speaker cannot be
             // established is refused before its server is resolved.
             speak(ctx, &caller, &mut view)?;

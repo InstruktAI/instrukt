@@ -148,6 +148,42 @@ pub fn shared_no_redirect_client() -> io::Result<reqwest::Client> {
     }
 }
 
+/// Whether a `reqwest::Error` indicates the request could have reached the
+/// wire rather than failing during request building or connection setup.
+pub fn reqwest_error_reached_wire(error: &reqwest::Error) -> bool {
+    !(error.is_builder() || error.is_connect())
+}
+
+/// Like [`reqwest_error_reached_wire`] for SDK-wrapped error chains
+/// (`aws-smithy-http-client`, `octocrab`, `slack-morphism`): walks `source()`
+/// to exclude request-building and connection-establishment failures (URI/URL
+/// parse, header validation, DNS resolution, TCP connect, TLS handshake,
+/// connect timeout) so only attempts that could have left this process count.
+pub fn error_chain_reached_wire(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cur) = current {
+        if let Some(req_err) = cur.downcast_ref::<reqwest::Error>() {
+            return reqwest_error_reached_wire(req_err);
+        }
+        if cur.is::<url::ParseError>()
+            || cur.is::<http::Error>()
+            || cur.is::<http::uri::InvalidUri>()
+            || cur.is::<http::header::InvalidHeaderValue>()
+        {
+            return false;
+        }
+        let message = cur.to_string();
+        if message == "client error (Connect)"
+            || message.starts_with("HTTP connect timeout ")
+            || message.starts_with("failed to resolve DNS")
+        {
+            return false;
+        }
+        current = cur.source();
+    }
+    true
+}
+
 /// Sends a `reqwest::RequestBuilder` and records the HTTP response (or
 /// post-send transport failure) into `meter`. Request-building and pre-wire
 /// connection errors are not counted.
@@ -169,7 +205,7 @@ pub async fn send_metered(
             Ok(response)
         }
         Err(error) => {
-            if !error.is_builder() && !error.is_connect() {
+            if reqwest_error_reached_wire(&error) {
                 meter.record_transport_failure(key, meter.now());
             }
             Err(error)
@@ -199,7 +235,7 @@ pub async fn execute_metered(
             Ok(response)
         }
         Err(error) => {
-            if !error.is_builder() && !error.is_connect() {
+            if reqwest_error_reached_wire(&error) {
                 meter.record_transport_failure(key, meter.now());
             }
             Err(error)
@@ -631,5 +667,29 @@ mod tests {
         assert_eq!(resp2.status(), http::StatusCode::FOUND);
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn error_chain_excludes_connect_and_uri_parse_failures() {
+        let parse_err = url::Url::parse("http://[::1").unwrap_err();
+        assert!(!super::error_chain_reached_wire(&parse_err));
+
+        let connect_err = std::io::Error::other("client error (Connect)");
+        assert!(!super::error_chain_reached_wire(&connect_err));
+
+        let connect_timeout = std::io::Error::other("HTTP connect timeout occurred after 30s");
+        assert!(!super::error_chain_reached_wire(&connect_timeout));
+    }
+
+    #[test]
+    fn error_chain_counts_post_send_read_and_eof_failures() {
+        let read_timeout = std::io::Error::other("HTTP read timeout occurred after 120s");
+        assert!(super::error_chain_reached_wire(&read_timeout));
+
+        let reset = std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection closed before message completed",
+        );
+        assert!(super::error_chain_reached_wire(&reset));
     }
 }

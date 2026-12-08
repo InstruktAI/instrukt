@@ -136,14 +136,17 @@ impl Intercept for MeterInterceptor {
         _runtime_components: &RuntimeComponents,
         _cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
-        // Count every attempt that received a wire response or timed out after
-        // transmitting; skip pre-wire request-build or connection failures.
+        // Count every attempt that received a wire response or failed after
+        // connecting (read timeout, post-send reset/EOF); skip pre-wire
+        // request-build, user, DNS, TLS-handshake, and connect failures.
         let reached_wire = context.response().is_some()
             || context.output_or_error().is_some_and(|outcome| {
                 outcome
                     .err()
                     .and_then(|err| err.as_connector_error())
-                    .is_some_and(|err| err.is_timeout())
+                    .is_some_and(|err| {
+                        !err.is_user() && instrukt_outside::http::error_chain_reached_wire(err)
+                    })
             });
         if reached_wire {
             self.meter
@@ -1504,5 +1507,85 @@ mod tests {
         assert!(st.objects.contains_key(&other_gen));
         assert!(st.objects.contains_key(&other_old_staging));
         assert!(st.uploads.contains_key("u-old-other"));
+    }
+
+    #[test]
+    fn meter_skips_pre_wire_connect_refusal() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let mut cfg = MockS3::start().config();
+        cfg.endpoint = url::Url::parse(&format!("http://127.0.0.1:{closed_port}")).unwrap();
+        let meter = instrukt_outside::CallMeter::new();
+        let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
+
+        assert!(storage.head_object("missing-key").is_err());
+        let snapshot = meter.drain();
+        assert!(
+            snapshot.counts.is_empty(),
+            "connect refusal must record 0 calls, got: {:?}",
+            snapshot.counts
+        );
+    }
+
+    #[test]
+    fn meter_counts_post_send_connection_drop_after_request_reaches_wire() {
+        use std::io::Read as _;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let drop_thread = thread::spawn(move || {
+            // Standard AWS retry runs up to 3 attempts; accept and drop each
+            // connection only after receiving the client's request bytes.
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                drop(stream);
+            }
+        });
+
+        let mut cfg = MockS3::start().config();
+        cfg.endpoint = url::Url::parse(&format!("http://{addr}")).unwrap();
+        let meter = instrukt_outside::CallMeter::new();
+        let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
+
+        assert!(storage.head_object("missing-key").is_err());
+        let _ = drop_thread.join();
+
+        let snapshot = meter.drain();
+        let total: u64 = snapshot
+            .counts
+            .iter()
+            .filter(|b| b.charged)
+            .map(|b| b.count)
+            .sum();
+        assert!(
+            total >= 1,
+            "post-send connection drop must record wire attempts, got: {:?}",
+            snapshot.counts
+        );
+    }
+
+    #[test]
+    fn meter_counts_s3_wire_response() {
+        let mock = MockS3::start();
+        let cfg = mock.config();
+        let meter = instrukt_outside::CallMeter::new();
+        let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
+
+        // 404 from S3 is still a real HTTP wire response and counts once.
+        assert!(storage.head_object("absent").is_err());
+        let snapshot = meter.drain();
+        let total: u64 = snapshot
+            .counts
+            .iter()
+            .filter(|b| b.charged)
+            .map(|b| b.count)
+            .sum();
+        assert_eq!(total, 1, "expected 1 wire call, got: {:?}", snapshot.counts);
     }
 }

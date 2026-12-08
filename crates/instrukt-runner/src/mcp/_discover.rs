@@ -50,6 +50,8 @@ pub(crate) struct DiscoveredAuth {
     pub metadata: AuthorizationMetadata,
     pub issuer: String,
     pub meter: Option<instrukt_outside::CallMeter>,
+    pub service: String,
+    pub caller: String,
 }
 
 impl DiscoveredAuth {
@@ -97,7 +99,7 @@ pub(crate) fn auth_manager(
 ) -> Result<AuthorizationManager, McpError> {
     let parsed = validate_probe_url(server_url)?;
     let http = AdmittedOAuthHttpClient::new(server_url, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?
-        .with_meter(auth.meter.clone());
+        .with_meter(auth.meter.clone(), &auth.service, &auth.caller);
     run_async(server_url, async {
         let mut manager = AuthorizationManager::new_with_oauth_http_client(parsed, Arc::new(http))
             .await
@@ -129,7 +131,7 @@ pub fn discover_metered(
     let LiveResolution {
         resolution,
         captured,
-    } = resolve_live(url, meter)?;
+    } = resolve_live(url, "mcp", "mcp.discover", meter)?;
     classify_discovery_resolution(url, resolution, captured)
 }
 
@@ -174,12 +176,14 @@ fn classify_discovery_resolution(
 /// enforcing RFC 9728 `resource` and RFC 8414 `issuer` matching.
 pub(crate) fn discover_auth(
     url: &str,
+    service: &str,
+    caller: &str,
     meter: Option<&instrukt_outside::CallMeter>,
 ) -> Result<DiscoveredAuth, McpError> {
     let LiveResolution {
         resolution,
         captured,
-    } = resolve_live(url, meter)?;
+    } = resolve_live(url, service, caller, meter)?;
     let safe_url = redact_url(url);
     let resolved = resolution.map_err(|error| McpError::Server {
         server: safe_url.clone(),
@@ -215,6 +219,8 @@ pub(crate) fn discover_auth(
         metadata,
         issuer,
         meter: meter.cloned(),
+        service: service.to_owned(),
+        caller: caller.to_owned(),
     })
 }
 
@@ -224,6 +230,8 @@ pub(crate) fn discover_auth(
 /// `McpError::Unreachable` rather than looking like a non-OAuth server.
 async fn probe_post_initialize_challenge(
     url: &str,
+    service: &str,
+    caller: &str,
     meter: Option<&instrukt_outside::CallMeter>,
 ) -> Result<Option<String>, McpError> {
     let client = http_client(url, CONNECT_TIMEOUT, REQUEST_TIMEOUT, false)?;
@@ -247,11 +255,8 @@ async fn probe_post_initialize_challenge(
         .json(&init_body);
     let response = match meter {
         Some(meter) => {
-            let key = instrukt_outside::CallKey::new(
-                "mcp",
-                super::_http::origin_scope(url),
-                "mcp.discover",
-            );
+            let key =
+                instrukt_outside::CallKey::new(service, super::_http::origin_scope(url), caller);
             instrukt_outside::http::send_metered(
                 request,
                 meter,
@@ -295,15 +300,17 @@ async fn probe_post_initialize_challenge(
 
 fn resolve_live(
     url: &str,
+    service: &str,
+    caller: &str,
     meter: Option<&instrukt_outside::CallMeter>,
 ) -> Result<LiveResolution, McpError> {
     let parsed = validate_probe_url(url)?;
     let prm_slot = Arc::new(Mutex::new(None));
     let http = AdmittedOAuthHttpClient::new(url, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?
-        .with_meter(meter.cloned())
+        .with_meter(meter.cloned(), service, caller)
         .with_prm_observer(Arc::clone(&prm_slot));
     let resolution = run_async(url, async {
-        let challenge = probe_post_initialize_challenge(url, meter).await?;
+        let challenge = probe_post_initialize_challenge(url, service, caller, meter).await?;
         let manager = AuthorizationManager::new_with_oauth_http_client(parsed, Arc::new(http))
             .await
             .map_err(|error| McpError::Server {
