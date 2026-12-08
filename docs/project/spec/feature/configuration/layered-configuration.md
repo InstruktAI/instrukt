@@ -310,25 +310,6 @@ Inside an isolated company guest
 guest's own, so a speech-to-text service running on the host box is reachable
 only at an `https` address.
 
-<!-- planned:local-transcription-server -->
-The global layer records which service transcribes company voice messages for
-the computer: on macOS either the local speech-to-text service installation
-keeps (`project/instrukt/spec/feature/runner/local-speech-to-text`) or an
-endpoint the operator brings, declared as `llm.transcription`; on Linux,
-company guests included, an endpoint the operator brings. With the local choice
-recorded, installation writes the `llm.transcription` entry naming the service
-it keeps; an endpoint the operator brings is kept unchanged. The local choice
-on a computer that is not macOS is a validation finding at `llm` naming the
-bring-your-own door: `config validate --global` reports it and `config patch`
-refuses a write introducing it. Whether a company's connector still needs a
-choice is a prerequisite finding of its company home
-(`project/instrukt/spec/feature/configuration/company-homes`); while it stands,
-`config validate --global` also reports it at `llm`, naming each company on
-this computer whose connector relies on it, as `TodosNeedScreening` reports
-at the global layer across published projects. Neither finding refuses a
-write.
-<!-- /planned:local-transcription-server -->
-
 ### Machine release channel configuration
 
 The machine's release channel is allowed in the global layer only; a project
