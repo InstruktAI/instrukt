@@ -1,6 +1,6 @@
 ---
 description: 'Scaffold a Python repo with standard tooling, Makefile targets, and uv-managed dependencies.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Python Skaffolding — Procedure

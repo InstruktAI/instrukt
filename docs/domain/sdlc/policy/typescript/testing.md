@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'TypeScript-specific testing idioms layered over the generic testing policy: vitest runner via package.json, file/binding conventions, snapshots, and the no-unit-test stance.'
-visibility: 'public'
+visibility: internal
 ---
 
 # TypeScript Testing — Policy

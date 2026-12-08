@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Architecture, typing, contracts, state management, error handling. Generic quality standards for all code.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Code Quality — Policy

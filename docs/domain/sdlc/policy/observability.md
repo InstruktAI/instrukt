@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Language-neutral observability contract: log levels, boundary coverage, structured fields, never-log rules, and identifier integrity.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Observability — Policy

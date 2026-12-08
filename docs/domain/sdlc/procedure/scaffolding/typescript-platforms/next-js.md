@@ -1,6 +1,6 @@
 ---
 description: 'Next.js scaffolding guidance: the app-class flavor — auth, payments, dashboards — delivered as a container on itsUP.'
-visibility: 'public'
+visibility: internal
 ---
 
 # TypeScript Next.js Scaffolding — Procedure

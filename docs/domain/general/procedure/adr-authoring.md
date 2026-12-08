@@ -1,7 +1,7 @@
 ---
 activation_trigger: 'After a non-trivial architectural or design decision needing a durable record.'
 description: 'Author an ADR recording a contestable decision, rationale, and impact.'
-visibility: public
+visibility: internal
 ---
 
 # ADR Authoring — Procedure

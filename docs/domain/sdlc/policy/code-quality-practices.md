@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Practical guidance for applying code-quality policy in day-to-day work.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Code Quality Practices — Policy

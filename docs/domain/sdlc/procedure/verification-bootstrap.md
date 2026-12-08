@@ -1,7 +1,7 @@
 ---
 eval: true
 description: Autonomously bootstrap a project's live verification substrate (archetype classification, portable CI-first verification stack and seeders where earned, live self-healing probe, and Layer 1/Layer 2 project fills).
-visibility: public
+visibility: internal
 ---
 
 # Verification Bootstrap — Procedure

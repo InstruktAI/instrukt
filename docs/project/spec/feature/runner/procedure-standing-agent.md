@@ -1,6 +1,6 @@
 ---
 description: One continuing procedure responsibility per exact home and optional subject, resolved through the keyed runtime adapter on the activating computer.
-visibility: public
+visibility: internal
 ---
 # Procedure Standing Agent — Spec
 

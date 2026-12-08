@@ -1,6 +1,6 @@
 ---
 description: 'Record identity is execution authority, not authorship; prove attribution from creation records and session evidence.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Lineage vs Authorship — Concept

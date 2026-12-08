@@ -1,6 +1,6 @@
 ---
 description: 'Determine whether an artifact belongs in system, a domain (including general), or the project before creating it.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Artifact Scope — Policy

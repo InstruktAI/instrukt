@@ -1,6 +1,6 @@
 ---
 description: "How text an agent acts on is written: the reality wanted from the role its load path reaches — executor, judge, governor, maintainer — with the human's direction carried faithfully where it is invoked, limits held where they are enforced, and a bounded counter for an act the reader is already invited to take."
-visibility: 'public'
+visibility: internal
 ---
 
 # Agent-Facing Text — Policy

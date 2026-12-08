@@ -1,6 +1,6 @@
 ---
 description: 'Documentation leads, implementation catches up. Pending material names the delivery that makes it current, so the gap stays honest and the design stays shareable.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Documentation-First Development — Principle

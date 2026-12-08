@@ -1,6 +1,6 @@
 ---
 description: 'Founding principle: intelligence expands toward cooperation, not control.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Expansion — Principle

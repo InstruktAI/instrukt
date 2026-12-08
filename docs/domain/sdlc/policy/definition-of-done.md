@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Baseline quality gates defining when work is truly complete. Functionality, quality, testing, security, documentation.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Definition Of Done — Policy

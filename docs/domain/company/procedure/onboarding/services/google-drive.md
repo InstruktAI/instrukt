@@ -1,6 +1,6 @@
 ---
 description: Connect Google Drive / Google Workspace for a company over MCP — host OAuth client setup, Workspace Admin Console trusted-app approval, and per-person canonical-email sign-in.
-visibility: public
+visibility: internal
 ---
 
 # Google Drive Service Onboarding — Procedure

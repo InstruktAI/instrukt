@@ -1,6 +1,6 @@
 ---
 description: 'Parallelize independent work with clear briefs, model and reasoning choices per task, and reconciliation.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Parallel Work — Principle

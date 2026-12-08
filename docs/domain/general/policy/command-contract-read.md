@@ -1,6 +1,6 @@
 ---
 description: 'A session started into a procedure reads the contract of each command that procedure uses before its assigned work; a session reading the procedure inline keeps its own tool context.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Command Contract Read — Policy

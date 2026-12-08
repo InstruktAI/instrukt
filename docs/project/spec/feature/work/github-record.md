@@ -1,6 +1,6 @@
 ---
 description: The local work record reflected one way to required GitHub issues, boards, native artifacts and live pull requests for people working with agents, with approvals and holds read back from people on GitHub; todos need the project's code on GitHub.
-visibility: public
+visibility: internal
 ---
 # GitHub Record — Spec
 
