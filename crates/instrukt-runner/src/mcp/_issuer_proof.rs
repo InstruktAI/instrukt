@@ -600,10 +600,16 @@ mod tests {
     use super::*;
 
     fn sample_offer() -> SignedReturnOffer {
-        SignedReturnOffer::for_test(
-            "https://id.example/jwks.json",
-            vec!["RS256".into(), "ES256".into()],
-        )
+        let mut metadata = rmcp::transport::auth::AuthorizationMetadata::default();
+        metadata.issuer = Some("https://id.example".into());
+        metadata.response_types_supported = Some(vec!["code id_token".into()]);
+        metadata.jwks_uri = Some("https://id.example/jwks.json".into());
+        metadata.additional_fields.insert(
+            "id_token_signing_alg_values_supported".into(),
+            serde_json::json!(["RS256", "ES256"]),
+        );
+        crate::mcp::_discover::signed_return_offer(&metadata)
+            .expect("sample metadata yields a signed-return offer")
     }
 
     #[test]
