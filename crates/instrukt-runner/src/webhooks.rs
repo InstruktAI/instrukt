@@ -645,21 +645,45 @@ fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
                 }
             };
             let Some(expected_origin) = ingress_origin(ingress.url.as_deref()) else {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 403,
+                    reason = "origin",
+                    "sign-in return POST refused"
+                );
                 return HttpReply::plain(403, "forbidden sign-in return origin\n".into());
             };
             if header(request, "Origin").as_deref() != Some(expected_origin.as_str()) {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 403,
+                    reason = "origin",
+                    "sign-in return POST refused"
+                );
                 return HttpReply::plain(403, "forbidden sign-in return origin\n".into());
             }
             if !header(request, "Content-Type")
                 .as_deref()
                 .is_some_and(is_form_urlencoded_content_type)
             {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 403,
+                    reason = "media_type",
+                    "sign-in return POST refused"
+                );
                 return HttpReply::plain(403, "unsupported sign-in return media type\n".into());
             }
             if request
                 .body_length()
                 .is_some_and(|len| len > MAX_SIGN_IN_BODY_BYTES)
             {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "body_too_large",
+                    "sign-in return POST refused"
+                );
                 return HttpReply::plain(400, "request too large\n".into());
             }
             let mut bytes = Vec::new();
@@ -669,12 +693,30 @@ fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
                 .read_to_end(&mut bytes)
                 .is_err()
             {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "unreadable_body",
+                    "sign-in return POST refused"
+                );
                 return HttpReply::plain(400, "invalid body\n".into());
             }
             if bytes.len() > MAX_SIGN_IN_BODY_BYTES {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "body_too_large",
+                    "sign-in return POST refused"
+                );
                 return HttpReply::plain(400, "request too large\n".into());
             }
             let Ok(form) = String::from_utf8(bytes) else {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "invalid_utf8",
+                    "sign-in return POST refused"
+                );
                 return HttpReply::plain(400, "malformed form encoding\n".into());
             };
             (Some(global), form)
@@ -684,7 +726,17 @@ fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
     let params = match parse_sign_in_params(&raw_params) {
         Ok(Some(params)) => params,
         Ok(None) => return HttpReply::sign_in_page(),
-        Err(message) => return HttpReply::plain(400, message.into()),
+        Err(message) => {
+            if response_mode == crate::mcp::SignInResponseMode::Fragment {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "malformed_form",
+                    "sign-in return POST refused"
+                );
+            }
+            return HttpReply::plain(400, message.into());
+        }
     };
 
     let state_digest = hex::encode(Sha256::digest(params.state.as_bytes()));
