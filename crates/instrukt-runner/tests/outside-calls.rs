@@ -192,9 +192,9 @@ fn nearing_allowance_notifies_once_per_window_and_notifies_again_in_next_window(
         .map(str::to_owned)
         .collect();
     assert_eq!(lines.len(), 1);
-    assert_eq!(
+    insta::assert_snapshot!(
         lines[0],
-        "outside-allowance:github:https://api.github.com/core remaining=800/5000 trigger=runner.ci reset=2026-12-08T15:00:00Z top=[runner.ci=4200]"
+        @"outside-allowance:github:https://api.github.com/core remaining=800/5000 trigger=runner.ci reset=2026-12-08T15:00:00Z top=[runner.ci=4200]"
     );
 
     // Lower remaining in the SAME window updates remaining but preserves `notified_at` -> NO second notification.

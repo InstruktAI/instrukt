@@ -465,7 +465,9 @@ fn scoped_notice_reads_only_named_todo_never_siblings() -> Result<(), Box<dyn st
     let reqs_before = fixture.github.requests().len();
 
     let scope = ReflectionScope::Notices(std::collections::BTreeSet::from([alpha_issue]));
-    fixture.reflect_with(&work, &scope)?;
+    let mut pass = work.begin_pass(&fixture.project)?;
+    let inbound = pass.pull_inbound(&Default::default(), &scope)?;
+    assert!(!inbound.incomplete);
 
     let new_reqs = &fixture.github.requests()[reqs_before..];
     assert!(
@@ -495,12 +497,97 @@ fn scoped_notice_reads_only_named_todo_never_siblings() -> Result<(), Box<dyn st
     let charged: u64 = snap
         .counts
         .iter()
-        .filter(|b| b.charged)
+        .filter(|b| b.caller == "work.reflection" && b.charged)
         .map(|b| b.count)
         .sum();
-    assert!(
-        charged > 0,
-        "meter must record charged call(s) for named todo"
+    // Named-issue inbound read touches only alpha's surfaces:
+    // GET /issues/{alpha}, GET /issues/{alpha}/events, GET /collaborators/alice/permission,
+    // GET /issues/{alpha}/comments (4 charged requests; beta is never read).
+    assert_eq!(
+        new_reqs.len(),
+        4,
+        "named todo notice inbound read must make exactly 4 GitHub requests: {new_reqs:?}"
+    );
+    assert_eq!(
+        charged, 4,
+        "meter must record the exact 4 charged work.reflection calls for named todo: {:?}",
+        snap.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn pr_review_update_moments_batch_at_one_graphql_call_per_100_reviews()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("pr-reviews-batch")?;
+    let branch = format!("{alpha}/work");
+    fixture.create(&work, &alpha)?;
+    work.write_artifact(&fixture.project, &alpha, "implementation-plan", "# Plan\n")?;
+    git::run(&fixture.project.root, ["checkout", "-qb", &branch])?;
+    work.stamp(
+        &fixture.project,
+        &alpha,
+        &instrukt_todos::work::StampRequest::BuildStarted,
+        &fixture.project.root,
+        None,
+    )?;
+
+    let pr_number = fixture.github.seed_pull(
+        "fixture/project",
+        github::PullSeed {
+            title: "Batch review moments".into(),
+            head: branch,
+            base: "main".into(),
+            draft: false,
+            login: Some("alice".into()),
+            association: None,
+            fork: None,
+        },
+    );
+    let _ = fixture.reflect(&work)?;
+    let shown = work.show(
+        &fixture.project,
+        &TodoAddress {
+            slug: alpha.clone(),
+            identity: None,
+        },
+    )?;
+    assert_eq!(
+        shown.pull,
+        Some(pr_number),
+        "todo must bind to its seeded PR"
+    );
+
+    for idx in 1..=105 {
+        fixture.github.seed_review(
+            "fixture/project",
+            pr_number,
+            "alice",
+            "COMMENTED",
+            &format!("review {idx}"),
+        );
+    }
+
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+    let mut pass = work.begin_pass(&fixture.project)?;
+    let _ = pass.pull_inbound(
+        &Default::default(),
+        &ReflectionScope::Notices(std::collections::BTreeSet::from([pr_number])),
+    )?;
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    let graphql_posts: Vec<_> = new_reqs
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/graphql")
+        .collect();
+    assert_eq!(
+        graphql_posts.len(),
+        2,
+        "105 PR reviews must batch into exactly 2 GraphQL update-moments calls (1 per 100): {graphql_posts:?}"
     );
     Ok(())
 }
@@ -638,7 +725,7 @@ fn sweep_reads_all_reflected_todos_conditionally_with_zero_charged_304()
 }
 
 #[test]
-fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
+fn installation_credential_reuses_within_expiry_with_zero_github_calls()
 -> Result<(), Box<dyn std::error::Error>> {
     use instrukt_core::github::Operation;
     use instrukt_runner::interfaces::GitHubCredentials;
@@ -652,7 +739,6 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
     let t0 = jiff::Timestamp::now();
     let t_within_expiry = t0 + jiff::SignedDuration::from_mins(5);
 
-    // First issuance issues once (<= 5 charged requests).
     let first = access.credential("fixture/project", Operation::Observe, t0)?;
     let first_snap = meter.drain();
     let first_charged: u64 = first_snap
@@ -674,8 +760,6 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
         1
     );
 
-    // Repeated calls within expiry (and across begin_pass) reuse the live
-    // cached credential with 0 GitHub requests.
     let reqs_before_reuse = fixture.github.requests().len();
     let work = fixture.work().with_github(std::sync::Arc::clone(&access));
     let _pass = work.begin_pass(&fixture.project)?;
@@ -690,9 +774,49 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
         meter.drain().counts.is_empty(),
         "reused credential within expiry must record 0 metered calls"
     );
+    Ok(())
+}
 
-    // A 401 failure on a GitHub call using the shared GitHubAccess evicts the
-    // cached credential and the next issuance obtains a fresh token.
+#[test]
+fn rate_limited_403_keeps_live_installation_credential() -> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_core::github::Operation;
+    use instrukt_runner::interfaces::GitHubCredentials;
+
+    let fixture = Fixture::new()?;
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let t0 = jiff::Timestamp::now();
+    let t_within_expiry = t0 + jiff::SignedDuration::from_mins(5);
+
+    let first = access.credential("fixture/project", Operation::Observe, t0)?;
+    let token_posts_before = fixture
+        .github
+        .requests_to("POST", "/app/installations/1/access_tokens")
+        .len();
+
+    access.observe_http_status("fixture/project", Operation::Observe, 403, true);
+    let kept = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
+    assert_eq!(first.token(), kept.token());
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        token_posts_before,
+        "rate-limited 403 must never evict a live credential"
+    );
+    Ok(())
+}
+
+#[test]
+fn non_rate_limit_401_evicts_and_reissues_installation_credential()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let work = fixture.work().with_github(std::sync::Arc::clone(&access));
     let alpha = TodoSlug::parse("evict-401")?;
     fixture.create(&work, &alpha)?;
     assert!(fixture.reflect(&work)?.pending.is_empty());
@@ -701,17 +825,7 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
         .github
         .requests_to("POST", "/app/installations/1/access_tokens")
         .len();
-    // Pre-warm the Reflect credential and confirm it is reused on a normal sweep.
-    let _ = fixture.reflect(&work)?;
-    assert_eq!(
-        fixture
-            .github
-            .requests_to("POST", "/app/installations/1/access_tokens")
-            .len(),
-        token_posts_before_401,
-        "second pass must reuse the live Reflect credential"
-    );
-    // Inject a 401 on the issue GET -> GitHub::call evicts the Reflect credential.
+
     fixture.github.respond_once(
         "GET",
         &format!("/issues/{issue_num}"),
@@ -722,7 +836,6 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
         },
     );
     let _ = fixture.reflect(&work)?;
-    // Next pass must re-issue the evicted Reflect credential cleanly.
     assert!(fixture.reflect(&work)?.pending.is_empty());
     assert_eq!(
         fixture
@@ -730,35 +843,7 @@ fn installation_credentials_reuse_within_expiry_and_reissue_after_401_eviction()
             .requests_to("POST", "/app/installations/1/access_tokens")
             .len(),
         token_posts_before_401 + 1,
-        "401 failure must evict cached credential so the next call re-issues"
-    );
-
-    // Rate-limited 403 must keep the live cached credential; non-rate-limit
-    // 401 must evict it so the next `credential()` call re-issues.
-    let token_posts_before_direct = fixture
-        .github
-        .requests_to("POST", "/app/installations/1/access_tokens")
-        .len();
-    access.observe_http_status("fixture/project", Operation::Observe, 403, true);
-    let kept = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
-    assert_eq!(first.token(), kept.token());
-    assert_eq!(
-        fixture
-            .github
-            .requests_to("POST", "/app/installations/1/access_tokens")
-            .len(),
-        token_posts_before_direct,
-        "rate-limited 403 must never evict a live credential"
-    );
-    access.observe_http_status("fixture/project", Operation::Observe, 401, false);
-    let _reissued = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
-    assert_eq!(
-        fixture
-            .github
-            .requests_to("POST", "/app/installations/1/access_tokens")
-            .len(),
-        token_posts_before_direct + 1,
-        "non-rate-limit 401 must evict cached credential and force fresh token issuance"
+        "401 failure on a GitHub client call must evict the cached credential and re-issue once"
     );
     Ok(())
 }
