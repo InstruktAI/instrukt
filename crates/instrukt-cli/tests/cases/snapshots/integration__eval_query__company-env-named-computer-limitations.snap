@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: "named_json[\"limitations\"]"
+---
+[
+  "Some governed actions came from sessions whose role or model is unknown.",
+  "A company environment asks no other computer, so this answer covers only this computer."
+]

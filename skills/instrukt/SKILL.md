@@ -81,6 +81,8 @@ Guide the human's request from the observed state:
 Ask for human-owned choices: runtime, which documentation repository to adopt
 when none publishes, agent preferences and git authors, modules, and required
 module values. Obtain discoverable machine facts through status and help.
+After every configuration or secret write, run `instrukt config validate` (for
+the written layer) and ask again about what is still needed.
 Configuration remains in its owning files and is changed through its CLI;
 model profiles and role orders follow the configuration skill's agents.yaml
 contract. Keep this skill stateless and unchanged during setup.

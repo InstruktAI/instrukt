@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-todos/src/eval/_coverage.rs
+expression: merged.limitations
+---
+[
+  "Individual governed-action entries reflect this computer alone; other computers contributed grouped counts only."
+]

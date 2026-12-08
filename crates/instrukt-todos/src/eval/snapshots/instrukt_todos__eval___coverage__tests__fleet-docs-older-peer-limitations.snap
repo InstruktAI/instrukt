@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-todos/src/eval/_coverage.rs
+expression: merged.limitations
+---
+[
+  "Unread snippet lists reflect this computer's published inventory alone; other computers contributed read counts only.",
+  "Computer cccccccccccccccc: answered without docs lens counts."
+]

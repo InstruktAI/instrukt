@@ -280,6 +280,11 @@ None.
 : The non-live optional capability used exclusively by `history` to extract
   retained conversation text; never invoked on live operational paths.
 
+**Behavioral activity**
+: The non-live optional capability through which work's runtime activity
+  reads compact acts and examined execution revisions from a runtime's own
+  store; never invoked on live operational paths, never carrying payloads.
+
 **Runtime anti-corruption layer**
 : Each concrete adapter crate translating vendor RPC, CLI, HTTP, and non-live
   storage formats into `instrukt-runtime`'s neutral types.
@@ -328,6 +333,10 @@ None.
   `crates/instrukt-runtime-t3/` (T3 adapter, `t3.version`, shipped T3
   instructions, and contract wiring); `crates/instrukt-cli/` (sole composition
   root installing declarations and wiring concrete adapters).
+
+Runtime also owns each concrete adapter's non-live behavioral activity
+implementation (`project/instrukt/spec/feature/runtime/adapter`); which acts
+work keeps and its completion answer are work's.
 
 ## Event subjects and origins
 

@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use instrukt_core::config::{Env, RegenerablePath};
 use instrukt_core::fsx::{self, LockGuard};
-use instrukt_core::git::{self, MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept};
+use instrukt_core::git::{
+    self, MoveAsideKeep, MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept,
+};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_runtime::{RuntimeAdapter, RuntimeError, WorktreeActivity};
@@ -18,6 +20,7 @@ use sha2::Digest as _;
 use crate::interfaces::{ProjectRef, RunnerWiring, TodoWorkspaceOwnership};
 use crate::worktree_submission::{self, WorktreeSubmission};
 
+use super::_observations::{AdHocError, AdHocHold, PassObservations};
 use super::{Left, Reported, delete, examine, fresh_staging_with, staged_key};
 
 const WAITING_PREFIX: &str = ".instrukt-arg-";
@@ -39,10 +42,10 @@ pub(super) struct AdHocContext {
 }
 
 impl AdHocContext {
-    pub(super) fn run(self, reported: &mut Reported) {
+    pub(super) fn run(self, reported: &mut Reported, observations: &mut PassObservations) {
         let mut lock: Option<LockGuard> = None;
         let mut adapter_slot: Option<Result<Arc<dyn RuntimeAdapter>, String>> = None;
-        for candidate in &self.projects {
+        for (idx, candidate) in self.projects.iter().enumerate() {
             let slug = &candidate.project.slug;
             let submissions = match worktree_submission::list_active(&self.home, slug) {
                 Ok(subs) => {
@@ -51,6 +54,7 @@ impl AdHocContext {
                 }
                 Err(err) => {
                     reported.owed(slug, "ad-hoc worktree submissions", &err.to_string());
+                    observations.mark_incomplete(slug);
                     continue;
                 }
             };
@@ -69,10 +73,16 @@ impl AdHocContext {
                             "ad-hoc release lock",
                             "another ad-hoc reclamation pass runs on this computer; retried later",
                         );
+                        for remaining in &self.projects[idx..] {
+                            observations.mark_incomplete(&remaining.project.slug);
+                        }
                         break;
                     }
                     Err(err) => {
                         reported.owed(slug, "ad-hoc release lock", &err.to_string());
+                        for remaining in &self.projects[idx..] {
+                            observations.mark_incomplete(&remaining.project.slug);
+                        }
                         break;
                     }
                 }
@@ -91,7 +101,7 @@ impl AdHocContext {
                 .as_ref()
                 .map(Arc::as_ref)
                 .map_err(String::as_str);
-            self.run_project(candidate, &submissions, adapter, reported);
+            self.run_project(candidate, &submissions, adapter, reported, observations);
         }
         if let Some(Ok(adapter)) = adapter_slot {
             adapter.shutdown();
@@ -104,6 +114,7 @@ impl AdHocContext {
         submissions: &[WorktreeSubmission],
         adapter: Result<&dyn RuntimeAdapter, &str>,
         reported: &mut Reported,
+        observations: &mut PassObservations,
     ) {
         let project = &candidate.project;
         let (default_branch, remote_main_tip) = match resolve_remote_main(&project.root) {
@@ -113,6 +124,7 @@ impl AdHocContext {
             }
             Err(cause) => {
                 reported.owed(&project.slug, "ad-hoc canonical main", &cause);
+                observations.mark_incomplete(&project.slug);
                 return;
             }
         };
@@ -127,17 +139,30 @@ impl AdHocContext {
                     remote_main_tip.as_str(),
                 ],
             ) {
-                Err(err) => reported.owed(
-                    &project.slug,
-                    &what,
-                    &format!("merge containment check failed: {err}"),
-                ),
+                Err(err) => {
+                    reported.owed(
+                        &project.slug,
+                        &what,
+                        &format!("merge containment check failed: {err}"),
+                    );
+                    observations.mark_incomplete(&project.slug);
+                }
                 Ok(true) => match self.reclaim_merged(project, &default_branch, sub, adapter) {
                     Ok(()) => reported.settled(&project.slug, &format!("merged {what}")),
-                    Err(cause) => reported.owed(&project.slug, &format!("merged {what}"), &cause),
+                    Err(err) => {
+                        reported.owed(&project.slug, &format!("merged {what}"), &err.detail);
+                        observations.record_ad_hoc_hold(&project.slug, &what, &err.hold);
+                    }
                 },
                 Ok(false) if candidate.reclamation && !candidate.regenerable.is_empty() => {
-                    self.reclaim_waiting(project, &candidate.regenerable, sub, adapter, reported);
+                    self.reclaim_waiting(
+                        project,
+                        &candidate.regenerable,
+                        sub,
+                        adapter,
+                        reported,
+                        observations,
+                    );
                 }
                 Ok(false) => {}
             }
@@ -151,11 +176,13 @@ impl AdHocContext {
         sub: &WorktreeSubmission,
         adapter: Result<&dyn RuntimeAdapter, &str>,
         reported: &mut Reported,
+        observations: &mut PassObservations,
     ) {
         let what = format!("ad-hoc worktree {}", sub.worktree.display());
         let ownership = match self.wiring.todo_ownership.as_deref() {
             Some(o) => o,
             None => {
+                observations.mark_incomplete(&project.slug);
                 return reported.owed(
                     &project.slug,
                     &what,
@@ -166,12 +193,18 @@ impl AdHocContext {
         match ownership.owns_worktree(&project.slug, &sub.worktree) {
             Ok(true) => return reported.settled(&project.slug, &what),
             Ok(false) => {}
-            Err(err) => return reported.owed(&project.slug, &what, &err.to_string()),
+            Err(err) => {
+                observations.mark_incomplete(&project.slug);
+                return reported.owed(&project.slug, &what, &err.to_string());
+            }
         }
         let wt = match waiting_ready(project, sub, adapter) {
             Ok(Some(wt)) => wt,
             Ok(None) => return reported.settled(&project.slug, &what),
-            Err(cause) => return reported.owed(&project.slug, &what, &cause),
+            Err(hold) => {
+                observations.record_ad_hoc_hold(&project.slug, &what, &hold);
+                return reported.owed(&project.slug, &what, &hold.to_string());
+            }
         };
         let (mut admitted, mut left) = (Vec::new(), Vec::new());
         for entry in regenerable {
@@ -186,8 +219,9 @@ impl AdHocContext {
             match waiting_ready(project, sub, adapter) {
                 Ok(Some(_)) => {}
                 Ok(None) => break,
-                Err(cause) => {
-                    owed.push(cause);
+                Err(hold) => {
+                    observations.record_ad_hoc_hold(&project.slug, &what, &hold);
+                    owed.push(hold.to_string());
                     break;
                 }
             }
@@ -202,7 +236,11 @@ impl AdHocContext {
         if let Some(parent) = wt.path.parent()
             && let Err(cause) = sweep_waiting_staging(parent, &key)
         {
+            observations.mark_incomplete(&project.slug);
             owed.push(cause);
+        }
+        for (entry, why) in &left {
+            observations.record_left(&project.slug, &what, entry, why);
         }
         owed.extend(
             left.iter()
@@ -236,26 +274,25 @@ impl AdHocContext {
         default_branch: &str,
         sub: &WorktreeSubmission,
         adapter: Result<&dyn RuntimeAdapter, &str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AdHocError> {
         let key = worktree_key(&project.slug, &sub.worktree);
         // Step 1: Staged-output sweep & hold-back.
         if let Some(parent) = sub.worktree.parent() {
-            sweep_waiting_staging(parent, &key)?;
+            sweep_waiting_staging(parent, &key).map_err(AdHocHold::Transient)?;
         }
-        let ownership = self
-            .wiring
-            .todo_ownership
-            .as_deref()
-            .ok_or("todo workspace ownership check unavailable")?;
+        let ownership = self.wiring.todo_ownership.as_deref().ok_or_else(|| {
+            AdHocHold::Transient("todo workspace ownership check unavailable".into())
+        })?;
         // Step 2: Worktree release (gates steps 3-4).
         if !ownership
             .owns_worktree(&project.slug, &sub.worktree)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| AdHocHold::Transient(e.to_string()))?
         {
             release_merged_worktree(project, sub, &key, adapter)?;
         }
         // Step 3: Local branch deletion (gates step 4).
-        let run_origin = release_local_branch(project, default_branch, sub, ownership)?;
+        let run_origin = release_local_branch(project, default_branch, sub, ownership)
+            .map_err(AdHocHold::Transient)?;
         // Step 4: Remote branch deletion on `origin`.
         if run_origin {
             match git::delete_origin_branch_safe(&project.root, "origin", &sub.branch, &sub.head) {
@@ -263,13 +300,15 @@ impl AdHocContext {
                     tracing::info!(event = "ad_hoc_origin_branch_released", project = %project.slug, branch = %sub.branch);
                 }
                 OriginBranchOutcome::AlreadyAbsent | OriginBranchOutcome::Advanced => {}
-                OriginBranchOutcome::TransientError(cause) => return Err(cause),
+                OriginBranchOutcome::TransientError(cause) => {
+                    return Err(AdHocHold::Transient(cause).into());
+                }
             }
         }
         // Step 5: Conditional retirement.
         worktree_submission::retire(&self.home, &project.slug, &sub.worktree, &sub.submission_id)
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| AdHocHold::Transient(e.to_string()).into())
     }
 }
 
@@ -283,19 +322,23 @@ fn resolve_remote_main(root: &Path) -> Result<(String, instrukt_core::ids::Commi
     Ok((default_branch, tip))
 }
 
-fn classify_activity(result: Result<WorktreeActivity, RuntimeError>) -> Result<(), String> {
+fn classify_activity(result: Result<WorktreeActivity, RuntimeError>) -> Result<(), AdHocHold> {
     match result {
         Ok(WorktreeActivity::Idle) => Ok(()),
-        Ok(WorktreeActivity::Active { session, reason }) => {
-            Err(format!("active session {session} ({reason})"))
-        }
+        Ok(WorktreeActivity::Active { session, reason }) => Err(AdHocHold::ActiveSession {
+            session: session.to_string(),
+            reason,
+        }),
         Err(RuntimeError::MissingCapability {
             runtime,
             capability,
-        }) => Err(format!(
-            "runtime `{runtime}` lacks required `{capability}` capability"
-        )),
-        Err(err) => Err(format!("runtime worktree activity unobservable: {err}")),
+        }) => Err(AdHocHold::MissingRuntimeCapability {
+            runtime,
+            capability: capability.to_string(),
+        }),
+        Err(err) => Err(AdHocHold::Transient(format!(
+            "runtime worktree activity unobservable: {err}"
+        ))),
     }
 }
 
@@ -304,16 +347,16 @@ fn check_activity(
     checkout: &Path,
     worktree: &Path,
     hint: Option<&SessionRef>,
-) -> Result<(), String> {
-    let adapter = adapter.map_err(|cause| format!("runtime unavailable: {cause}"))?;
+) -> Result<(), AdHocHold> {
+    let adapter =
+        adapter.map_err(|cause| AdHocHold::Transient(format!("runtime unavailable: {cause}")))?;
     classify_activity(adapter.worktree_activity(checkout, worktree, hint))
 }
 
-fn format_kept(kept: WorktreeKept) -> String {
+fn hold_from_kept(kept: WorktreeKept) -> AdHocHold {
     match kept {
-        WorktreeKept::Locked(reason) if reason.is_empty() => "worktree is locked".into(),
-        WorktreeKept::Locked(reason) => format!("worktree is locked ({reason})"),
-        WorktreeKept::Uncommitted => "worktree holds uncommitted changes".into(),
+        WorktreeKept::Locked(reason) => AdHocHold::Locked(reason),
+        WorktreeKept::Uncommitted => AdHocHold::Uncommitted,
     }
 }
 
@@ -336,7 +379,7 @@ fn waiting_worktree_eligible(
 #[derive(Debug, PartialEq, Eq)]
 enum MergedWorktreeDecision {
     LeaveSettled,
-    Hold(String),
+    Hold(AdHocHold),
     Remove,
 }
 
@@ -345,17 +388,17 @@ fn classify_merged_worktree(
     sub_branch: &str,
     sub_head: &CommitSha,
     kept: impl FnOnce() -> Result<Option<WorktreeKept>, String>,
-    activity: impl FnOnce() -> Result<(), String>,
-) -> Result<MergedWorktreeDecision, String> {
+    activity: impl FnOnce() -> Result<(), AdHocHold>,
+) -> Result<MergedWorktreeDecision, AdHocHold> {
     if !matches_submitted_head(wt, sub_branch, sub_head) {
         return Ok(MergedWorktreeDecision::LeaveSettled);
     }
-    if let Some(kept) = kept()? {
-        return Ok(MergedWorktreeDecision::Hold(format_kept(kept)));
+    if let Some(kept) = kept().map_err(AdHocHold::Transient)? {
+        return Ok(MergedWorktreeDecision::Hold(hold_from_kept(kept)));
     }
     match activity() {
         Ok(()) => Ok(MergedWorktreeDecision::Remove),
-        Err(cause) => Ok(MergedWorktreeDecision::Hold(cause)),
+        Err(hold) => Ok(MergedWorktreeDecision::Hold(hold)),
     }
 }
 
@@ -386,10 +429,10 @@ fn waiting_ready(
     project: &ProjectRef,
     sub: &WorktreeSubmission,
     adapter: Result<&dyn RuntimeAdapter, &str>,
-) -> Result<Option<Worktree>, String> {
+) -> Result<Option<Worktree>, AdHocHold> {
     let expected = git::canonical_path(&sub.worktree);
     let Some(wt) = git::worktrees(&project.root)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| AdHocHold::Transient(e.to_string()))?
         .into_iter()
         .skip(1)
         .filter(|w| !w.prunable)
@@ -400,7 +443,9 @@ fn waiting_ready(
     if !waiting_worktree_eligible(&wt, &sub.branch, &sub.head, || {
         git::run(&wt.path, ["status", "--porcelain", "--untracked-files=all"])
             .map_err(|err| format!("working tree status could not be read: {err}"))
-    })? {
+    })
+    .map_err(AdHocHold::Transient)?
+    {
         return Ok(None);
     }
     check_activity(adapter, &project.root, &wt.path, sub.session.as_ref())?;
@@ -412,8 +457,8 @@ fn release_merged_worktree(
     sub: &WorktreeSubmission,
     key: &str,
     adapter: Result<&dyn RuntimeAdapter, &str>,
-) -> Result<(), String> {
-    let listed = git::worktrees(&project.root).map_err(|e| e.to_string())?;
+) -> Result<(), AdHocError> {
+    let listed = git::worktrees(&project.root).map_err(|e| AdHocHold::Transient(e.to_string()))?;
     let expected = git::canonical_path(&sub.worktree);
     if listed
         .first()
@@ -422,10 +467,10 @@ fn release_merged_worktree(
         return Ok(());
     }
     let staging = git::staging_path(&sub.worktree, MOVE_PREFIX, key).ok_or_else(|| {
-        format!(
+        AdHocHold::Transient(format!(
             "{} has no parent directory for staging",
             sub.worktree.display()
-        )
+        ))
     })?;
     let expected_staging = git::canonical_path(&staging);
     let Some((wt, already_staged)) =
@@ -460,7 +505,7 @@ fn release_merged_worktree(
         },
     )? {
         MergedWorktreeDecision::LeaveSettled => return Ok(()),
-        MergedWorktreeDecision::Hold(cause) => return Err(cause),
+        MergedWorktreeDecision::Hold(hold) => return Err(hold.into()),
         MergedWorktreeDecision::Remove => {}
     }
     match git::move_aside_and_remove(
@@ -470,22 +515,40 @@ fn release_merged_worktree(
         already_staged,
         |staged| {
             if !matches_submitted_head(staged, &sub.branch, &sub.head) {
-                return Err("worktree moved off submitted branch or head during move-aside".into());
+                return Err(AdHocHold::MovedOffSubmittedHead);
             }
-            if let Some(kept) = git::worktree_kept(staged).map_err(|e| e.to_string())? {
-                return Err(format_kept(kept));
+            if let Some(kept) =
+                git::worktree_kept(staged).map_err(|e| AdHocHold::Transient(e.to_string()))?
+            {
+                return Err(hold_from_kept(kept));
             }
             check_activity(adapter, &project.root, &sub.worktree, sub.session.as_ref())?;
             check_activity(adapter, &project.root, &staged.path, sub.session.as_ref())
         },
     )
-    .map_err(|e| e.to_string())?
+    .map_err(|e| AdHocHold::Transient(e.to_string()))?
     {
         MoveRemoveOutcome::Removed => {
             tracing::info!(event = "ad_hoc_worktree_released", project = %project.slug, worktree = %sub.worktree.display(), branch = %sub.branch);
             Ok(())
         }
-        MoveRemoveOutcome::Kept(cause) => Err(cause),
+        MoveRemoveOutcome::Kept {
+            cause,
+            restore_note,
+        } => {
+            let detail = match &restore_note {
+                Some(note) => format!("{cause}{note}"),
+                None => cause.to_string(),
+            };
+            let hold = match cause {
+                MoveAsideKeep::Recheck(hold) => hold,
+                MoveAsideKeep::StagingOccupied(_)
+                | MoveAsideKeep::WorktreeListFailed(_)
+                | MoveAsideKeep::StagingMissing
+                | MoveAsideKeep::RemoveFailed(_) => AdHocHold::Transient(detail.clone()),
+            };
+            Err(AdHocError { hold, detail })
+        }
     }
 }
 

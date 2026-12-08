@@ -13,10 +13,10 @@ expression: page
 <body>
 <h1>Evaluation report</h1>
 <p class="meta">Generated 2030-01-15 09:00 UTC.</p>
-<p class="empty">No recorded work: there is nothing to compare yet. Outcomes appear here once work passes through the record.</p>
+<p class="empty">No recorded evidence: there is nothing to compare yet. Outcomes and behavior measures appear here once evidence passes through the record.</p>
 <section class="project">
 <h2>Project demo</h2>
-<p class="empty">No recorded work.</p>
+<p class="empty">No recorded evidence.</p>
 </section>
 </body>
 </html>

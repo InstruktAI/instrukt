@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-todos/src/eval/_pool.rs
-assertion_line: 562
 expression: "crate::eval::render_html(&report)"
 ---
 <!doctype html>
@@ -14,7 +13,7 @@ expression: "crate::eval::render_html(&report)"
 <body>
 <h1>Evaluation report</h1>
 <p class="meta">Generated 2030-03-17 18:03 UTC.</p>
-<p class="empty">No recorded work: there is nothing to compare yet. Outcomes appear here once work passes through the record.</p>
+<p class="empty">No recorded evidence: there is nothing to compare yet. Outcomes and behavior measures appear here once evidence passes through the record.</p>
 <section class="limits">
 <h3>Limitations</h3>
 <ul>
@@ -39,7 +38,7 @@ expression: "crate::eval::render_html(&report)"
 <li>Computer bbbbbbbbbbbbbbbb: Its checkout is not available.</li>
 </ul>
 </section>
-<p class="empty">No recorded work.</p>
+<p class="empty">No recorded evidence.</p>
 </section>
 </body>
 </html>

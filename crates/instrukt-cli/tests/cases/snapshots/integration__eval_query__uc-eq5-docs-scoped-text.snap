@@ -1,0 +1,23 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: readable_text
+---
+Lens: docs
+
+Project demo
+  Window [CURRENT_FP] (current)
+    read ideas/concept/read-one | count=2
+    read ideas/concept/closure-dep | count=1
+    read ideas/concept/closure-root | count=1
+    read ideas/concept/domain-expanded | count=1
+    Unread delivered snippets:
+      - ideas/concept/unread-one
+
+Company acme
+  Window [CURRENT_FP] (current)
+    read ideas/concept/unread-one | count=1
+    Unread delivered snippets:
+      - ideas/concept/closure-dep
+      - ideas/concept/closure-root
+      - ideas/concept/domain-expanded
+      - ideas/concept/read-one

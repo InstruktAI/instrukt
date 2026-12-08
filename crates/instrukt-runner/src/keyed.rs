@@ -60,6 +60,7 @@ pub fn task_key(project: &str, slug: &str, occurrence: Timestamp) -> String {
 pub struct RuntimeInvocation {
     home: Home,
     owner: String,
+    attribution: Option<std::sync::Arc<dyn crate::interfaces::SessionAttribution>>,
 }
 impl RuntimeInvocation {
     pub fn acquire(home: &Home, wait: Duration) -> Result<Self, StateError> {
@@ -81,7 +82,18 @@ impl RuntimeInvocation {
         Ok(Self {
             home: home.clone(),
             owner,
+            attribution: None,
         })
+    }
+    pub fn with_attribution(
+        mut self,
+        attribution: Option<std::sync::Arc<dyn crate::interfaces::SessionAttribution>>,
+    ) -> Self {
+        self.attribution = attribution;
+        self
+    }
+    pub fn attribution(&self) -> Option<&dyn crate::interfaces::SessionAttribution> {
+        self.attribution.as_deref()
     }
     pub fn home(&self) -> &Home {
         &self.home

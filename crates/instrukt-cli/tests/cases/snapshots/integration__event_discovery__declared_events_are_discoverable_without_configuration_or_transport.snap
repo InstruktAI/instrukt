@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/event-discovery.rs
-assertion_line: 11
 expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
 instrukt.installation.release_held v1 — A breaking stable release was held on this computer pending upgrade. (subject: install, delivery: state)
@@ -9,6 +8,38 @@ instrukt.system.event.dead_lettered v1 — A persistently failing stream entry w
   instrukt events schema instrukt.system.event.dead_lettered
 instrukt.system.event.lost v1 — A reader could no longer read stream messages discarded before it reached them. (subject: stream_entry, delivery: occurrence)
   instrukt events schema instrukt.system.event.lost
+instrukt.upkeep.backup.recovered v1 — This computer's home backup standing is healthy again. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.backup.recovered
+instrukt.upkeep.backup.stalled v1 — This computer's home backup failed, became stale, or has unreadable bookkeeping. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.backup.stalled
+instrukt.upkeep.checkout.recovered v1 — A project's canonical checkout upkeep proceeded again. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.checkout.recovered
+instrukt.upkeep.checkout.stalled v1 — A project's canonical checkout could not be brought to observed remote main. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.checkout.stalled
+instrukt.upkeep.graph_handoff.recovered v1 — A project's revision handoff to blueprint graph generation succeeded again. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.graph_handoff.recovered
+instrukt.upkeep.graph_handoff.stalled v1 — Handing a project's canonical revision to blueprint graph generation failed. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.graph_handoff.stalled
+instrukt.upkeep.proposals.recovered v1 — A company home's knowledge proposal upkeep proceeded again. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.proposals.recovered
+instrukt.upkeep.proposals.stalled v1 — A company home's knowledge proposals could not be opened or handed off. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.proposals.stalled
+instrukt.upkeep.publication.recovered v1 — A project's published documentation caught up to its canonical branch head. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.publication.recovered
+instrukt.upkeep.publication.stalled v1 — A project's published documentation remained behind its canonical branch head. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.publication.stalled
+instrukt.upkeep.reclamation.recovered v1 — Owed worktree and branch reclamation for a project cleared. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.reclamation.recovered
+instrukt.upkeep.reclamation.stalled v1 — Worktree or branch reclamation owed for a project could not be carried out. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.reclamation.stalled
+instrukt.upkeep.review_readiness.recovered v1 — Automatic review readiness is met again for an opted-in project. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.review_readiness.recovered
+instrukt.upkeep.review_readiness.stalled v1 — Automatic review readiness is unmet for an opted-in project. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.review_readiness.stalled
+instrukt.upkeep.self_update.recovered v1 — This computer's automatic self-update standing cleared. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.self_update.recovered
+instrukt.upkeep.self_update.stalled v1 — A stage of this computer's automatic self-update failed. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.self_update.stalled
 runner.attention.attempts_failing v1 — A role's attempt on a todo failed where an earlier attempt of that role on that todo already failed. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.attempts_failing
 runner.attention.execution_stalled v1 — The session holding a todo's execution claim stopped, failed or is gone and its recovery did not move the work, or no session could be started from the model order available. (subject: todo, delivery: occurrence)

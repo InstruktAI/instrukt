@@ -1,0 +1,14 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: "support::redact(&text)"
+---
+Lens: summary
+
+Project demo
+  Window 1: <digest 1> (<time> .. <time>)
+    claudeAgent/claude-opus-4-6 | todos=1 stamps=2 approved=1 not_approved=1 | governed=8 refused=1 (12.5%) failed=0 (0.0%) | ungoverned_first=100.0%
+    no agent session | todos=0 stamps=0 approved=0 not_approved=0 | governed=1 refused=0 (0.0%) failed=0 (0.0%) | ungoverned_first=—
+  Window 2: <digest 2> (<time> .. <time>)
+    [process change]
+    [model change]
+    codex/gpt-5-4 | todos=1 stamps=1 approved=1 not_approved=0 | governed=6 refused=0 (0.0%) failed=1 (16.7%) | ungoverned_first=0.0%
