@@ -65,6 +65,7 @@ gitignored, owner-only `secrets.env` on this computer.
    Write no address, login or connection state into them: the company's agent
    works from these documents and from what `instrukt mcp list` shows it
    (`company/procedure/assistance`).
+<!-- planned-change:verified-mcp-issuer-profiles -->
 3. **Discover each service's remote MCP server and auth mode.**
    - Check `company/procedure/onboarding/services/overview`: when a
      guide exists for the service, read it alongside this procedure for the
@@ -110,6 +111,60 @@ gitignored, owner-only `secrets.env` on this computer.
        **platform operator only** — in a company-admin DM, stop before patching
        and tell the admin cleanly that the platform operator must connect this
        service because it requires an operator-trusted identity endpoint.
+<!-- change:verified-mcp-issuer-profiles -->
+3. **Discover each service's remote MCP server and auth mode.**
+   - Check `company/procedure/onboarding/services/overview`: when a
+     guide exists for the service, read it alongside this procedure for the
+     service's endpoint convention, OAuth client settings, and one-time vendor
+     administrator handoffs.
+   - Use the Official MCP Registry (`https://registry.modelcontextprotocol.io/v0.1/servers`)
+     and the service's own current vendor documentation to find its official
+     remote Streamable HTTP MCP URL (`general/principle/grounding`, solution
+     truth is grounded in current vendor documentation; the registry is a
+     discovery lead, never a substitute for vendor docs). A service with no
+     remote MCP server is not connectable directly; note why and go on.
+   - Run `instrukt mcp discover <url> --json` against the remote URL to probe
+     RFC 9728 / RFC 8414 / OIDC metadata live. Classify the server from the
+     probe output:
+     - **Bucket A (`registration_supported: true`):** supports Dynamic Client
+       Registration — declare `speaker_login: sign-in` with no client entry.
+     - **Bucket B (`registration_supported: false`):** requires a
+       pre-registered OAuth client. Run `instrukt mcp clients --json` to check
+       whether this host already declares a shared global client
+       (`mcp_clients.<name>`) whose pinned `issuer` equals the `issuer` that
+       `discover` reports (match on that exact value, never on an
+       `authorization_servers` entry or by vendor name alone).
+       - If a host client matches that exact `issuer`, reference it with
+         `sign_in.client_ref: <name>` — the company inherits the host's
+         verified OAuth client in one line with no vendor app registration.
+       - If no host client matches that `issuer`: as the platform operator,
+         register the host client once in global `mcp_clients.<name>` (setting
+         required `issuer` to the `issuer` that `discover` reports, `id`,
+         optional `secret` referencing `~/.instrukt/secrets.env`, and
+         `signed_return: true` when `iss_parameter_supported` is `false`,
+         `signed_return_offered` is `true`, and the client is registered at the
+         vendor for `code id_token`), materialize and read its single shared
+         return address via `instrukt mcp clients`, register that return
+         address at the vendor (applying any vendor-specific client settings in
+         the service's guide under
+         `company/procedure/onboarding/services/overview`), and
+         then reference it via `sign_in.client_ref`. As a company agent in an
+         admin DM, do not invent secrets or touch global config — tell the
+         admin cleanly that the platform operator must register a host OAuth
+         client for that authorization server once before it can be attached.
+   - Note any additional requirement reported by `discover`:
+     - Missing `iss_parameter_supported` with `signed_return_offered: true`:
+       a dynamically registered client asks for the signed return automatically;
+       a declared client (`mcp_clients.<name>` or `sign_in.client`, platform
+       operator only) uses the signed return when registered for
+       `code id_token` at the provider and declared with `signed_return: true`.
+     - Missing both `iss_parameter_supported` and a usable signed return
+       requires explicit acceptance of `sign_in.accept_return_without_issuer: true`.
+     - `openid_provider: false` requires `sign_in.identity`, which is
+       **platform operator only** — in a company-admin DM, stop before patching
+       and tell the admin cleanly that the platform operator must connect this
+       service because it requires an operator-trusted identity endpoint.
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 4. **Verify local callback reachability.** For any server using
    `speaker_login: sign-in`, run `instrukt mcp check-ingress --json`. This
    validates local `ingress.url` and the cluster NATS endpoint and proves end-to-end

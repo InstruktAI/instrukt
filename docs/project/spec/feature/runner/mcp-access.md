@@ -325,10 +325,11 @@ refused registration refuses the call naming the server and the declared
 client it needs; a server that offers no registration and has no declared
 client refuses the call the same way. A server that issues no refresh token
 gives logins that cannot be renewed (see Keeping and renewing a login). A
-dynamic registration is made again when the return address changes or the
-authorization server no longer knows the client; a new registration has a new
-return id. A login and a pending sign-in keep the registration they began
-with.
+dynamic registration is made again when the return address changes, when the
+authorization server no longer knows the client, or when a registration made
+without asking for the signed return is needed for a sign-in that takes one; a
+new registration has a new return id. A login and a pending sign-in keep the
+registration they began with.
 <!-- /planned-change:verified-mcp-issuer-profiles -->
 
 #### Discovery
@@ -372,7 +373,10 @@ When it is not, the call is refused naming the server and the missing
 - **`instrukt mcp discover <url> [--json]`** probes a remote MCP server's HTTPS
   endpoint, follows RFC 9728 protected resource metadata and RFC 8414 / OpenID
   Connect authorization server metadata, and reports: `resource`,
-  `authorization_servers`, `scopes_supported`, `registration_supported` (whether
+  `authorization_servers`, `issuer` (the issuer the authorization server's
+  metadata names, which a declared client's pin is held to; it can differ from
+  the `authorization_servers` entry in that trailing slash),
+  `scopes_supported`, `registration_supported` (whether
   dynamic client registration is offered — Bucket A vs. pre-registered client
   Bucket B), `pkce_s256_supported`, `iss_parameter_supported` (RFC 9207),
   `openid_provider` (whether UserInfo and JWKS are published),
@@ -835,6 +839,7 @@ the local operator's.
 
 ### Commands
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 | Command | Does |
 | --- | --- |
 | `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
@@ -845,6 +850,18 @@ the local operator's.
 | `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
 | `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
+<!-- change:verified-mcp-issuer-profiles -->
+| Command | Does |
+| --- | --- |
+| `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
+| `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Outside any session (local operator), materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in; in an admin DM, strictly read-only (never reads secrets). |
+| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider, signed return). Writes nothing. |
+| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
+| `instrukt mcp list-tools [--obo <email>] <name>` | Returns that server's tool catalog: each tool's name, description and input shape. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
+| `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
+| `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
+| `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 - `list` and `list-tools` accept `--json`.
 - `list-tools` carries the login a call to that server would carry and is
