@@ -82,6 +82,14 @@ ownership and the independently supplied extractor are
 `project/instrukt/spec/domain/runner`, Behavioral-extraction handoff. An
 unavailable extractor is a runtime deferral, not a reverse work prerequisite.
 
+<!-- planned:domain-event-ledger-and-behavioral-evals -->
+The extraction owner is work's runtime activity
+(`project/instrukt/spec/feature/work/runtime-activity`, Completion for thread
+retention). On a runtime that offers behavioral activity, a thread whose
+exact execution revisions are examined is no longer deferred for want of an
+extraction owner.
+<!-- /planned:domain-event-ledger-and-behavioral-evals -->
+
 ### Protected threads
 
 Whatever its age or category, a thread is never deleted when:

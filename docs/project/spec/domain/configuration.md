@@ -339,6 +339,7 @@ Company-assigned callers are checked before the role-class shortcut. An
 explicit scope reads no unrelated checkout layer; implicit project identity
 comes from the configuration owner's inspection API.
 
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 The workspace command family enters with side-effect-free owned-configuration
 and state inspection. Reads retain that mode through completion, including
 diagnostics, with no file logger, configuration conversion, lock creation or
@@ -349,6 +350,21 @@ invoking checkout's layer or open a writing work-record session. The CLI
 startup adapter owns this ordering; workspace owns no configuration migration
 or logging implementation (`project/instrukt/spec/feature/configuration/owned-files`,
 `sdlc/policy/domain-ownership`).
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+The workspace command family enters with side-effect-free owned-configuration
+and state inspection. Reads retain that mode through completion, including
+diagnostics, with no file logger, configuration conversion, lock creation or
+database write other than their governed-activity entry in the activity store
+(`project/instrukt/spec/feature/work/governed-activity`), which never opens
+the state database or takes its writer lock. Refused admission retains it as
+well, recording its refusal the same way. Admitted mutations
+transition only the home to writing, and an older machine-owned document
+refuses them through its owner before they take the workspace lock; they do not converge the
+invoking checkout's layer or open a writing work-record session. The CLI
+startup adapter owns this ordering; workspace owns no configuration migration
+or logging implementation (`project/instrukt/spec/feature/configuration/owned-files`,
+`sdlc/policy/domain-ownership`).
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 Role-keyed model selection lives in `~/.instrukt/agents.yaml`, with `default`,
 `roles` and typed provider-instance `profiles`, under

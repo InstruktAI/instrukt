@@ -538,6 +538,25 @@ nor raw execution payloads. Its implementation can be supplied independently
 after retention's seam exists; unavailability is a runtime deferral, not a
 reverse prerequisite in the work graph.
 
+<!-- planned:domain-event-ledger-and-behavioral-evals -->
+Work's runtime activity implements this interface
+(`project/instrukt/spec/feature/work/runtime-activity`). The same interface
+carries capture: the runner's bounded periodic maintenance, served by the
+shared wake-up like history maintenance, asks work to capture within the
+pass's bound, and work reads the selected runtime's optional behavioral
+activity capability and keeps what it selects. The runner decides only when a
+pass runs and how much it may do; a failed pass is recorded as its background
+worker's state and leaves completion pending. Without a selected runtime
+offering the capability, no pass runs and completion answers unsupported.
+
+When the runner starts or wakes a session for a role, it hands work that
+session's attribution — the session, role, selected model and version,
+project or company, and the eval fingerprint in force — through a
+session-attribution interface the runner declares, work implements and the
+CLI wires, outside every runner transaction. A failed attribution is a
+diagnostic; it never holds or fails the start.
+<!-- /planned:domain-event-ledger-and-behavioral-evals -->
+
 ### Deletion identity and native reconciliation
 
 Retention's core evaluates the complete runtime-reported loss set, using
