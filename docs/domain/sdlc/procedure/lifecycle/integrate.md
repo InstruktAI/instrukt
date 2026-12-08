@@ -296,11 +296,9 @@ failure with no waiting thread is an anomaly; the runner's notification policy
 may deliver only a reference to the session, never its failure content.
 <!-- planned:operator-alerting-via-slack-and-standing-wait -->
 Whenever you pause waiting on a human-only operator decision or blocker in this
-thread (such as an unrecoverable red main or human-owned conflict), run
-`instrukt events alert` before ending the turn so the operator receives one
-deduplicated alert linking to this thread. Supply a stable episode key reused
-while the same blocker remains unresolved and a concise one-line blocker
-summary free of secrets or raw untrusted payloads.
+thread (such as an unrecoverable red main or human-owned conflict), alert the
+operator with `instrukt events alert` under
+`general/procedure/event-handling/overview`.
 <!-- /planned:operator-alerting-via-slack-and-standing-wait -->
 
 ### 6. Complete the handoff and park

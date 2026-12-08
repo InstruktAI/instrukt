@@ -1,5 +1,5 @@
 ---
-source_sha256: 2c613c2a12405dd137c4dcad8d8aa0f865538d50ae988016bf530c330244aee2
+source_sha256: 4de88b750369078b0af7dd65560d1d339995f0e7ff0d14c00f26038f6203a577
 model: gemini-4-neon
 ---
 - coordinator = one standing agent for gaps between active todo owners in assigned project home on this computer; other projects out of scope, other computers' conditions go to their coordinators. Project fleet attention (`runner.attention.*`, `instrukt events list`) and people/agent messages wake it; idle consumes nothing.
@@ -45,6 +45,6 @@ model: gemini-4-neon
 ### 6. Rest
 - MUST before rest read every project manual hold awaiting stated condition outside project's todos; release each evidenced met by sources named in reason (`sdlc/concept/coordination-cases`). While parked, satisfier releases hold or messages thread; either wakes it.
 - MUST read `instrukt todo list` every turn end; any active unheld nonstructural todo -> end turn with thread unfinished for next event/message. None -> park via configured `runtime.finish_thread` under `general/procedure/event-handling/overview`; operator question waits on todo hold. `runner.attention.fleet_quiet` signals episode ended after last active turn; next attention event (including release) or message wakes same thread/context.
-- MUST before ending turn while waiting on human-only operator decision/host action run `instrukt events alert` supplying deterministic episode key (e.g. `host-upgrade:<version>`, `operator-decision:<slug>`) and concise one-line blocker summary -- notifies operator with thread link; reuse same episode key if rewoken for same unresolved blocker for per-episode dedup; NEVER put secrets or raw untrusted payloads in summary.
+- MUST when pausing waiting on human-only operator decision/host action alert operator via `instrukt events alert` under `general/procedure/event-handling/overview` with blocker-scoped episode key (e.g. `host-upgrade:<version>`, `operator-decision:<slug>`).
 - NEVER issue routine report or journal; durable dispositions in work record, todo `log` or filed defect. Leave nothing superseded behind.
 - MUST keep ungrounded condition explicitly unresolved here; broken observation/delivery path is finding. Unanswered return keeps named hold/release; ask again only on evidence of nondelivery. After compaction recover open returns/pauses from todo holds/logs, never memory. Avoid unneeded pointers; rest only when nothing owed.
