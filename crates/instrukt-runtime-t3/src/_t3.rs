@@ -648,6 +648,11 @@ impl RuntimeAdapter for T3 {
         })
     }
 
+    fn thread_link(&self, session: &SessionRef) -> Result<Option<String>, RuntimeError> {
+        let shown = self.show(session, 0)?;
+        Ok(extract_http_link(&shown.thread.details))
+    }
+
     fn purge_capability(&self) -> Result<&dyn instrukt_runtime::purge::Purge, RuntimeError> {
         Ok(self)
     }
@@ -869,6 +874,16 @@ fn project_title(root: &Path, home: &Home) -> Option<String> {
         .map(|repository| repository.to_string())
 }
 
+fn extract_http_link(details: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let raw = details.get("link")?.as_str()?.trim();
+    let parsed = url::Url::parse(raw).ok()?;
+    if matches!(parsed.scheme(), "http" | "https") && parsed.has_host() {
+        Some(parsed.into())
+    } else {
+        None
+    }
+}
+
 fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
     RuntimeError::Failed {
         runtime: "t3".into(),
@@ -953,5 +968,42 @@ mod tests {
     fn a_failed_preparation_on_the_requested_branch_is_a_failed_placement() {
         let outcome = verify_request(&new_worktree_request(), &shown_without_worktree("failed"));
         assert!(matches!(outcome, Err(RuntimeError::Failed { .. })));
+    }
+
+    #[test]
+    fn thread_link_accepts_http_and_https_urls_and_filters_unsafe_or_absent_links() {
+        let map_with = |val: serde_json::Value| {
+            let mut map = serde_json::Map::new();
+            map.insert("link".into(), val);
+            map
+        };
+        assert_eq!(
+            extract_http_link(&map_with(serde_json::json!(
+                "https://example.test/threads/s1"
+            ))),
+            Some("https://example.test/threads/s1".into())
+        );
+        assert_eq!(
+            extract_http_link(&map_with(serde_json::json!(
+                "http://127.0.0.1:3773/threads/s1"
+            ))),
+            Some("http://127.0.0.1:3773/threads/s1".into())
+        );
+        assert_eq!(extract_http_link(&serde_json::Map::new()), None);
+        for rejected in [
+            serde_json::json!("javascript:alert(1)"),
+            serde_json::json!("file:///etc/passwd"),
+            serde_json::json!("t3://threads/s1"),
+            serde_json::json!("https://"),
+            serde_json::json!(""),
+            serde_json::json!(42),
+            serde_json::json!(null),
+        ] {
+            assert_eq!(
+                extract_http_link(&map_with(rejected.clone())),
+                None,
+                "{rejected}"
+            );
+        }
     }
 }
