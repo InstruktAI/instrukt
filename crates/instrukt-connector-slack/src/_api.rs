@@ -416,17 +416,17 @@ mod tests {
 
     #[test]
     fn escape_dm_mrkdwn_neutralizes_slack_angle_directives() {
-        assert_eq!(
+        insta::assert_snapshot!(
             escape_dm_mrkdwn("Check <!channel> and <https://evil.test|spoof>"),
-            "Check &lt;!channel&gt; and &lt;https://evil.test|spoof&gt;"
+            @"Check &lt;!channel&gt; and &lt;https://evil.test|spoof&gt;"
         );
     }
 
     #[test]
     fn escape_dm_mrkdwn_preserves_ampersands_in_urls() {
-        assert_eq!(
+        insta::assert_snapshot!(
             escape_dm_mrkdwn("https://auth.example.test/start?a=1&b=2"),
-            "https://auth.example.test/start?a=1&b=2"
+            @"https://auth.example.test/start?a=1&b=2"
         );
     }
 }
