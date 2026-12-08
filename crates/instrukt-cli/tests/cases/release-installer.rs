@@ -745,25 +745,6 @@ fn verify_arm64_archive_invokes_pinned_debian_12_for_edge_release() {
     insta::assert_snapshot!(scrub_docker_calls(&env, &calls));
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct EdgeDecision {
-    should_publish: bool,
-    head_sha: String,
-    tag_sha: String,
-    release_label: String,
-}
-
-impl EdgeDecision {
-    fn publish(sha: &str, tag_sha: &str) -> Self {
-        Self {
-            should_publish: true,
-            head_sha: sha.to_owned(),
-            tag_sha: tag_sha.to_owned(),
-            release_label: format!("v0.1.0-edge.{}", &sha[..12]),
-        }
-    }
-}
-
 struct EdgeFixture {
     env: TestEnv,
     remote: PathBuf,
@@ -823,7 +804,7 @@ impl EdgeFixture {
         sha: &str,
         args: &[&str],
         extra: &[(&str, &str)],
-    ) -> (std::process::Output, Option<EdgeDecision>) {
+    ) -> (std::process::Output, Option<String>) {
         let out = self.env.path("github-output");
         if let Err(err) = std::fs::remove_file(&out) {
             assert_eq!(
@@ -848,32 +829,44 @@ impl EdgeFixture {
             .envs(extra.iter().copied())
             .output()
             .unwrap();
-        let decision = out.exists().then(|| {
-            let text = std::fs::read_to_string(&out).unwrap();
-            let val = |k| text.lines().find_map(|l| l.strip_prefix(k)).unwrap();
-            EdgeDecision {
-                should_publish: val("should_publish=").parse().unwrap(),
-                head_sha: val("head_sha=").into(),
-                tag_sha: val("tag_sha=").into(),
-                release_label: val("release_label=").into(),
-            }
-        });
-        (output, decision)
+        let written = out.exists().then(|| std::fs::read_to_string(&out).unwrap());
+        (output, written)
     }
 
-    fn decide(&self, sha: &str, args: &[&str], extra: &[(&str, &str)]) -> EdgeDecision {
-        let (out, dec) = self.run(sha, args, extra);
+    fn github_output(
+        &self,
+        sha: &str,
+        args: &[&str],
+        extra: &[(&str, &str)],
+        shas: &[(&str, &str)],
+    ) -> String {
+        let (out, written) = self.run(sha, args, extra);
         assert!(
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        dec.unwrap()
+        let mut text = written.unwrap();
+        for (full, label) in shas {
+            text = text
+                .replace(full, &format!("[SHA_{label}]"))
+                .replace(&full[..12], &format!("[SHA_{label}12]"));
+        }
+        text
+    }
+
+    fn should_publish(&self, sha: &str, args: &[&str], extra: &[(&str, &str)]) -> bool {
+        let text = self.github_output(sha, args, extra, &[]);
+        text.lines()
+            .find_map(|l| l.strip_prefix("should_publish="))
+            .unwrap()
+            .parse()
+            .unwrap()
     }
 
     fn assert_fails(&self, sha: &str, args: &[&str], extra: &[(&str, &str)]) {
-        let (out, dec) = self.run(sha, args, extra);
-        assert!(!out.status.success() && dec.is_none());
+        let (out, written) = self.run(sha, args, extra);
+        assert!(!out.status.success() && written.is_none());
     }
 }
 
@@ -881,15 +874,25 @@ impl EdgeFixture {
 fn prepare_edge_release_publishes_green_main_head_without_macos_run() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
-    assert_eq!(
-        f.decide(&a, &["--require-head"], &[]),
-        EdgeDecision::publish(&a, "")
+    insta::assert_snapshot!(
+        f.github_output(&a, &["--require-head"], &[], &[(&a, "A")]),
+        @r"
+    should_publish=true
+    head_sha=[SHA_A]
+    tag_sha=
+    release_label=v0.1.0-edge.[SHA_A12]
+    "
     );
     f.tag_edge(&a);
     let b = f.commit_main("b");
-    assert_eq!(
-        f.decide(&b, &["--require-head"], &[]),
-        EdgeDecision::publish(&b, &a)
+    insta::assert_snapshot!(
+        f.github_output(&b, &["--require-head"], &[], &[(&a, "A"), (&b, "B")]),
+        @r"
+    should_publish=true
+    head_sha=[SHA_B]
+    tag_sha=[SHA_A]
+    release_label=v0.1.0-edge.[SHA_B12]
+    "
     );
 }
 
@@ -897,15 +900,23 @@ fn prepare_edge_release_publishes_green_main_head_without_macos_run() {
 fn prepare_edge_release_skips_superseded_head_with_require_head() {
     let f = EdgeFixture::new();
     let (a, b) = (f.commit_main("a"), f.commit_main("b"));
-    assert!(!f.decide(&a, &["--require-head"], &[]).should_publish);
-    assert!(f.decide(&b, &["--require-head"], &[]).should_publish);
+    assert!(!f.should_publish(&a, &["--require-head"], &[]));
+    assert!(f.should_publish(&b, &["--require-head"], &[]));
 }
 
 #[test]
 fn prepare_edge_release_builds_superseded_main_commit_without_require_head() {
     let f = EdgeFixture::new();
-    let (a, _b) = (f.commit_main("a"), f.commit_main("b"));
-    assert_eq!(f.decide(&a, &[], &[]), EdgeDecision::publish(&a, ""));
+    let (a, b) = (f.commit_main("a"), f.commit_main("b"));
+    insta::assert_snapshot!(
+        f.github_output(&a, &[], &[], &[(&a, "A"), (&b, "B")]),
+        @r"
+    should_publish=true
+    head_sha=[SHA_A]
+    tag_sha=
+    release_label=v0.1.0-edge.[SHA_A12]
+    "
+    );
 }
 
 #[test]
@@ -915,32 +926,29 @@ fn prepare_edge_release_skips_commit_not_on_origin_main() {
     f.repo.git(["checkout", "--quiet", "-b", "side"]);
     let side = f.repo.commit("side");
     f.repo.git(["checkout", "--quiet", "main"]);
-    assert!(!f.decide(&side, &["--require-head"], &[]).should_publish);
-    assert!(!f.decide(&side, &[], &[]).should_publish);
+    assert!(!f.should_publish(&side, &["--require-head"], &[]));
+    assert!(!f.should_publish(&side, &[], &[]));
 }
 
 #[test]
 fn prepare_edge_release_skips_when_ci_has_no_run() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
-    let d = f.decide(&a, &["--require-head"], &[("GH_CI_RUN", "")]);
-    assert!(!d.should_publish);
+    assert!(!f.should_publish(&a, &["--require-head"], &[("GH_CI_RUN", "")]));
 }
 
 #[test]
 fn prepare_edge_release_skips_when_ci_is_in_progress() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
-    let d = f.decide(&a, &["--require-head"], &[("GH_CI_RUN", "in_progress ")]);
-    assert!(!d.should_publish);
+    assert!(!f.should_publish(&a, &["--require-head"], &[("GH_CI_RUN", "in_progress ")]));
 }
 
 #[test]
 fn prepare_edge_release_skips_when_ci_failed() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
-    let d = f.decide(&a, &[], &[("GH_CI_RUN", "completed failure")]);
-    assert!(!d.should_publish);
+    assert!(!f.should_publish(&a, &[], &[("GH_CI_RUN", "completed failure")]));
 }
 
 #[test]
@@ -953,7 +961,7 @@ fn prepare_edge_release_skips_already_published_edge_commit() {
         &a[..12]
     );
     let env = [("GH_RELEASE_STATE", "published"), ("GH_SHA256SUMS", &sums)];
-    assert!(!f.decide(&a, &[], &env).should_publish);
+    assert!(!f.should_publish(&a, &[], &env));
 }
 
 #[test]
@@ -961,8 +969,7 @@ fn prepare_edge_release_finishes_refresh_when_edge_release_is_draft() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
     f.tag_edge(&a);
-    let d = f.decide(&a, &[], &[("GH_RELEASE_STATE", "draft")]);
-    assert!(d.should_publish);
+    assert!(f.should_publish(&a, &[], &[("GH_RELEASE_STATE", "draft")]));
 }
 
 #[test]
@@ -970,8 +977,15 @@ fn prepare_edge_release_skips_commit_behind_edge_tag() {
     let f = EdgeFixture::new();
     let (a, b) = (f.commit_main("a"), f.commit_main("b"));
     f.tag_edge(&b);
-    let d = f.decide(&a, &[], &[]);
-    assert!(!d.should_publish && d.tag_sha == b);
+    insta::assert_snapshot!(
+        f.github_output(&a, &[], &[], &[(&a, "A"), (&b, "B")]),
+        @r"
+    should_publish=false
+    head_sha=[SHA_A]
+    tag_sha=[SHA_B]
+    release_label=v0.1.0-edge.[SHA_A12]
+    "
+    );
 }
 
 #[test]
