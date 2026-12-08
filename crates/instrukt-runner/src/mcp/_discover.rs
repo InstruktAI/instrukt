@@ -59,24 +59,6 @@ impl SignedReturnOffer {
     pub(crate) fn into_parts(self) -> (String, Vec<String>) {
         (self.key_set, self.algorithms)
     }
-
-    #[cfg(test)]
-    pub(crate) fn key_set(&self) -> &str {
-        &self.key_set
-    }
-
-    #[cfg(test)]
-    pub(crate) fn algorithms(&self) -> &[String] {
-        &self.algorithms
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(key_set: impl Into<String>, algorithms: Vec<String>) -> Self {
-        Self {
-            key_set: key_set.into(),
-            algorithms,
-        }
-    }
 }
 
 /// Whether `value` names the OIDC hybrid `code id_token` response type as an
@@ -621,8 +603,8 @@ mod tests {
             &["HS256", "EdDSA", "PS256", "RS256", "RS256"],
         );
         let offer = signed_return_offer(&metadata).expect("expected signed-return offer");
-        assert_eq!(offer.key_set(), "https://auth.example.com/jwks.json");
-        assert_eq!(offer.algorithms(), &["RS256", "PS256"]);
+        assert_eq!(offer.key_set, "https://auth.example.com/jwks.json");
+        assert_eq!(offer.algorithms, ["RS256", "PS256"]);
 
         let report = build_report(
             "https://mcp.example.com/v1",
