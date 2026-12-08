@@ -207,7 +207,7 @@ pub(super) fn record_paths(home: &Home, commit: &CommitSha) -> [PathBuf; 2] {
 /// `index` describes it, from the home's published bytes alone: every
 /// global entry's file read from the home, the evaluated ones those whose
 /// frontmatter declares `eval: true`, the always-on sources those the
-/// published `docs/general/index.yaml` selects with their closure, and each
+/// published `docs/system/index.yaml` selects with their closure, and each
 /// always-on source's unit from its position's `_compressed/`, current by the
 /// source digest the index records for the source. A unit
 /// unreadable or behind a link counts as none and is returned as a finding.
@@ -272,9 +272,9 @@ pub(super) fn compute(
     let mut degraded = Vec::new();
     let mut bodies: Vec<(SnippetId, Vec<u8>)> = Vec::new();
     let resolver = HomeUnitResolver::new(home, index);
-    let enabled = match Position::General.domain() {
-        Some(general) => resolver
-            .index(&general)?
+    let enabled = match Position::System.domain() {
+        Some(system) => resolver
+            .index(&system)?
             .is_some_and(|index| index.compression() != CompressionScope::Off),
         None => false,
     };
@@ -323,7 +323,7 @@ pub(super) fn compute(
 }
 
 /// The always-on sources the home publishes: every published snippet the
-/// published `docs/general/index.yaml` selects — its `expanded` ids and the
+/// published `docs/system/index.yaml` selects — its `expanded` ids and the
 /// ids of every `agents` list — with their transitive required reads, a
 /// bare-domain read as that domain's published `expanded` set; delivered
 /// only.
@@ -335,13 +335,13 @@ fn always_on(home: &Home, corpus: &Corpus) -> Result<BTreeSet<SnippetId>, Public
         }
     };
     let mut seen = BTreeSet::new();
-    let Some(PositionIndex::General(general)) = index(&Position::General)? else {
+    let Some(PositionIndex::System(system)) = index(&Position::System)? else {
         return Ok(seen);
     };
-    let mut pending: Vec<SnippetId> = general
+    let mut pending: Vec<SnippetId> = system
         .expanded
         .iter()
-        .chain(general.agents.values().flatten())
+        .chain(system.agents.values().flatten())
         .rev()
         .cloned()
         .collect();
@@ -404,7 +404,7 @@ fn digest(label: &[u8], snippets: &[(&SnippetId, &[u8])]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::docs::{GENERAL, INDEX_FILE};
+    use crate::docs::{INDEX_FILE, SYSTEM};
 
     fn id(s: &str) -> SnippetId {
         SnippetId::parse(s).unwrap()
@@ -485,7 +485,7 @@ commit: 0123456789abcdef0123456789abcdef01234567
 
     const CARE: &str = "---\ndescription: Care.\n---\n\n# Care\n\nTake care.\n";
 
-    /// What a home publishes: `general/policy/care`, always on, with an
+    /// What a home publishes: `system/policy/care`, always on, with an
     /// optional unit, linked or not, and a project snippet.
     #[derive(Default, Clone)]
     struct Published {
@@ -510,36 +510,36 @@ commit: 0123456789abcdef0123456789abcdef01234567
     fn computed(published: &Published) -> (EvalFingerprint, Vec<UnitFinding>) {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
-        let general = home.docs_dir().join(GENERAL);
-        std::fs::create_dir_all(general.join("policy")).unwrap();
+        let system = home.docs_dir().join(SYSTEM);
+        std::fs::create_dir_all(system.join("policy")).unwrap();
         let mut entries = String::new();
         if let Some(care) = &published.care {
             std::fs::write(
-                general.join(INDEX_FILE),
+                system.join(INDEX_FILE),
                 if published.off {
-                    "compression: off\nexpanded: [general/policy/care]\n"
+                    "compression: off\nexpanded: [system/policy/care]\n"
                 } else {
-                    "expanded:\n  - general/policy/care\n"
+                    "expanded:\n  - system/policy/care\n"
                 },
             )
             .unwrap();
-            std::fs::write(general.join("policy/care.md"), care).unwrap();
+            std::fs::write(system.join("policy/care.md"), care).unwrap();
             let recorded = published
                 .recorded
                 .clone()
                 .unwrap_or_else(|| _units::source_digest(docs::split_frontmatter(care).1));
-            entries.push_str(&format!("- id: general/policy/care\n  description: Care.\n  type: policy\n  scope: global\n  domain: general\n  path: general/policy/care.md\n  source_project: demo\n  content_sha256: {recorded}\n"));
+            entries.push_str(&format!("- id: system/policy/care\n  description: Care.\n  type: policy\n  scope: global\n  domain: system\n  path: system/policy/care.md\n  source_project: demo\n  content_sha256: {recorded}\n"));
         }
         if let Some(unit) = &published.unit {
             let place = if published.unit_linked {
                 dir.path().join("elsewhere")
             } else {
-                general.join(_units::RESERVED)
+                system.join(_units::RESERVED)
             };
             std::fs::create_dir_all(place.join("policy")).unwrap();
             std::fs::write(place.join("policy/care.md"), unit).unwrap();
             if published.unit_linked {
-                std::os::unix::fs::symlink(&place, general.join(_units::RESERVED)).unwrap();
+                std::os::unix::fs::symlink(&place, system.join(_units::RESERVED)).unwrap();
             }
         }
         if let Some(text) = &published.project {
@@ -571,7 +571,7 @@ commit: 0123456789abcdef0123456789abcdef01234567
     }
 
     #[test]
-    fn disabling_general_keeps_the_prose_denominator_and_ignores_leftover_units() {
+    fn disabling_system_keeps_the_prose_denominator_and_ignores_leftover_units() {
         let active = with_unit("- MUST care\n");
         let mut disabled = active.clone();
         disabled.off = true;

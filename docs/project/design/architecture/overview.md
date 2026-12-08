@@ -229,7 +229,7 @@ Deleting the home is not a lossless reset.
 
 **Two-heuristic locality rule** governs where instrukt places every artifact:
 
-1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/general/`,
+1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/system/`,
    `docs/domain/<x>/`, `docs/project/`, `docs/_compressed/`,
    root `AGENTS.md`) lives in the project repository.
 2. **Checkout-local tooling glue** (gitignored `.instrukt/schemas/`, generated
@@ -254,7 +254,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
 | `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; agent runtimes' model-provider keys remain with the selected runtime, and API keys for configured capability-free model endpoints (`llm.*`) are instrukt secrets (`project/instrukt/spec/feature/configuration/owned-files`) |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's committed settings document in its repository checkout (alongside committed `instrukt.yaml`) and its owner-only machine-local `secrets.env` (`project/instrukt/spec/feature/configuration/company-homes`) | the company's repository checkout (`company.yaml`); protected secrets commands or home backup (`secrets.env`) |
-| `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
+| `docs/system/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
 | `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
@@ -275,7 +275,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/runner-admission.json` | the run loop's last configuration admission outcome (`{at, outcome}`), written whole atomically on startup and each wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next wake overwrites it |
 | `state/eval-fingerprint/current.yaml` | the current eval fingerprint with its prose digest and units digest (`project/instrukt/spec/feature/publication/eval-fingerprint`) | the next `sync` |
 | `state/eval-fingerprint/<commit>.yaml` | one record per published commit: the fingerprint it was published under and its prose and units digests; history that stamps' evaluation windows are attributed against, kept as written, a record that holds no digests holding its fingerprint alone | nothing: a lost record loses that commit's attribution; must be preserved |
-| `rendered/<runtime>.uncompressed.md` | per runtime with a global agent file, that file's rendering with every source in its prose, under a name no agent runtime loads | the `docs/general/` owner's `sync` |
+| `rendered/<runtime>.uncompressed.md` | per runtime with a global agent file, that file's rendering with every source in its prose, under a name no agent runtime loads | the `docs/system/` owner's `sync` |
 | `state/blueprint/<project>/<sha>/` | the latest complete graph and the one before it, per remote-main revision | the next push or pull |
 | `workspaces/` | durable living workspaces across explicit global and project scopes (`project/instrukt/spec/domain/workspace`, declared below) | nothing locally (preserved by home backup) |
 | `state/workspace.lock` | per-home advisory lock serializing mutating workspace commands (`project/instrukt/spec/domain/workspace`, declared below) | taken again by the next mutating workspace command |
@@ -418,14 +418,14 @@ A project carries `instrukt.yaml` (the project layer) and documentation in
 three positions:
 
 ```
-docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
+docs/system/        always on: rendered into every agent CLI's user-scope instruction file   ids system/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
 docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope, at the source's path relative to docs/
 ```
 
-Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
-publish it; one project owns each on a computer, and `general` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
+Holding `docs/system/` or a `docs/domain/<x>/` is what makes a project
+publish it; one project owns each on a computer, and `system` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
 what is rendered and a `schema.yaml` adding sections
 (`project/instrukt/spec/domain/docs`). The project also carries its one
 committed `AGENTS.md`, at its root, rendered at each commit from
@@ -579,9 +579,9 @@ flowchart LR
   Q -- yes --> C
   Q -- no --> P[return to git]
   C --> M[refused while the machine's configuration is older]
-  M --> F[validate and render main, units checked; claim and compare general, domain and project positions with their units]
+  M --> F[validate and render main, units checked; claim and compare system, domain and project positions with their units]
   F --> G[patch global index by owner, with lineage facts]
-  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of general]
+  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of system]
   H --> J[refresh editor schemas and modelines]
   J --> I[fingerprint: prose and units digests; write only what is missing or different; record published commit]
 ```
@@ -1106,9 +1106,9 @@ reading runner's files or contacting remote storage.
 - **Committed docs fail validation:** `sync` publishes nothing for that commit;
   the previous publication stays, and `instrukt hooks status` shows the
   refusal.
-- **Two projects claim one domain, or `docs/general/`:** the second `sync` is
+- **Two projects claim one domain, or `docs/system/`:** the second `sync` is
   refused and names the owner; the published tree is unchanged.
-- **The selected runtime cannot be asked:** the `general` owner's `sync`
+- **The selected runtime cannot be asked:** the `system` owner's `sync`
   writes no global agent file, publishes the rest and names the runtime and
   the cause; the next sync of that project writes them.
 - **A hook manager regenerated a hook file** and dropped instrukt's section:

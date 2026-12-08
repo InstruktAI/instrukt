@@ -17,13 +17,13 @@ TARGET_BUDGET
   "entrypoints": [
     {
       "runtime": "codex",
-      "bytes": 726,
+      "bytes": 724,
       "cap": 32768,
       "over_budget": false
     },
     {
       "runtime": "antigravity",
-      "bytes": 732,
+      "bytes": 730,
       "cap": 24000,
       "over_budget": false
     }
@@ -42,9 +42,9 @@ CURRENT_UNITS
       "source_sha256": "059e6e6fff12a332d8d87771b811638789e0a24bb82e4c4f6cfe70f0bb1a92e2"
     },
     {
-      "source": "general/policy/wide",
-      "file": "docs/general/policy/wide.md",
-      "unit": "docs/_compressed/general/policy/wide.md",
+      "source": "system/policy/wide",
+      "file": "docs/system/policy/wide.md",
+      "unit": "docs/_compressed/system/policy/wide.md",
       "source_sha256": "fd36b37e04e720091f4748091f21627d1a05e38309e54c07f3fd4b39cc4b549c"
     }
   ],
@@ -59,13 +59,13 @@ CURRENT_BUDGET
   "entrypoints": [
     {
       "runtime": "codex",
-      "bytes": 29132,
+      "bytes": 29131,
       "cap": 32768,
       "over_budget": false
     },
     {
       "runtime": "antigravity",
-      "bytes": 29132,
+      "bytes": 29131,
       "cap": 24000,
       "over_budget": true
     }
@@ -84,9 +84,9 @@ OTHER_UNITS
       "source_sha256": "059e6e6fff12a332d8d87771b811638789e0a24bb82e4c4f6cfe70f0bb1a92e2"
     },
     {
-      "source": "general/policy/wide",
-      "file": "docs/general/policy/wide.md",
-      "unit": "docs/_compressed/general/policy/wide.md",
+      "source": "system/policy/wide",
+      "file": "docs/system/policy/wide.md",
+      "unit": "docs/_compressed/system/policy/wide.md",
       "source_sha256": "fd36b37e04e720091f4748091f21627d1a05e38309e54c07f3fd4b39cc4b549c"
     }
   ],
@@ -101,13 +101,13 @@ OTHER_BUDGET
   "entrypoints": [
     {
       "runtime": "codex",
-      "bytes": 29132,
+      "bytes": 29131,
       "cap": 32768,
       "over_budget": false
     },
     {
       "runtime": "antigravity",
-      "bytes": 29132,
+      "bytes": 29131,
       "cap": 24000,
       "over_budget": true
     }
@@ -137,13 +137,13 @@ OVER_TARGET_BUDGET
   "entrypoints": [
     {
       "runtime": "codex",
-      "bytes": 25719,
+      "bytes": 25717,
       "cap": 32768,
       "over_budget": false
     },
     {
       "runtime": "antigravity",
-      "bytes": 25725,
+      "bytes": 25723,
       "cap": 24000,
       "over_budget": true
     }

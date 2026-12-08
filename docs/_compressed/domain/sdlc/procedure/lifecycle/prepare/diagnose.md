@@ -1,5 +1,5 @@
 ---
-source_sha256: 3055c8c05fae11fdb2a3f0a4eb71f1845acc08dfef44250051eb9504b308c1c0
+source_sha256: 7a3c2493f9c87dce5407bebc909e04b426661f4d9f8f0e32bdf1cb93129e1083
 model: gemini-4-neon
 ---
 - entry = `kind == bug`, non-obvious cause routed by `todo-orchestrator`, symptom and discovery context in `instrukt todo artifacts read {slug} input`; absent current settled stamp = mid-exchange.

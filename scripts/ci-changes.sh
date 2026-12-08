@@ -116,12 +116,13 @@ classify() {
     # Shipped documents the workspace tests read: the instrukt-todos unit
     # tests run against the workflow flavor (docs/domain/sdlc/workflow/), the
     # CLI's integration tests read every Markdown document under
-    # docs/domain/sdlc/ and docs/general/, and the instrukt-company unit tests
-    # compile docs/domain/company/procedure/assistance.md and
-    # docs/general/procedure/technical-coordinator.md in. In a case pattern `*`
-    # also matches `/`, so the Markdown patterns reach every depth.
-    docs/domain/sdlc/workflow/* | docs/domain/sdlc/*.md | docs/general/*.md | \
-        docs/domain/company/procedure/assistance.md)
+    # docs/domain/sdlc/, docs/system/ and docs/domain/general/, and the
+    # instrukt-company unit tests compile
+    # docs/domain/company/procedure/assistance.md and
+    # docs/domain/general/procedure/technical-coordinator.md in. In a case
+    # pattern `*` also matches `/`, so the Markdown patterns reach every depth.
+    docs/domain/sdlc/workflow/* | docs/domain/sdlc/*.md | docs/system/*.md | \
+        docs/domain/general/*.md | docs/domain/company/procedure/assistance.md)
         known=true rust=true docs=true ;;
     # Documents no test reads (the index and schema files of those trees
     # among them), the rendered instruction file and skills, the

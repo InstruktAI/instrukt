@@ -97,10 +97,21 @@ A change that needs one of these returns it to its dispatcher as an architecture
   confirm a write it just made or to settle one whose outcome it does
   not know. It writes again when the record differs from what it last
   wrote, or when a source's own read shows that someone else changed it.
+<!-- planned-change:github-events-replace-minute-polling -->
 - The round's cadence and its sources' conditional reads are how
   instrukt learns what others changed. Where a webhook names a thing a
   source reads, it may bring that read forward; it never replaces the
   read, and no source is rebuilt onto webhooks.
+<!-- change:github-events-replace-minute-polling -->
+- What others changed in an outside system reaches instrukt as a signed
+  event through the ingress receiver, and the source that reads the named
+  thing reads it then. A sweep at the runner service's start and at the
+  sweep cadence makes the sources' conditional reads and catches a missed
+  event; between sweeps a round makes no such read. An installation
+  without an ingress declares a faster sweep and learns changes from the
+  sweep alone. Remote main and watched upstream refs are observed with
+  Git on each round.
+<!-- /planned-change:github-events-replace-minute-polling -->
 - No round checks an outside system for damage to what instrukt set up
   there. Damage is met by the write that runs into it, and a check for
   it belongs at the runner service's start and on a slow schedule in

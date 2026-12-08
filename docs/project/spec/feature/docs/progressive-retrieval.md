@@ -43,15 +43,16 @@ IDs reports each of them.
 
 ### Index
 
-- **Default view:** `general`, every published domain, plus the project
-  snippets of the project the caller stands in — the repository containing the
-  working directory, matched by the `project` slug its `instrukt.yaml`
-  declares. Outside any project the view holds the published positions only.
+- **Default view:** `system`, every published domain (`general` included), plus
+  the project snippets of the project the caller stands in — the repository
+  containing the working directory, matched by the `project` slug its
+  `instrukt.yaml` declares. Outside any project the view holds the published
+  positions only.
 - **Filters** (each only narrows):
 
   | Filter | Effect |
   | --- | --- |
-  | `--domain <x>` | every id of that domain (`general` included); repeatable; project snippets drop out; an unknown domain fails non-zero, naming the valid domains |
+  | `--domain <x>` | every id of that domain (`system` and `general` included); repeatable; project snippets drop out; an unknown domain fails non-zero, naming the valid domains |
   | `--areas <t,…>` | only these taxonomy types |
   | `--target <slug>` | only snippets the todo delivers or has pending material for (`project/instrukt/spec/feature/docs/pending-documentation`) |
   | `--project <slug>` | lists only that project's snippets |
@@ -61,8 +62,8 @@ IDs reports each of them.
   per position: the absolute path of the position's folder in the checkout it
   was published from, the published commit, and the repository's remote URL
   (`none` when the repository has no remote). `--domain <x>` opens with the
-  source of each named domain (`docs/domain/<x>/`, or `docs/general/` for
-  `general`); `--project <slug>`, and the project section of the default view,
+  source of each named domain (`docs/domain/<x>/`, or `docs/system/` for
+  `system`); `--project <slug>`, and the project section of the default view,
   opens with the project's source, its `docs/project/` folder in the
   project's source checkout. This is where the position's snippets are changed;
   retrieval reads the committed published store, not this source path.
@@ -103,7 +104,7 @@ IDs reports each of them.
 
 ### Supported documentation
 
-Listing and reading serve general, domain and project snippets. A dedicated
+Listing and reading serve system, domain and project snippets. A dedicated
 third-party document collection is not a discovery or read source. The
 collection-only `--third-party` selector is not offered or accepted. A former
 collection id does not resolve to a curated document and follows ordinary unknown-id
@@ -139,22 +140,21 @@ is left out. Triggered-procedure listing lines direct to this form.
   that snippet degrades safely to its published prose with a warning in the
   closure header. Plain direct `instrukt docs get <id>` (without `--closure`)
   always returns full authoritative prose.
-- **Ambient general deduplication.** When rendering a non-general closure (the
-  requested snippet's domain is not `general`), already-ambient `docs/general/`
-  baseline snippets — those expanded by the published `docs/general/index.yaml`
+- **Ambient system deduplication.** When rendering a non-system closure (the
+  requested snippet's domain is not `system`), already-ambient `docs/system/`
+  baseline snippets — those expanded by the published `docs/system/index.yaml`
   and their transitive closure — are omitted from the rendered bodies and from
   `# Required reads (included):`, and are listed clearly in the closure header
-  (`# Ambient general reads (omitted): ...`). A non-ambient `general` snippet
-  (such as a listed snippet or triggered procedure outside `expanded`) stays
-  included, and a closure whose requested snippet belongs to `general` omits no
-  ambient general snippets.
+  (`# Ambient system reads (omitted): ...`). Non-ambient `system` snippets and
+  all `general` domain snippets stay included, and a closure whose requested
+  snippet belongs to `system` omits no ambient system snippets.
 
 ### Domain read
 
 `instrukt docs get --domain <x>` renders domain `<x>`'s position index
-(`project/instrukt/spec/feature/docs/position-index`); `general` is
-read the same way. It takes no ids, no `--closure` and no `--target`: it reads
-the current contract.
+(`project/instrukt/spec/feature/docs/position-index`); `system` and `general`
+are read the same way. It takes no ids, no `--closure` and no `--target`: it
+reads the current contract.
 
 - **Content, in order:** every `expanded` snippet in full with its closure,
   each snippet once across the whole read; then one listing line per `listed`
@@ -171,7 +171,7 @@ the current contract.
 - **No index:** for a published domain without `index.yaml`, the read prints
   that the domain has no `index.yaml`, directs the caller to
   `instrukt docs index --domain <x>`, and exits zero.
-- An unknown domain, or a reserved name other than `general`, fails non-zero,
+- An unknown domain, or a reserved name other than `system`, fails non-zero,
   naming the valid domains.
 
 Each baseline snippet in the domain read's `expanded` closure is held through
@@ -273,8 +273,8 @@ And nothing it did not ask for is loaded
 ```gherkin
 Given an agent acting for a developer needs a snippet whose required reads name other snippets by id and domains by name
 When it reads that snippet as a closure, whether a procedure it is directed to run, a design or an overview
-Then it receives the snippet, each of its non-ambient transitive required reads once, and what non-general domains they name show in full, in one read
-And any already-ambient general baseline reads in a non-general closure are omitted from the rendered bodies and named in the closure header
+Then it receives the snippet, each of its non-ambient transitive required reads once, and what non-system domains they name show in full, in one read
+And any already-ambient system baseline reads in a non-system closure are omitted from the rendered bodies and named in the closure header
 And the snippets' text names no path on the author's computer; only the source lines in the headers name where each snippet is authored
 But when a required read of a procedure that carries root frontmatter is still pending or cannot be read
 Then the read is refused and names the required read that blocked it
@@ -357,15 +357,15 @@ When the agent requests a former collection identity or its collection-only sele
 Then the request is refused through ordinary unsupported-input handling
 ```
 
-### UC-DR14: An agent reads a closure with compressed units and ambient-general deduplication while direct reads return full prose
+### UC-DR14: An agent reads a closure with compressed units and ambient-system deduplication while direct reads return full prose
 
 ```gherkin
-Given a developer's computer publishes always-on general doctrine (with expanded baseline snippets and a non-ambient listed snippet) and a domain whose baseline snippets carry current compressed units (including one asking for a session-configured value)
-When an agent acting for the developer reads a domain procedure as a closure that requires an ambient general baseline snippet, the non-ambient general snippet, and a compressed domain baseline snippet
-Then the closure omits the ambient general baseline snippet from its rendered bodies and names it in the closure header
-And the closure includes the non-ambient general snippet and renders the compressed domain baseline snippet as its compressed unit with the notation legend once at the top and the configured value resolved for the caller's session
-When the agent reads a general procedure as a closure that requires an ambient general baseline snippet
-Then the ambient general baseline snippet is included (held compressed) rather than omitted
+Given a developer's computer publishes always-on system doctrine (with expanded baseline snippets and a non-ambient listed snippet), on-demand general doctrine, and a domain whose baseline snippets carry current compressed units (including one asking for a session-configured value)
+When an agent acting for the developer reads a domain procedure as a closure that requires an ambient system baseline snippet, the non-ambient system snippet, an on-demand general snippet, and a compressed domain baseline snippet
+Then the closure omits the ambient system baseline snippet from its rendered bodies and names it in the closure header
+And the closure includes the non-ambient system snippet and the on-demand general snippet, and renders the compressed domain baseline snippet as its compressed unit with the notation legend once at the top and the configured value resolved for the caller's session
+When the agent reads a system procedure as a closure that requires an ambient system baseline snippet
+Then the ambient system baseline snippet is included (held compressed) rather than omitted
 When the agent reads the compressed domain baseline snippet directly without `--closure`
 Then it receives the snippet's full authoritative prose with no notation legend
 ```

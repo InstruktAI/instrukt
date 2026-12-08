@@ -194,7 +194,7 @@ expansion and is rejected normally.
 
 ## See Also
 
-- [general/policy/human-contract](../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../general/policy/human-contract.md)
 - [sdlc/policy/definition-of-done-lanes](definition-of-done-lanes.md)
 - [sdlc/procedure/lifecycle/review](../procedure/lifecycle/review.md)
 - [sdlc/policy/linting-requirements](linting-requirements.md)

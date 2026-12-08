@@ -654,7 +654,7 @@ fn overlay_refused() -> Result<bool> {
     refused.context("overlay instance in the provider snapshot")
 }
 
-/// `instrukt sync` of the disposable owner of `docs/general/`, through the
+/// `instrukt sync` of the disposable owner of `docs/system/`, through the
 /// real binary, against the running T3.
 fn sync_docs_owner(root: &Path) -> Result<String> {
     let mut sync = Command::new(env!("CARGO_BIN_EXE_instrukt"));

@@ -63,8 +63,8 @@ impl CompressionScope {
         for id in index.expanded() {
             walk.follow(id);
         }
-        if let PositionIndex::General(general) = index {
-            for ids in general.agents.values() {
+        if let PositionIndex::System(system) = index {
+            for ids in system.agents.values() {
                 for id in ids {
                     walk.follow(id);
                 }
@@ -145,10 +145,10 @@ mod tests {
             vec![
                 SourceFile {
                     path: "docs/domain/acme/policy/start.md".to_owned(),
-                    text: "---\ndescription: Start.\n---\n# Start\n\n## Required reads\n\n- general/policy/foreign\n- acme/policy/local\n".to_owned(),
+                    text: "---\ndescription: Start.\n---\n# Start\n\n## Required reads\n\n- system/policy/foreign\n- acme/policy/local\n".to_owned(),
                 },
                 SourceFile {
-                    path: "docs/general/policy/foreign.md".to_owned(),
+                    path: "docs/system/policy/foreign.md".to_owned(),
                     text: "---\ndescription: Foreign.\n---\n# Foreign\n\n## Required reads\n\n- acme/policy/unselected\n".to_owned(),
                 },
                 SourceFile {

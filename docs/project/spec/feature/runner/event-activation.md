@@ -92,6 +92,7 @@ and dependency-update CI sources leave it out
 (`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
 has not opted in, these sources read every status and check run as before.
 
+<!-- planned-change:github-events-replace-minute-polling -->
 State watching needs no public address; signed webhook sources additionally use the opt-in ingress receiver. Each tick considers watched upstream refs, CI
 status per active candidate SHA and the CI status of remote canonical main's
 head commit, plus dependency-update branch check runs, subject to the source poll interval. It does not depend on delivery guarantees: a missed
@@ -113,6 +114,35 @@ API requests reuse
 the previous ETag; an unchanged `304` does not consume GitHub rate quota.
 Upstream refs use `git ls-remote`, consuming no API quota. Where GitHub sends
 `X-Poll-Interval`, the runner never polls that source faster.
+<!-- change:github-events-replace-minute-polling -->
+A change on GitHub reaches the runner as a signed event through the ingress
+receiver. A project's declared native or GitHub endpoint verifies the request
+and relays it as a cluster event; the source that owns the subject the event
+names reads that subject's current state at once. The request remains an
+event fact in its own right for the procedures subscribed to it.
+External events carry the ingress computer as source. They activate matching
+procedures only on the reacting computer, which is the ingress unless
+`ingress.reactions` names another computer, and a home missing there is a
+visible failure.
+
+A sweep is the safety net for a missed delivery
+(`sdlc/policy/outside-call-cost`). It runs when the runner starts and at the
+sweep cadence, and reads the current state of the active subjects, so it
+depends on no delivery guarantee: a missed event is caught by the next sweep.
+An installation without an ingress declares a faster sweep and learns
+GitHub's changes from the sweep alone. Watched upstream refs and remote main
+are observed with Git on each tick and consume no API quota.
+
+An event's read and the sweep cover only active subjects: a waiting integrate
+candidate, remote canonical main's head commit, dependency-update heads, local
+items on this computer and configured watched upstreams. All check-run pages
+are read before classification and failure delivery. Each page participates
+in the existing conditional-request cache and source deferral, and API
+requests reuse the previous ETag. Each source's calls are counted per caller,
+charged and uncharged apart, and that count shows what the source costs.
+Where GitHub sends `X-Poll-Interval`, the sweep never reads that source
+faster.
+<!-- /planned-change:github-events-replace-minute-polling -->
 
 State watching is source acquisition. Standing agents still
 wake on the resulting event; they do not repeatedly inspect repositories to

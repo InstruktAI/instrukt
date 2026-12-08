@@ -8,6 +8,7 @@ role: bug-hunter
 
 ## Required reads
 
+- general
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
 - [sdlc/spec/todo-kind-task](../../spec/todo-kind-task.md)
@@ -200,4 +201,4 @@ schedule and project context.
 
 - [sdlc/policy/observability](../../policy/observability.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [general/policy/human-contract](../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../general/policy/human-contract.md)

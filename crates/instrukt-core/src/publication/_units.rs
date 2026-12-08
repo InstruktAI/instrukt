@@ -558,11 +558,11 @@ pub(super) fn reserved_folders(view: &Committed) -> Vec<UnitFinding> {
         .collect()
 }
 
-/// The part of `path` inside its position — below `docs/general/`,
+/// The part of `path` inside its position — below `docs/system/`,
 /// `docs/domain/<x>/` or `docs/project/` — or `None` outside every position.
 fn position_rest(path: &str) -> Option<&str> {
     if let Some(rest) = path
-        .strip_prefix("docs/general/")
+        .strip_prefix("docs/system/")
         .or_else(|| path.strip_prefix("docs/project/"))
     {
         return Some(rest);
@@ -842,7 +842,7 @@ mod tests {
 
     const LAYER: &str = "schema_version: 6\nproject: demo\n";
 
-    /// A general policy whose rules are `rules`.
+    /// A system policy whose rules are `rules`.
     fn policy(name: &str, rules: &str) -> String {
         format!(
             "---\ndescription: About {name}.\n---\n\n# {name} — Policy\n\n## Rules\n\n{rules}\n"
@@ -859,7 +859,7 @@ mod tests {
         docs::split_frontmatter(text).1.to_owned()
     }
 
-    /// A project tree whose general index expands `expanded`, with `files`.
+    /// A project tree whose system index expands `expanded`, with `files`.
     fn tree(expanded: &[&str], files: &[(&str, &str)]) -> Committed {
         let index = format!(
             "expanded:\n{}",
@@ -870,7 +870,7 @@ mod tests {
         );
         let mut all: Vec<(&str, &str)> = vec![
             (CONFIG_FILE_NAME, LAYER),
-            ("docs/general/index.yaml", index.as_str()),
+            ("docs/system/index.yaml", index.as_str()),
         ];
         all.extend_from_slice(files);
         Committed::of(&all)
@@ -888,19 +888,19 @@ mod tests {
     fn a_current_unit_stands_in_for_its_source() {
         let text = policy("Alpha", "Do alpha.");
         let digest = source_digest(&prose(&text));
-        let compressed = unit(&digest, "# general/policy/alpha\n- do alpha; reason\n");
+        let compressed = unit(&digest, "# system/policy/alpha\n- do alpha; reason\n");
         let view = tree(
-            &["general/policy/alpha"],
+            &["system/policy/alpha"],
             &[
-                ("docs/general/policy/alpha.md", &text),
-                ("docs/_compressed/general/policy/alpha.md", &compressed),
+                ("docs/system/policy/alpha.md", &text),
+                ("docs/_compressed/system/policy/alpha.md", &compressed),
             ],
         );
         let source = &sources(&view)[0];
         let Decision::Unit(held) = RepositoryUnits::of(&view).decide(source) else {
             panic!("the current unit is not held");
         };
-        assert_eq!(held.path, "docs/_compressed/general/policy/alpha.md");
+        assert_eq!(held.path, "docs/_compressed/system/policy/alpha.md");
         assert_eq!(inspected(&view), UnitsReport::default());
     }
 
@@ -909,19 +909,19 @@ mod tests {
         let text = policy("Alpha", "Do alpha.");
         let compressed = unit(&source_digest("older prose"), "- do alpha\n");
         let view = tree(
-            &["general/policy/alpha"],
+            &["system/policy/alpha"],
             &[
-                ("docs/general/policy/alpha.md", &text),
-                ("docs/_compressed/general/policy/alpha.md", &compressed),
+                ("docs/system/policy/alpha.md", &text),
+                ("docs/_compressed/system/policy/alpha.md", &compressed),
             ],
         );
         let report = inspected(&view);
         assert_eq!(
             report.stale,
             [UnitWork {
-                source: "general/policy/alpha".to_owned(),
-                file: "docs/general/policy/alpha.md".to_owned(),
-                unit: "docs/_compressed/general/policy/alpha.md".to_owned(),
+                source: "system/policy/alpha".to_owned(),
+                file: "docs/system/policy/alpha.md".to_owned(),
+                unit: "docs/_compressed/system/policy/alpha.md".to_owned(),
                 source_sha256: source_digest(&prose(&text)),
             }]
         );
@@ -932,12 +932,12 @@ mod tests {
     fn an_inlined_source_without_a_unit_is_missing() {
         let text = policy("Alpha", "Do alpha.");
         let view = tree(
-            &["general/policy/alpha"],
-            &[("docs/general/policy/alpha.md", &text)],
+            &["system/policy/alpha"],
+            &[("docs/system/policy/alpha.md", &text)],
         );
         let report = inspected(&view);
         let missing: Vec<&str> = report.missing.iter().map(|w| w.source.as_str()).collect();
-        assert_eq!(missing, ["general/policy/alpha"]);
+        assert_eq!(missing, ["system/policy/alpha"]);
     }
 
     #[test]
@@ -947,16 +947,16 @@ mod tests {
         let view = tree(
             &[],
             &[
-                ("docs/general/policy/beta.md", &text),
-                ("docs/_compressed/general/policy/beta.md", &compressed),
-                ("docs/_compressed/general/policy/gone.md", &compressed),
+                ("docs/system/policy/beta.md", &text),
+                ("docs/_compressed/system/policy/beta.md", &compressed),
+                ("docs/_compressed/system/policy/gone.md", &compressed),
             ],
         );
         assert_eq!(
             inspected(&view).orphaned,
             [
-                "docs/_compressed/general/policy/beta.md",
-                "docs/_compressed/general/policy/gone.md",
+                "docs/_compressed/system/policy/beta.md",
+                "docs/_compressed/system/policy/gone.md",
             ]
         );
     }
@@ -992,8 +992,8 @@ mod tests {
         let view = tree(
             &[],
             &[
-                ("docs/general/policy/alpha.md", &text),
-                ("docs/_compressed/general/policy/alpha.md", &compressed),
+                ("docs/system/policy/alpha.md", &text),
+                ("docs/_compressed/system/policy/alpha.md", &compressed),
             ],
         );
         let report = inspected(&view);
@@ -1026,8 +1026,8 @@ mod tests {
         let delivered = policy("Alpha", "Added rule.\nNew rule.");
         let current = policy("Alpha", "Old rule.");
         let view = tree(
-            &["general/policy/alpha"],
-            &[("docs/general/policy/alpha.md", &text)],
+            &["system/policy/alpha"],
+            &[("docs/system/policy/alpha.md", &text)],
         );
         let slug = TodoSlug::parse("demo-todo").unwrap();
         let target = repository_sources(&view, Lens::Target(&slug))
@@ -1043,10 +1043,10 @@ mod tests {
         let text = policy("Alpha", rules);
         let compressed = unit(&source_digest(&prose(&text)), compressed_body);
         let view = tree(
-            &["general/policy/alpha"],
+            &["system/policy/alpha"],
             &[
-                ("docs/general/policy/alpha.md", &text),
-                ("docs/_compressed/general/policy/alpha.md", &compressed),
+                ("docs/system/policy/alpha.md", &text),
+                ("docs/_compressed/system/policy/alpha.md", &compressed),
             ],
         );
         inspected(&view)
@@ -1146,9 +1146,9 @@ mod tests {
     #[test]
     fn a_unit_requiring_a_read_its_source_does_not_is_a_finding() {
         assert_eq!(
-            findings("Do alpha.", "## Required reads\n\n- general/policy/other\n"),
+            findings("Do alpha.", "## Required reads\n\n- system/policy/other\n"),
             [UnitFindingKind::Reference {
-                reference: "general/policy/other".to_owned()
+                reference: "system/policy/other".to_owned()
             }]
         );
     }
@@ -1156,9 +1156,9 @@ mod tests {
     #[test]
     fn a_unit_carrying_an_at_reference_its_source_does_not_is_a_finding() {
         assert_eq!(
-            findings("Do alpha.", "@docs/general/policy/other.md\n"),
+            findings("Do alpha.", "@docs/system/policy/other.md\n"),
             [UnitFindingKind::Reference {
-                reference: "@docs/general/policy/other.md".to_owned()
+                reference: "@docs/system/policy/other.md".to_owned()
             }]
         );
     }
@@ -1218,15 +1218,15 @@ mod tests {
     fn a_link_inside_the_place_for_units_is_a_finding() {
         let text = policy("Alpha", "Do alpha.");
         let view = tree(
-            &["general/policy/alpha"],
-            &[("docs/general/policy/alpha.md", &text)],
+            &["system/policy/alpha"],
+            &[("docs/system/policy/alpha.md", &text)],
         )
-        .with_link("docs/_compressed/general");
+        .with_link("docs/_compressed/system");
         let report = inspected(&view);
         assert_eq!(
             report.findings,
             [UnitFinding {
-                path: "docs/_compressed/general".to_owned(),
+                path: "docs/_compressed/system".to_owned(),
                 kind: UnitFindingKind::Link,
             }]
         );
@@ -1239,7 +1239,7 @@ mod tests {
         let view = tree(
             &[],
             &[
-                ("docs/general/_compressed", &text),
+                ("docs/system/_compressed", &text),
                 ("docs/project/spec/_compressed/a.md", &text),
             ],
         )
@@ -1252,8 +1252,8 @@ mod tests {
             paths,
             [
                 "docs/domain/sdlc/_compressed",
-                "docs/general/_compressed",
                 "docs/project/spec/_compressed",
+                "docs/system/_compressed",
             ]
         );
     }
@@ -1276,16 +1276,16 @@ mod tests {
 
     #[test]
     fn inspect_position_scopes_missing_orphaned_and_findings_to_one_position() {
-        let general = policy("Alpha", "Do alpha.");
+        let system = policy("Alpha", "Do alpha.");
         let project = policy("Rule", "Do project rule.");
         let orphan = unit(&source_digest(&prose(&project)), "- orphan\n");
         let view = Committed::of(&[
             (CONFIG_FILE_NAME, LAYER),
             (
-                "docs/general/index.yaml",
-                "expanded:\n  - general/policy/alpha\n",
+                "docs/system/index.yaml",
+                "expanded:\n  - system/policy/alpha\n",
             ),
-            ("docs/general/policy/alpha.md", &general),
+            ("docs/system/policy/alpha.md", &system),
             (
                 "docs/project/index.yaml",
                 "expanded:\n  - project/demo/policy/rule\n",
@@ -1299,11 +1299,11 @@ mod tests {
         assert_eq!(project_report.orphaned.len(), 1);
         assert!(project_report.findings.is_empty());
 
-        let general_report = inspect_selected(&view, &[Position::General], Lens::Current).unwrap();
-        assert_eq!(general_report.missing.len(), 1);
-        assert!(general_report.orphaned.is_empty());
-        assert!(general_report.findings.is_empty());
+        let system_report = inspect_selected(&view, &[Position::System], Lens::Current).unwrap();
+        assert_eq!(system_report.missing.len(), 1);
+        assert!(system_report.orphaned.is_empty());
+        assert!(system_report.findings.is_empty());
 
-        insta::assert_debug_snapshot!((project_report, general_report));
+        insta::assert_debug_snapshot!((project_report, system_report));
     }
 }
