@@ -1902,6 +1902,18 @@ reference.
 | runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
 
+<!-- planned:github-events-replace-minute-polling -->
+Learning GitHub's changes as events and counting outside calls add these
+crossings:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → runner | Customer / Supplier | Admitted global-only `runner.sweep` (a duration of at least one minute, default `30m`), read through Configuration's typed read (`project/instrukt/spec/domain/configuration`) |
+| runner → work | Customer / Supplier | Reflection's inbound pass opened for a sweep or with the issue and pull-request numbers GitHub change notices named since the last round, work mapping them to its todos (`project/instrukt/spec/feature/runner/event-activation`) |
+| runner → work, company, screening, connector, runtime | Customer / Supplier | The runner's published outside-call count contract, through which every process hands the counts of its call meter to the runner's record at the end of each pass and when a one-shot command ends (`project/instrukt/design/architecture/outside-gate`, Counting calls) |
+| runner → publication | Customer / Supplier | Local-only, lock-free outside-call count standing query (per service and scope, the calls of the last hour and day charged and uncharged apart, the callers that spent most and any allowance nearing its end, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
+<!-- /planned:github-events-replace-minute-polling -->
+
 Carrying a company's knowledge proposals adds these crossings:
 
 | Supplier → customer | Relationship | Contract crossing the boundary |

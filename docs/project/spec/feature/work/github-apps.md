@@ -100,9 +100,27 @@ A process keeps an issued credential, and the installation it was issued
 for, until the credential nears its expiry or an answer shows it no longer
 serves: a refused credential, a suspended or missing installation, or
 permissions that no longer cover the operation. A pass issues nothing again
-that the process still holds, so the calls issuance spends are made once per
-credential's life and per installation change, not per pass
-(`sdlc/policy/outside-call-cost`).
+that the process still holds, and asking for a credential for an operation
+never discards one still live. The calls issuance spends are therefore made
+once per credential's life and per installation change, not per pass. A
+round asks for credentials, and for automatic-review or proposal readiness,
+only for a project to which it owes a GitHub read or write
+(`project/instrukt/spec/feature/runner/event-activation`). A round that owes
+nothing issues nothing, in a long-lived service and in a `tick` process
+alike.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no call.
+- **Per issuance:** at most five charged calls. These are the App identity,
+  the repository's installation, the installation access token, the
+  installation's repositories and the bot's viewer identity.
+- **When issuance happens:** once per operation and repository whenever a
+  process that owes a read or write holds no live credential. That is at most
+  once an hour per long-lived process, and at each such round in a `tick`
+  process.
+- **Growth:** linear in the repositories and operations that have something
+  owed.
 <!-- /planned:github-events-replace-minute-polling -->
 
 
@@ -462,7 +480,22 @@ accepts a write, so publication keeps no pre-effect mirror
 destination stays owed to the next round; permanent 4xx refusals on one
 destination log a warning and proceed to other destinations. Rare
 crash-window duplicates between GitHub accepting a write and its record are
-tolerated.
+tolerated. A destination becomes owed by a change in work's own record, such
+as a verdict recorded or revised or an owner approval. It is then written at
+the next round from the eligible pull requests the review pass last observed
+(`project/instrukt/spec/feature/runner/pull-request-review`), without waiting
+for a GitHub change or the sweep.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no call.
+- **Per owed destination:** one charged write (a commit status or a review)
+  and no read.
+- **Per destination with no record, or that someone else changed:** one
+  conditional read of its statuses or reviews.
+- **At a sweep:** one conditional read per eligible head and pull request,
+  charged only where it changed.
+- **Growth:** linear in the eligible heads and pull requests.
 
 A computer that holds no evidence for an eligible head recognises the verdict
 the reviewer bot published last for that commit via those same conditional

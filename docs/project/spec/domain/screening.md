@@ -293,6 +293,13 @@ this context and belongs to the future domain event ledger.
   `instrukt_screening::is_safe` (outside every lock, via the host-supplied
   outside gate with `CallerWait::Within(Duration::ZERO)`) per outside GitHub
   thread context comment (`project/instrukt/spec/feature/work/github-record`).
+<!-- planned:github-events-replace-minute-polling -->
+- **runner → screening — Customer / Supplier:** the runner's published
+  outside-call count contract. This context's calls to outside services are
+  counted by the host's call meter and handed to the runner's record at the end
+  of each pass and when a one-shot command ends
+  (`project/instrukt/design/architecture/outside-gate`, Counting calls).
+<!-- /planned:github-events-replace-minute-polling -->
 - **Configured model endpoint — Anti-corruption layer:** translates the
   configured OpenAI-compatible chat-completions endpoint into capability-free
   calls, bringing every try through the host-supplied outside gate

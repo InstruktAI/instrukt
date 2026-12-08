@@ -43,6 +43,33 @@ the read finds, not the delivery, decides which reviews are owed. A read or
 an opening a round could not finish stays owed to the next round, after any
 wait the outside gate set. A company home's knowledge-proposal pass also runs
 when its Git fetch finds a proposal head it has not opened yet.
+
+A change in instrukt's own record that the review pass acts on (a verdict
+recorded or revised, an owner approval, a candidate held or released, a
+knowledge proposal admitted) is acted on at the next round without reading
+GitHub. The pass takes the eligible pull requests from the listing it last
+observed, kept in its cached pages (Observation validators). From them it
+derives the candidate's coverage, hands approved proposals off and asks for
+the reviews owed, and it calls GitHub only to write what publication now owes
+(`project/instrukt/spec/feature/work/github-apps`, Verdict publication). A
+round that owes the project neither a read nor a write asks GitHub nothing,
+neither credentials nor readiness.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle** (nothing changes between sweeps): no GitHub call.
+- **Per change naming a pull request:** one conditional read per page of the
+  open pull-request listing, 100 pull requests per page. A page is charged
+  only where GitHub answers other than `304 Not Modified`.
+- **At a sweep:** the same listing reads, charged only where the listing
+  changed.
+- **Growth:** both grow with the number of open pull requests divided by 100.
+- **Fallback:** a declared sweep of every *s* minutes costs those listing
+  reads 60/*s* times an hour.
+
+A round that reads also needs a live credential, which costs one issuance
+when the process holds none (`project/instrukt/spec/feature/work/github-apps`,
+Installation credentials).
 <!-- /planned-change:github-events-replace-minute-polling -->
 
 The listing is read page by page until a short page ends it, each page under
@@ -309,7 +336,15 @@ conversation comments, native pull-request reviews and inline diff comments
 using conditional requests backed by `request_validators` under the `coreview:`
 prefix (`coreview:<pull_request>:<surface_kind>`) and `review_input_cursors`
 (`project/instrukt/spec/feature/work/review-conversation`,
-`project/instrukt/spec/feature/work/state-database`):
+`project/instrukt/spec/feature/work/state-database`). Its cost:
+
+- **Idle:** no call.
+- **Per pull request a change names:** one conditional read per page of each
+  of its three surfaces, charged only where a surface changed.
+- **At a sweep:** the same reads for every eligible pull request.
+- **Growth:** linear in the number of eligible pull requests.
+
+From what it reads:
 <!-- /planned-change:github-events-replace-minute-polling -->
 
 - **Native owner approval:** every verified owner-only non-bot GitHub

@@ -107,8 +107,9 @@ has not opted in, these sources read every status and check run as before.
 On a project that opted in to automatic review, the same conditional reads
 cover the repository's open pull requests, every page, with a credential
 scoped to that read, when a GitHub change names a pull request of the
-repository and at the sweep. These pages and their validators are kept in that
-source's own store, not in the state database. An owed head produces `runner.review_needed`
+repository and at the sweep. Where the pages and their validators are kept is
+owned by `project/instrukt/spec/feature/runner/pull-request-review`
+(Observation validators). An owed head produces `runner.review_needed`
 for the procedure subscribed to it; which heads are owed, how a request is
 repeated and where the pages are kept are owned by
 `project/instrukt/spec/feature/runner/pull-request-review`. On such a project
@@ -197,13 +198,34 @@ in the existing conditional-request cache and source deferral, and API
 requests reuse the previous ETag. Where GitHub sends `X-Poll-Interval`, the
 sweep never reads that source faster.
 
+A round asks GitHub for a project's App credentials and automatic-review
+readiness only when it owes that project a GitHub read or write: a notice, a
+subject Git observation found new, a read left owed, a write owed by
+instrukt's own record, or the sweep. A round that owes nothing makes no
+GitHub call, credential issuance included, whether the runner is a
+long-lived service or a `tick` process
+(`project/instrukt/spec/feature/work/github-apps`, Installation credentials).
+
 Each source's calls are counted per caller, charged and uncharged apart
 (`project/instrukt/design/architecture/outside-gate`, Counting calls). Their
-cost under `sdlc/policy/outside-call-cost`: while nothing changes, the rounds
-between sweeps make no GitHub call; a change costs the reads of the one
-subject it names; a sweep costs one conditional read of each active subject's
-surfaces, charged only where a surface changed or GitHub offers no
-conditional read, and grows with the number of active subjects.
+cost under `sdlc/policy/outside-call-cost`, where *p* is the number of
+check-run pages of a commit and a read is charged only where GitHub answers
+other than `304 Not Modified`:
+
+| Source | While nothing changes | Per change | At a sweep, and growth |
+| --- | --- | --- | --- |
+| Candidate CI | no call | one combined-status read and *p* check-run page reads of the named candidate commit | the same reads for the one active candidate |
+| Canonical CI | no call | the same reads of remote canonical main's head commit | the same reads for that one commit |
+| Dependency-update CI | no call | the same reads of the named dependency-update head | the same reads for each selected dependency-update head; linear in their number |
+| Automatic review's open pull requests | no call | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
+| Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
+
+A round that reads also spends one credential issuance when its process
+holds no live credential (`project/instrukt/spec/feature/work/github-apps`,
+Installation credentials). An installation that declares a shorter sweep as
+its fallback spends, per subject and per hour, its sweep reads 60/*s* times
+for a sweep of every *s* minutes. In a `tick` process that is also one
+credential issuance per operation and sweep.
 <!-- /planned-change:github-events-replace-minute-polling -->
 
 State watching is source acquisition. Standing agents still
