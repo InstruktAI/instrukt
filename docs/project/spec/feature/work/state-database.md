@@ -1212,6 +1212,26 @@ in schema migration 54). Key: `(service, scope, resource, reset_at)`.
 
 Marks for ended windows past the seven-day retention horizon are pruned during
 count hand-over.
+
+**`read_heads`** — runner-owned external bookkeeping of the Git head last read
+on GitHub (or, for a company knowledge proposal, opened) per project and
+Git-observed subject (`project/instrukt/spec/domain/runner`, Change notices and
+the sweep; added in schema migration 54). Key: `(project, subject_kind,
+subject_key)`.
+
+| Column | Meaning |
+| --- | --- |
+| `project` | Project slug. |
+| `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, or `proposal`. |
+| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. |
+| `head` | Full 40-character commit SHA whose GitHub read (or proposal opening) last finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read or opening finished. |
+
+Rows are written in one short transaction under `state/writer.lock` after the
+GitHub read (or proposal opening) finishes, never spanning network I/O. One row
+exists per subject Git observation currently finds; rows for subjects Git
+observation no longer finds (candidate promoted or replaced, dependency branch
+deleted, proposal merged or closed) are removed.
 <!-- /planned:github-events-replace-minute-polling -->
 
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
