@@ -264,6 +264,7 @@ pub fn tick(
         Arc::new(std::time::Instant::now),
         instrukt_outside::Report::log(),
     );
+    let owed = OwedSources::default();
     let woke = event_platform(cx, &state, &admitted).and_then(|platform| {
         wake(
             cx,
@@ -277,6 +278,7 @@ pub fn tick(
             WakeMode {
                 drain: true,
                 service_start: false,
+                owed: &owed,
             },
             &invocation,
         )
@@ -481,6 +483,8 @@ pub fn run(
     // The first wake after runner service startup runs a safety sweep regardless
     // of when an earlier process swept, then hands off to `runner.sweep` cadence.
     let mut service_start = true;
+    // Transient in-process owed GitHub reads retained across wakes in `run`.
+    let owed = OwedSources::default();
     loop {
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
@@ -608,6 +612,7 @@ pub fn run(
                     WakeMode {
                         drain: false,
                         service_start,
+                        owed: &owed,
                     },
                     &invocation,
                 ) {
@@ -996,12 +1001,48 @@ fn event_platform(
     }))
 }
 
+/// Transient in-process owed GitHub reads for one project, retained across
+/// wakes of a long-lived `instrukt run` process when a read could not finish.
+#[derive(Debug, Default)]
+pub(super) struct ProjectOwedSources {
+    pub(super) ci_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+}
+
+/// Process-local owed GitHub reads keyed by project.
+#[derive(Debug, Default)]
+struct OwedSources(
+    std::sync::Mutex<
+        std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, ProjectOwedSources>,
+    >,
+);
+
+impl OwedSources {
+    fn take_project(&self, project: &instrukt_core::ids::ProjectSlug) -> ProjectOwedSources {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(project)
+            .unwrap_or_default()
+    }
+
+    fn put_project(&self, project: instrukt_core::ids::ProjectSlug, owed: ProjectOwedSources) {
+        if owed.ci_commits.is_empty() {
+            return;
+        }
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(project, owed);
+    }
+}
+
 /// Invocation-specific flags distinguishing a bounded `tick` from the
 /// long-lived `run` loop's first and subsequent wakes.
 #[derive(Debug, Clone, Copy)]
-struct WakeMode {
+struct WakeMode<'a> {
     drain: bool,
     service_start: bool,
+    owed: &'a OwedSources,
 }
 
 /// One wake at `now`, the moment it began; `clock` is read again only by
@@ -1021,12 +1062,13 @@ fn wake(
     considered: &[Considered],
     git_gate: &instrukt_outside::Gate,
     platform: Option<&EventPlatform>,
-    mode: WakeMode,
+    mode: WakeMode<'_>,
     invocation: &crate::keyed::RuntimeInvocation,
 ) -> Result<bool, RunnerError> {
     let WakeMode {
         drain,
         service_start,
+        owed,
     } = mode;
     let previous = ticks::last_wakeup(state)?;
     let cadence = admitted
@@ -1157,6 +1199,9 @@ fn wake(
                 mains: &mains,
                 platform,
                 drain,
+                sweep,
+                notices: &round_notices,
+                owed,
             }
             .run()
         });
@@ -1254,43 +1299,62 @@ struct EventWake<'a, 'cx> {
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
     platform: Option<&'a EventPlatform>,
     drain: bool,
+    sweep: bool,
+    notices:
+        &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, consumers::ProjectNotices>,
+    owed: &'a OwedSources,
 }
 
 impl EventWake<'_, '_> {
     fn run(self) -> Result<(), RunnerError> {
-        let Self {
-            cx,
-            state,
-            clock,
-            now,
-            considered,
-            mains,
-            platform,
-            drain,
-        } = self;
-        let log = DbEventLog::new(state.clone(), now);
-        let ready =
-            platform.is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
-        for project in considered.iter().filter(|project| project.events) {
-            read_sources(
-                cx,
-                state,
-                &log,
-                project,
-                mains.get(&project.project.slug),
-                clock,
-                now,
-            );
+        let log = DbEventLog::new(self.state.clone(), self.now);
+        let ready = self
+            .platform
+            .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
+        for project in self.considered.iter().filter(|project| project.events) {
+            self.read_sources(&log, project);
         }
-        if let Some(platform) = platform {
+        if let Some(platform) = self.platform {
             if ready {
                 platform.transport.publish_pending(&log)?;
             }
-            if drain {
-                platform.runtime.drain_scope(EventScope::Local, now);
+            if self.drain {
+                platform.runtime.drain_scope(EventScope::Local, self.now);
             }
         }
         Ok(())
+    }
+
+    /// Reads one project's event sources and appends what they found.
+    fn read_sources(&self, log: &DbEventLog, considered: &Considered) {
+        read_upstream(self.state, log, considered, self.now);
+        if let Some(observed) = self.mains.get(&considered.project.slug) {
+            let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
+            let empty_notices = consumers::ProjectNotices::default();
+            let notices = self
+                .notices
+                .get(&considered.project.slug)
+                .unwrap_or(&empty_notices);
+            let mut owed = self.owed.take_project(&considered.project.slug);
+            let mut trigger = _github_pass::RoundTrigger {
+                sweep: self.sweep,
+                notices,
+                owed: &mut owed,
+            };
+            _github_pass::github_pass(
+                self.cx,
+                self.state,
+                log,
+                considered,
+                _github_pass::CandidateObservation {
+                    observed,
+                    gate_hold,
+                },
+                &mut trigger,
+                self.clock,
+            );
+            self.owed.put_project(considered.project.slug.clone(), owed);
+        }
     }
 }
 
@@ -1320,34 +1384,6 @@ fn code_on_github(home: &Home, considered: &Considered) -> bool {
             tracing::warn!(event = "code_host_unresolved", project = %project.slug, error = %err);
             false
         }
-    }
-}
-
-/// Reads the project's event sources and appends what they found.
-fn read_sources(
-    cx: &RunnerContext<'_>,
-    state: &RunnerState,
-    log: &DbEventLog,
-    considered: &Considered,
-    observed: Option<&sources::MainObservation>,
-    clock: &dyn Fn() -> Timestamp,
-    now: Timestamp,
-) {
-    read_upstream(state, log, considered, now);
-    if let Some(observed) = observed {
-        let gate_hold = check_local_candidate_gate_holds(cx, log, considered, observed);
-        _github_pass::github_pass(
-            cx,
-            state,
-            log,
-            considered,
-            _github_pass::CandidateObservation {
-                observed,
-                gate_hold,
-            },
-            clock,
-            now,
-        );
     }
 }
 
