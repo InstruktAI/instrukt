@@ -85,12 +85,20 @@ pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
         .map(|(sum, _)| sum)
         .ok_or_else(|| anyhow::anyhow!("no pinned checksum for {asset}"))?;
     let url = format!("https://github.com/nats-io/nats-server/releases/download/v{pin}/{asset}");
+    let call_key = instrukt_outside::CallKey::new("github", "https://github.com", "runner.install");
     let archive = instrukt_outside::runtime::block_on(async {
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
             request_timeout: Duration::from_secs(300),
             ..Default::default()
         })?;
-        let response = client.get(&url).send().await?.error_for_status()?;
+        let response = instrukt_outside::http::send_metered(
+            client.get(&url),
+            request.meter,
+            &call_key,
+            instrukt_outside::ChargeRule::AllCharged,
+        )
+        .await?
+        .error_for_status()?;
         anyhow::Ok(instrukt_outside::http::read_bounded_body(response, NATS_ARCHIVE_LIMIT).await?)
     })?
     .map_err(|error| anyhow::anyhow!("downloading {asset} failed: {error}; restore access to GitHub releases and rerun instrukt install"))?;

@@ -164,6 +164,7 @@ mod tests {
             servers: BTreeMap::new(),
             unbound: None,
             speaker,
+            meter: None,
         }
     }
 
@@ -217,6 +218,7 @@ mod tests {
             servers: BTreeMap::new(),
             unbound: Some(company()),
             speaker: None,
+            meter: None,
         };
         assert!(matches!(
             authorize_obo(&caller, &unbound_view, "anna@example.com"),

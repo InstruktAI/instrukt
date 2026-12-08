@@ -109,6 +109,7 @@ pub struct ExplicitReply<'a> {
     pub adapter: &'a dyn RuntimeAdapter,
     pub builders: &'a [BuildKind],
     pub env_lookup: &'a dyn Fn(&str) -> Option<String>,
+    pub meter: &'a instrukt_outside::CallMeter,
     pub requested_conversation: Option<&'a str>,
     pub text: &'a str,
     pub now: Timestamp,
@@ -135,6 +136,7 @@ fn open_connector_for_binding(
     binding: &ConversationBinding,
     builders: &[BuildKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
     now: Timestamp,
 ) -> Result<Box<dyn Connector>, ConversationError> {
     let cfg = Configuration::load_company(home, &binding.company)?;
@@ -155,7 +157,7 @@ fn open_connector_for_binding(
     );
     let mut matching_kind = None;
     for build in builders {
-        let kind = build(env_lookup, gate.clone())?;
+        let kind = build(env_lookup, gate.clone(), meter.clone())?;
         if kind.declaration().key == declared.kind {
             matching_kind = Some(kind);
             break;
@@ -185,6 +187,7 @@ fn open_bound_connector(
     caller: &SessionRef,
     builders: &[BuildKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
     now: Timestamp,
 ) -> Result<(ConversationBinding, Box<dyn Connector>), ConversationError> {
     let Some(binding) = conversation_binding(home, caller).map_err(StateError::from)? else {
@@ -192,7 +195,7 @@ fn open_bound_connector(
             "this session is not bound to an active company conversation".into(),
         ));
     };
-    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, now)?;
+    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, meter, now)?;
     Ok((binding, connector))
 }
 
@@ -304,6 +307,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         adapter,
         builders,
         env_lookup,
+        meter,
         requested_conversation,
         text,
         now,
@@ -320,7 +324,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     }
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
     let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
-    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, now)?;
+    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, meter, now)?;
     let parts = split(text, connector.limits().message_chars);
     if parts.is_empty() {
         return Err(ConversationError::Refused(
@@ -353,37 +357,48 @@ pub fn list_targets(
     caller: &SessionRef,
     builders: &[BuildKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
     now: Timestamp,
 ) -> Result<ReachableTargets, ConversationError> {
-    let (_binding, connector) = open_bound_connector(home, caller, builders, env_lookup, now)?;
+    let (_binding, connector) =
+        open_bound_connector(home, caller, builders, env_lookup, meter, now)?;
     let result = instrukt_outside::runtime::block_on(connector.list_targets())
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
     Ok(result?)
 }
 
-/// Resolve `to` (`<email>`, `#<channel>`, or raw conversation id) within the
-/// calling session's bound `(company, connector)` and post a verbatim outreach
-/// message directly through the connector without writing to `state/instrukt.db`.
+/// Target and body of a direct outreach message.
+pub struct OutreachRequest<'a> {
+    pub to: &'a str,
+    pub text: &'a str,
+}
+
+/// Resolve `request.to` (`<email>`, `#<channel>`, or raw conversation id) within
+/// the calling session's bound `(company, connector)` and post a verbatim
+/// outreach message directly through the connector without writing to
+/// `state/instrukt.db`.
 pub fn send_outreach(
     home: &Home,
     caller: &SessionRef,
     builders: &[BuildKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
-    to: &str,
-    text: &str,
+    meter: &instrukt_outside::CallMeter,
+    request: OutreachRequest<'_>,
     now: Timestamp,
 ) -> Result<PostedOutreach, ConversationError> {
-    if text.trim().is_empty() {
+    if request.text.trim().is_empty() {
         return Err(ConversationError::Refused(
             "message text must not be empty".into(),
         ));
     }
-    let spec = TargetSpec::parse(to).map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let (binding, connector) = open_bound_connector(home, caller, builders, env_lookup, now)?;
+    let spec =
+        TargetSpec::parse(request.to).map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let (binding, connector) =
+        open_bound_connector(home, caller, builders, env_lookup, meter, now)?;
     let resolved = instrukt_outside::runtime::block_on(connector.resolve_target(&spec))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let parts = split(text, connector.limits().message_chars);
+    let parts = split(request.text, connector.limits().message_chars);
     if parts.is_empty() {
         return Err(ConversationError::Refused(
             "message text must not be empty".into(),

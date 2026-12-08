@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use hyper_rustls::HttpsConnectorBuilder;
 use instrukt_connector::{AnswerReceipt, DirectMessageReceipt, PermissionCheck};
-use instrukt_outside::http::{ClientConfig, build_client};
-use instrukt_outside::{Attempted, Settings, Tried};
+use instrukt_outside::http::{ClientConfig, build_client, send_metered};
+use instrukt_outside::{Attempted, CallKey, ChargeRule, Settings, Tried};
 use serde::Deserialize;
 use serde_json::Value;
 use slack_morphism::hyper_tokio::{SlackClientHyperConnector, SlackClientHyperHttpsConnector};
@@ -123,6 +123,14 @@ impl SlackApi {
         self.sdk_call(true, method, call).await
     }
 
+    pub(crate) fn call_key(&self) -> CallKey {
+        CallKey::new(
+            "slack",
+            format!("{}/{}", self.company, self.connector),
+            "connector.slack",
+        )
+    }
+
     async fn sdk_call<T: Send>(
         &self,
         app: bool,
@@ -135,11 +143,11 @@ impl SlackApi {
             } else {
                 WEB_API_TIMEOUT
             };
-            sdk_answer(
-                method,
-                tokio::time::timeout(timeout, call).await,
-                self.endpoint.gate.now(),
-            )
+            let result = tokio::time::timeout(timeout, call).await;
+            self.endpoint
+                .meter
+                .record_call(&self.call_key(), "", true, self.endpoint.meter.now());
+            sdk_answer(method, result, self.endpoint.gate.now())
         })
         .await
     }
@@ -200,12 +208,17 @@ impl SlackApi {
         let key = token_key(&self.company, &self.connector, false).item("scope_check");
         let attempted = gate
             .attempt_async(&key, &Settings::default(), || async {
-                let response = self
+                let request = self
                     .admission_client
                     .post(format!("{}/{METHOD}", self.endpoint.api))
-                    .bearer_auth(&self.bot_token.token_value.0)
-                    .send()
-                    .await;
+                    .bearer_auth(&self.bot_token.token_value.0);
+                let response = send_metered(
+                    request,
+                    &self.endpoint.meter,
+                    &self.call_key(),
+                    ChargeRule::AllCharged,
+                )
+                .await;
                 let received_at = self.endpoint.gate.now();
                 let response = match response {
                     Ok(response) => response,

@@ -67,6 +67,7 @@ pub(crate) struct ReviewPass<'a> {
     pub config: &'a instrukt_core::config::Configuration,
     pub env: &'a instrukt_core::config::Env,
     pub runtimes: &'a crate::runtime::RuntimeRegistry,
+    pub meter: &'a instrukt_outside::CallMeter,
 }
 
 /// The remote the project's checkout is fetched from.
@@ -114,6 +115,7 @@ pub(crate) fn pass(
         config: &considered.config,
         env: cx.env,
         runtimes: &cx.wiring.runtimes,
+        meter: cx.meter,
     };
     if let Err(error) = observe(&pass) {
         tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
@@ -150,6 +152,7 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         pass.repository,
         pass.token,
         &mut interval,
+        pass.meter,
     );
     if let Some(seconds) = interval
         && let Err(error) = crate::ci::defer_polling(pass.state, project, seconds, pass.now)

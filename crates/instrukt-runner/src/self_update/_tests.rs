@@ -274,13 +274,17 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
     // Drive the real updater pass through verified replacement into the
     // non-service convergence-failure branch.
     assert!(!execute_pass_on_target(
-        &home,
-        &config,
-        &env,
-        t0,
-        None,
+        &PollContext {
+            home: &home,
+            config: &config,
+            env: &env,
+            active_release: instrukt_core::BUILD_VERSION,
+            now: t0,
+            gate: None,
+            meter: None,
+        },
         false,
-        &target_bin
+        &target_bin,
     ));
     server.join().unwrap();
 

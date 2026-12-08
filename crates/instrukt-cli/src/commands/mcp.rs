@@ -148,7 +148,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         }
         Command::Discover { url, json } => {
             let _ = require_operator_or_admin_dm(ctx, &caller, asked.as_ref())?;
-            let report = mcp::discover(&url)?;
+            let report = mcp::discover_metered(&url, Some(&ctx.meter))?;
             if json {
                 ctx.out.json(&report)?;
             } else {
@@ -235,6 +235,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     &addr,
                     server.as_ref(),
                     Timestamp::now(),
+                    Some(&ctx.meter),
                 )?;
             } else {
                 let company = asked.ok_or_else(|| {
@@ -253,6 +254,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     &addr,
                     server.as_ref(),
                     Timestamp::now(),
+                    Some(&ctx.meter),
                 )?;
             }
             ctx.out.line("Signed out.")?;
@@ -263,7 +265,8 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             list(ctx, &view, json)
         }
         Command::ListTools { obo, name, json } => {
-            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
+            let mut view =
+                mcp::view(&ctx.home, &caller, asked.as_ref())?.with_meter(ctx.meter.clone());
             // The speaker comes first: a session whose speaker cannot be
             // established is refused before its server is resolved.
             speak(ctx, &caller, &mut view)?;
@@ -275,13 +278,14 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 Some((_, speaker)) => (Some(speaker), SignInMode::ExistingOnly),
                 None => (view.speaker.as_ref(), SignInMode::Interactive),
             };
+            let meter = ctx.meter.clone();
             let (scrub, tools) = match with_sign_in_retry(
                 ctx,
                 &view,
                 &visible,
                 target_speaker,
                 sign_in_mode,
-                |auth| mcp::list_tools(&target(&visible, auth)),
+                |auth| mcp::list_tools(&target(&visible, auth, &meter)),
             ) {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -338,7 +342,8 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 .ok_or_else(|| {
                     anyhow::anyhow!("--json takes the tool's arguments as one JSON object")
                 })?;
-            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
+            let mut view =
+                mcp::view(&ctx.home, &caller, asked.as_ref())?.with_meter(ctx.meter.clone());
             // The speaker comes first: a session whose speaker cannot be
             // established is refused before its server is resolved.
             speak(ctx, &caller, &mut view)?;
@@ -356,13 +361,14 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 Some((_, speaker)) => (Some(speaker), SignInMode::ExistingOnly),
                 None => (view.speaker.as_ref(), SignInMode::Interactive),
             };
+            let meter = ctx.meter.clone();
             let (scrub, result) = match with_sign_in_retry(
                 ctx,
                 &view,
                 &visible,
                 target_speaker,
                 sign_in_mode,
-                |auth| mcp::call(&target(&visible, auth), &tool, arguments.clone()),
+                |auth| mcp::call(&target(&visible, auth, &meter), &tool, arguments.clone()),
             ) {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -702,11 +708,16 @@ fn list(ctx: &mut Ctx, view: &View, json: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn target<'a>(visible: &'a Visible, authorization: Option<&'a str>) -> Target<'a> {
+fn target<'a>(
+    visible: &'a Visible,
+    authorization: Option<&'a str>,
+    meter: &'a instrukt_outside::CallMeter,
+) -> Target<'a> {
     Target {
         name: visible.server.name.as_str(),
         url: &visible.server.url,
         authorization,
+        meter: Some(meter),
     }
 }
 

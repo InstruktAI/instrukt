@@ -35,6 +35,7 @@ pub(crate) fn open_pulls(
     repository: &str,
     token: &str,
     interval: &mut Option<i64>,
+    meter: &instrukt_outside::CallMeter,
 ) -> Result<Vec<Value>, CiError> {
     let validators = RequestValidators::new(state.clone());
     let cached_pages = validators
@@ -59,7 +60,14 @@ pub(crate) fn open_pulls(
             etag: entry.etag.clone(),
             body: entry.body.clone(),
         });
-        let body = match conditional_get(&url, token, cached.as_ref(), interval)? {
+        let body = match conditional_get(
+            &url,
+            token,
+            cached.as_ref(),
+            interval,
+            Some(meter),
+            "runner.review.observe",
+        )? {
             Fetched::Unchanged { body } => body,
             Fetched::Fresh { etag, body } => {
                 updates.insert(

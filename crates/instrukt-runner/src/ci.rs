@@ -402,6 +402,7 @@ pub struct CiClient<'a> {
     /// On a project that opted in, the reviewer identity's bot: statuses
     /// are read as a listing and its review status is set apart.
     reviewer: Option<instrukt_core::github::Bot>,
+    meter: Option<&'a instrukt_outside::CallMeter>,
 }
 
 impl<'a> CiClient<'a> {
@@ -419,6 +420,7 @@ impl<'a> CiClient<'a> {
             state,
             project,
             reviewer: None,
+            meter: None,
         }
     }
 
@@ -426,6 +428,12 @@ impl<'a> CiClient<'a> {
     /// status apart, as on a project that opted in to automatic review.
     pub fn with_reviewer(mut self, reviewer: instrukt_core::github::Bot) -> Self {
         self.reviewer = Some(reviewer);
+        self
+    }
+
+    /// Attaches the host-made outside-call meter for CI reads.
+    pub fn with_meter(mut self, meter: &'a instrukt_outside::CallMeter) -> Self {
+        self.meter = Some(meter);
         self
     }
 
@@ -558,7 +566,14 @@ impl<'a> CiClient<'a> {
         validators: &mut Validators,
         interval: &mut Option<i64>,
     ) -> Result<String, CiError> {
-        match conditional_get(url, &self.token, validators.answers.get(url), interval)? {
+        match conditional_get(
+            url,
+            &self.token,
+            validators.answers.get(url),
+            interval,
+            self.meter,
+            "runner.ci",
+        )? {
             Fetched::Unchanged { body } => {
                 tracing::debug!(event = "ci_not_modified", url);
                 Ok(body)
@@ -631,6 +646,8 @@ pub(crate) fn conditional_get(
     token: &str,
     cached: Option<&Cached>,
     interval: &mut Option<i64>,
+    meter: Option<&instrukt_outside::CallMeter>,
+    caller: &str,
 ) -> Result<Fetched, CiError> {
     let req_err = |msg: String| CiError::Request {
         url: url.to_owned(),
@@ -688,120 +705,144 @@ pub(crate) fn conditional_get(
         Some(map)
     });
     let key = instrukt_outside::Key::new("github-ci", [origin.as_str()]).item(route.as_str());
+    let call_key = instrukt_outside::CallKey::new("github", origin.as_str(), caller);
     let url_owned = url.to_owned();
     let attempted = instrukt_outside::runtime::block_on(ci_gate().attempt_async(
         &key,
         &instrukt_outside::Settings::default(),
-        || async move {
-            let outcome = tokio::time::timeout(REQUEST_TIMEOUT, async move {
-                let resp = match crab._get_with_headers(route, headers).await {
-                    Ok(resp) => resp,
-                    Err(e) => {
+        || {
+            let meter = meter.cloned();
+            let call_key = call_key.clone();
+            async move {
+                let meter_inner = meter.clone();
+                let call_key_inner = call_key.clone();
+                let outcome = tokio::time::timeout(REQUEST_TIMEOUT, async move {
+                    let resp = match crab._get_with_headers(route, headers).await {
+                        Ok(resp) => resp,
+                        Err(e) => {
+                            if let Some(m) = &meter_inner {
+                                m.record_transport_failure(&call_key_inner, m.now());
+                            }
+                            return instrukt_outside::Tried::Unavailable(
+                                instrukt_outside::Unavailable {
+                                    reason: instrukt_outside::Reason::Unreachable,
+                                    extent: instrukt_outside::Extent::Scope,
+                                    named: None,
+                                },
+                                (
+                                    CiError::Request {
+                                        url: url_owned.clone(),
+                                        message: e.to_string(),
+                                    },
+                                    None,
+                                ),
+                            );
+                        }
+                    };
+                    let now = Timestamp::now();
+                    let status = resp.status().as_u16();
+                    let resp_headers = resp.headers().clone();
+                    if let Some(m) = &meter_inner {
+                        m.record_http_response(
+                            &call_key_inner,
+                            instrukt_outside::ChargeRule::GitHub,
+                            status,
+                            &resp_headers,
+                            m.now(),
+                        );
+                    }
+                    let rate_limited = status == 429
+                        || (status == 403
+                            && (resp_headers.contains_key(http::header::RETRY_AFTER)
+                                || resp_headers
+                                    .get("x-ratelimit-remaining")
+                                    .and_then(|v| v.to_str().ok())
+                                    == Some("0")));
+                    if rate_limited {
+                        let named = instrukt_outside::http::retry_after(&resp_headers, now);
                         return instrukt_outside::Tried::Unavailable(
                             instrukt_outside::Unavailable {
-                                reason: instrukt_outside::Reason::Unreachable,
+                                reason: instrukt_outside::Reason::RateLimited,
+                                extent: instrukt_outside::Extent::Key,
+                                named,
+                            },
+                            (
+                                CiError::Status {
+                                    url: url_owned.clone(),
+                                    status,
+                                },
+                                Some(resp_headers),
+                            ),
+                        );
+                    }
+                    if status >= 500 {
+                        let named = instrukt_outside::http::retry_after(&resp_headers, now);
+                        return instrukt_outside::Tried::Unavailable(
+                            instrukt_outside::Unavailable {
+                                reason: instrukt_outside::Reason::Unavailable {
+                                    status: Some(status),
+                                },
+                                extent: instrukt_outside::Extent::Scope,
+                                named,
+                            },
+                            (
+                                CiError::Status {
+                                    url: url_owned.clone(),
+                                    status,
+                                },
+                                Some(resp_headers),
+                            ),
+                        );
+                    }
+                    let etag = octocrab::etag::EntityTag::extract_from_response(&resp)
+                        .map(|t| t.to_string())
+                        .or_else(|| {
+                            resp_headers
+                                .get(http::header::ETAG)
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned)
+                        });
+                    let body = if status == 304 || !(200..300).contains(&status) {
+                        String::new()
+                    } else {
+                        match crab.body_to_string(resp).await {
+                            Ok(body) => body,
+                            Err(e) => {
+                                return instrukt_outside::Tried::Defect((
+                                    CiError::Body {
+                                        url: url_owned.clone(),
+                                        message: e.to_string(),
+                                    },
+                                    Some(resp_headers),
+                                ));
+                            }
+                        }
+                    };
+                    instrukt_outside::Tried::Done((status, resp_headers, etag, body))
+                })
+                .await;
+                match outcome {
+                    Ok(tried) => tried,
+                    Err(_) => {
+                        if let Some(m) = meter {
+                            m.record_transport_failure(&call_key, m.now());
+                        }
+                        instrukt_outside::Tried::Unavailable(
+                            instrukt_outside::Unavailable {
+                                reason: instrukt_outside::Reason::TimedOut,
                                 extent: instrukt_outside::Extent::Scope,
                                 named: None,
                             },
                             (
                                 CiError::Request {
-                                    url: url_owned.clone(),
-                                    message: e.to_string(),
+                                    url: url.to_owned(),
+                                    message: "request timed out".to_owned(),
                                 },
                                 None,
                             ),
-                        );
+                        )
                     }
-                };
-                let now = Timestamp::now();
-                let status = resp.status().as_u16();
-                let resp_headers = resp.headers().clone();
-                let rate_limited = status == 429
-                    || (status == 403
-                        && (resp_headers.contains_key(http::header::RETRY_AFTER)
-                            || resp_headers
-                                .get("x-ratelimit-remaining")
-                                .and_then(|v| v.to_str().ok())
-                                == Some("0")));
-                if rate_limited {
-                    let named = instrukt_outside::http::retry_after(&resp_headers, now);
-                    return instrukt_outside::Tried::Unavailable(
-                        instrukt_outside::Unavailable {
-                            reason: instrukt_outside::Reason::RateLimited,
-                            extent: instrukt_outside::Extent::Key,
-                            named,
-                        },
-                        (
-                            CiError::Status {
-                                url: url_owned.clone(),
-                                status,
-                            },
-                            Some(resp_headers),
-                        ),
-                    );
                 }
-                if status >= 500 {
-                    let named = instrukt_outside::http::retry_after(&resp_headers, now);
-                    return instrukt_outside::Tried::Unavailable(
-                        instrukt_outside::Unavailable {
-                            reason: instrukt_outside::Reason::Unavailable {
-                                status: Some(status),
-                            },
-                            extent: instrukt_outside::Extent::Scope,
-                            named,
-                        },
-                        (
-                            CiError::Status {
-                                url: url_owned.clone(),
-                                status,
-                            },
-                            Some(resp_headers),
-                        ),
-                    );
-                }
-                let etag = octocrab::etag::EntityTag::extract_from_response(&resp)
-                    .map(|t| t.to_string())
-                    .or_else(|| {
-                        resp_headers
-                            .get(http::header::ETAG)
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned)
-                    });
-                let body = if status == 304 || !(200..300).contains(&status) {
-                    String::new()
-                } else {
-                    match crab.body_to_string(resp).await {
-                        Ok(body) => body,
-                        Err(e) => {
-                            return instrukt_outside::Tried::Defect((
-                                CiError::Body {
-                                    url: url_owned.clone(),
-                                    message: e.to_string(),
-                                },
-                                Some(resp_headers),
-                            ));
-                        }
-                    }
-                };
-                instrukt_outside::Tried::Done((status, resp_headers, etag, body))
-            })
-            .await;
-            match outcome {
-                Ok(tried) => tried,
-                Err(_) => instrukt_outside::Tried::Unavailable(
-                    instrukt_outside::Unavailable {
-                        reason: instrukt_outside::Reason::TimedOut,
-                        extent: instrukt_outside::Extent::Scope,
-                        named: None,
-                    },
-                    (
-                        CiError::Request {
-                            url: url.to_owned(),
-                            message: "request timed out".to_owned(),
-                        },
-                        None,
-                    ),
-                ),
             }
         },
     ))

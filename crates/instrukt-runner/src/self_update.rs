@@ -115,6 +115,40 @@ pub fn poll_channel(
     now: Timestamp,
     gate: Option<&instrukt_outside::Gate>,
 ) -> PollAction {
+    poll_channel_inner(
+        &PollContext {
+            home,
+            config,
+            env,
+            active_release,
+            now,
+            gate,
+            meter: None,
+        },
+        state,
+    )
+}
+
+struct PollContext<'a> {
+    home: &'a Home,
+    config: &'a Configuration,
+    env: &'a Env,
+    active_release: &'a str,
+    now: Timestamp,
+    gate: Option<&'a instrukt_outside::Gate>,
+    meter: Option<&'a instrukt_outside::CallMeter>,
+}
+
+fn poll_channel_inner(cx: &PollContext<'_>, state: &mut SelfUpdateState) -> PollAction {
+    let PollContext {
+        home,
+        config,
+        env,
+        active_release,
+        now,
+        gate,
+        meter,
+    } = *cx;
     clear_superseded_hold(state, active_release);
     let channel = match config.release_channel() {
         Ok(channel) => channel,
@@ -133,7 +167,7 @@ pub fn poll_channel(
         }
     };
 
-    let action = match _poll::poll_releases(channel, &api_url, state, now, gate) {
+    let action = match _poll::poll_releases(channel, &api_url, state, now, gate, meter) {
         _poll::PollResult::NotDue => PollAction::NotDue,
         _poll::PollResult::NotModified { next_poll_at } => {
             record_poll_scope(state, channel, &api_url);
@@ -459,10 +493,16 @@ pub fn make_gate(clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Arc<instruk
 
 /// One-shot self-update pass invoked from `runner::tick` after releasing
 /// `state/runner.lock`.
-pub fn tick_pass(home: &Home, config: &Configuration, env: &Env, now: Timestamp) {
+pub fn tick_pass(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    now: Timestamp,
+    meter: Option<&instrukt_outside::CallMeter>,
+) {
     // `tick` is one-shot (`from_service = false`), so it never requests a
     // service restart.
-    let _restart = execute_pass(home, config, env, now, None, false);
+    let _restart = execute_pass(home, config, env, now, None, meter, false);
 }
 
 fn persist_state(home: &Home, state: &SelfUpdateState, context: &'static str) -> bool {
@@ -645,6 +685,7 @@ pub fn execute_pass(
     env: &Env,
     now: Timestamp,
     gate: Option<&instrukt_outside::Gate>,
+    meter: Option<&instrukt_outside::CallMeter>,
     from_service: bool,
 ) -> bool {
     let target_binary = match _install::resolve_install_target(home, env) {
@@ -655,18 +696,31 @@ pub fn execute_pass(
             return false;
         }
     };
-    execute_pass_on_target(home, config, env, now, gate, from_service, &target_binary)
+    execute_pass_on_target(
+        &PollContext {
+            home,
+            config,
+            env,
+            active_release: instrukt_core::BUILD_VERSION,
+            now,
+            gate,
+            meter,
+        },
+        from_service,
+        &target_binary,
+    )
 }
 
-fn execute_pass_on_target(
-    home: &Home,
-    config: &Configuration,
-    env: &Env,
-    now: Timestamp,
-    gate: Option<&instrukt_outside::Gate>,
-    from_service: bool,
-    target_binary: &Path,
-) -> bool {
+fn execute_pass_on_target(cx: &PollContext<'_>, from_service: bool, target_binary: &Path) -> bool {
+    let PollContext {
+        home,
+        config,
+        env,
+        active_release,
+        now,
+        meter,
+        ..
+    } = *cx;
     let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
     };
@@ -683,7 +737,6 @@ fn execute_pass_on_target(
     }
 
     let initial_state = state.clone();
-    let active_release = instrukt_core::BUILD_VERSION;
     if state.next_poll_at.is_none_or(|due| now >= due)
         && state.last_outcome == Some(UpdateOutcome::Failed)
         && matches!(
@@ -701,7 +754,7 @@ fn execute_pass_on_target(
             active = %active_release,
         );
     }
-    let action = poll_channel(home, config, env, &mut state, active_release, now, gate);
+    let action = poll_channel_inner(cx, &mut state);
     match action {
         PollAction::NotDue => {
             if state != initial_state {
@@ -735,7 +788,7 @@ fn execute_pass_on_target(
             }
 
             if let Err(reason) =
-                _install::download_and_install_binary(home, &api_url, target_binary, &target)
+                _install::download_and_install_binary(home, &api_url, target_binary, &target, meter)
             {
                 let redacted = _state::redact_error(&reason);
                 state.last_outcome = Some(UpdateOutcome::Failed);

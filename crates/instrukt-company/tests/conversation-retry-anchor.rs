@@ -151,6 +151,7 @@ impl Kind for StubKind {
 fn build_stub_kind(
     _lookup: &dyn Fn(&str) -> Option<String>,
     _gate: instrukt_outside::Gate,
+    _meter: instrukt_outside::CallMeter,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     Ok(Box::new(StubKind))
 }
@@ -427,7 +428,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         }
     });
 
-    let ports = Ports::new(vec![build_stub_kind]);
+    let ports = Ports::new(vec![build_stub_kind], instrukt_outside::CallMeter::new());
     let (supervise_tx, _supervise_rx) = mpsc::channel(4);
     let supervision = ports
         .start(CompanyStart {

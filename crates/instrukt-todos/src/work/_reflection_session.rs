@@ -167,6 +167,7 @@ impl<'w> ReflectionSession<'w> {
         let screened = super::_github_mentions::screen_waking_candidates(
             self.session.home(),
             &self.session.work.screening_gate,
+            &self.session.work.github.meter(),
             phase1,
         )?;
         let lock = match ReflectionLock::acquire(self.session.home()) {

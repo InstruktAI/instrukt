@@ -207,7 +207,8 @@ fn ci_read(
         credential.token().to_owned(),
         state,
         &project.slug,
-    );
+    )
+    .with_meter(cx.meter);
     // On a project admitted for automatic review, the reviewer bot's review
     // status is no CI result: classification must tell it apart, or the
     // read waits.

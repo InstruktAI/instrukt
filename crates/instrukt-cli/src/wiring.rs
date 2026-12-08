@@ -170,7 +170,7 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
         todo_ownership: Some(_work::todo_ownership(ctx)?),
         workflow: _workflow::assignments(ctx, evidence.clone())?,
         standings: _workflow::standings(ctx, evidence)?,
-        company: Some(company()),
+        company: Some(company(&ctx.meter)),
         evaluation: Some(_work::evaluation(ctx)?),
     })
 }
@@ -184,10 +184,13 @@ pub fn module_stores(
 }
 
 /// The company the runner hosts, built with the binary's connector
-/// registry.
-pub fn company() -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts> {
+/// registry and host-made outside-call meter.
+pub fn company(
+    meter: &instrukt_outside::CallMeter,
+) -> std::sync::Arc<dyn instrukt_runner::interfaces::CompanyPorts> {
     std::sync::Arc::new(instrukt_company::conversations::Ports::new(
         crate::connectors::builders(),
+        meter.clone(),
     ))
 }
 

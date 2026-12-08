@@ -49,6 +49,7 @@ pub(crate) struct DiscoveredAuth {
     pub report: DiscoveryReport,
     pub metadata: AuthorizationMetadata,
     pub issuer: String,
+    pub meter: Option<instrukt_outside::CallMeter>,
 }
 
 impl DiscoveredAuth {
@@ -95,7 +96,8 @@ pub(crate) fn auth_manager(
     auth: &DiscoveredAuth,
 ) -> Result<AuthorizationManager, McpError> {
     let parsed = validate_probe_url(server_url)?;
-    let http = AdmittedOAuthHttpClient::new(server_url, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
+    let http = AdmittedOAuthHttpClient::new(server_url, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?
+        .with_meter(auth.meter.clone());
     run_async(server_url, async {
         let mut manager = AuthorizationManager::new_with_oauth_http_client(parsed, Arc::new(http))
             .await
@@ -116,10 +118,18 @@ struct LiveResolution {
 /// Probe a remote MCP server's HTTPS (or loopback HTTP) URL live and report
 /// its RFC 9728 / RFC 8414 / OIDC / EMA capabilities. Writes nothing.
 pub fn discover(url: &str) -> Result<DiscoveryReport, McpError> {
+    discover_metered(url, None)
+}
+
+/// Like [`discover`], recording every HTTP probe into `meter`.
+pub fn discover_metered(
+    url: &str,
+    meter: Option<&instrukt_outside::CallMeter>,
+) -> Result<DiscoveryReport, McpError> {
     let LiveResolution {
         resolution,
         captured,
-    } = resolve_live(url)?;
+    } = resolve_live(url, meter)?;
     classify_discovery_resolution(url, resolution, captured)
 }
 
@@ -162,11 +172,14 @@ fn classify_discovery_resolution(
 
 /// Discover authorization server metadata for sign-in,
 /// enforcing RFC 9728 `resource` and RFC 8414 `issuer` matching.
-pub(crate) fn discover_auth(url: &str) -> Result<DiscoveredAuth, McpError> {
+pub(crate) fn discover_auth(
+    url: &str,
+    meter: Option<&instrukt_outside::CallMeter>,
+) -> Result<DiscoveredAuth, McpError> {
     let LiveResolution {
         resolution,
         captured,
-    } = resolve_live(url)?;
+    } = resolve_live(url, meter)?;
     let safe_url = redact_url(url);
     let resolved = resolution.map_err(|error| McpError::Server {
         server: safe_url.clone(),
@@ -201,6 +214,7 @@ pub(crate) fn discover_auth(url: &str) -> Result<DiscoveredAuth, McpError> {
         report,
         metadata,
         issuer,
+        meter: meter.cloned(),
     })
 }
 
@@ -208,7 +222,10 @@ pub(crate) fn discover_auth(url: &str) -> Result<DiscoveredAuth, McpError> {
 /// advertising RFC 9728 `WWW-Authenticate` challenges only on POST requests are
 /// discovered, while unreachable/5xx/429 responses surface as
 /// `McpError::Unreachable` rather than looking like a non-OAuth server.
-async fn probe_post_initialize_challenge(url: &str) -> Result<Option<String>, McpError> {
+async fn probe_post_initialize_challenge(
+    url: &str,
+    meter: Option<&instrukt_outside::CallMeter>,
+) -> Result<Option<String>, McpError> {
     let client = http_client(url, CONNECT_TIMEOUT, REQUEST_TIMEOUT, false)?;
     let init_body = serde_json::json!({
         "jsonrpc": "2.0",
@@ -224,17 +241,32 @@ async fn probe_post_initialize_challenge(url: &str) -> Result<Option<String>, Mc
         }
     });
     let safe_url = redact_url(url);
-    let response = client
+    let request = client
         .post(url)
         .header(http::header::ACCEPT, "application/json, text/event-stream")
-        .json(&init_body)
-        .send()
-        .await
-        .map_err(|error| McpError::Unreachable {
-            server: safe_url.clone(),
-            url: safe_url.clone(),
-            cause: error.without_url().to_string(),
-        })?;
+        .json(&init_body);
+    let response = match meter {
+        Some(meter) => {
+            let key = instrukt_outside::CallKey::new(
+                "mcp",
+                safe_url.trim_end_matches('/').to_owned(),
+                "mcp.discover",
+            );
+            instrukt_outside::http::send_metered(
+                request,
+                meter,
+                &key,
+                instrukt_outside::ChargeRule::AllCharged,
+            )
+            .await
+        }
+        None => request.send().await,
+    }
+    .map_err(|error| McpError::Unreachable {
+        server: safe_url.clone(),
+        url: safe_url.clone(),
+        cause: error.without_url().to_string(),
+    })?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
         let mut fallback = None;
@@ -261,13 +293,17 @@ async fn probe_post_initialize_challenge(url: &str) -> Result<Option<String>, Mc
     Ok(None)
 }
 
-fn resolve_live(url: &str) -> Result<LiveResolution, McpError> {
+fn resolve_live(
+    url: &str,
+    meter: Option<&instrukt_outside::CallMeter>,
+) -> Result<LiveResolution, McpError> {
     let parsed = validate_probe_url(url)?;
     let prm_slot = Arc::new(Mutex::new(None));
     let http = AdmittedOAuthHttpClient::new(url, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?
+        .with_meter(meter.cloned())
         .with_prm_observer(Arc::clone(&prm_slot));
     let resolution = run_async(url, async {
-        let challenge = probe_post_initialize_challenge(url).await?;
+        let challenge = probe_post_initialize_challenge(url, meter).await?;
         let manager = AuthorizationManager::new_with_oauth_http_client(parsed, Arc::new(http))
             .await
             .map_err(|error| McpError::Server {
