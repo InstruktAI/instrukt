@@ -312,10 +312,13 @@ cleared, and the event authorizes nothing by itself.
     the canonical checkout cleanly so the next runner wake fast-forwards it.
   - **`checkout` (`wrong_branch`):** Re-verify live that the canonical checkout
     is clean before switching back to the canonical branch.
-  - **`checkout` (`diverged`):** Re-verify live via `git cherry` whether
-    `origin/<main>` already contains every local commit by patch identity. Only
-    when zero unique local commits exist may the canonical branch align to
-    `origin/<main>`.
+  - **`checkout` (`diverged`):** Re-verify live that local `<main>` and
+    `origin/<main>` have byte-identical trees (`git diff --quiet <main>
+    origin/<main>`); patch-equivalence (`git cherry` / `unique_commits`) is a
+    diagnostic fact only and never authorizes alignment. Only when that live
+    check proves byte-identical trees may the canonical branch align to
+    `origin/<main>`; otherwise leave the canonical checkout untouched and ask
+    the host operator.
   - **`publication` and `graph_handoff`:** When the canonical checkout is clean
     at canonical main and no hook-started sync is running, run `instrukt sync`
     (for lagging or failed clean publication) or re-inspect hook/blueprint
@@ -325,7 +328,8 @@ cleared, and the event authorizes nothing by itself.
     operational state when lossless, or escalate what requires operator action.
 - **Preserve unique work:** Whenever clearing an obstruction would discard
   unique uncommitted edits, untracked files not present on `origin/<main>`, or
-  unmerged local commits (`unique_commits`), leave the canonical checkout
+  a diverged canonical branch whose tree differs from `origin/<main>`
+  (regardless of `unique_commits`), leave the canonical checkout
   completely untouched and ask the host operator in this thread with the exact
   files or commits holding it back (`general/policy/human-contract`,
   `sdlc/policy/version-control-safety`).
