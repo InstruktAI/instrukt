@@ -1343,7 +1343,8 @@ pub fn record_session_attribution(
 /// slot means this computer answers no evaluation requests.
 #[derive(Clone, Default)]
 pub struct RunnerWiring {
-    /// Independent behavioral extraction; this build installs no collector.
+    /// Work's behavioral-activity extractor for runtime capture and retention
+    /// completion; `Unavailable` when a harness omits the work owner.
     pub behavioral_extraction: BehavioralExtractionPort,
     /// Work's session-attribution sink for runner-started/woken/rolled-over sessions.
     pub session_attribution: Option<Arc<dyn SessionAttribution>>,
