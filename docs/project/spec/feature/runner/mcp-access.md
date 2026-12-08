@@ -1208,6 +1208,10 @@ Then the code is not exchanged, no login is kept, and the agent's call learns th
 - [project/instrukt/spec/feature/company/conversations](../company/conversations.md)
 - [project/instrukt/spec/feature/runner/single-ingress-webhook-termination](single-ingress-webhook-termination.md) — the receiver that serves the sign-in return.
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md) — where logins, clients and pending sign-ins are kept.
+
+<!-- planned:verified-mcp-issuer-profiles -->
+- [project/instrukt/adr/0007-signed-return-on-jsonwebtoken-and-direct-dynamic-registration](../../../adr/0007-signed-return-on-jsonwebtoken-and-direct-dynamic-registration.md) — why the signed return is verified on `jsonwebtoken` and registered by a direct RFC 7591 request rather than through `openidconnect`.
+<!-- /planned:verified-mcp-issuer-profiles -->
 - https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization — MCP authorization: protected resource metadata, authorization server discovery order, client registration, PKCE with `S256` required, `resource` in authorization and token requests, scope selection, the bearer header.
 - https://www.rfc-editor.org/rfc/rfc6749 — OAuth 2.0: the authorization code grant, `state`, optional refresh tokens, the refresh token grant and replacing a refresh token, `invalid_grant`; a code lifetime of at most ten minutes is recommended. The ten minutes of a pending sign-in are instrukt's own.
 - https://www.rfc-editor.org/rfc/rfc7636 — PKCE: a verifier of 43 to 128 unreserved characters with at least 256 bits of entropy, and `S256`, the base64url form of the verifier's SHA-256 digest.
