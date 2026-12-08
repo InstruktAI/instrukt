@@ -436,7 +436,7 @@ impl ConversationHandler {
                         .ok()
                         .map(|adapter| (adapter, session))
                 });
-            let _ = tokio::task::spawn_blocking(move || {
+            if let Err(error) = tokio::task::spawn_blocking(move || {
                 let deep_link = session_lookup.and_then(|(adapter, session)| {
                     instrukt_runner::anomaly::best_effort_thread_link(adapter.as_ref(), &session)
                 });
@@ -450,7 +450,20 @@ impl ConversationHandler {
                     now,
                 );
             })
-            .await;
+            .await
+            {
+                // Terminal settlement is already committed in SQLite; log a panicked
+                // or cancelled blocking notification task rather than discarding it.
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    event = "conversation_anomaly_notify_task_failed",
+                    company = %k.company,
+                    connector = k.connector,
+                    conversation = k.conversation,
+                    message = k.message,
+                    error = %error,
+                );
+            }
         }
         recorded
     }
