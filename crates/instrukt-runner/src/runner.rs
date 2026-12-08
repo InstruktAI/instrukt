@@ -283,7 +283,6 @@ pub fn tick(
             },
             &invocation,
         )
-        .map(|_| ())
     });
     // The tick's readiness ends with it: its token is revoked and its failure
     // file, if a failed refresh left one, removed.
@@ -619,10 +618,8 @@ pub fn run(
                     },
                     &invocation,
                 ) {
-                    Ok(swept) => {
-                        if swept {
-                            service_start = false;
-                        }
+                    Ok(()) => {
+                        service_start = false;
                     }
                     Err(err) => {
                         tracing::error!(event = "runner_wakeup_failed", error = %err);
@@ -1169,7 +1166,7 @@ fn wake(
     platform: Option<&EventPlatform>,
     mode: WakeMode<'_>,
     invocation: &crate::keyed::RuntimeInvocation,
-) -> Result<bool, RunnerError> {
+) -> Result<(), RunnerError> {
     let WakeMode {
         drain,
         service_start,
@@ -1199,6 +1196,7 @@ fn wake(
     // Observe once before dispatch so all local readers see an integrated revision.
     // Synchronization is independent of event-module enablement and emits no main-ahead event.
     let mut mains = std::collections::BTreeMap::new();
+    let mut main_waiting = std::collections::BTreeSet::new();
     for considered in considered {
         let project = &considered.project;
         match sources::observe_main_gated(&project.root, git_gate) {
@@ -1232,6 +1230,7 @@ fn wake(
                 mains.insert(project.slug.clone(), observed);
             }
             sources::MainObserveOutcome::Waiting { error } => {
+                main_waiting.insert(project.slug.clone());
                 if let Some(error) = error {
                     tracing::warn!(event = "main_unobservable", project = %project.slug, error = %error);
                 }
@@ -1290,8 +1289,7 @@ fn wake(
         );
     }
     let mut todo_events_appended = false;
-    let mut reflection_sweeps_completed = true;
-    let event_sweeps_completed = std::thread::scope(|threads| -> Result<bool, RunnerError> {
+    std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
             EventWake {
                 cx,
@@ -1300,6 +1298,7 @@ fn wake(
                 now,
                 considered,
                 mains: &mains,
+                main_waiting: &main_waiting,
                 platform,
                 drain,
                 sweep,
@@ -1335,7 +1334,6 @@ fn wake(
                     owed.put_reflection(project.slug.clone(), noticed);
                     if run_reflection_sweep {
                         owed.put_reflection_sweep(project.slug.clone());
-                        reflection_sweeps_completed = false;
                     }
                 }
                 todo_events_appended |= outcome.events_appended > 0;
@@ -1345,8 +1343,10 @@ fn wake(
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
-    let sweep_completed = sweep && event_sweeps_completed && reflection_sweeps_completed;
-    if sweep_completed {
+    // Record the global sweep cadence whenever a sweep round ran so one
+    // project's failure never forces healthy projects to sweep every round;
+    // unfinished projects retain their own per-project retry in `owed`.
+    if sweep {
         ticks::record_sweep(state, now)?;
     }
     if todo_events_appended && let Some(platform) = platform {
@@ -1359,8 +1359,8 @@ fn wake(
         }
     }
     deliver(cx, state, now, invocation)?;
-    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep, sweep_completed);
-    Ok(sweep_completed)
+    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep);
+    Ok(())
 }
 
 /// The delivery part of a wake: hands what is pending to its sessions and
@@ -1422,6 +1422,7 @@ struct EventWake<'a, 'cx> {
     considered: &'a [Considered],
     mains:
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
+    main_waiting: &'a std::collections::BTreeSet<instrukt_core::ids::ProjectSlug>,
     platform: Option<&'a EventPlatform>,
     drain: bool,
     sweep: bool,
@@ -1431,16 +1432,13 @@ struct EventWake<'a, 'cx> {
 }
 
 impl EventWake<'_, '_> {
-    fn run(self) -> Result<bool, RunnerError> {
+    fn run(self) -> Result<(), RunnerError> {
         let log = DbEventLog::new(self.state.clone(), self.now);
         let ready = self
             .platform
             .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
-        let mut all_sweeps_completed = true;
         for project in self.considered.iter().filter(|project| project.events) {
-            if !self.read_sources(&log, project) {
-                all_sweeps_completed = false;
-            }
+            self.read_sources(&log, project);
         }
         if let Some(platform) = self.platform {
             if ready {
@@ -1450,12 +1448,11 @@ impl EventWake<'_, '_> {
                 platform.runtime.drain_scope(EventScope::Local, self.now);
             }
         }
-        Ok(all_sweeps_completed)
+        Ok(())
     }
 
-    /// Reads one project's event sources and appends what they found. Returns
-    /// `true` when any GitHub sweep work for this project completed cleanly.
-    fn read_sources(&self, log: &DbEventLog, considered: &Considered) -> bool {
+    /// Reads one project's event sources and appends what they found.
+    fn read_sources(&self, log: &DbEventLog, considered: &Considered) {
         read_upstream(self.state, log, considered, self.now);
         let empty_notices = consumers::ProjectNotices::default();
         let notices = self
@@ -1464,14 +1461,14 @@ impl EventWake<'_, '_> {
             .unwrap_or(&empty_notices);
         let mut owed = self.owed.take_project(&considered.project.slug);
         let effective_sweep = self.sweep || std::mem::take(&mut owed.sweep);
-        let completed = if let Some(observed) = self.mains.get(&considered.project.slug) {
+        if let Some(observed) = self.mains.get(&considered.project.slug) {
             let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
             let mut trigger = _github_pass::RoundTrigger {
                 sweep: effective_sweep,
                 notices,
                 owed: &mut owed,
             };
-            _github_pass::github_pass(
+            let completed = _github_pass::github_pass(
                 self.cx,
                 self.state,
                 log,
@@ -1482,18 +1479,20 @@ impl EventWake<'_, '_> {
                 },
                 &mut trigger,
                 self.clock,
-            )
-        } else {
-            // Main observation was Waiting or Defect: keep any taken notices
-            // and unfinished sweep owed for the next round.
+            );
+            if effective_sweep && !completed {
+                owed.sweep = true;
+            }
+        } else if self.main_waiting.contains(&considered.project.slug) {
+            // Main observation hit a transient wait: retain taken notices and
+            // any unfinished sweep for this project's next round.
             owed.retain_notices(notices, effective_sweep);
-            false
-        };
-        if effective_sweep && !completed {
-            owed.sweep = true;
+        } else {
+            // Permanent remote defect: retain notices without retrying a full
+            // sweep on every round.
+            owed.retain_notices(notices, false);
         }
         self.owed.put_project(considered.project.slug.clone(), owed);
-        completed
     }
 }
 

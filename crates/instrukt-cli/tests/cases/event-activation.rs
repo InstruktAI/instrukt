@@ -661,3 +661,39 @@ fn no_ingress_installation_honors_declared_faster_sweep_while_default_keeps_slow
     "#
     );
 }
+
+#[test]
+fn defect_project_does_not_force_healthy_project_to_sweep_between_cadences() {
+    let mut project = Reviewed::opted_in();
+    let main_head = project.repo.head();
+    project
+        .github
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+
+    // Register a second project whose `origin` remote is missing (permanent
+    // `Tried::Defect` on every `git ls-remote`).
+    let broken = project.env.git_repo("broken-remote");
+    broken.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: broken-remote\nmodules: {{todos: false}}\ngithub: {{repository: acme/broken}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    broken.commit("config: broken project without origin");
+    sync(&project.env, &broken);
+
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.tick_at(t0);
+
+    // Between sweeps (+5m < 30m default): the broken project's permanent remote
+    // defect must not prevent `last_sweep_at` from being recorded or force the
+    // healthy project into another sweep.
+    let reqs_before = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(5));
+    let idle_reqs = &project.github.requests()[reqs_before..];
+    assert!(
+        idle_reqs.is_empty(),
+        "healthy project must make 0 GitHub requests on idle wake despite a sibling defect project: {idle_reqs:?}"
+    );
+}

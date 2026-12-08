@@ -343,6 +343,28 @@ fn gates_ci(readiness: &instrukt_core::interfaces::ReviewReadiness) -> bool {
     )
 }
 
+fn load_cached_checks(
+    state: &RunnerState,
+    project: &instrukt_core::ids::ProjectSlug,
+    api_url: &str,
+    repository: &str,
+    commit: &CommitSha,
+    reviewer: Option<&instrukt_core::github::Bot>,
+) -> Option<ci::CommitChecks> {
+    match ci::cached_commit_checks(state, project, api_url, repository, commit, reviewer) {
+        Ok(cached) => cached,
+        Err(error) => {
+            tracing::warn!(
+                event = "ci_cached_checks_unreadable",
+                project = %project,
+                commit = %commit,
+                error = %error
+            );
+            None
+        }
+    }
+}
+
 /// The CI read of the GitHub pass: canonical, candidate and selected
 /// dependency heads, consuming the pre-built [`CiPlan`]. Returns `true` when
 /// all planned reads completed without deferral or error.
@@ -456,7 +478,7 @@ fn ci_read(
         // change request, owner-gate release, or local needs-work verdict) can
         // change the candidate's completed result against its cached CI state.
         if let Some(cand) = candidate.as_ref()
-            && let Ok(Some(cached_cand)) = ci::cached_commit_checks(
+            && let Some(cached_cand) = load_cached_checks(
                 state,
                 &project.slug,
                 api_url,
@@ -466,7 +488,7 @@ fn ci_read(
             )
         {
             let cached_head = head.as_ref().and_then(|main_head| {
-                ci::cached_commit_checks(
+                load_cached_checks(
                     state,
                     &project.slug,
                     api_url,
@@ -474,8 +496,6 @@ fn ci_read(
                     main_head,
                     reviewer_bot.as_ref(),
                 )
-                .ok()
-                .flatten()
                 .map(|c| c.state)
             });
             let gate = match review {
@@ -622,7 +642,7 @@ fn ci_read(
             let fallback_candidate = if let Some(cand) = candidate.as_ref()
                 && !results.contains_key(cand)
             {
-                ci::cached_commit_checks(
+                load_cached_checks(
                     state,
                     &project.slug,
                     api_url,
@@ -630,8 +650,6 @@ fn ci_read(
                     cand,
                     reviewer_bot.as_ref(),
                 )
-                .ok()
-                .flatten()
             } else {
                 None
             };
