@@ -49,6 +49,7 @@ mcp:
 | `sign_in.scopes` | With `speaker_login: sign-in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
 | `sign_in.client_ref` | With `speaker_login: sign-in`, optional: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across every company that references it, without exposing the host's secrets to any company home. |
 | `sign_in.client.id`, `sign_in.client.secret` | With `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
+| `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
 | `sign_in.accept_return_without_issuer` | With `speaker_login: sign-in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
 | `sign_in.identity.url`, `sign_in.identity.email_field` | With `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
 
@@ -63,6 +64,12 @@ any mismatch is refused so a company declaration can never redirect a host clien
 secret to another server. The discovered issuer is the one the authorization
 server's own metadata names, compared character for character; `instrukt mcp
 discover` reports it as `issuer`.
+
+A global `mcp_clients.<name>` may also carry `signed_return`, `true` or `false`
+(the default), with the meaning `sign_in.client.signed_return` has for a
+company's declared client: the operator's statement that the host client is
+registered with its authorization server for the `code id_token` response
+type. It holds for every company that references the host client.
 
 `instrukt config schema --company <name> mcp` shows these fields with their
 contracts for a company home, and `instrukt config schema --global mcp` (and
@@ -85,7 +92,8 @@ layer; `speaker_login: stored` without
 without `speaker_login: sign-in`; both `sign_in.client` and `sign_in.client_ref`
 set together; `sign_in.client_ref` naming no declared global `mcp_clients.<name>`
 key; `sign_in.mode` other than `authorization-code`; `sign_in.client` without
-`id`; an `accept_return_without_issuer` that is not `true` or `false`; one of
+`id`; an `accept_return_without_issuer`, a client's `signed_return` or a
+`mcp_clients.<name>.signed_return` that is not `true` or `false`; one of
 the two `sign_in.identity` fields without the other; an identity `url` that is
 not an absolute `https` address or carries credentials or a fragment; a `login`
 without `credential` or `speaker_login: sign-in` in a company home; and a
@@ -251,7 +259,11 @@ credentials.
 Without a declared client instrukt registers one where the authorization
 server offers registration: a public client (`token_endpoint_auth_method:
 none`) whose one redirect address is the return address, for the authorization
-code and refresh token grants, named `instrukt <company>`. The registration is
+code and refresh token grants, named `instrukt <company>`; for a server that
+may take a signed return (see The signed return), it also asks for the `code
+id_token` response type and the `implicit` grant that OpenID Connect Dynamic
+Client Registration pairs with it, and the registration permits the signed
+return only when its answer grants both. The registration is
 refused when the authorization server's answer states something that
 contradicts what was asked: another redirect address, grant types without the
 authorization code grant, or a client authentication method that needs a
@@ -260,10 +272,11 @@ refused registration refuses the call naming the server and the declared
 client it needs; a server that offers no registration and has no declared
 client refuses the call the same way. A server that issues no refresh token
 gives logins that cannot be renewed (see Keeping and renewing a login). A
-dynamic registration is made again when the return address changes or the
-authorization server no longer knows the client; a new registration has a new
-return id. A login and a pending sign-in keep the registration they began
-with.
+dynamic registration is made again when the return address changes, when the
+authorization server no longer knows the client, or when a registration made
+without asking for the signed return is needed for a sign-in that takes one; a
+new registration has a new return id. A login and a pending sign-in keep the
+registration they began with.
 
 #### Discovery
 
@@ -298,9 +311,11 @@ When it is not, the call is refused naming the server and the missing
   `scopes_supported`, `registration_supported` (whether
   dynamic client registration is offered — Bucket A vs. pre-registered client
   Bucket B), `pkce_s256_supported`, `iss_parameter_supported` (RFC 9207),
-  `openid_provider` (whether UserInfo and JWKS are published), and
-  `ema_jwt_bearer_supported` (whether `urn:ietf:params:oauth:grant-type:jwt-bearer`
-  is advertised). It writes no configuration or state.
+  `openid_provider` (whether UserInfo and JWKS are published),
+  `signed_return_offered` (whether the provider offers the signed return: see
+  The signed return), and `ema_jwt_bearer_supported` (whether
+  `urn:ietf:params:oauth:grant-type:jwt-bearer` is advertised). It writes no
+  configuration or state.
 - **`instrukt mcp check-ingress [--json]`** verifies local-boundary callback
   reachability without inspecting any other computer's configuration: it checks
   that `ingress.url` is configured locally and the cluster NATS endpoint is
@@ -359,9 +374,12 @@ the next call starts a new one.
 #### The link
 
 The link is the authorization server's authorization endpoint with:
-`response_type=code`, the client, the registration's return address, the
-scopes, a state, a code challenge with `code_challenge_method=S256`,
-`resource` (the server's `url`), and, without `sign_in.identity`, a nonce. The
+`response_type=code`, or `code id_token` for a sign-in that takes a signed
+return (see The signed return), the client, the registration's return
+address, the scopes, with `openid` among them whenever the sign-in takes a
+signed return, a state, a code challenge with
+`code_challenge_method=S256`, `resource` (the server's `url`), and a nonce
+whenever the sign-in takes a signed return or has no `sign_in.identity`. The
 state, the nonce and the code verifier are each the base64url form of 256
 random bits, made for this one sign-in; the code challenge is the base64url
 form of the SHA-256 digest of the verifier. The state is bound to the company,
@@ -373,38 +391,49 @@ usable once, within the sign-in's ten minutes.
 #### The return
 
 The authorization server sends the person's browser to the registration's
-return address. The ingress computer's receiver
+return address, with the return in the address's query, or, for a sign-in
+that takes a signed return, in the address's fragment, which the browser does
+not send. The ingress computer's receiver
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`)
 takes it without a signature and knows no company or pending sign-in. It
 checks only the request:
 
-- The method is `GET`; another method is answered `405`.
+- The method is `GET` or `POST`; another method is answered `405`.
 - The path is the sign-in path followed by one return id in its form;
   another path is not found.
+- A `POST` is taken only from the return page itself: its origin is the
+  return address's own origin and its body is a form. Another `POST` is
+  answered `403`.
 - A return without a `state` belongs to no pending sign-in: it is received
-  and discarded, nothing is written, and the browser is shown the same page as
-  for any return. The pending sign-in it may have come from ends by its own
-  lifetime, and the person is told nothing that the return did not establish.
-- Otherwise the query is decoded once and carries one nonempty `state`, and
-  exactly one of `code` and `error`, each once; `iss` at most once. Other
-  parameters are ignored. A repeated, missing or undecodable parameter, or a
-  request larger than the receiver takes, is answered `400`.
+  and discarded, nothing is written, and the browser is shown the return page.
+  The pending sign-in it may have come from ends by its own lifetime, and the
+  person is told nothing that the return did not establish.
+- Otherwise the query of a `GET`, or the form of a `POST`, is decoded once
+  and carries one nonempty `state`, and exactly one of `code` and `error`,
+  each once; `iss` at most once, and `id_token` at most once and only with
+  `code`. Other parameters are ignored. A repeated, missing or undecodable
+  parameter, or a request larger than the receiver takes, is answered `400`.
 
-It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256 digest of the
-state and carrying the return id, the code or the error code, and `iss` when
-present. The entry is written only when no entry holds that key, and expires
-after ten minutes unclaimed. At most 1,000 sign-in entries exist at once;
-beyond that a return is answered `503` and nothing is written. The entry is no
-event: nothing is published to the event stream and nothing can subscribe to
-it.
+It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256
+digest of the state and carrying the return id, whether the return came in
+the query or in the fragment, the code or the error code, `iss` when present,
+and the ID token when present. The entry is written only when no entry holds
+that key, and expires after ten minutes unclaimed. At most 1,000 sign-in
+entries exist at once; beyond that a return is answered `503` and nothing is
+written. The entry is no event: nothing is published to the event stream and
+nothing can subscribe to it.
 
-The browser is shown a plain page saying that the return was received and
-that the person can go back to the conversation. It does not say that a login
-was accepted, loads nothing from elsewhere, and is sent with
-`Cache-Control: no-store` and `Referrer-Policy: no-referrer`. The receiver,
-the runner and their logs, status and recorded causes never hold a return's
-query, code, state, verifier or token. The operator's edge filters abuse of
-the sign-in path as it does for sources.
+The browser is shown the return page: a plain page saying that the return was
+received and that the person can go back to the conversation. When the
+browser's address carries a fragment, the page sends the fragment's fields
+once to the same address as a form `POST`, removes the fragment from the
+address, and says instead whether the receiver took the return. It does not
+say that a login was accepted, loads nothing from elsewhere, runs no script
+but the receiver's own, and is sent with `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`. The receiver, the runner and their logs,
+status and recorded causes never hold a return's query, fragment, form, code,
+state, ID token, verifier or token. The operator's edge filters abuse of the
+sign-in path as it does for sources.
 
 #### Claiming a return
 
@@ -413,11 +442,16 @@ own open sign-ins. It claims an entry by reading and removing it in one
 operation, and then, in one transaction, moves the sign-in from `open` to
 `exchanging`, only when it is still open and unexpired; a sign-in that is no
 longer open is never exchanged, and an entry made again for it expires
-unread. A return whose return id is not the sign-in's registration's, or whose
-`iss` differs from the issuer, is not accepted: the sign-in closes as `failed`.
-Where the authorization server's metadata says it sends `iss`, a return
-without it is not accepted either. A return carrying an error closes the
-sign-in as `declined`.
+unread. A return whose return id is not the sign-in's registration's, or that
+came otherwise than its sign-in's response mode allows, is not accepted: the
+sign-in closes as `failed`. A sign-in that takes a signed return allows a
+return only in the fragment, and any other sign-in only in the query. A return
+that passes these checks and carries an error closes the sign-in as
+`declined`; it carries no code, and nothing is exchanged. Otherwise a return
+whose `iss` differs from the issuer is not accepted: the sign-in closes as
+`failed`. Where the authorization server's metadata says it sends `iss`, a
+return without it is not accepted either. A return of a sign-in that takes a
+signed return is accepted only as The signed return says.
 
 #### The return path and the issuer
 
@@ -425,24 +459,84 @@ A return path of its own shows only which registration a return claims to
 belong to. It does not show which authorization server sent the return: an
 authorization server that knows its own return path can register that path
 for a client of its own at another authorization server. Only `iss` on the
-return names the authorization server that issued the code.
+return, or the issuer of an ID token signed for the returned code (see The
+signed return), names the authorization server that issued the code.
 
-A server whose authorization server announces in its metadata that it names
-itself on the return (`authorization_response_iss_parameter_supported: true`)
-is always checked by that: a return without `iss`, or with another one, is not
-accepted. A server whose authorization server does not announce it is signed
-in to only when its declaration has `sign_in.accept_return_without_issuer:
-true`; without it a call that needs a sign-in is refused naming the server and
-the missing acceptance, and once the server's metadata is known to the
-computer, `instrukt config validate --company <company>` reports the same.
-Declaring it means that the operator trusts that authorization server not to
-misuse the return path and state it learns. A compromised one can register
-that return path for a client of its own at any other authorization server
-that accepts such a registration and names no issuer on its return, whether
-or not that server belongs to the company home or is declared in instrukt at
-all; it can then send a person there to sign in, receive the code and the
-verifier at its own token endpoint, and use the person's login at that
-server.
+Whether a return must name its issuer, and how, is decided when the sign-in
+starts, in this order:
+
+1. A server whose authorization server announces in its metadata that it
+   names itself on the return
+   (`authorization_response_iss_parameter_supported: true`) is always checked
+   by that: a return without `iss`, or with another one, is not accepted.
+2. Otherwise, a server whose declaration has
+   `sign_in.accept_return_without_issuer: true` is signed in to with a return
+   that does not name its issuer, as the operator accepted.
+3. Otherwise, where the authorization server and the client's registration
+   offer it, the sign-in takes a signed return (see The signed return).
+4. Otherwise a call that needs a sign-in is refused naming the server, the
+   missing acceptance and the missing signed return, and once the server's
+   metadata is known to the computer, `instrukt config validate --company
+   <company>` reports the same.
+
+Declaring `sign_in.accept_return_without_issuer: true` means that the operator
+trusts that authorization server not to misuse the return path and state it
+learns. A compromised one can register that return path for a client of its
+own at any other authorization server that accepts such a registration and
+names no issuer on its return, whether or not that server belongs to the
+company home or is declared in instrukt at all; it can then send a person
+there to sign in, receive the code and the verifier at its own token
+endpoint, and use the person's login at that server.
+
+#### The signed return
+
+A server's authorization server and the client's registration offer the
+signed return when, at the sign-in's start, both hold:
+
+- The authorization server is an OpenID Provider whose discovery document
+  lists `code id_token` among its response types, names a key set, and lists
+  the algorithms it signs ID tokens with, at least one of them a supported
+  one: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256` or
+  `ES384`. No other algorithm is used for a signed return: not a symmetric
+  `HS*` one, nor `EdDSA` or `ES512`.
+- The client's registration permits `code id_token`: the answer to a dynamic
+  registration states it, or, for a declared client, the operator's
+  declaration of that client states it (see Registrations).
+
+A sign-in that takes a signed return records with its pending sign-in that
+it does, together with the issuer, the client, that its return comes in the
+fragment, the address of the key set the issuer's metadata names, and the
+supported algorithms the provider lists for ID tokens.
+Nothing a return carries changes these, and such a sign-in never accepts a
+return checked less strictly.
+
+Its return is accepted only when, before its code is exchanged, all of these
+hold:
+
+- It came in the fragment, and carries a code and an ID token.
+- An `iss` on the return, when it carries one, equals the issuer.
+- The ID token is signed, with one of the recorded algorithms, by a key in
+  the key set at the recorded address, as that key set stands when the return
+  is claimed.
+- Its `iss` is the issuer and its `aud` contains the client; when `aud`
+  names others besides the client it carries `azp`, and an `azp` it carries
+  is the client.
+- It has not expired and was issued no earlier than the sign-in's start, each
+  within the small clock-skew allowance OpenID Connect Core §3.1.3.7 permits,
+  and its `nonce` is the sign-in's.
+- Its `c_hash` is the hash of the returned code that OpenID Connect requires
+  for this response type, and it names a subject.
+
+Any other return of such a sign-in closes it as `failed`, naming the check it
+failed: its code is never exchanged, and no weaker check is tried. A return
+carrying an error is decided as Claiming a return says.
+
+After the exchange, who signed in is asked as Exchange and who signed in
+says; an ID token in the token answer names the same issuer and subject as
+the returned one, or the login is discarded and revoked where the authorization
+server offers revocation and the sign-in closes as `failed`. The returned ID
+token is used for these checks only: it is kept in no state, log, status or
+recorded cause.
 
 #### Exchange and who signed in
 
@@ -595,7 +689,7 @@ the local operator's.
 | --- | --- |
 | `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
 | `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Outside any session (local operator), materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in; in an admin DM, strictly read-only (never reads secrets). |
-| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider). Writes nothing. |
+| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider, signed return). Writes nothing. |
 | `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
 | `instrukt mcp list-tools [--obo <email>] <name>` | Returns that server's tool catalog: each tool's name, description and input shape. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
 | `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
@@ -764,7 +858,7 @@ And speakers' tokens remain isolated by company and email address
 ```gherkin
 Given an operator or admin is connecting a remote MCP server URL
 When they run `instrukt mcp discover <url>`
-Then instrukt reports whether the server supports dynamic registration, PKCE S256, RFC 9207 `iss`, OpenID Provider metadata and EMA `jwt-bearer`
+Then instrukt reports whether the server supports dynamic registration, PKCE S256, RFC 9207 `iss`, OpenID Provider metadata, the signed return and EMA `jwt-bearer`
 When they run `instrukt mcp check-ingress`
 Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end through the real external sign-in return path without reading any other computer's configuration
 ```
@@ -795,6 +889,19 @@ But when a non-administrator speaker attempts to act on behalf of another member
 Then the call is refused before contacting the server
 ```
 
+### UC-MA17: Sign in to a server whose provider proves its return by signature
+
+```gherkin
+Given a company declares a server with sign-in whose authorization server does not name itself on the return but signs its returns as an OpenID Provider for the company's client
+And the operator has not accepted returns without an issuer for that server
+And a company member who has never signed in to it asks the agent for work that needs it
+When the member signs in with their own address from the link they receive
+Then the call reaches the server under the member's own login
+And the same turn answers
+But when the return of that sign-in carries no signed proof, or a proof that is not for that sign-in, that code or that authorization server
+Then the code is not exchanged, no login is kept, and the agent's call learns that the sign-in failed
+```
+
 ## Known caveats
 
 - Only servers reached over the network are supported. A server that runs as a
@@ -819,11 +926,11 @@ Then the call is refused before contacting the server
   differently than asked, or, without `sign_in.identity`, an authorization
   server that is no OpenID Provider. Each is refused with its reason.
 - A server whose authorization server does not announce that it names itself
-  on the return is signed in to only on the operator's acceptance; a
-  compromised authorization server could then capture a person's sign-in at
-  any other authorization server that accepts a registration of its return
-  path and names no issuer on its return, inside the company home or outside
-  it, declared in instrukt or not.
+  on the return is signed in to only on the operator's acceptance or by a
+  signed return. On the operator's acceptance a compromised authorization
+  server could capture a person's sign-in at any other authorization server
+  that accepts a registration of its return path and names no issuer on its
+  return, inside the company home or outside it, declared in instrukt or not.
 - The address comparison relies on what the server reports: with OpenID
   Connect a verified address, with a declared identity request what the
   operator's declaration asserts. It does not prove that one person holds the
@@ -856,6 +963,19 @@ Then the call is refused before contacting the server
   holds for them. Two accounts the provider gives one address reach the same
   member entry.
 
+
+- A signed return carries an ID token through the person's browser and the
+  cluster endpoint until it is claimed, with the subject and whatever other
+  claims the provider puts in it; it is checked and then dropped.
+- An authorization server that lists the signed return but cannot produce it
+  for the client fails each sign-in that takes one; the operator's acceptance
+  of returns without an issuer, or an authorization server that names itself
+  on the return, is then the way to sign in.
+- An authorization server that signs ID tokens only with algorithms outside
+  the supported ones, such as `EdDSA` or `ES512`, does not offer the signed
+  return: its sign-ins are refused unless it names itself on the return or
+  the operator accepts returns without an issuer.
+
 ## See Also
 
 - [project/instrukt/spec/domain/company](../../domain/company.md)
@@ -866,6 +986,8 @@ Then the call is refused before contacting the server
 - [project/instrukt/spec/feature/company/conversations](../company/conversations.md)
 - [project/instrukt/spec/feature/runner/single-ingress-webhook-termination](single-ingress-webhook-termination.md) — the receiver that serves the sign-in return.
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md) — where logins, clients and pending sign-ins are kept.
+
+- [project/instrukt/adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration](../../../adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration.md) — why the signed return is verified on `jsonwebtoken` and registered by a direct RFC 7591 request rather than through `openidconnect`.
 - https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization — MCP authorization: protected resource metadata, authorization server discovery order, client registration, PKCE with `S256` required, `resource` in authorization and token requests, scope selection, the bearer header.
 - https://www.rfc-editor.org/rfc/rfc6749 — OAuth 2.0: the authorization code grant, `state`, optional refresh tokens, the refresh token grant and replacing a refresh token, `invalid_grant`; a code lifetime of at most ten minutes is recommended. The ten minutes of a pending sign-in are instrukt's own.
 - https://www.rfc-editor.org/rfc/rfc7636 — PKCE: a verifier of 43 to 128 unreserved characters with at least 256 bits of entropy, and `S256`, the base64url form of the verifier's SHA-256 digest.
@@ -877,3 +999,6 @@ Then the call is refused before contacting the server
 - https://www.rfc-editor.org/rfc/rfc9207 — the `iss` authorization response parameter, compared exactly, and refused when missing from a server that says it sends it.
 - https://www.rfc-editor.org/rfc/rfc9700 — OAuth security best current practice: mix-up attacks between authorization servers and their defenses, among them a distinct return address per authorization server.
 - https://openid.net/specs/openid-connect-core-1_0.html — the ID token and its validation (§3.1.3.7), the UserInfo endpoint and its `sub` agreeing with the ID token's (§5.3.2), the `openid` and `email` scopes, `email` and `email_verified`.
+
+- https://openid.net/specs/openid-connect-core-1_0.html#HybridFlowAuth — the hybrid flow: `code id_token`, its ID token's `c_hash` and `nonce` checked before the code is used, and the token endpoint's ID token naming the same issuer and subject.
+- https://openid.net/specs/oauth-v2-multiple-response-types-1_0.html — `code id_token` and its default encoding in the fragment.

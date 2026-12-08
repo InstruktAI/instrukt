@@ -29,8 +29,10 @@ The standalone receiver serves HTTP on `127.0.0.1` at global-only `ingress.port`
 A local operator-controlled edge terminates TLS, filters abuse and forwards only
 the inbound prefix. A local request to a source still needs a signature. The
 sign-in return under the same prefix is unsigned and knows no company: it
-checks only the request's form and its path, and hands a code on through
-the cluster NATS endpoint as a bounded, short-lived entry that is no event
+takes a `GET`, or a form `POST` whose origin is that of `ingress.url`, checks
+only the request's method, origin, form, size and path, and hands a code or an
+error, with an ID token when the return carries one, on through the cluster
+NATS endpoint as a bounded, short-lived entry that is no event
 (`project/instrukt/spec/feature/runner/mcp-access`). The edge
 filters abuse of this path, its rate and size, as for sources. No
 session-control, work-command or general public API surface is exposed.
