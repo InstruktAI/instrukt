@@ -35,6 +35,7 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
 mod _github_pass;
+pub(crate) use _github_pass::RoundTrigger;
 mod _holder;
 mod _readiness;
 
@@ -1004,8 +1005,20 @@ fn event_platform(
 /// Transient in-process owed GitHub reads for one project, retained across
 /// wakes of a long-lived `instrukt run` process when a read could not finish.
 #[derive(Debug, Default)]
-pub(super) struct ProjectOwedSources {
-    pub(super) ci_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+pub(crate) struct ProjectOwedSources {
+    pub(crate) ci_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+    pub(crate) review_listing: bool,
+    pub(crate) coreview_pulls: std::collections::BTreeSet<u64>,
+    pub(crate) proposals: bool,
+}
+
+impl ProjectOwedSources {
+    fn is_empty(&self) -> bool {
+        self.ci_commits.is_empty()
+            && !self.review_listing
+            && self.coreview_pulls.is_empty()
+            && !self.proposals
+    }
 }
 
 /// Process-local owed GitHub reads keyed by project.
@@ -1026,7 +1039,7 @@ impl OwedSources {
     }
 
     fn put_project(&self, project: instrukt_core::ids::ProjectSlug, owed: ProjectOwedSources) {
-        if owed.ci_commits.is_empty() {
+        if owed.is_empty() {
             return;
         }
         self.0

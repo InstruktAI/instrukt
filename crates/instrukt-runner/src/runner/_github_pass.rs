@@ -29,10 +29,10 @@ pub(super) struct CandidateObservation<'a> {
 /// What triggered this project's GitHub pass: safety sweep, coalesced
 /// change notices since the previous round, and transient in-process owed
 /// reads carried from an unfinished earlier round.
-pub(super) struct RoundTrigger<'a> {
-    pub(super) sweep: bool,
-    pub(super) notices: &'a ProjectNotices,
-    pub(super) owed: &'a mut ProjectOwedSources,
+pub(crate) struct RoundTrigger<'a> {
+    pub(crate) sweep: bool,
+    pub(crate) notices: &'a ProjectNotices,
+    pub(crate) owed: &'a mut ProjectOwedSources,
 }
 
 /// The project's GitHub pass: canonical, candidate and dependency heads read
@@ -128,8 +128,8 @@ pub(super) fn github_pass(
                 observation.token(),
                 &api_url,
                 &repository,
+                trigger,
                 clock,
-                now,
             )
         }
         Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {

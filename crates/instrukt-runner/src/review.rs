@@ -90,8 +90,8 @@ pub(crate) fn pass(
     token: &str,
     api_url: &str,
     repository: &str,
+    trigger: &mut crate::runner::RoundTrigger<'_>,
     clock: &dyn Fn() -> Timestamp,
-    now: Timestamp,
 ) {
     let project = &considered.project;
     let Some(port) = &cx.wiring.review else {
@@ -108,7 +108,7 @@ pub(crate) fn pass(
         token,
         port: port.as_ref(),
         work: cx.wiring.work.as_ref().map(|work| work.bindings.as_ref()),
-        now,
+        now: log.now(),
         clock,
         company: cx.wiring.company.as_deref(),
         reports: cx.reports,
@@ -117,7 +117,7 @@ pub(crate) fn pass(
         runtimes: &cx.wiring.runtimes,
         meter: cx.meter,
     };
-    if let Err(error) = observe(&pass) {
+    if let Err(error) = observe(&pass, trigger) {
         tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
     }
 }
@@ -125,7 +125,10 @@ pub(crate) fn pass(
 /// Observes the project's open pull requests and asks for the reviews that
 /// are owed (`pull-request-review`, Which heads are reviewed, Review
 /// requests, One review per commit).
-pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
+pub(crate) fn observe(
+    pass: &ReviewPass<'_>,
+    trigger: &mut crate::runner::RoundTrigger<'_>,
+) -> Result<(), String> {
     let project = &pass.project.slug;
     // A company home's knowledge proposals are opened before the listing,
     // so a pull request opened in this pass is listed and reviewed in it;
@@ -140,26 +143,47 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
     });
     let mut fetched = false;
     let mut proposal_obs = None;
+    let mut opened_any = false;
     if let Some(company) = proposals {
-        proposal_obs = Some(_proposals::open(pass, company)?);
+        let (obs, opened) = _proposals::open(pass, trigger, company)?;
+        proposal_obs = Some(obs);
+        opened_any = opened;
         fetched = true;
     }
-    let mut interval = None;
-    let listed = _observation::open_pulls(
-        pass.state,
-        project,
-        pass.api_url,
-        pass.repository,
-        pass.token,
-        &mut interval,
-        pass.meter,
-    );
-    if let Some(seconds) = interval
-        && let Err(error) = crate::ci::defer_polling(pass.state, project, seconds, pass.now)
-    {
-        tracing::warn!(event = "ci_observation_state_failed", error = %error);
-    }
-    let pulls = listed.map_err(|error| error.to_string())?;
+    let need_listing = trigger.sweep
+        || !trigger.notices.pull_requests.is_empty()
+        || opened_any
+        || trigger.owed.review_listing;
+    let pulls = if need_listing {
+        let mut interval = None;
+        let listed = _observation::open_pulls(
+            pass.state,
+            project,
+            pass.api_url,
+            pass.repository,
+            pass.token,
+            &mut interval,
+            pass.meter,
+        );
+        if let Some(seconds) = interval
+            && let Err(error) = crate::ci::defer_polling(pass.state, project, seconds, pass.now)
+        {
+            tracing::warn!(event = "ci_observation_state_failed", error = %error);
+        }
+        match listed {
+            Ok(pulls) => {
+                trigger.owed.review_listing = false;
+                pulls
+            }
+            Err(error) => {
+                trigger.owed.review_listing = true;
+                return Err(error.to_string());
+            }
+        }
+    } else {
+        _observation::load_cached_open_pulls(pass.state, project)
+            .map_err(|error| error.to_string())?
+    };
     let identities = pass.port.identities()?;
     let todo_pulls = pass.port.todo_pulls(project)?;
     let mut heads: BTreeMap<CommitSha, Vec<_eligibility::Eligible>> = BTreeMap::new();
@@ -178,7 +202,7 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
         .collect();
-    observe_pull_coreview(pass, &heads);
+    observe_pull_coreview(pass, &heads, trigger);
     if let Some(company) = proposals {
         let pulls: Vec<&_eligibility::Eligible> = heads.values().flatten().collect();
         if let Some(mut obs) = proposal_obs {
@@ -266,13 +290,52 @@ pub(crate) fn observe(pass: &ReviewPass<'_>) -> Result<(), String> {
 /// Observes pull-request co-review input on open eligible pull requests and
 /// routes coordinates-only wakes through [`RuntimePresence`] into
 /// `runner.review_input_received` or `runner.review_successor_needed`.
+///
+/// On a sweep round, every open eligible pull request is observed; between
+/// sweeps, only pull requests named by a review/issue change notice or
+/// retained in `trigger.owed.coreview_pulls` are observed.
 fn observe_pull_coreview(
     pass: &ReviewPass<'_>,
     heads: &BTreeMap<CommitSha, Vec<_eligibility::Eligible>>,
+    trigger: &mut crate::runner::RoundTrigger<'_>,
 ) {
     let project = &pass.project.slug;
+    let eligible_numbers: BTreeSet<u64> =
+        heads.values().flatten().map(|pull| pull.number).collect();
+    trigger
+        .owed
+        .coreview_pulls
+        .retain(|number| eligible_numbers.contains(number));
+    let wanted_numbers: Option<BTreeSet<u64>> = if trigger.sweep {
+        None
+    } else {
+        let selected: BTreeSet<u64> = trigger
+            .notices
+            .review_pulls
+            .iter()
+            .chain(trigger.notices.issues.iter())
+            .chain(trigger.owed.coreview_pulls.iter())
+            .copied()
+            .filter(|number| eligible_numbers.contains(number))
+            .collect();
+        if selected.is_empty() {
+            return;
+        }
+        Some(selected)
+    };
     let mut observed = Vec::new();
     for (head, pulls) in heads {
+        let matching: Vec<&_eligibility::Eligible> = pulls
+            .iter()
+            .filter(|pull| {
+                wanted_numbers
+                    .as_ref()
+                    .is_none_or(|wanted| wanted.contains(&pull.number))
+            })
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
         let active_session = match requests(pass.state, project, head) {
             Ok(reqs) => reqs
                 .into_iter()
@@ -289,7 +352,7 @@ fn observe_pull_coreview(
                 None
             }
         };
-        for pull in pulls {
+        for pull in matching {
             observed.push(crate::interfaces::CoreviewObservedPull {
                 pull_request: pull.number,
                 head: head.clone(),
@@ -301,12 +364,14 @@ fn observe_pull_coreview(
     if observed.is_empty() {
         return;
     }
+    let attempted_pulls: Vec<u64> = observed.iter().map(|pull| pull.pull_request).collect();
     let coreview = match pass
         .port
         .observe_coreview(pass.project, &observed, pass.now, pass.clock)
     {
         Ok(coreview) => coreview,
         Err(error) => {
+            trigger.owed.coreview_pulls.extend(attempted_pulls);
             tracing::warn!(
                 event = "coreview_observation_failed",
                 project = %project,
@@ -315,6 +380,20 @@ fn observe_pull_coreview(
             return;
         }
     };
+    for number in &attempted_pulls {
+        trigger.owed.coreview_pulls.remove(number);
+    }
+    let pending_keys: Vec<_> = coreview
+        .wakes
+        .iter()
+        .map(|wake| {
+            (
+                wake.pull_request,
+                wake.surface_kind,
+                wake.comment_key.clone(),
+            )
+        })
+        .collect();
     let confirmed = if coreview.wakes.is_empty() {
         Vec::new()
     } else {
@@ -329,6 +408,15 @@ fn observe_pull_coreview(
         );
         route_coreview_wakes(project, pass.log, &presence, coreview.wakes).0
     };
+    for (pull_request, surface_kind, comment_key) in pending_keys {
+        if !confirmed.iter().any(|c| {
+            c.pull_request == pull_request
+                && c.surface_kind == surface_kind
+                && c.comment_key == comment_key
+        }) {
+            trigger.owed.coreview_pulls.insert(pull_request);
+        }
+    }
     if let Err(error) = coreview.handover.confirm(&confirmed) {
         tracing::warn!(
             event = "coreview_handover_confirm_failed",
