@@ -8,7 +8,7 @@ use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
 use instrukt_core::home::Home;
-use instrukt_todos::activity::ActivityStore;
+use instrukt_todos::activity::{ActivityStore, RuntimeActKind};
 
 const NOW: &str = "2026-12-01T00:00:00Z";
 const LONG_AGO: &str = "2026-05-01T00:00:00Z";
@@ -139,16 +139,17 @@ fn runtime_activity_survives_retention_purge_without_payload_leak() {
         "all three compact acts must survive deletion"
     );
     assert!(acts.iter().any(|a| {
-        a.kind == "command_execution"
+        a.kind == RuntimeActKind::CommandExecution
             && a.target.as_deref() == Some("git status")
             && a.exit_code == Some(0)
     }));
     assert!(acts.iter().any(|a| {
-        a.kind == "file_change" && a.target.as_deref() == Some("crates/demo/src/lib.rs")
+        a.kind == RuntimeActKind::FileChange
+            && a.target.as_deref() == Some("crates/demo/src/lib.rs")
     }));
     assert!(
         acts.iter()
-            .any(|a| a.kind == "web_search" && a.target.is_none())
+            .any(|a| a.kind == RuntimeActKind::WebSearch && a.target.is_none())
     );
 
     // Examine the deleted session's compact runtime activity through `instrukt eval query bypasses --json`.
@@ -298,7 +299,7 @@ fn deleted_fork_ancestor_is_captured_and_unblocks_fork_purge() {
         snap.runtime_acts
             .iter()
             .any(|a| a.session_id == ancestor_session
-                && a.kind == "tool_call"
+                && a.kind == RuntimeActKind::ToolCall
                 && a.target.as_deref() == Some("docs.search")),
         "deleted fork-source ancestor's compact acts must be captured and retained"
     );

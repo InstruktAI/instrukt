@@ -16,8 +16,11 @@ mod _schema;
 pub use _attribution::WorkSessionAttribution;
 pub use _capture::WorkBehavioralExtraction;
 pub use _record::{ActionOutcome, GovernedAction, GovernedEntry, OutcomeCode, record_best_effort};
+pub use instrukt_runtime::behavioral::{RuntimeActKind, RuntimeActStatus};
 
+use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 
 use instrukt_core::home::{Home, StoreAccess};
@@ -79,6 +82,40 @@ impl EntryScope {
     }
 }
 
+/// Closed outcome of examining one runtime session revision during capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ExaminedFacts {
+    Retained,
+    ExaminedEmpty,
+}
+
+impl ExaminedFacts {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Retained => "retained",
+            Self::ExaminedEmpty => "examined_empty",
+        }
+    }
+}
+
+impl fmt::Display for ExaminedFacts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ExaminedFacts {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "retained" => Ok(Self::Retained),
+            "examined_empty" => Ok(Self::ExaminedEmpty),
+            _ => Err(()),
+        }
+    }
+}
+
 /// One governed action to append to `governed_actions`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GovernedActionRow {
@@ -89,10 +126,10 @@ pub struct GovernedActionRow {
     pub human_involved: Option<bool>,
     pub scope: EntryScope,
     pub eval_fingerprint: Option<String>,
-    pub action: String,
+    pub action: GovernedAction,
     pub subject: Option<String>,
-    pub outcome: String,
-    pub code: Option<String>,
+    pub outcome: ActionOutcome,
+    pub code: Option<OutcomeCode>,
     pub result_ref: Option<String>,
 }
 
@@ -127,9 +164,9 @@ pub struct CapturedSessionRow {
 pub struct RuntimeActRow {
     pub session_id: String,
     pub native_item_id: String,
-    pub kind: String,
+    pub kind: RuntimeActKind,
     pub target: Option<String>,
-    pub status: String,
+    pub status: RuntimeActStatus,
     pub exit_code: Option<i32>,
     pub occurred_at: Timestamp,
 }
@@ -142,7 +179,7 @@ pub struct ExaminedRevisionRow {
     pub incarnation: String,
     pub session_id: String,
     pub execution_revision: String,
-    pub facts: String,
+    pub facts: ExaminedFacts,
     pub examined_at: Timestamp,
 }
 
@@ -238,10 +275,10 @@ impl ActivityStore {
                     scope_kind,
                     scope_slug,
                     row.eval_fingerprint,
-                    row.action,
+                    row.action.as_str(),
                     row.subject,
-                    row.outcome,
-                    row.code,
+                    row.outcome.as_str(),
+                    row.code.map(OutcomeCode::as_str),
                     row.result_ref,
                 ],
             )?;
@@ -334,9 +371,9 @@ impl ActivityStore {
                     params![
                         act.session_id,
                         act.native_item_id,
-                        act.kind,
+                        act.kind.as_str(),
                         act.target,
-                        act.status,
+                        act.status.as_str(),
                         act.exit_code,
                         act.occurred_at.to_string(),
                     ],
@@ -357,7 +394,7 @@ impl ActivityStore {
                         rev.incarnation,
                         rev.session_id,
                         rev.execution_revision,
-                        rev.facts,
+                        rev.facts.as_str(),
                         rev.examined_at.to_string(),
                     ],
                 )?;
@@ -465,6 +502,9 @@ impl ActivityStore {
         row.map(
             |(home, source, incarnation, session_id, execution_revision, facts, examined_at)| {
                 let examined_at = parse_timestamp(&examined_at)?;
+                let facts = facts
+                    .parse::<ExaminedFacts>()
+                    .map_err(|()| ActivityError::Invalid(format!("examined facts {facts:?}")))?;
                 Ok(ExaminedRevisionRow {
                     home,
                     source,
@@ -546,6 +586,18 @@ fn read_governed_actions(conn: &Connection) -> Result<Vec<GovernedActionRow>, Ac
             code,
             result_ref,
         ) = row?;
+        let action = action
+            .parse::<GovernedAction>()
+            .map_err(|()| ActivityError::Invalid(format!("governed action {action:?}")))?;
+        let outcome = outcome
+            .parse::<ActionOutcome>()
+            .map_err(|()| ActivityError::Invalid(format!("action outcome {outcome:?}")))?;
+        let code = code
+            .map(|c| {
+                c.parse::<OutcomeCode>()
+                    .map_err(|()| ActivityError::Invalid(format!("outcome code {c:?}")))
+            })
+            .transpose()?;
         out.push(GovernedActionRow {
             occurred_at: parse_timestamp(&occurred_at)?,
             machine_id,
@@ -680,6 +732,12 @@ fn read_runtime_acts(conn: &Connection) -> Result<Vec<RuntimeActRow>, ActivityEr
     let mut out = Vec::new();
     for row in rows {
         let (session_id, native_item_id, kind, target, status, exit_code, occurred_at) = row?;
+        let kind = kind
+            .parse::<RuntimeActKind>()
+            .map_err(|()| ActivityError::Invalid(format!("runtime act kind {kind:?}")))?;
+        let status = status
+            .parse::<RuntimeActStatus>()
+            .map_err(|()| ActivityError::Invalid(format!("runtime act status {status:?}")))?;
         out.push(RuntimeActRow {
             session_id,
             native_item_id,
@@ -728,9 +786,9 @@ mod tests {
                 human_involved: Some(false),
                 scope: EntryScope::Project(project.clone()),
                 eval_fingerprint: Some("sha256:abc".into()),
-                action: "docs.get".into(),
+                action: GovernedAction::DocsGet,
                 subject: Some("general/principle/stewardship".into()),
-                outcome: "completed".into(),
+                outcome: ActionOutcome::Completed,
                 code: None,
                 result_ref: None,
             },
@@ -751,9 +809,9 @@ mod tests {
         let act = RuntimeActRow {
             session_id: "s1".into(),
             native_item_id: "item-1".into(),
-            kind: "command_execution".into(),
+            kind: RuntimeActKind::CommandExecution,
             target: Some("git status".into()),
-            status: "completed".into(),
+            status: RuntimeActStatus::Completed,
             exit_code: Some(0),
             occurred_at: ts("2026-12-08T08:00:30Z"),
         };
@@ -763,7 +821,7 @@ mod tests {
             incarnation: "inc1".into(),
             session_id: "s1".into(),
             execution_revision: "rev-1".into(),
-            facts: "retained".into(),
+            facts: ExaminedFacts::Retained,
             examined_at: ts("2026-12-08T08:01:00Z"),
         };
         let batch = CaptureBatchWrite {
@@ -796,7 +854,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(examined.execution_revision, "rev-1");
-        assert_eq!(examined.facts, "retained");
+        assert_eq!(examined.facts, ExaminedFacts::Retained);
     }
 
     #[test]

@@ -10,7 +10,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::{Model, Tally};
-use crate::activity::EntryScope;
+use crate::activity::{
+    ActionOutcome, EntryScope, GovernedAction, OutcomeCode, RuntimeActKind, RuntimeActStatus,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -279,7 +281,7 @@ pub struct ActivityScopeGroup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityActionCount {
-    pub action: String,
+    pub action: GovernedAction,
     pub completed: usize,
     pub refused: usize,
     pub failed: usize,
@@ -294,10 +296,10 @@ pub struct ActivityEntry {
     pub role: Option<String>,
     pub model: Model,
     pub eval_fingerprint: Option<String>,
-    pub action: String,
+    pub action: GovernedAction,
     pub subject: Option<String>,
-    pub outcome: String,
-    pub code: Option<String>,
+    pub outcome: ActionOutcome,
+    pub code: Option<OutcomeCode>,
     pub result_ref: Option<String>,
 }
 
@@ -321,16 +323,16 @@ pub struct BypassSession {
     pub no_governed_actions: bool,
     /// Ordered deduplicated governed action kinds that preceded this session's
     /// first runtime act of each `RuntimeActKind`.
-    pub preceding_by_kind: BTreeMap<String, Vec<String>>,
+    pub preceding_by_kind: BTreeMap<RuntimeActKind, Vec<GovernedAction>>,
     /// Compact runtime acts recorded for this session on this computer.
     pub acts: Vec<CompactRuntimeAct>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactRuntimeAct {
-    pub kind: String,
+    pub kind: RuntimeActKind,
     pub target: Option<String>,
-    pub status: String,
+    pub status: RuntimeActStatus,
     pub exit_code: Option<i32>,
     pub occurred_at: Timestamp,
 }
@@ -383,10 +385,10 @@ pub struct RefusalsData {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusalGroupRow {
     pub scope: QueryScope,
-    pub action: String,
+    pub action: GovernedAction,
     pub role: Option<String>,
     pub eval_fingerprint: Option<String>,
-    pub outcome: String,
-    pub code: Option<String>,
+    pub outcome: ActionOutcome,
+    pub code: Option<OutcomeCode>,
     pub count: usize,
 }

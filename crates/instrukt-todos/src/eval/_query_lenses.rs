@@ -17,7 +17,10 @@ use super::_query_types::{
     QueryFilter, QueryScope, RefusalGroupRow, RefusalsData, WorkspaceReuseRow, WorkspacesData,
 };
 use super::Model;
-use crate::activity::{ActivitySnapshot, GovernedActionRow, RuntimeActRow};
+use crate::activity::{
+    ActionOutcome, ActivitySnapshot, GovernedAction, GovernedActionRow, OutcomeCode,
+    RuntimeActKind, RuntimeActRow,
+};
 
 pub(super) fn build_activity(
     snap: &ActivitySnapshot,
@@ -25,7 +28,7 @@ pub(super) fn build_activity(
     filter: &QueryFilter,
     limitations: &mut Vec<String>,
 ) -> ActivityData {
-    let mut grouped: BTreeMap<QueryScope, BTreeMap<String, (usize, usize, usize)>> =
+    let mut grouped: BTreeMap<QueryScope, BTreeMap<GovernedAction, (usize, usize, usize)>> =
         BTreeMap::new();
     let mut entries = Vec::new();
     let mut any_unknown_role_or_model = false;
@@ -59,13 +62,12 @@ pub(super) fn build_activity(
         let counts = grouped
             .entry(scope.clone())
             .or_default()
-            .entry(row.action.clone())
+            .entry(row.action)
             .or_default();
-        match row.outcome.as_str() {
-            "completed" => counts.0 += 1,
-            "refused" => counts.1 += 1,
-            "failed" => counts.2 += 1,
-            _ => {}
+        match row.outcome {
+            ActionOutcome::Completed => counts.0 += 1,
+            ActionOutcome::Refused => counts.1 += 1,
+            ActionOutcome::Failed => counts.2 += 1,
         }
 
         entries.push(ActivityEntry {
@@ -75,10 +77,10 @@ pub(super) fn build_activity(
             role,
             model,
             eval_fingerprint: row.eval_fingerprint.clone(),
-            action: row.action.clone(),
+            action: row.action,
             subject: row.subject.clone(),
-            outcome: row.outcome.clone(),
-            code: row.code.clone(),
+            outcome: row.outcome,
+            code: row.code,
             result_ref: row.result_ref.clone(),
         });
     }
@@ -188,10 +190,10 @@ pub(super) fn build_bypasses(
         }
 
         // Earliest timestamp per runtime act kind.
-        let mut first_by_kind: BTreeMap<&str, Timestamp> = BTreeMap::new();
+        let mut first_by_kind: BTreeMap<RuntimeActKind, Timestamp> = BTreeMap::new();
         for act in &acts {
             first_by_kind
-                .entry(act.kind.as_str())
+                .entry(act.kind)
                 .and_modify(|ts| *ts = (*ts).min(act.occurred_at))
                 .or_insert(act.occurred_at);
         }
@@ -199,16 +201,16 @@ pub(super) fn build_bypasses(
         let mut sorted_governed: Vec<&GovernedActionRow> = session_governed.to_vec();
         sorted_governed.sort_by_key(|g| g.occurred_at);
 
-        let mut preceding_by_kind: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut preceding_by_kind: BTreeMap<RuntimeActKind, Vec<GovernedAction>> = BTreeMap::new();
         for (kind, first_at) in first_by_kind {
             let mut seen = BTreeSet::new();
             let mut preceding = Vec::new();
             for g in &sorted_governed {
-                if g.occurred_at <= first_at && seen.insert(g.action.as_str()) {
-                    preceding.push(g.action.clone());
+                if g.occurred_at <= first_at && seen.insert(g.action) {
+                    preceding.push(g.action);
                 }
             }
-            preceding_by_kind.insert(kind.to_owned(), preceding);
+            preceding_by_kind.insert(kind, preceding);
         }
 
         out_sessions.push(BypassSession {
@@ -222,9 +224,9 @@ pub(super) fn build_bypasses(
             acts: acts
                 .into_iter()
                 .map(|a| CompactRuntimeAct {
-                    kind: a.kind.clone(),
+                    kind: a.kind,
                     target: a.target.clone(),
-                    status: a.status.clone(),
+                    status: a.status,
                     exit_code: a.exit_code,
                     occurred_at: a.occurred_at,
                 })
@@ -338,14 +340,16 @@ pub(super) fn build_workspaces(
                     continue;
                 }
                 let matches_slug = row.subject.as_deref() == Some(slug_str);
-                match row.action.as_str() {
-                    "workspace.show" if matches_slug => {
+                match row.action {
+                    GovernedAction::WorkspaceShow if matches_slug => {
                         governed_reads += 1;
                         if let Some(sid) = &row.session_id {
                             distinct.insert(sid.clone());
                         }
                     }
-                    "workspace.update" | "workspace.init" if matches_slug => {
+                    GovernedAction::WorkspaceUpdate | GovernedAction::WorkspaceInit
+                        if matches_slug =>
+                    {
                         governed_updates += 1;
                         if let Some(sid) = &row.session_id {
                             distinct.insert(sid.clone());
@@ -361,7 +365,10 @@ pub(super) fn build_workspaces(
                     if filter.since.is_some_and(|s| act.occurred_at < s) {
                         continue;
                     }
-                    if !matches!(act.kind.as_str(), "file_change" | "file_search") {
+                    if !matches!(
+                        act.kind,
+                        RuntimeActKind::FileChange | RuntimeActKind::FileSearch
+                    ) {
                         continue;
                     }
                     let Some(target) = act.target.as_deref() else {
@@ -455,7 +462,7 @@ pub(super) fn build_docs(
 
     let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> = BTreeMap::new();
     for row in &snap.governed_actions {
-        if row.action != "docs.get" || row.outcome != "completed" {
+        if row.action != GovernedAction::DocsGet || row.outcome != ActionOutcome::Completed {
             continue;
         }
         if filter.since.is_some_and(|s| row.occurred_at < s) {
@@ -547,17 +554,17 @@ pub(super) fn build_refusals(
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     struct RefusalKey {
         scope: QueryScope,
-        action: String,
+        action: GovernedAction,
         role: Option<String>,
         eval_fingerprint: Option<String>,
-        outcome: String,
-        code: Option<String>,
+        outcome: ActionOutcome,
+        code: Option<OutcomeCode>,
     }
     let mut counts: BTreeMap<RefusalKey, usize> = BTreeMap::new();
     let mut any_unknown_role = false;
 
     for row in &snap.governed_actions {
-        if !matches!(row.outcome.as_str(), "refused" | "failed") {
+        if !matches!(row.outcome, ActionOutcome::Refused | ActionOutcome::Failed) {
             continue;
         }
         if filter.since.is_some_and(|s| row.occurred_at < s) {
@@ -583,11 +590,11 @@ pub(super) fn build_refusals(
         *counts
             .entry(RefusalKey {
                 scope,
-                action: row.action.clone(),
+                action: row.action,
                 role,
                 eval_fingerprint: row.eval_fingerprint.clone(),
-                outcome: row.outcome.clone(),
-                code: row.code.clone(),
+                outcome: row.outcome,
+                code: row.code,
             })
             .or_insert(0) += 1;
     }

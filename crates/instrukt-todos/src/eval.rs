@@ -29,7 +29,7 @@ use instrukt_core::publication::EvalFingerprint;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::activity::ActivitySnapshot;
+use crate::activity::{ActionOutcome, ActivitySnapshot};
 use crate::evidence::{
     Actor, ApprovedBy, BuildVerdict, ModelProvenance, PreparationReview, ReviewVerdict, StampFact,
     StampRecord,
@@ -426,7 +426,7 @@ enum ActivityEvent {
         at: Timestamp,
         fingerprint: Option<String>,
         model: Model,
-        outcome: String,
+        outcome: ActionOutcome,
     },
     RuntimeSession {
         first_act: Timestamp,
@@ -492,7 +492,7 @@ fn collect_activity_events(
                 at: row.occurred_at,
                 fingerprint: row.eval_fingerprint.clone(),
                 model,
-                outcome: row.outcome.clone(),
+                outcome: row.outcome,
             });
     }
 
@@ -778,10 +778,10 @@ fn rows(
                             }
                         });
                         counts.governed_actions += 1;
-                        if outcome == "refused" {
-                            counts.refused_actions += 1;
-                        } else if outcome == "failed" {
-                            counts.failed_actions += 1;
+                        match outcome {
+                            ActionOutcome::Completed => {}
+                            ActionOutcome::Refused => counts.refused_actions += 1,
+                            ActionOutcome::Failed => counts.failed_actions += 1,
                         }
                     }
                     ActivityEvent::RuntimeSession {

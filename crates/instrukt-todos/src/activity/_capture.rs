@@ -18,7 +18,7 @@ use instrukt_runtime::{Capability, RuntimeError, RuntimeRegistry};
 
 use super::{
     ActivityStore, CaptureBatchWrite, CapturePositionUpdate, CapturedSessionRow, EntryScope,
-    ExaminedRevisionRow, RuntimeActRow,
+    ExaminedFacts, ExaminedRevisionRow, RuntimeActRow,
 };
 use crate::work::Clock;
 
@@ -136,7 +136,7 @@ fn completion_from_store(home: &Home, request: &ExecutionCoverage) -> Behavioral
         };
         match examined {
             Some(row) if row.execution_revision == expected_rev.as_str() => {
-                if row.facts == "retained" {
+                if row.facts == ExaminedFacts::Retained {
                     any_retained = true;
                 }
             }
@@ -237,18 +237,18 @@ fn capture_from_source(
                 act_rows.push(RuntimeActRow {
                     session_id: session_id.clone(),
                     native_item_id: act.native_item_id.clone(),
-                    kind: act.kind.as_str().to_owned(),
+                    kind: act.kind,
                     target: act.target.clone(),
-                    status: act.status.as_str().to_owned(),
+                    status: act.status,
                     exit_code: act.exit_code,
                     occurred_at: act.occurred_at,
                 });
             }
             if session.settled {
                 let facts = if session.acts.is_empty() {
-                    "examined_empty"
+                    ExaminedFacts::ExaminedEmpty
                 } else {
-                    "retained"
+                    ExaminedFacts::Retained
                 };
                 examined_rows.push(ExaminedRevisionRow {
                     home: home_str.clone(),
@@ -256,7 +256,7 @@ fn capture_from_source(
                     incarnation: incarnation_str.clone(),
                     session_id,
                     execution_revision: session.execution_revision.as_str().to_owned(),
-                    facts: facts.to_owned(),
+                    facts,
                     examined_at: now,
                 });
             } else {

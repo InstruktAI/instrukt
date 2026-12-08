@@ -242,18 +242,20 @@ fn governed_recording_keeps_pointers_not_payloads() {
         "MCP argument leaked into activity store: {serialized}"
     );
 
+    use instrukt_todos::activity::{ActionOutcome, GovernedAction};
     assert!(snap.governed_actions.iter().any(|row| {
-        row.action == "docs.get"
+        row.action == GovernedAction::DocsGet
             && row.subject.as_deref() == Some("ideas/concept/idea")
-            && row.outcome == "completed"
+            && row.outcome == ActionOutcome::Completed
     }));
     assert!(snap.governed_actions.iter().any(|row| {
-        row.action == "workspace.init"
+        row.action == GovernedAction::WorkspaceInit
             && row.subject.as_deref() == Some("research-ws")
-            && row.outcome == "completed"
+            && row.outcome == ActionOutcome::Completed
     }));
     assert!(snap.governed_actions.iter().any(|row| {
-        row.action == "mcp.call" && row.subject.as_deref() == Some("erp/create_invoice")
+        row.action == GovernedAction::McpCall
+            && row.subject.as_deref() == Some("erp/create_invoice")
     }));
 }
 
