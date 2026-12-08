@@ -1297,6 +1297,18 @@ fn github_pass(
         clock,
         now,
     );
+    let maintenance_cx = crate::maintenance::EvalContext::new(
+        cx.home,
+        state,
+        &considered.config,
+        now,
+        crate::maintenance::AnnouncePolicy::DeferToWake,
+    );
+    crate::maintenance::observe_review_readiness(
+        &maintenance_cx,
+        &project.slug,
+        readiness.as_ref(),
+    );
     match readiness {
         Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
             crate::review::pass(
