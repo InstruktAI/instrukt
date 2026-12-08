@@ -359,6 +359,10 @@ fn normal_parking_preserves_the_malformed_entry_decode_diagnosis() {
     insta::assert_json_snapshot!(diagnoses, @r#"
     [
       {
+        "consumer": "operator-alert",
+        "failure": "decode: invalid utf-8 sequence of 1 bytes from index 1"
+      },
+      {
         "consumer": "procedure-activation",
         "failure": "decode: invalid utf-8 sequence of 1 bytes from index 1"
       },
