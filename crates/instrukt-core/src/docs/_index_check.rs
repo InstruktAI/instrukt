@@ -6,7 +6,7 @@
 //! checked key by key, so one run reports every finding of every index
 //! rather than the first parse error: the keys its position allows, the
 //! shape of each value, the ids it names (delivered, of its own position,
-//! `general`'s included), the agent CLIs `agents` maps, and the listed
+//! `system`'s included), the agent CLIs `agents` maps, and the listed
 //! ids the expanded ones already bring in. An `index.yaml` anywhere but a
 //! position's root is a finding, reported from its path without reading it;
 //! a domain without one is a notice. A company repository's indexes follow
@@ -19,7 +19,7 @@ use serde_yaml_ng::Value;
 
 use super::_corpus::{Corpus, relative};
 use super::_finding::{Finding, FindingCode, Notice, NoticeCode};
-use super::_position::{AgentCli, GENERAL, INDEX_FILE, Position, PositionIndex};
+use super::_position::{AgentCli, INDEX_FILE, Position, PositionIndex, SYSTEM};
 use super::DocsError;
 use crate::ids::{DomainName, SnippetId};
 use crate::index::GlobalIndex;
@@ -28,7 +28,7 @@ use crate::publication::CompressionScope;
 /// What one position's `index.yaml` may hold.
 fn allowed_keys(position: &Position) -> &'static [&'static str] {
     match position {
-        Position::General => &["expanded", "listed", "agents", "compression"],
+        Position::System => &["expanded", "listed", "agents", "compression"],
         Position::Domain(_) => &["description", "expanded", "listed", "compression", "skill"],
         Position::Project => &["expanded", "listed", "compression"],
     }
@@ -39,7 +39,7 @@ fn allowed_keys(position: &Position) -> &'static [&'static str] {
 fn position_of(rel: &str) -> Option<Position> {
     let dir = rel.strip_suffix(&format!("/{INDEX_FILE}"))?;
     match dir.strip_prefix("docs/")? {
-        GENERAL => Some(Position::General),
+        SYSTEM => Some(Position::System),
         "project" => Some(Position::Project),
         rest => {
             let name = rest.strip_prefix("domain/")?;
@@ -474,11 +474,11 @@ impl Index<'_, '_> {
         ids
     }
 
-    /// Whether this position's index may name `id`: every index, `general`'s
+    /// Whether this position's index may name `id`: every index, `system`'s
     /// included, names only its own position's snippets.
     fn own(&self, id: &SnippetId) -> bool {
         match self.position {
-            Position::General => id.domain().is_some_and(|d| d.as_str() == GENERAL),
+            Position::System => id.domain().is_some_and(|d| d.as_str() == SYSTEM),
             Position::Domain(domain) => id.domain().as_ref() == Some(domain),
             Position::Project => {
                 let prefix = self.corpus.project().map(|slug| format!("project/{slug}/"));
@@ -571,8 +571,12 @@ mod tests {
     #[test]
     fn an_index_belongs_to_the_position_at_whose_root_it_sits() {
         assert_eq!(
-            position_of("docs/general/index.yaml"),
-            Some(Position::General)
+            position_of("docs/system/index.yaml"),
+            Some(Position::System)
+        );
+        assert_eq!(
+            position_of("docs/domain/general/index.yaml"),
+            Some(Position::Domain(DomainName::parse("general").unwrap()))
         );
         assert_eq!(
             position_of("docs/project/index.yaml"),
@@ -584,7 +588,9 @@ mod tests {
         );
         for rel in [
             "docs/index.yaml",
-            "docs/general/policy/index.yaml",
+            "docs/general/index.yaml",
+            "docs/system/policy/index.yaml",
+            "docs/domain/system/index.yaml",
             "docs/domain/sdlc/spec/index.yaml",
             "docs/third-party/index.yaml",
         ] {
@@ -594,13 +600,13 @@ mod tests {
 
     #[test]
     fn each_position_allows_its_own_keys() {
-        assert!(allowed_keys(&Position::General).contains(&"agents"));
+        assert!(allowed_keys(&Position::System).contains(&"agents"));
         assert!(!allowed_keys(&Position::Project).contains(&"agents"));
         assert!(
             allowed_keys(&Position::Domain(DomainName::parse("x").unwrap()))
                 .contains(&"description")
         );
-        assert!(!allowed_keys(&Position::General).contains(&"description"));
+        assert!(!allowed_keys(&Position::System).contains(&"description"));
     }
 
     #[test]

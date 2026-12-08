@@ -415,8 +415,8 @@ fn an_absent_in_scope_foreign_unit_fails_closed_as_a_unit_finding() {
 
 #[test]
 fn a_unit_keeping_a_reference_for_an_agent_program_fails_closed_as_a_unit_finding() {
-    let care = "---\ndescription: Care.\n---\n\n# Care — Policy\n\n@docs/general/policy/other.md\n";
-    let unit = unit_of(care, true, "@docs/general/policy/other.md\n");
+    let care = "---\ndescription: Care.\n---\n\n# Care — Policy\n\n@docs/system/policy/other.md\n";
+    let unit = unit_of(care, true, "@docs/system/policy/other.md\n");
     assert!(matches!(
         foreign_holding(care, Some(&unit), false),
         Err(PublicationError::UnitFindings { findings })
@@ -469,13 +469,13 @@ fn a_held_snippet_is_inlined() {
 fn a_required_read_keeps_its_place_whether_held_or_named() {
     let care = "---\ndescription: Care.\n---\n\n# Care — Policy\n\n## Rules\n\nTake care.\n";
     let plan = plan(
-        &policy("Be kind.", &["general", "sdlc", "sdlc/policy/tests"]),
+        &policy("Be kind.", &["system", "sdlc", "sdlc/policy/tests"]),
         &[
             (
-                "docs/general/index.yaml",
-                "expanded:\n  - general/policy/care\n",
+                "docs/system/index.yaml",
+                "expanded:\n  - system/policy/care\n",
             ),
-            ("docs/general/policy/care.md", care),
+            ("docs/system/policy/care.md", care),
         ],
     );
     assert_eq!(plan.findings, []);

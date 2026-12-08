@@ -294,7 +294,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     // Excluded caches, docs, rendered, blueprint, locks, stray recovery files.
     for (rel, data) in [
         ("cache/git/repo.bin", b"cached".as_slice()),
-        ("docs/general/rule.md", b"published"),
+        ("docs/system/rule.md", b"published"),
         ("rendered/AGENTS.md", b"rendered"),
         ("state/index.yaml", b"index"),
         ("state/blueprint/p/g.json", b"graph"),
@@ -419,7 +419,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "cache/git/repo.bin",
         "cache/git/code.example/team/source/README.md",
         "workspaces/global/research/research.lock",
-        "docs/general/rule.md",
+        "docs/system/rule.md",
         "rendered/AGENTS.md",
         "state/index.yaml",
         "state/blueprint/p/g.json",

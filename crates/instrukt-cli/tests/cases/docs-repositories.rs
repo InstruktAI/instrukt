@@ -62,7 +62,7 @@ fn docs_repository(env: &TestEnv, name: &str, domains: &[&str], rule: &str) -> s
     let author = env.git_repo(&format!("{name}-author"));
     author.write("instrukt.yaml", &layer(name, ""));
     for domain in domains {
-        let description = if *domain == "general" {
+        let description = if *domain == "system" {
             String::new()
         } else {
             format!("description: The {domain} doctrine\n")
@@ -123,7 +123,7 @@ fn is_link(path: &Path) -> bool {
 #[cfg(unix)]
 #[test]
 fn a_developer_gives_their_computer_its_doctrine() {
-    // Given a docs repository holding `general` and `sdlc`, a consumer
+    // Given a docs repository holding `system` and `sdlc`, a consumer
     // project, and agent runtimes T3 has configured, which a dotfiles user
     // keeps elsewhere: `~/.claude` links to a directory whose `CLAUDE.md`
     // another tool wrote and whose `settings.json` is not an object;
@@ -164,7 +164,7 @@ fn a_developer_gives_their_computer_its_doctrine() {
     let remote = docs_repository(
         &env,
         "doctrine",
-        &["general", "sdlc", "company-base", "company-base-extra"],
+        &["system", "sdlc", "company-base", "company-base-extra"],
         "Test first.",
     );
     let author = env.clone_repo(&remote, "release-author");
@@ -302,7 +302,7 @@ fn a_developer_gives_their_computer_its_doctrine() {
 #[test]
 fn a_developer_brings_their_own_doctrine() {
     let env = machine();
-    let doctrine = docs_repository(&env, "doctrine", &["general", "sdlc"], "Test first.");
+    let doctrine = docs_repository(&env, "doctrine", &["system", "sdlc"], "Test first.");
     let (first, synced) = adopt(&env, &doctrine, "doctrine");
     synced.success();
     let own = docs_repository(&env, "mydocs", &["sdlc"], "Ship daily.");

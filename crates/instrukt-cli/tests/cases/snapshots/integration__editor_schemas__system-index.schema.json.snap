@@ -15,14 +15,14 @@ expression: "String::from_utf8(bytes).unwrap()"
       "items": {
         "$ref": "#/$defs/SnippetId"
       },
-      "description": "Rendered in full, each with its closure; `general` ids only."
+      "description": "Rendered in full, each with its closure; `system` ids only."
     },
     "listed": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/SnippetId"
       },
-      "description": "Rendered as one listing line each; `general` ids only."
+      "description": "Rendered as one listing line each; `system` ids only."
     },
     "agents": {
       "type": "object",
@@ -38,8 +38,8 @@ expression: "String::from_utf8(bytes).unwrap()"
       "description": "Snippets appended to one agent CLI's global file only."
     }
   },
-  "description": "`docs/general/index.yaml`.",
-  "title": "GeneralIndex",
+  "description": "`docs/system/index.yaml`.",
+  "title": "SystemIndex",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "CompressionScope": {

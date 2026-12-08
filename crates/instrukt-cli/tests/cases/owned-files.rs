@@ -180,8 +180,8 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     let mut env = TestEnv::new();
     let repo = env.git_repo("development");
     repo.write("instrukt.yaml","schema_version: 6\nproject: development\n")
-        .write("docs/general/index.yaml","expanded: []\n")
-        .write("docs/general/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
+        .write("docs/system/index.yaml","expanded: []\n")
+        .write("docs/system/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
         .write("scripts/dev-instrukt",include_str!("../../../../scripts/dev-instrukt"))
         .write("scripts/with-build-lock.sh",include_str!("../../../../scripts/with-build-lock.sh"));
     repo.write(".gitignore", "/.instrukt-home/\n");
@@ -204,8 +204,8 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     ]);
     env.git(&two, ["config", "user.name", "Test Developer"]);
     env.git(&two, ["config", "user.email", "developer@example.test"]);
-    std::fs::write(two.join("docs/general/concept/sample.md"),"---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nSecond source.\n\n## Why\n\nIsolation.\n").unwrap();
-    env.git(&two, ["add", "docs/general/concept/sample.md"]);
+    std::fs::write(two.join("docs/system/concept/sample.md"),"---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nSecond source.\n\n## Why\n\nIsolation.\n").unwrap();
+    env.git(&two, ["add", "docs/system/concept/sample.md"]);
     env.git(
         &two,
         ["commit", "--quiet", "-m", "second development source"],
@@ -248,17 +248,17 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     assert_ne!(
         std::fs::read(
             repo.path()
-                .join(".instrukt-home/docs/general/concept/sample.md")
+                .join(".instrukt-home/docs/system/concept/sample.md")
         )
         .unwrap(),
-        std::fs::read(two.join(".instrukt-home/docs/general/concept/sample.md")).unwrap()
+        std::fs::read(two.join(".instrukt-home/docs/system/concept/sample.md")).unwrap()
     );
     let private_a = repo.path().join(".instrukt-home");
     let private_b = two.join(".instrukt-home");
-    let a_before = std::fs::read(private_a.join("docs/general/concept/sample.md")).unwrap();
-    let b_before = std::fs::read(private_b.join("docs/general/concept/sample.md")).unwrap();
+    let a_before = std::fs::read(private_a.join("docs/system/concept/sample.md")).unwrap();
+    let b_before = std::fs::read(private_b.join("docs/system/concept/sample.md")).unwrap();
     let b_index = std::fs::read(private_b.join("state/index.yaml")).unwrap();
-    repo.write("docs/general/concept/sample.md","---\ndescription: Updated development source.\n---\n# Sample — Concept\n\n## What\n\nUpdated source.\n\n## Why\n\nIsolation.\n");
+    repo.write("docs/system/concept/sample.md","---\ndescription: Updated development source.\n---\n# Sample — Concept\n\n## What\n\nUpdated source.\n\n## Why\n\nIsolation.\n");
     repo.commit("update the first worktree source after seeding");
     env.command(&repo.path().join("scripts/dev-instrukt"), repo.path())
         .args(["sync"])
@@ -266,14 +266,14 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
         .unwrap()
         .assert()
         .success();
-    let a_after = std::fs::read(private_a.join("docs/general/concept/sample.md")).unwrap();
+    let a_after = std::fs::read(private_a.join("docs/system/concept/sample.md")).unwrap();
     assert_ne!(a_after, a_before);
     assert_eq!(
         a_after,
-        std::fs::read(repo.path().join("docs/general/concept/sample.md")).unwrap()
+        std::fs::read(repo.path().join("docs/system/concept/sample.md")).unwrap()
     );
     assert_eq!(
-        std::fs::read(private_b.join("docs/general/concept/sample.md")).unwrap(),
+        std::fs::read(private_b.join("docs/system/concept/sample.md")).unwrap(),
         b_before
     );
     assert_eq!(

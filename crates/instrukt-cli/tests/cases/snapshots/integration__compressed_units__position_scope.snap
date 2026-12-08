@@ -18,12 +18,12 @@ BASELINE
       "source": "acme/policy/alpha",
       "file": "docs/domain/acme/policy/alpha.md",
       "unit": "docs/_compressed/domain/acme/policy/alpha.md",
-      "source_sha256": "cf8eeafb217b56a630ec38fb512036cc5fd14ef1aca39d85272b019ca0ef100d"
+      "source_sha256": "6a0b127ee161a61e8938e5844dd8db35e0bf2f24070d3222ed9001a1aa1a1743"
     },
     {
-      "source": "general/policy/core",
-      "file": "docs/general/policy/core.md",
-      "unit": "docs/_compressed/general/policy/core.md",
+      "source": "system/policy/core",
+      "file": "docs/system/policy/core.md",
+      "unit": "docs/_compressed/system/policy/core.md",
       "source_sha256": "6326f73162d83cc6d583e61ff46fbd187c3099059bdf8d7687abbddde835fdf8"
     }
   ],
@@ -53,7 +53,7 @@ LISTED
       "source": "acme/policy/alpha",
       "file": "docs/domain/acme/policy/alpha.md",
       "unit": "docs/_compressed/domain/acme/policy/alpha.md",
-      "source_sha256": "cf8eeafb217b56a630ec38fb512036cc5fd14ef1aca39d85272b019ca0ef100d"
+      "source_sha256": "6a0b127ee161a61e8938e5844dd8db35e0bf2f24070d3222ed9001a1aa1a1743"
     },
     {
       "source": "acme/policy/listed",
@@ -62,9 +62,9 @@ LISTED
       "source_sha256": "ddc851d8023106550b804e80e77997630a6e444e427b725cef0cb19c72bf57c1"
     },
     {
-      "source": "general/policy/core",
-      "file": "docs/general/policy/core.md",
-      "unit": "docs/_compressed/general/policy/core.md",
+      "source": "system/policy/core",
+      "file": "docs/system/policy/core.md",
+      "unit": "docs/_compressed/system/policy/core.md",
       "source_sha256": "6326f73162d83cc6d583e61ff46fbd187c3099059bdf8d7687abbddde835fdf8"
     }
   ],
@@ -88,7 +88,7 @@ EVERYTHING
       "source": "acme/policy/alpha",
       "file": "docs/domain/acme/policy/alpha.md",
       "unit": "docs/_compressed/domain/acme/policy/alpha.md",
-      "source_sha256": "cf8eeafb217b56a630ec38fb512036cc5fd14ef1aca39d85272b019ca0ef100d"
+      "source_sha256": "6a0b127ee161a61e8938e5844dd8db35e0bf2f24070d3222ed9001a1aa1a1743"
     },
     {
       "source": "acme/policy/listed",
@@ -103,9 +103,9 @@ EVERYTHING
       "source_sha256": "42ef415f2b261c588368a8a417afc3775d7379e501b3718e70e67154cf7008e2"
     },
     {
-      "source": "general/policy/core",
-      "file": "docs/general/policy/core.md",
-      "unit": "docs/_compressed/general/policy/core.md",
+      "source": "system/policy/core",
+      "file": "docs/system/policy/core.md",
+      "unit": "docs/_compressed/system/policy/core.md",
       "source_sha256": "6326f73162d83cc6d583e61ff46fbd187c3099059bdf8d7687abbddde835fdf8"
     }
   ],
@@ -119,9 +119,9 @@ OFF
   "stale": [],
   "missing": [
     {
-      "source": "general/policy/core",
-      "file": "docs/general/policy/core.md",
-      "unit": "docs/_compressed/general/policy/core.md",
+      "source": "system/policy/core",
+      "file": "docs/system/policy/core.md",
+      "unit": "docs/_compressed/system/policy/core.md",
       "source_sha256": "6326f73162d83cc6d583e61ff46fbd187c3099059bdf8d7687abbddde835fdf8"
     }
   ],

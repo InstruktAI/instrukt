@@ -4,7 +4,7 @@
 //!
 //! Installed publication reads committed canonical main; explicit development
 //! execution reads the development worktree's committed HEAD. Both read:
-//! `docs/general/`, each `docs/domain/<x>/` and `docs/project/`. Each is claimed
+//! `docs/system/`, each `docs/domain/<x>/` and `docs/project/`. Each is claimed
 //! in the ownership record in the selected home's publication state.
 //!
 //! [`check_budget`] measures checkout global entrypoints against declared caps
@@ -606,7 +606,7 @@ impl PublishedRecord {
 }
 
 /// Every claimed published position's owner, by the domain name the
-/// position is addressed by (`general` for `docs/general/`).
+/// position is addressed by (`system` for `docs/system/`).
 pub fn position_owners(
     home: &Home,
 ) -> Result<std::collections::BTreeMap<crate::ids::DomainName, ProjectSlug>, PublicationStateError>
@@ -642,7 +642,7 @@ pub fn position_owners(
 }
 
 /// The project that owns the published position `domain` addresses
-/// (`general` for `docs/general/`), from the ownership record; `None` when
+/// (`system` for `docs/system/`), from the ownership record; `None` when
 /// no project publishes it.
 pub fn domain_owner(
     home: &Home,
