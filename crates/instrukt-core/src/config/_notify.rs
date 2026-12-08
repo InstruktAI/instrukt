@@ -34,35 +34,15 @@ pub enum Notify {
     RuntimeDefault,
 }
 
-/// Validate a connector target string against the `TargetSpec` grammar (`<email>`,
-/// `#<channel>`, or raw conversation id): non-blank, single-line without control
-/// characters, and non-empty channel/email components.
-fn validate_target(raw: &str) -> Result<String, &'static str> {
+/// Validate a connector target string: configuration enforces single-line
+/// text safety, while `instrukt_connector::TargetSpec::parse` owns the target
+/// grammar (`<email>`, `#<channel>`, or conversation id).
+fn validate_target(raw: &str) -> Result<String, String> {
     if raw.chars().any(char::is_control) {
-        return Err("target must be a single line without control characters");
+        return Err("target must be a single line without control characters".into());
     }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("expected a nonempty target (`<email>`, `#<channel>`, or conversation id)");
-    }
-    if let Some(rest) = trimmed.strip_prefix('#') {
-        if rest.trim().is_empty() {
-            return Err("invalid channel target: missing channel name after `#`");
-        }
-        return Ok(trimmed.to_owned());
-    }
-    if !trimmed.contains(':') && !trimmed.contains('/') && trimmed.contains('@') {
-        if trimmed.chars().any(char::is_whitespace) {
-            return Err("invalid email target: whitespace is not permitted");
-        }
-        let Some((local, domain)) = trimmed.split_once('@') else {
-            return Err("invalid email target");
-        };
-        if local.is_empty() || domain.is_empty() || domain.contains('@') {
-            return Err("invalid email target");
-        }
-    }
-    Ok(trimmed.to_owned())
+    instrukt_connector::TargetSpec::parse(raw).map_err(|error| error.to_string())?;
+    Ok(raw.trim().to_owned())
 }
 
 /// Validate `runner.notify` against the union shape (`'off'`, nonempty command
@@ -190,7 +170,7 @@ pub(super) fn parse_notify(value: Option<&Value>) -> Result<Notify, ConfigError>
                 invalid("runner.notify.target", "expected a nonempty target string")
             })?;
             let target =
-                validate_target(target_raw).map_err(|msg| invalid("runner.notify.target", msg))?;
+                validate_target(target_raw).map_err(|msg| invalid("runner.notify.target", &msg))?;
             Ok(Notify::Connector(ConnectorNotify {
                 company,
                 connector,
@@ -293,6 +273,19 @@ mod tests {
                 target: "C012345".into(),
             })
         );
+        // Delegates target grammar to `instrukt_connector::TargetSpec::parse`
+        // (opaque targets containing `@` such as `foo@` remain valid Conversation specs).
+        assert_eq!(
+            parse_notify(Some(&yaml(
+                "company: acme\nconnector: slack\ntarget: 'foo@'\n"
+            )))
+            .unwrap(),
+            Notify::Connector(ConnectorNotify {
+                company: ProjectSlug::parse("acme").unwrap(),
+                connector: ProjectSlug::parse("slack").unwrap(),
+                target: "foo@".into(),
+            })
+        );
     }
 
     #[test]
@@ -308,7 +301,7 @@ mod tests {
             "company: acme\nconnector: slack\ntarget: '   '\n",
             "company: acme\nconnector: slack\ntarget: '#'\n",
             "company: acme\nconnector: slack\ntarget: '#   '\n",
-            "company: acme\nconnector: slack\ntarget: 'operator@'\n",
+            "company: acme\nconnector: slack\ntarget: \"line1\\nline2\"\n",
             "company: ../bad\nconnector: slack\ntarget: operator@example.test\n",
             "company: acme\nconnector: slack\ntarget: operator@example.test\nextra: true\n",
         ] {
