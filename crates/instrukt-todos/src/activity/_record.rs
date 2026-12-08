@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{ActivityStore, EntryScope, GovernedActionRow};
 
 /// Closed set of governed CLI command actions recorded in `governed_actions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GovernedAction {
     BugsList,
     BugsSuppressions,
@@ -214,6 +214,123 @@ impl fmt::Display for GovernedAction {
     }
 }
 
+impl FromStr for GovernedAction {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s {
+            "bugs.list" => Self::BugsList,
+            "bugs.suppressions" => Self::BugsSuppressions,
+            "bugs.report" => Self::BugsReport,
+            "bugs.suppress" => Self::BugsSuppress,
+            "bugs.unsuppress" => Self::BugsUnsuppress,
+            "docs.index" => Self::DocsIndex,
+            "docs.get" => Self::DocsGet,
+            "docs.fold" => Self::DocsFold,
+            "docs.render" => Self::DocsRender,
+            "docs.skills" => Self::DocsSkills,
+            "workspace.list" => Self::WorkspaceList,
+            "workspace.show" => Self::WorkspaceShow,
+            "workspace.init" => Self::WorkspaceInit,
+            "workspace.update" => Self::WorkspaceUpdate,
+            "workspace.rm" => Self::WorkspaceRm,
+            "workspace.restore" => Self::WorkspaceRestore,
+            "todo.list" => Self::TodoList,
+            "todo.show" => Self::TodoShow,
+            "todo.create" => Self::TodoCreate,
+            "todo.update" => Self::TodoUpdate,
+            "todo.freeze" => Self::TodoFreeze,
+            "todo.unfreeze" => Self::TodoUnfreeze,
+            "todo.remove" => Self::TodoRemove,
+            "todo.reactivate" => Self::TodoReactivate,
+            "todo.stamp" => Self::TodoStamp,
+            "todo.work" => Self::TodoWork,
+            "todo.reply" => Self::TodoReply,
+            "todo.attempt" => Self::TodoAttempt,
+            "todo.bind" => Self::TodoBind,
+            "todo.deliver" => Self::TodoDeliver,
+            "todo.artifacts.list" => Self::TodoArtifactsList,
+            "todo.artifacts.read" => Self::TodoArtifactsRead,
+            "todo.artifacts.diff" => Self::TodoArtifactsDiff,
+            "todo.artifacts.write" => Self::TodoArtifactsWrite,
+            "company.reply" => Self::CompanyReply,
+            "company.status" => Self::CompanyStatus,
+            "company.message" => Self::CompanyMessage,
+            "company.targets" => Self::CompanyTargets,
+            "sessions.list" => Self::SessionsList,
+            "history.extract" => Self::HistoryExtract,
+            "events.bind" => Self::EventsBind,
+            "events.raise" => Self::EventsRaise,
+            "events.list" => Self::EventsList,
+            "events.schema" => Self::EventsSchema,
+            "agents.list" => Self::AgentsList,
+            "agents.availability" => Self::AgentsAvailability,
+            "agents.status" => Self::AgentsStatus,
+            "config.get" => Self::ConfigGet,
+            "config.show" => Self::ConfigShow,
+            "config.schema" => Self::ConfigSchema,
+            "config.init" => Self::ConfigInit,
+            "config.patch" => Self::ConfigPatch,
+            "secrets.set" => Self::SecretsSet,
+            "secrets.generate" => Self::SecretsGenerate,
+            "hooks.status" => Self::HooksStatus,
+            "hooks.install" => Self::HooksInstall,
+            "hooks.remove" => Self::HooksRemove,
+            "hooks.run" => Self::HooksRun,
+            "init" => Self::Init,
+            "repo.commit" => Self::RepoCommit,
+            "repo.reclaim" => Self::RepoReclaim,
+            "repo.submit" => Self::RepoSubmit,
+            "sync" => Self::Sync,
+            "specs.coverage" => Self::SpecsCoverage,
+            "specs.reserve" => Self::SpecsReserve,
+            "specs.trace" => Self::SpecsTrace,
+            "blueprint.affected" => Self::BlueprintAffected,
+            "blueprint.path" => Self::BlueprintPath,
+            "blueprint.query" => Self::BlueprintQuery,
+            "blueprint.explain" => Self::BlueprintExplain,
+            "blueprint.status" => Self::BlueprintStatus,
+            "eval.report" => Self::EvalReport,
+            "eval.query" => Self::EvalQuery,
+            "review.record" => Self::ReviewRecord,
+            "review.exempt" => Self::ReviewExempt,
+            "review.reply" => Self::ReviewReply,
+            "review.owner-approve" => Self::ReviewOwnerApprove,
+            "review.show" => Self::ReviewShow,
+            "review.read" => Self::ReviewRead,
+            "review.export" => Self::ReviewExport,
+            "review.import" => Self::ReviewImport,
+            "mcp.list" => Self::McpList,
+            "mcp.list-tools" => Self::McpListTools,
+            "mcp.call" => Self::McpCall,
+            "mcp.clients" => Self::McpClients,
+            "mcp.discover" => Self::McpDiscover,
+            "mcp.check-ingress" => Self::McpCheckIngress,
+            "mcp.sign-out" => Self::McpSignOut,
+            "is-safe" => Self::IsSafe,
+            "backup.list" => Self::BackupList,
+            "backup.run" => Self::BackupRun,
+            "backup.restore" => Self::BackupRestore,
+            "install" => Self::Install,
+            _ => return Err(()),
+        })
+    }
+}
+
+impl Serialize for GovernedAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for GovernedAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse::<Self>()
+            .map_err(|()| serde::de::Error::custom(format!("unknown governed action {raw:?}")))
+    }
+}
+
 /// How a governed action ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -290,6 +407,25 @@ impl fmt::Display for OutcomeCode {
     }
 }
 
+impl FromStr for OutcomeCode {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s {
+            "role_scope_refused" => Self::RoleScopeRefused,
+            "company_boundary_refused" => Self::CompanyBoundaryRefused,
+            "object_claim_refused" => Self::ObjectClaimRefused,
+            "catalog_defect" => Self::CatalogDefect,
+            "phase_conflict" => Self::PhaseConflict,
+            "claim_conflict" => Self::ClaimConflict,
+            "not_found" => Self::NotFound,
+            "invalid_input" => Self::InvalidInput,
+            "unknown" => Self::Unknown,
+            _ => return Err(()),
+        })
+    }
+}
+
 /// Pointer-only governed-action entry submitted by the CLI boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GovernedEntry {
@@ -320,10 +456,10 @@ pub fn record_best_effort(home: &Home, entry: GovernedEntry) {
         human_involved: entry.human_involved,
         scope: entry.scope,
         eval_fingerprint: entry.eval_fingerprint,
-        action: action_name.to_owned(),
+        action: entry.action,
         subject: entry.subject,
-        outcome: entry.outcome.as_str().to_owned(),
-        code: entry.code.map(|c| c.as_str().to_owned()),
+        outcome: entry.outcome,
+        code: entry.code,
         result_ref: entry.result_ref,
     };
     if let Err(error) = ActivityStore::append_governed(home, &row) {
@@ -333,5 +469,32 @@ pub fn record_best_effort(home: &Home, entry: GovernedEntry) {
             error = %error,
             "could not record governed action; command outcome unchanged"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActionOutcome, GovernedAction, OutcomeCode};
+
+    #[test]
+    fn closed_vocabularies_round_trip_and_reject_unknown_values() {
+        for action in [
+            GovernedAction::DocsGet,
+            GovernedAction::RepoCommit,
+            GovernedAction::TodoArtifactsWrite,
+            GovernedAction::EvalQuery,
+            GovernedAction::IsSafe,
+        ] {
+            let parsed: GovernedAction = action.as_str().parse().unwrap();
+            assert_eq!(parsed, action);
+            let wire = serde_json::to_string(&action).unwrap();
+            assert_eq!(wire, format!("\"{}\"", action.as_str()));
+            let back: GovernedAction = serde_json::from_str(&wire).unwrap();
+            assert_eq!(back, action);
+        }
+        assert!("bogus.action".parse::<GovernedAction>().is_err());
+        assert!("permission_denied".parse::<OutcomeCode>().is_err());
+        assert!("command_failed".parse::<OutcomeCode>().is_err());
+        assert!("bogus".parse::<ActionOutcome>().is_err());
     }
 }

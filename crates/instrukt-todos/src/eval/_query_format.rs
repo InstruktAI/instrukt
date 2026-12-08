@@ -122,11 +122,7 @@ fn render_activity(data: &ActivityData, out: &mut String) {
                 entry.action,
                 entry.subject.as_deref().unwrap_or("—"),
                 entry.outcome,
-                entry
-                    .code
-                    .as_deref()
-                    .map(|c| format!(" [{c}]"))
-                    .unwrap_or_default(),
+                entry.code.map(|c| format!(" [{c}]")).unwrap_or_default(),
             ));
         }
     }
@@ -158,7 +154,11 @@ fn render_bypasses(data: &BypassesData, out: &mut String) {
             let list = if preceding.is_empty() {
                 "none".to_owned()
             } else {
-                preceding.join(", ")
+                preceding
+                    .iter()
+                    .map(|a| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             };
             out.push_str(&format!("  before first {kind}: {list}\n"));
         }
@@ -241,7 +241,7 @@ fn render_refusals(data: &RefusalsData, out: &mut String) {
             row.role.as_deref().unwrap_or("—"),
             row.eval_fingerprint.as_deref().unwrap_or("none"),
             row.outcome,
-            row.code.as_deref().unwrap_or("—"),
+            row.code.map_or("—", crate::activity::OutcomeCode::as_str),
             row.count,
         ));
     }

@@ -28,7 +28,8 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::publication::EvalFingerprint;
 use instrukt_todos::activity::{
-    ActivityStore, EntryScope, GovernedActionRow, SessionAttributionRow,
+    ActionOutcome, ActivityStore, EntryScope, GovernedAction, GovernedActionRow, OutcomeCode,
+    SessionAttributionRow,
 };
 use support::{Project, redact, stdout};
 
@@ -555,10 +556,10 @@ fn a_report_shows_behavior_measures_beside_delivery_outcomes_across_windows_and_
             human_involved: Some(false),
             scope: EntryScope::Project(ProjectSlug::parse("demo").unwrap()),
             eval_fingerprint: Some(fp1.clone()),
-            action: "todo.deliver".into(),
+            action: GovernedAction::TodoDeliver,
             subject: Some("demo".into()),
-            outcome: "refused".into(),
-            code: Some("permission_denied".into()),
+            outcome: ActionOutcome::Refused,
+            code: Some(OutcomeCode::RoleScopeRefused),
             result_ref: None,
         },
     )
@@ -707,9 +708,9 @@ fn unsupported_runtime_report_states_limitation_and_renders_dashes_not_zeros() {
             human_involved: Some(false),
             scope: EntryScope::Project(ProjectSlug::parse("demo").unwrap()),
             eval_fingerprint: Some("sha256:fp-herdr".into()),
-            action: "docs.get".into(),
+            action: GovernedAction::DocsGet,
             subject: Some("general/principle/grounding".into()),
-            outcome: "completed".into(),
+            outcome: ActionOutcome::Completed,
             code: None,
             result_ref: None,
         },

@@ -19,7 +19,9 @@ use super::_query_lenses::{
 pub use super::_query_types::*;
 use super::_read::read;
 use super::{ChangePoints, Model, Tally, change_points, model_of, tally};
-use crate::activity::{ActivitySnapshot, ActivityStore, GovernedActionRow, RuntimeActRow};
+use crate::activity::{
+    ActionOutcome, ActivitySnapshot, ActivityStore, GovernedActionRow, RuntimeActRow,
+};
 use crate::evidence::StampRecord;
 use crate::work::{TodoRecord, Work};
 
@@ -289,10 +291,10 @@ pub(crate) fn compute_local_behavior(
             .or_default();
         update_span(slice, row.occurred_at);
         slice.counts.governed_actions += 1;
-        if row.outcome == "refused" {
-            slice.counts.refused_actions += 1;
-        } else if row.outcome == "failed" {
-            slice.counts.failed_actions += 1;
+        match row.outcome {
+            ActionOutcome::Completed => {}
+            ActionOutcome::Refused => slice.counts.refused_actions += 1,
+            ActionOutcome::Failed => slice.counts.failed_actions += 1,
         }
         if runtime_supported {
             slice.counts.runtime_sessions.get_or_insert(0);

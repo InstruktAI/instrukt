@@ -28,7 +28,7 @@ use super::_query_types::{
 };
 use super::_read::{Limitation, Reading, read};
 use super::{ChangePoints, Model, Tally, change_points, model_of, tally};
-use crate::activity::ActivitySnapshot;
+use crate::activity::{ActionOutcome, ActivitySnapshot, GovernedAction, OutcomeCode};
 use crate::evidence::StampRecord;
 use crate::work::{Clock, TodoRecord, Work};
 
@@ -445,7 +445,7 @@ fn build_fleet_lens_counts(
 ) -> Option<FleetLensCounts> {
     match lens {
         Lens::Activity => {
-            let mut grouped: BTreeMap<QueryScope, BTreeMap<String, (usize, usize, usize)>> =
+            let mut grouped: BTreeMap<QueryScope, BTreeMap<GovernedAction, (usize, usize, usize)>> =
                 BTreeMap::new();
             for row in &snap.governed_actions {
                 if filter.since.is_some_and(|s| row.occurred_at < s) {
@@ -465,13 +465,12 @@ fn build_fleet_lens_counts(
                 let counts = grouped
                     .entry(scope)
                     .or_default()
-                    .entry(row.action.clone())
+                    .entry(row.action)
                     .or_default();
-                match row.outcome.as_str() {
-                    "completed" => counts.0 += 1,
-                    "refused" => counts.1 += 1,
-                    "failed" => counts.2 += 1,
-                    _ => {}
+                match row.outcome {
+                    ActionOutcome::Completed => counts.0 += 1,
+                    ActionOutcome::Refused => counts.1 += 1,
+                    ActionOutcome::Failed => counts.2 += 1,
                 }
             }
             let activity = grouped
@@ -501,7 +500,8 @@ fn build_fleet_lens_counts(
             let mut reads_by_window: BTreeMap<Option<String>, BTreeMap<String, usize>> =
                 BTreeMap::new();
             for row in &snap.governed_actions {
-                if row.action != "docs.get" || row.outcome != "completed" {
+                if row.action != GovernedAction::DocsGet || row.outcome != ActionOutcome::Completed
+                {
                     continue;
                 }
                 if filter.since.is_some_and(|s| row.occurred_at < s) {
@@ -552,15 +552,15 @@ fn build_fleet_lens_counts(
             #[derive(PartialEq, Eq, PartialOrd, Ord)]
             struct RefusalKey {
                 scope: QueryScope,
-                action: String,
+                action: GovernedAction,
                 role: Option<String>,
                 eval_fingerprint: Option<String>,
-                outcome: String,
-                code: Option<String>,
+                outcome: ActionOutcome,
+                code: Option<OutcomeCode>,
             }
             let mut counts: BTreeMap<RefusalKey, usize> = BTreeMap::new();
             for row in &snap.governed_actions {
-                if !matches!(row.outcome.as_str(), "refused" | "failed") {
+                if !matches!(row.outcome, ActionOutcome::Refused | ActionOutcome::Failed) {
                     continue;
                 }
                 if filter.since.is_some_and(|s| row.occurred_at < s) {
@@ -586,11 +586,11 @@ fn build_fleet_lens_counts(
                 *counts
                     .entry(RefusalKey {
                         scope,
-                        action: row.action.clone(),
+                        action: row.action,
                         role,
                         eval_fingerprint: row.eval_fingerprint.clone(),
-                        outcome: row.outcome.clone(),
-                        code: row.code.clone(),
+                        outcome: row.outcome,
+                        code: row.code,
                     })
                     .or_insert(0) += 1;
             }
@@ -760,7 +760,8 @@ mod tests {
 
     use super::{ANSWER_FORMAT, Answer, Wording, answer, decode};
     use crate::activity::{
-        ActivitySnapshot, EntryScope, GovernedActionRow, RuntimeActRow, SessionAttributionRow,
+        ActionOutcome, ActivitySnapshot, EntryScope, GovernedAction, GovernedActionRow,
+        OutcomeCode, RuntimeActKind, RuntimeActRow, RuntimeActStatus, SessionAttributionRow,
     };
     use crate::eval::_read::{Limitation, ProjectRead, Reading, Stored, Why};
     use crate::eval::{BehaviorCounts, Model, Tally};
@@ -1119,9 +1120,9 @@ mod tests {
                     human_involved: None,
                     scope: EntryScope::Company(slug("acme")),
                     eval_fingerprint: Some("fp-acme".into()),
-                    action: "docs.get".into(),
+                    action: GovernedAction::DocsGet,
                     subject: Some("company/secret/doc".into()),
-                    outcome: "completed".into(),
+                    outcome: ActionOutcome::Completed,
                     code: None,
                     result_ref: None,
                 },
@@ -1133,9 +1134,9 @@ mod tests {
                     human_involved: None,
                     scope: EntryScope::Project(slug("demo")),
                     eval_fingerprint: Some("fp-demo".into()),
-                    action: "docs.get".into(),
+                    action: GovernedAction::DocsGet,
                     subject: Some("sdlc/policy/testing".into()),
-                    outcome: "completed".into(),
+                    outcome: ActionOutcome::Completed,
                     code: None,
                     result_ref: Some("ref-secret-123".into()),
                 },
@@ -1199,9 +1200,9 @@ mod tests {
                     human_involved: None,
                     scope: EntryScope::Project(slug("non-todo-proj")),
                     eval_fingerprint: Some("fp-act-only".into()),
-                    action: "docs.get".into(),
+                    action: GovernedAction::DocsGet,
                     subject: Some("general/principle/grounding".into()),
-                    outcome: "completed".into(),
+                    outcome: ActionOutcome::Completed,
                     code: None,
                     result_ref: None,
                 },
@@ -1213,10 +1214,10 @@ mod tests {
                     human_involved: None,
                     scope: EntryScope::Project(slug("non-todo-proj")),
                     eval_fingerprint: Some("fp-act-only".into()),
-                    action: "repo.commit".into(),
+                    action: GovernedAction::RepoCommit,
                     subject: None,
-                    outcome: "refused".into(),
-                    code: Some("permission_denied".into()),
+                    outcome: ActionOutcome::Refused,
+                    code: Some(OutcomeCode::RoleScopeRefused),
                     result_ref: None,
                 },
             ],
@@ -1225,9 +1226,9 @@ mod tests {
                 session_id: "t3:s-act".into(),
                 native_item_id: "a1".into(),
                 occurred_at: at(30),
-                kind: "command_execution".into(),
+                kind: RuntimeActKind::CommandExecution,
                 target: Some("cargo".into()),
-                status: "completed".into(),
+                status: RuntimeActStatus::Completed,
                 exit_code: Some(0),
             }],
         };

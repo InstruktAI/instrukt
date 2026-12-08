@@ -32,6 +32,7 @@ use super::_query_types::{
 };
 use super::_read::read;
 use super::{Inputs, Model, ProjectInput, Report, Tally, minute, outside_range, report};
+use crate::activity::{ActionOutcome, GovernedAction, OutcomeCode};
 use crate::work::Work;
 
 /// What a report is asked for.
@@ -717,7 +718,7 @@ fn merge_activity(
     remotes: &[(MachineId, Answer)],
     limitations: &mut Vec<String>,
 ) -> ActivityData {
-    let mut grouped: BTreeMap<QueryScope, BTreeMap<String, (usize, usize, usize)>> =
+    let mut grouped: BTreeMap<QueryScope, BTreeMap<GovernedAction, (usize, usize, usize)>> =
         BTreeMap::new();
     for group in base.groups {
         let slot = grouped.entry(group.scope).or_default();
@@ -736,7 +737,7 @@ fn merge_activity(
         for group in &counts.activity {
             let slot = grouped.entry(group.scope.clone()).or_default();
             for c in &group.counts {
-                let entry = slot.entry(c.action.clone()).or_default();
+                let entry = slot.entry(c.action).or_default();
                 entry.0 += c.completed;
                 entry.1 += c.refused;
                 entry.2 += c.failed;
@@ -834,11 +835,11 @@ fn merge_refusals(
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     struct RefusalKey {
         scope: QueryScope,
-        action: String,
+        action: GovernedAction,
         role: Option<String>,
         eval_fingerprint: Option<String>,
-        outcome: String,
-        code: Option<String>,
+        outcome: ActionOutcome,
+        code: Option<OutcomeCode>,
     }
     let mut counts: BTreeMap<RefusalKey, usize> = BTreeMap::new();
     for g in base.groups {
@@ -862,11 +863,11 @@ fn merge_refusals(
             *counts
                 .entry(RefusalKey {
                     scope: g.scope.clone(),
-                    action: g.action.clone(),
+                    action: g.action,
                     role: g.role.clone(),
                     eval_fingerprint: g.eval_fingerprint.clone(),
-                    outcome: g.outcome.clone(),
-                    code: g.code.clone(),
+                    outcome: g.outcome,
+                    code: g.code,
                 })
                 .or_insert(0) += g.count;
         }
@@ -959,6 +960,7 @@ mod tests {
     use jiff::Timestamp;
 
     use super::merge_fleet_query;
+    use crate::activity::{ActionOutcome, GovernedAction, OutcomeCode};
     use crate::eval::_answer::{
         ANSWER_FORMAT, Answer, FleetDocWindowCounts, FleetLensCounts, ModelAnswer, ProjectAnswer,
         SetAnswer,
@@ -1005,7 +1007,7 @@ mod tests {
                 groups: vec![ActivityScopeGroup {
                     scope: QueryScope::Project(slug("demo")),
                     counts: vec![ActivityActionCount {
-                        action: "docs.get".into(),
+                        action: GovernedAction::DocsGet,
                         completed: 2,
                         refused: 0,
                         failed: 0,
@@ -1019,9 +1021,9 @@ mod tests {
                     role: Some("builder".into()),
                     model: Model::Unknown,
                     eval_fingerprint: Some("fp1".into()),
-                    action: "docs.get".into(),
+                    action: GovernedAction::DocsGet,
                     subject: Some("a".into()),
-                    outcome: "completed".into(),
+                    outcome: ActionOutcome::Completed,
                     code: None,
                     result_ref: None,
                 }],
@@ -1035,7 +1037,7 @@ mod tests {
                 activity: vec![ActivityScopeGroup {
                     scope: QueryScope::Project(slug("demo")),
                     counts: vec![ActivityActionCount {
-                        action: "docs.get".into(),
+                        action: GovernedAction::DocsGet,
                         completed: 3,
                         refused: 1,
                         failed: 0,
@@ -1159,11 +1161,11 @@ mod tests {
                 data: LensData::Refusals(RefusalsData {
                     groups: vec![RefusalGroupRow {
                         scope: QueryScope::Project(slug("demo")),
-                        action: "repo.commit".into(),
+                        action: GovernedAction::RepoCommit,
                         role: Some("builder".into()),
                         eval_fingerprint: Some("fp1".into()),
-                        outcome: "refused".into(),
-                        code: Some("permission_denied".into()),
+                        outcome: ActionOutcome::Refused,
+                        code: Some(OutcomeCode::RoleScopeRefused),
                         count: 1,
                     }],
                 }),
@@ -1180,11 +1182,11 @@ mod tests {
                             doc_reads: Vec::new(),
                             refusals: vec![RefusalGroupRow {
                                 scope: QueryScope::Project(slug("demo")),
-                                action: "repo.commit".into(),
+                                action: GovernedAction::RepoCommit,
                                 role: Some("builder".into()),
                                 eval_fingerprint: Some("fp1".into()),
-                                outcome: "refused".into(),
-                                code: Some("permission_denied".into()),
+                                outcome: ActionOutcome::Refused,
+                                code: Some(OutcomeCode::RoleScopeRefused),
                                 count: 2,
                             }],
                         }),
