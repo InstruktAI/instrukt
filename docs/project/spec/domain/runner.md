@@ -447,7 +447,8 @@ review's: met, unmet with a finding, or GitHub cannot be asked
   - **Met:** pull requests are opened as above.
   - **Unmet:** only the opening of proposal pull requests is withheld, with a
     warning naming the finding and its door, and the checked proposal heads are
-    recorded in `read_heads` until the next sweep or a new head.
+    recorded in `read_heads`; readiness is asked again when a proposal branch is
+    next checked under the triggers above.
   - **GitHub cannot be asked:** only the opening is withheld for that pass,
     the source's cause is recorded and a warning is logged, as for automatic
     review's readiness; the proposal pass stays owed and the next round asks

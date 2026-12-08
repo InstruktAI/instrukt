@@ -392,11 +392,14 @@ pub(crate) fn receive(
 
 #[cfg(test)]
 mod tests {
+    use futures_util::SinkExt;
     use serde_json::json;
     use slack_morphism::prelude::SlackEventCallbackBody;
+    use tokio::sync::watch;
+    use tokio_tungstenite::tungstenite::Message;
 
-    use super::receive;
-    use crate::Me;
+    use super::{open_socket, receive};
+    use crate::{Me, SlackApi};
 
     fn me() -> Me {
         Me {
@@ -484,5 +487,116 @@ mod tests {
         assert_eq!(incoming.attachments[0].id, "FVOICE");
         assert_eq!(incoming.attachments[0].media_type, "audio/mp4");
         assert_eq!(incoming.attachments[0].size, Some(12345));
+    }
+
+    fn test_socket_api() -> (SlackApi, instrukt_outside::CallMeter) {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let gate = instrukt_outside::Gate::new(
+            Arc::new(jiff::Timestamp::now),
+            Arc::new(Instant::now),
+            instrukt_outside::Report::log(),
+        );
+        let meter = instrukt_outside::CallMeter::new();
+        let endpoint = crate::SlackEndpoint::from_lookup_metered(
+            &|key| (key == crate::API_URL_SETTING).then(|| "http://127.0.0.1:1".to_owned()),
+            gate,
+            meter.clone(),
+            "connector.slack",
+        )
+        .unwrap();
+        let api = SlackApi::new(
+            "acme",
+            "slack",
+            &endpoint,
+            "xapp-test".into(),
+            "xoxb-test".into(),
+        )
+        .unwrap();
+        (api, meter)
+    }
+
+    #[tokio::test]
+    async fn socket_mode_connect_refusal_records_zero_connection_opens() {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let (api, meter) = test_socket_api();
+        let (_tx, mut shutdown) = watch::channel(false);
+        let outcome = open_socket(
+            &api,
+            &format!("ws://127.0.0.1:{closed_port}/link"),
+            &mut shutdown,
+        )
+        .await;
+        assert!(outcome.is_err());
+        let snapshot = meter.drain();
+        assert!(
+            snapshot.counts.is_empty(),
+            "Socket Mode connect refusal must record 0 connection opens, got: {:?}",
+            snapshot.counts
+        );
+    }
+
+    #[tokio::test]
+    async fn socket_mode_http_rejection_records_one_connection_open() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+
+        let (api, meter) = test_socket_api();
+        let (_tx, mut shutdown) = watch::channel(false);
+        let outcome = open_socket(&api, &format!("ws://{addr}/link"), &mut shutdown).await;
+        server.await.unwrap();
+        assert!(outcome.is_err());
+        let snapshot = meter.drain();
+        let total: u64 = snapshot.counts.iter().map(|b| b.count).sum();
+        assert_eq!(
+            total, 1,
+            "Socket Mode HTTP upgrade rejection must record 1 connection open, got: {:?}",
+            snapshot.counts
+        );
+    }
+
+    #[tokio::test]
+    async fn socket_mode_handshake_and_hello_records_one_connection_open() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::Text(r#"{"type":"hello"}"#.into()))
+                .await
+                .unwrap();
+        });
+
+        let (api, meter) = test_socket_api();
+        let (_tx, mut shutdown) = watch::channel(false);
+        let stream = open_socket(&api, &format!("ws://{addr}/link"), &mut shutdown)
+            .await
+            .unwrap();
+        drop(stream);
+        server.await.unwrap();
+        let snapshot = meter.drain();
+        let total: u64 = snapshot.counts.iter().map(|b| b.count).sum();
+        assert_eq!(
+            total, 1,
+            "Socket Mode successful handshake must record 1 connection open, got: {:?}",
+            snapshot.counts
+        );
     }
 }

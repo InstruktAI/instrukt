@@ -691,6 +691,27 @@ mod tests {
         assert!(!super::error_chain_reached_wire(&parse_err));
     }
 
+    #[test]
+    fn http_request_build_error_did_not_reach_wire() {
+        let build_err = http::Request::builder()
+            .header("bad\r\nname", "value")
+            .body(())
+            .unwrap_err();
+        assert!(!super::error_chain_reached_wire(&build_err));
+    }
+
+    #[test]
+    fn http_invalid_uri_did_not_reach_wire() {
+        let uri_err = "http://[::1".parse::<http::Uri>().unwrap_err();
+        assert!(!super::error_chain_reached_wire(&uri_err));
+    }
+
+    #[test]
+    fn http_invalid_header_value_did_not_reach_wire() {
+        let header_err = http::HeaderValue::from_str("bad\r\nvalue").unwrap_err();
+        assert!(!super::error_chain_reached_wire(&header_err));
+    }
+
     #[tokio::test]
     async fn reqwest_builder_error_did_not_reach_wire() {
         let client = super::build_client(&super::ClientConfig::default()).unwrap();
