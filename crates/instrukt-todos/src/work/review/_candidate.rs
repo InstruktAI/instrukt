@@ -478,33 +478,33 @@ pub(super) fn candidate_finding(
             } else {
                 GateHoldCause::OwnerGate
             };
-            let gh = match work.access.review_client(repository, clock) {
-                Ok(gh) => Some(gh),
-                Err(error) => {
-                    tracing::warn!(
-                        event = "review_gate_hold_status_client_unavailable",
-                        project = %project.slug,
-                        candidate = %candidate,
-                        cause = cause.as_str(),
-                        stage = "review_client",
-                        error = %error
-                    );
-                    None
-                }
-            };
-            if let Some(gh) = gh {
-                match work.access.review_identities() {
-                    Ok(identities) => {
-                        let publication = _recognition::Publication {
-                            validators: instrukt_runner::validators::RequestValidators::for_home(
-                                &work.home,
-                            ),
-                            gh: &gh,
-                            project: &project.slug,
-                            repository,
-                            reviewer: &identities.reviewer,
-                        };
-                        if let Err(error) = publication.publish_gate_hold_status(candidate, cause) {
+            match work.access.review_identities() {
+                Ok(identities) => {
+                    match _recognition::Publication::new(_recognition::PublicationContext {
+                        home: &work.home,
+                        access: &work.access,
+                        project: &project.slug,
+                        repository,
+                        reviewer: &identities.reviewer,
+                        now,
+                        clock,
+                    }) {
+                        Ok(publication) => {
+                            if let Err(error) = publication.publish_gate_hold_status(
+                                candidate,
+                                cause,
+                                query.trigger,
+                            ) {
+                                tracing::warn!(
+                                    event = "review_gate_hold_status_failed",
+                                    project = %project.slug,
+                                    candidate = %candidate,
+                                    cause = cause.as_str(),
+                                    error = %error
+                                );
+                            }
+                        }
+                        Err(error) => {
                             tracing::warn!(
                                 event = "review_gate_hold_status_failed",
                                 project = %project.slug,
@@ -514,16 +514,16 @@ pub(super) fn candidate_finding(
                             );
                         }
                     }
-                    Err(error) => {
-                        tracing::warn!(
-                            event = "review_gate_hold_status_client_unavailable",
-                            project = %project.slug,
-                            candidate = %candidate,
-                            cause = cause.as_str(),
-                            stage = "review_identities",
-                            error = %error
-                        );
-                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        event = "review_gate_hold_status_client_unavailable",
+                        project = %project.slug,
+                        candidate = %candidate,
+                        cause = cause.as_str(),
+                        stage = "review_identities",
+                        error = %error
+                    );
                 }
             }
             return Ok(CandidateFinding::HeldByGate(holds));
@@ -538,22 +538,20 @@ pub(super) fn candidate_finding(
         return Ok(CandidateFinding::Settled);
     }
     if let Some(approval) = recorded.as_ref().filter(|a| a.withdrawn.is_none()) {
-        let gh = match work.access.review_client(repository, clock) {
-            Ok(gh) => gh,
-            Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
-        };
         let reviewer = match work.access.review_identities() {
             Ok(identities) => identities.reviewer,
             Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
         };
-        let publication = _recognition::Publication {
-            validators: instrukt_runner::validators::RequestValidators::for_home(&work.home),
-            gh: &gh,
+        let publication = _recognition::Publication::new(_recognition::PublicationContext {
+            home: &work.home,
+            access: &work.access,
             project: &project.slug,
             repository,
             reviewer: &reviewer,
-        };
-        match publication.status_shows(candidate, &derived_target(approval)) {
+            now,
+            clock,
+        })?;
+        match publication.status_shows(candidate, &derived_target(approval), query.trigger) {
             Ok(true) => return Ok(CandidateFinding::Settled),
             Ok(false) => {}
             Err(error) => return Ok(CandidateFinding::CannotAnswer(error.to_string())),
@@ -607,26 +605,41 @@ pub(super) fn candidate_finding(
             db.write(|tx| _store::record_derived(tx, &project.slug, &approval))?;
             drop(db);
             tracing::info!(event = "review_derived_approval_recorded", project = %project.slug, candidate = %candidate, items = items.len());
-            let gh = work
-                .access
-                .review_client(repository, clock)
-                .map_err(|error| refused(error.to_string()))?;
             let reviewer = work
                 .access
                 .review_identities()
                 .map_err(|error| refused(error.to_string()))?
                 .reviewer;
-            _recognition::Publication {
-                validators: instrukt_runner::validators::RequestValidators::for_home(&work.home),
-                gh: &gh,
+            _recognition::Publication::new(_recognition::PublicationContext {
+                home: &work.home,
+                access: &work.access,
                 project: &project.slug,
                 repository,
                 reviewer: &reviewer,
-            }
-            .deliver(candidate, &derived_target(&approval), pulls)?;
+                now,
+                clock,
+            })?
+            .deliver(candidate, &derived_target(&approval), pulls, query.trigger)?;
             Ok(CandidateFinding::Covered)
         }
     }
+}
+
+/// Pure local check (zero GitHub calls): whether `candidate` is currently
+/// covered by local review evidence and would therefore owe recording and
+/// publishing a derived approval.
+pub(super) fn candidate_is_locally_covered(
+    work: &ReviewWork,
+    project: &instrukt_runner::interfaces::ProjectRef,
+    candidate: &CommitSha,
+) -> Result<bool, ReviewError> {
+    let canonical_branch = git::default_branch(&project.root, REMOTE)?;
+    let canonical = format!("refs/remotes/{REMOTE}/{canonical_branch}");
+    let reader = CoverageReader { work, project };
+    Ok(matches!(
+        crate::workflow::coverage(&project.root, candidate, &canonical, &reader),
+        crate::workflow::Coverage::Covered(_)
+    ))
 }
 
 #[cfg(test)]

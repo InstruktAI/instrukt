@@ -1697,7 +1697,27 @@ pub struct ReviewIdentities {
 }
 
 /// The active integration candidate whose coverage the runner asks work to
-/// derive.
+/// What triggered verdict publication, candidate status verification, and
+/// cold-computer recognition for one project's pass
+/// (`github-apps`, Verdict publication).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublishTrigger {
+    pub sweep: bool,
+    pub notice_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+    pub notice_pulls: std::collections::BTreeSet<u64>,
+}
+
+/// Inputs to [`AutomaticReview::publish`].
+pub struct PublishPass<'a> {
+    pub project: &'a ProjectRef,
+    pub repository: &'a str,
+    pub eligible: &'a [(u64, instrukt_core::ids::CommitSha)],
+    pub candidate: Option<&'a instrukt_core::ids::CommitSha>,
+    pub trigger: &'a PublishTrigger,
+}
+
+/// The active candidate and the project state work needs to derive its
+/// coverage (`integration-gate`, Review coverage of a candidate).
 pub struct CandidateQuery<'a> {
     pub project: &'a ProjectRef,
     pub repository: &'a str,
@@ -1707,6 +1727,8 @@ pub struct CandidateQuery<'a> {
     /// Whether the selected runtime holds each session an uncovered commit
     /// names.
     pub presence: &'a dyn crate::review::SessionPresence,
+    /// What triggered status verification for this pass.
+    pub trigger: &'a PublishTrigger,
 }
 
 /// What deriving a candidate's coverage found, as the runner acts on it.
@@ -1801,20 +1823,24 @@ pub trait AutomaticReview: Send + Sync {
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<CandidateFinding, String>;
+    /// Pure local check (zero GitHub calls, zero credentials): whether this
+    /// project owes any verdict write, cold/triggered status or review read,
+    /// candidate status write/check, or cold-computer recognition given
+    /// `eligible`, `candidate`, and `trigger`.
+    fn has_owed_publications(
+        &self,
+        project: &ProjectRef,
+        eligible: &[(u64, instrukt_core::ids::CommitSha)],
+        candidate: Option<&instrukt_core::ids::CommitSha>,
+        trigger: &PublishTrigger,
+    ) -> Result<bool, String>;
     /// Publishes every verdict this computer holds for `project`, and
     /// recognises what the reviewer bot already published for each eligible
     /// head it holds none of. Returns the commits recognised in this pass so
     /// observation asks no review for them without a local recognition mirror.
-    /// `eligible` is each eligible pull request with its current head, as this
-    /// pass observed them; `candidate` is the active integration candidate,
-    /// whose derived approval is current. `now` is the pass's moment; `clock`
-    /// is read again when publication's credential is issued.
     fn publish(
         &self,
-        project: &ProjectRef,
-        repository: &str,
-        eligible: &[(u64, instrukt_core::ids::CommitSha)],
-        candidate: Option<&instrukt_core::ids::CommitSha>,
+        pass: &PublishPass<'_>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<std::collections::BTreeSet<instrukt_core::ids::CommitSha>, String>;
